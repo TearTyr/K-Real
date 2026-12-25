@@ -123,7 +123,7 @@ impl Host for NativeHost {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
-        use std::io::BufRead;
+        use std::io::{BufRead, Read};
         if !prompt.is_empty() {
             self.write_out(prompt);
             let _ = std::io::stdout().flush();
