@@ -652,7 +652,8 @@ impl FnCompiler<'_> {
                 self.free_temp(iter_r);
                 let (is_global, slot) = self.resolve_target(var_name, line)?;
                 let cond_ip = self.code.len();
-                let exit_jmp = self.emit_pair(abx(Op::StepIter, u8::from(is_global), slot), 0, line);
+                let exit_jmp =
+                    self.emit_pair(abx(Op::StepIter, u8::from(is_global), slot), 0, line);
                 self.compile_loop(LoopKind::Managed, cond_ip, exit_jmp, body, line)?;
             }
             StmtKind::Repeat { count, body } => {
@@ -819,12 +820,20 @@ impl FnCompiler<'_> {
         child.emit_single(abc(Op::Return, r, 0, 0), line);
         child.free_temp(r);
 
+        let FnCompiler {
+            max_regs,
+            code,
+            spans,
+            call_metas,
+            model_metas,
+            ..
+        } = child;
         let slot = &mut self.program.funcs[func_id as usize];
-        slot.max_regs = child.max_regs.max(1);
-        slot.code = child.code;
-        slot.spans = child.spans;
-        slot.call_metas = child.call_metas;
-        slot.model_metas = child.model_metas;
+        slot.max_regs = max_regs.max(1);
+        slot.code = code;
+        slot.spans = spans;
+        slot.call_metas = call_metas;
+        slot.model_metas = model_metas;
         let _ = self.func_id;
         Ok(func_id)
     }
@@ -970,9 +979,8 @@ impl FnCompiler<'_> {
                 let callee_r = self.alloc_temp(line)?;
                 self.compile_expr_into(callee, callee_r)?;
                 let has_named = args.iter().any(|a| a.name.is_some());
-                let argc = u8::try_from(args.len()).map_err(|_| {
-                    KError::compile("Too many call arguments (max 255)", line, 1)
-                })?;
+                let argc = u8::try_from(args.len())
+                    .map_err(|_| KError::compile("Too many call arguments (max 255)", line, 1))?;
                 for arg in args {
                     let r = self.alloc_temp(line)?;
                     self.compile_expr_into(&arg.value, r)?;
@@ -1006,9 +1014,8 @@ impl FnCompiler<'_> {
                 let base = self.temp_top;
                 let obj_r = self.alloc_temp(line)?;
                 self.compile_expr_into(object, obj_r)?;
-                let argc = u8::try_from(args.len()).map_err(|_| {
-                    KError::compile("Too many method arguments (max 255)", line, 1)
-                })?;
+                let argc = u8::try_from(args.len())
+                    .map_err(|_| KError::compile("Too many method arguments (max 255)", line, 1))?;
                 for arg in args {
                     let r = self.alloc_temp(line)?;
                     self.compile_expr_into(arg, r)?;

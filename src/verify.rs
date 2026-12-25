@@ -99,8 +99,7 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
     ip = 0;
     while ip < len {
         let word = func.code[ip];
-        let op =
-            Op::from_u8(op_of(word)).ok_or_else(|| KError::compile("Invalid opcode", 0, 0))?;
+        let op = Op::from_u8(op_of(word)).ok_or_else(|| KError::compile("Invalid opcode", 0, 0))?;
         let a = a_of(word);
         let b = b_of(word);
         let c = c_of(word);

@@ -133,9 +133,7 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
         }
     }
     let path = path.ok_or_else(|| {
-        KError::io(
-            "Missing file path for 'kreal run [--allow-fs] [--allow-env] [--fuel N] <file>'",
-        )
+        KError::io("Missing file path for 'kreal run [--allow-fs] [--allow-env] [--fuel N] <file>'")
     })?;
     Ok(RunConfig {
         path,
@@ -162,8 +160,7 @@ fn parse_build_args(rest: &[String]) -> Result<(&str, String), KError> {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let input =
-        input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
+    let input = input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
     let out_path = output.unwrap_or_else(|| match input.strip_suffix(".kr") {
         Some(stem) => format!("{stem}.krc"),
         None => format!("{input}.krc"),

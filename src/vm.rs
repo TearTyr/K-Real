@@ -231,7 +231,8 @@ impl Vm {
         for frame in &self.frames {
             let func = &self.program.funcs[frame.func_id as usize];
             let prev_ip = frame.ip.saturating_sub(1);
-            self.last_trace.push((func.name.clone(), func.line_at(prev_ip)));
+            self.last_trace
+                .push((func.name.clone(), func.line_at(prev_ip)));
         }
         self.frames.clear();
         self.loops.clear();
@@ -259,7 +260,8 @@ impl Vm {
             return Err(KError::runtime("VM register stack overflow", line));
         }
         if needed > self.regs.len() {
-            self.regs.resize(needed.max(self.regs.len() * 2), Value::None);
+            self.regs
+                .resize(needed.max(self.regs.len() * 2), Value::None);
         }
         Ok(())
     }
@@ -508,7 +510,8 @@ impl Vm {
                     self.regs[base + a] = Value::Int(d);
                 } else {
                     let line = self.line_of(func_id, ip);
-                    self.regs[base + a] = self.exec_num_slow(x, y, "subtraction", |p, q| p - q, line)?;
+                    self.regs[base + a] =
+                        self.exec_num_slow(x, y, "subtraction", |p, q| p - q, line)?;
                 }
             }
             Op::Mul => {
@@ -566,7 +569,8 @@ impl Vm {
                     self.regs[base + a] = Value::Bool(i < j);
                 } else {
                     let line = self.line_of(func_id, ip);
-                    self.regs[base + a] = self.exec_cmp_slow(x, y, |p, q| p < q, |p, q| p < q, line)?;
+                    self.regs[base + a] =
+                        self.exec_cmp_slow(x, y, |p, q| p < q, |p, q| p < q, line)?;
                 }
             }
             Op::Gt => {
@@ -576,7 +580,8 @@ impl Vm {
                     self.regs[base + a] = Value::Bool(i > j);
                 } else {
                     let line = self.line_of(func_id, ip);
-                    self.regs[base + a] = self.exec_cmp_slow(x, y, |p, q| p > q, |p, q| p > q, line)?;
+                    self.regs[base + a] =
+                        self.exec_cmp_slow(x, y, |p, q| p > q, |p, q| p > q, line)?;
                 }
             }
             Op::LtEq => {
@@ -1485,10 +1490,11 @@ impl Vm {
     fn exec_mod(&self, a: Value, b: Value, line: usize) -> Result<Value, KError> {
         match (a, b) {
             (Value::Int(_), Value::Int(0)) => Err(KError::runtime("Modulo by zero", line)),
-            (Value::Int(x), Value::Int(y)) => Ok(Value::Int(
-                x.checked_rem(y)
-                    .ok_or_else(|| KError::runtime("Integer overflow in modulo", line))?,
-            )),
+            (Value::Int(x), Value::Int(y)) => {
+                Ok(Value::Int(x.checked_rem(y).ok_or_else(|| {
+                    KError::runtime("Integer overflow in modulo", line)
+                })?))
+            }
             _ => {
                 let fx = as_float(a, &self.arena, "%", line)?;
                 let fy = as_float(b, &self.arena, "%", line)?;
@@ -1504,10 +1510,9 @@ impl Vm {
         match (a, b) {
             (Value::Int(x), Value::Int(y)) if y >= 0 => {
                 if let Ok(exp) = u32::try_from(y) {
-                    Ok(Value::Int(
-                        x.checked_pow(exp)
-                            .ok_or_else(|| KError::runtime("Integer overflow in power", line))?,
-                    ))
+                    Ok(Value::Int(x.checked_pow(exp).ok_or_else(|| {
+                        KError::runtime("Integer overflow in power", line)
+                    })?))
                 } else {
                     Ok(Value::Float((x as f64).powf(y as f64)))
                 }

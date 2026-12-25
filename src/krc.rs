@@ -259,11 +259,7 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
             let mut fields = Vec::with_capacity(flen);
             for _ in 0..flen {
                 let fname = pr.str()?;
-                let def = if pr.u8()? == 1 {
-                    Some(pr.u8()?)
-                } else {
-                    None
-                };
+                let def = if pr.u8()? == 1 { Some(pr.u8()?) } else { None };
                 fields.push((fname, def));
             }
             model_metas.push(ModelMeta {
