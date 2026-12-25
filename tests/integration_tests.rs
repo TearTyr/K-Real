@@ -727,7 +727,7 @@ print s == { b: 2 }
 
 #[test]
 fn v033_model_methods_and_self() {
-    let src = r#"
+    let src = r##"
 model Ticket:
     id
     owner
@@ -746,7 +746,7 @@ t = Ticket(id: 7, owner: "Kai")
 t.close()
 print t.label()
 print t.label("@")
-"#;
+"##;
     let out = exec(src).expect("model methods should work");
     assert_eq!(out, "#7:Kai:done\n@7:Kai:done\n");
 
@@ -808,7 +808,13 @@ fn v033_multi_file_imports_cache_and_cycle_detection() {
     );
     host.modules.insert(
         "helpers.kr".to_string(),
-        "use \"./sub/math_extra.kr\"\ninit_count = 0\ninit_count += 1\nwhen run(v): return math_extra.triple(v) end\n".to_string(),
+        concat!(
+            "use \"./sub/math_extra.kr\"\n",
+            "init_count = 0\n",
+            "init_count += 1\n",
+            "when run(v): return math_extra.triple(v) end\n",
+        )
+        .to_string(),
     );
     let src = r#"
 use "./helpers.kr" as h1

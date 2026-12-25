@@ -456,7 +456,16 @@ fn write_json(
                 }
                 active.push(id);
                 let entries = map.entries_vec(shapes);
-                write_entries(&entries, arena, intern, shapes, out, active, depth + 1, line)?;
+                write_entries(
+                    &entries,
+                    arena,
+                    intern,
+                    shapes,
+                    out,
+                    active,
+                    depth + 1,
+                    line,
+                )?;
                 active.pop();
                 Ok(())
             }
@@ -481,9 +490,12 @@ fn write_json(
                 active.pop();
                 Ok(())
             }
-            Some(Obj::Model(_)) | Some(Obj::Closure { .. }) | Some(Obj::Upvalue(_)) => Err(
-                KError::runtime(format!("Cannot serialize {} to JSON", arena.type_name(value)), line),
-            ),
+            Some(Obj::Model(_)) | Some(Obj::Closure { .. }) | Some(Obj::Upvalue(_)) => {
+                Err(KError::runtime(
+                    format!("Cannot serialize {} to JSON", arena.type_name(value)),
+                    line,
+                ))
+            }
             None => push_checked(out, "null", line),
         },
         other => Err(KError::runtime(

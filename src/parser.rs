@@ -263,14 +263,13 @@ impl Parser {
         self.advance();
         if let TokenKind::Text(path) = self.current().kind.clone() {
             self.advance();
-            let alias =
-                if matches!(&self.current().kind, TokenKind::Ident(s) if s == "as") {
-                    self.advance();
-                    let (name, _, _) = self.expect_ident("module alias")?;
-                    Some(name)
-                } else {
-                    None
-                };
+            let alias = if matches!(&self.current().kind, TokenKind::Ident(s) if s == "as") {
+                self.advance();
+                let (name, _, _) = self.expect_ident("module alias")?;
+                Some(name)
+            } else {
+                None
+            };
             self.consume_stmt_end()?;
             return Ok(Stmt {
                 kind: StmtKind::Use(UseTarget::File { path, alias }),

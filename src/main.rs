@@ -71,11 +71,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             for (name, err) in &report.failed {
                 eprintln!("FAIL {name}: {err}");
             }
-            println!(
-                "{} passed, {} failed",
-                report.passed,
-                report.failed.len()
-            );
+            println!("{} passed, {} failed", report.passed, report.failed.len());
             if !report.failed.is_empty() {
                 return Err(String::new());
             }

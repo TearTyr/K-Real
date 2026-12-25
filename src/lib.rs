@@ -534,11 +534,10 @@ impl Host for BufferHost {
         spec: &str,
     ) -> Result<(String, String), KError> {
         let key = resolve_virtual_module_path(from_path, spec);
-        let src = self
-            .modules
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| KError::runtime(format!("Cannot open module '{spec}' ({key})"), 0))?;
+        let src =
+            self.modules.get(&key).cloned().ok_or_else(|| {
+                KError::runtime(format!("Cannot open module '{spec}' ({key})"), 0)
+            })?;
         Ok((key, src))
     }
 

@@ -54,7 +54,14 @@ pub fn compile_into(
 
     let mut exports = Vec::new();
     let mut enclosing = Vec::new();
-    let res = compile_entry(stmts, program, 0, return_last_expr, &mut exports, &mut enclosing);
+    let res = compile_entry(
+        stmts,
+        program,
+        0,
+        return_last_expr,
+        &mut exports,
+        &mut enclosing,
+    );
     if res.is_err() {
         program.consts.truncate(orig_consts);
         while program.global_names.len() > orig_globals {
@@ -80,7 +87,14 @@ pub fn compile_module_into(
 
     let mut exports = Vec::new();
     let mut enclosing = Vec::new();
-    let res = compile_entry(stmts, program, scope_id, false, &mut exports, &mut enclosing);
+    let res = compile_entry(
+        stmts,
+        program,
+        scope_id,
+        false,
+        &mut exports,
+        &mut enclosing,
+    );
     match res {
         Ok(fid) => Ok((fid, exports)),
         Err(err) => {
@@ -811,7 +825,11 @@ impl FnCompiler<'_> {
                 let (fid, uvs) =
                     self.compile_child_function(&format!("test::{name}"), &[], body, line)?;
                 if !uvs.is_empty() {
-                    return Err(KError::compile("Top-level test cannot capture upvalues", line, 1));
+                    return Err(KError::compile(
+                        "Top-level test cannot capture upvalues",
+                        line,
+                        1,
+                    ));
                 }
                 self.program.tests.push((name.clone(), fid));
             }
@@ -1009,12 +1027,8 @@ impl FnCompiler<'_> {
                     }
                     mparams.extend(method.params.iter().cloned());
                     let m_label = format!("{name}.{}", method.name);
-                    let (mfid, uvs) = self.compile_child_function(
-                        &m_label,
-                        &mparams,
-                        &method.body,
-                        method.line,
-                    )?;
+                    let (mfid, uvs) =
+                        self.compile_child_function(&m_label, &mparams, &method.body, method.line)?;
                     if !uvs.is_empty() {
                         return Err(KError::compile(
                             "Model methods cannot capture enclosing locals",
@@ -1428,9 +1442,8 @@ impl FnCompiler<'_> {
                 let base = self.temp_top;
                 let obj_r = self.alloc_temp(line)?;
                 self.compile_expr_into(object, obj_r)?;
-                let argc = u8::try_from(args.len()).map_err(|_| {
-                    KError::compile("Too many method arguments (max 255)", line, 1)
-                })?;
+                let argc = u8::try_from(args.len())
+                    .map_err(|_| KError::compile("Too many method arguments (max 255)", line, 1))?;
                 for arg in args {
                     let r = self.alloc_temp(line)?;
                     self.compile_expr_into(arg, r)?;

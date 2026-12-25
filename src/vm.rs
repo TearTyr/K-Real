@@ -27,10 +27,7 @@ const MODEL_TAG_BIT: u32 = 0x8000_0000;
 #[derive(Clone, Copy)]
 enum IcState {
     Empty,
-    Poly {
-        len: u8,
-        entries: [(u32, u16); 4],
-    },
+    Poly { len: u8, entries: [(u32, u16); 4] },
     Mega,
 }
 
@@ -312,11 +309,7 @@ impl Vm {
         Ok(true)
     }
 
-    fn run_func_keep_state(
-        &mut self,
-        func_id: u32,
-        host: &mut dyn Host,
-    ) -> Result<Value, KError> {
+    fn run_func_keep_state(&mut self, func_id: u32, host: &mut dyn Host) -> Result<Value, KError> {
         self.sync_tables(0)?;
         let base_depth = self.frames.len();
         let base_reg = self.reg_top;
@@ -1801,10 +1794,7 @@ impl Vm {
                         .position(|p| p.name == arg_name)
                         .ok_or_else(|| {
                             KError::runtime(
-                                format!(
-                                    "Function '{}' has no parameter '{arg_name}'",
-                                    target.name
-                                ),
+                                format!("Function '{}' has no parameter '{arg_name}'", target.name),
                                 line,
                             )
                         })?
@@ -2189,7 +2179,9 @@ impl Vm {
             Some(Obj::List(v)) => v.clone(),
             _ => return Err(KError::runtime("Internal error: expected list", line)),
         };
-        let out_val = self.arena.alloc_list(Vec::with_capacity(items.len()), line)?;
+        let out_val = self
+            .arena
+            .alloc_list(Vec::with_capacity(items.len()), line)?;
         let pin_base = self.pinned_roots.len();
         self.pinned_roots.push(Value::Obj(list_id));
         self.pinned_roots.push(callback);
@@ -2247,7 +2239,8 @@ impl Vm {
                     let sym = self.intern.lookup(&name);
                     let model_id = inst.model_id;
                     let idx = sym.and_then(|s| self.arena.instance_field_index(id, s));
-                    if let (Some(pos), Some(v)) = (idx, idx.and_then(|i| inst.fields.get(i).copied()))
+                    if let (Some(pos), Some(v)) =
+                        (idx, idx.and_then(|i| inst.fields.get(i).copied()))
                     {
                         self.func_ics[func_id as usize][ic_id]
                             .record(MODEL_TAG_BIT | model_id.0, pos as u16);
@@ -2622,9 +2615,10 @@ impl Vm {
         }
         let found = match container {
             Value::Obj(id) => match self.arena.get(id) {
-                Some(Obj::List(list)) => list
-                    .iter()
-                    .any(|&item| self.arena.values_equal(item, needle, &self.intern, &self.shapes)),
+                Some(Obj::List(list)) => list.iter().any(|&item| {
+                    self.arena
+                        .values_equal(item, needle, &self.intern, &self.shapes)
+                }),
                 Some(Obj::Map(map)) => {
                     let Some(k) = self.arena.str_of(needle, &self.intern) else {
                         return Err(KError::runtime(
