@@ -831,7 +831,10 @@ print h1.init_count == h2.init_count
     cyc.modules
         .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
     let err = run_source("use \"./a.kr\"\n", &mut cyc).expect_err("cycle must fail");
-    assert!(err.to_string().contains("Circular import detected"), "{err}");
+    assert!(
+        err.to_string().contains("Circular import detected"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -870,9 +873,20 @@ end)
     session
         .eval_source(click_src, &mut whost)
         .expect("dom.on_click setup ok");
-    assert!(session.trigger_dom_event("btn", &mut whost).expect("click 1"));
-    assert!(session.trigger_dom_event("btn", &mut whost).expect("click 2"));
-    assert_eq!(whost.dom_text.get("lbl").map(String::as_str), Some("clicks=2"));
+    assert!(
+        session
+            .trigger_dom_event("btn", &mut whost)
+            .expect("click 1")
+    );
+    assert!(
+        session
+            .trigger_dom_event("btn", &mut whost)
+            .expect("click 2")
+    );
+    assert_eq!(
+        whost.dom_text.get("lbl").map(String::as_str),
+        Some("clicks=2")
+    );
 }
 
 #[test]
