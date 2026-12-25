@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod bytecode;
 pub mod error;
+pub mod json;
 pub mod lexer;
 pub mod parser;
 pub mod stdlib;
@@ -19,7 +20,7 @@ use crate::lexer::Lexer;
 use crate::value::Value;
 use crate::vm::Vm;
 
-/// Hard cap for single-file reads/writes and text expansions (16 MiB).
+/// Hard cap for single-file reads/writes, JSON, and text expansions (16 MiB).
 pub const MAX_FS_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_INPUT_BYTES: u64 = 64 * 1024;
@@ -30,6 +31,18 @@ const MAX_DIR_ENTRIES: usize = 10_000;
 pub trait Host {
     fn write_out(&mut self, text: &str);
     fn elapsed_ms(&self) -> f64;
+
+    fn time_ms(&self) -> f64 {
+        self.elapsed_ms()
+    }
+
+    fn cli_args(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn env_get(&self, _key: &str) -> Result<Option<String>, KError> {
+        Err(KError::runtime("sys.env is not supported on this host", 0))
+    }
 
     fn read_line(&mut self, _prompt: &str) -> Result<String, KError> {
         Err(KError::runtime("input() is not supported on this host", 0))
@@ -60,11 +73,13 @@ pub trait Host {
     }
 }
 
-/// Native stdout host with gated filesystem access (disabled unless `with_fs(true)`).
+/// Native stdout host with gated filesystem and environment access.
 pub struct NativeHost {
     #[cfg(not(target_arch = "wasm32"))]
     start: std::time::Instant,
     allow_fs: bool,
+    allow_env: bool,
+    args: Vec<String>,
 }
 
 impl Default for NativeHost {
@@ -75,14 +90,20 @@ impl Default for NativeHost {
 
 impl NativeHost {
     pub fn new() -> Self {
-        Self::with_fs(false)
+        Self::configured(false, false, Vec::new())
     }
 
     pub fn with_fs(allow_fs: bool) -> Self {
+        Self::configured(allow_fs, false, Vec::new())
+    }
+
+    pub fn configured(allow_fs: bool, allow_env: bool, args: Vec<String>) -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             start: std::time::Instant::now(),
             allow_fs,
+            allow_env,
+            args,
         }
     }
 
@@ -118,6 +139,51 @@ impl Host for NativeHost {
         #[cfg(target_arch = "wasm32")]
         {
             0.0
+        }
+    }
+
+    fn time_ms(&self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0.0
+        }
+    }
+
+    fn cli_args(&self) -> Vec<String> {
+        self.args.clone()
+    }
+
+    fn env_get(&self, key: &str) -> Result<Option<String>, KError> {
+        if !self.allow_env {
+            return Err(KError::runtime(
+                "Environment access disabled — pass --allow-env to enable sys.env",
+                0,
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match std::env::var(key) {
+                Ok(val) => Ok(Some(val)),
+                Err(std::env::VarError::NotPresent) => Ok(None),
+                Err(std::env::VarError::NotUnicode(_)) => Err(KError::runtime(
+                    format!("Environment variable '{key}' is not valid UTF-8"),
+                    0,
+                )),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = key;
+            Err(KError::runtime(
+                "sys.env is not supported on WebAssembly",
+                0,
+            ))
         }
     }
 
@@ -240,6 +306,10 @@ impl Host for NativeHost {
 pub struct BufferHost {
     pub output: String,
     pub clock_ms: f64,
+    pub unix_time_ms: f64,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub allow_env: bool,
     pub inputs: VecDeque<String>,
     pub files: HashMap<String, String>,
     pub allow_fs: bool,
@@ -258,6 +328,10 @@ impl BufferHost {
         Self {
             output: String::new(),
             clock_ms: 0.0,
+            unix_time_ms: 1_700_000_000_000.0,
+            args: Vec::new(),
+            env: HashMap::new(),
+            allow_env: true,
             inputs: VecDeque::new(),
             files: HashMap::new(),
             allow_fs: true,
@@ -284,6 +358,24 @@ impl Host for BufferHost {
 
     fn elapsed_ms(&self) -> f64 {
         self.clock_ms
+    }
+
+    fn time_ms(&self) -> f64 {
+        self.unix_time_ms
+    }
+
+    fn cli_args(&self) -> Vec<String> {
+        self.args.clone()
+    }
+
+    fn env_get(&self, key: &str) -> Result<Option<String>, KError> {
+        if !self.allow_env {
+            return Err(KError::runtime(
+                "Environment access disabled — pass --allow-env to enable sys.env",
+                0,
+            ));
+        }
+        Ok(self.env.get(key).cloned())
     }
 
     fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
@@ -335,7 +427,12 @@ impl Host for BufferHost {
         let mut names: Vec<String> = self
             .files
             .keys()
-            .filter(|k| prefix.is_empty() || k.starts_with(prefix))
+            .filter(|k| {
+                prefix.is_empty()
+                    || k.as_str() == prefix
+                    || k.strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
             .cloned()
             .collect();
         names.sort();

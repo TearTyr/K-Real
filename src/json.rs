@@ -1,0 +1,472 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::MAX_FS_BYTES;
+use crate::error::KError;
+use crate::value::{OrderedMap, Value};
+
+const MAX_JSON_DEPTH: usize = 64;
+
+pub fn parse_json(input: &str, line: usize) -> Result<Value, KError> {
+    if input.len() > MAX_FS_BYTES {
+        return Err(KError::runtime(
+            "JSON input exceeds 16 MiB size limit",
+            line,
+        ));
+    }
+    let mut parser = JsonParser {
+        chars: input.chars().collect(),
+        pos: 0,
+        depth: 0,
+        line,
+    };
+    parser.skip_ws();
+    let value = parser.parse_value()?;
+    parser.skip_ws();
+    if parser.peek().is_some() {
+        return Err(KError::runtime("Unexpected trailing data in JSON", line));
+    }
+    Ok(value)
+}
+
+pub fn stringify_json(value: &Value, line: usize) -> Result<String, KError> {
+    let mut out = String::new();
+    let mut active = Vec::new();
+    write_json(value, &mut out, &mut active, 0, line)?;
+    Ok(out)
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+    pos: usize,
+    depth: usize,
+    line: usize,
+}
+
+impl JsonParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let ch = self.chars.get(self.pos).copied()?;
+        self.pos += 1;
+        Some(ch)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            self.advance();
+        }
+    }
+
+    fn enter(&mut self) -> Result<(), KError> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(KError::runtime(
+                format!("JSON nesting exceeds limit ({MAX_JSON_DEPTH})"),
+                self.line,
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_keyword(&mut self, word: &str, val: Value) -> Result<Value, KError> {
+        for expected in word.chars() {
+            if self.advance() != Some(expected) {
+                return Err(KError::runtime(
+                    format!("Invalid JSON token (expected '{word}')"),
+                    self.line,
+                ));
+            }
+        }
+        Ok(val)
+    }
+
+    fn parse_value(&mut self) -> Result<Value, KError> {
+        self.skip_ws();
+        match self.peek() {
+            Some('n') => self.expect_keyword("null", Value::None),
+            Some('t') => self.expect_keyword("true", Value::Bool(true)),
+            Some('f') => self.expect_keyword("false", Value::Bool(false)),
+            Some('"') => Ok(Value::Text(self.parse_string()?)),
+            Some('[') => self.parse_array(),
+            Some('{') => self.parse_object(),
+            Some('-' | '0'..='9') => self.parse_number(),
+            Some(c) => Err(KError::runtime(
+                format!("Unexpected JSON character '{c}'"),
+                self.line,
+            )),
+            None => Err(KError::runtime("Unexpected end of JSON input", self.line)),
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, KError> {
+        self.advance(); // opening '"'
+        let mut out = String::new();
+        while let Some(ch) = self.advance() {
+            match ch {
+                '"' => return Ok(out),
+                '\\' => {
+                    let esc = self.advance().ok_or_else(|| {
+                        KError::runtime("Unterminated escape in JSON string", self.line)
+                    })?;
+                    match esc {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        'b' => out.push('\u{0008}'),
+                        'f' => out.push('\u{000C}'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'u' => out.push(self.parse_unicode_escape()?),
+                        other => {
+                            return Err(KError::runtime(
+                                format!("Invalid JSON escape '\\{other}'"),
+                                self.line,
+                            ));
+                        }
+                    }
+                }
+                c if (c as u32) < 0x20 => {
+                    return Err(KError::runtime(
+                        "Unescaped control character in JSON string",
+                        self.line,
+                    ));
+                }
+                other => out.push(other),
+            }
+        }
+        Err(KError::runtime("Unterminated JSON string", self.line))
+    }
+
+    fn parse_hex4(&mut self) -> Result<u32, KError> {
+        let mut val = 0u32;
+        for _ in 0..4 {
+            let ch = self.advance().ok_or_else(|| {
+                KError::runtime("Incomplete \\u escape in JSON string", self.line)
+            })?;
+            let digit = ch.to_digit(16).ok_or_else(|| {
+                KError::runtime("Invalid hex digit in JSON \\u escape", self.line)
+            })?;
+            val = (val << 4) | digit;
+        }
+        Ok(val)
+    }
+
+    fn parse_unicode_escape(&mut self) -> Result<char, KError> {
+        let code = self.parse_hex4()?;
+        if (0xD800..=0xDBFF).contains(&code) {
+            if self.advance() != Some('\\') || self.advance() != Some('u') {
+                return Err(KError::runtime(
+                    "Invalid Unicode surrogate in JSON",
+                    self.line,
+                ));
+            }
+            let low = self.parse_hex4()?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(KError::runtime(
+                    "Invalid Unicode surrogate pair in JSON",
+                    self.line,
+                ));
+            }
+            let scalar = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+            return char::from_u32(scalar)
+                .ok_or_else(|| KError::runtime("Invalid Unicode scalar in JSON", self.line));
+        }
+        if (0xDC00..=0xDFFF).contains(&code) {
+            return Err(KError::runtime(
+                "Invalid lone low surrogate in JSON",
+                self.line,
+            ));
+        }
+        char::from_u32(code)
+            .ok_or_else(|| KError::runtime("Invalid Unicode escape in JSON", self.line))
+    }
+
+    fn parse_number(&mut self) -> Result<Value, KError> {
+        let mut buf = String::new();
+        let mut is_float = false;
+
+        if self.peek() == Some('-') {
+            buf.push('-');
+            self.advance();
+        }
+        match self.peek() {
+            Some('0') => {
+                buf.push('0');
+                self.advance();
+            }
+            Some('1'..='9') => {
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        buf.push(c);
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => return Err(KError::runtime("Invalid JSON number", self.line)),
+        }
+        if self.peek() == Some('.') {
+            is_float = true;
+            buf.push('.');
+            self.advance();
+            let mut digits = 0usize;
+            while let Some(c) = self.peek() {
+                if c.is_ascii_digit() {
+                    buf.push(c);
+                    self.advance();
+                    digits += 1;
+                } else {
+                    break;
+                }
+            }
+            if digits == 0 {
+                return Err(KError::runtime("Invalid fraction in JSON number", self.line));
+            }
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            is_float = true;
+            buf.push('e');
+            self.advance();
+            if let Some(sign @ ('+' | '-')) = self.peek() {
+                buf.push(sign);
+                self.advance();
+            }
+            let mut digits = 0usize;
+            while let Some(c) = self.peek() {
+                if c.is_ascii_digit() {
+                    buf.push(c);
+                    self.advance();
+                    digits += 1;
+                } else {
+                    break;
+                }
+            }
+            if digits == 0 {
+                return Err(KError::runtime("Invalid exponent in JSON number", self.line));
+            }
+        }
+
+        if !is_float && let Ok(n) = buf.parse::<i64>() {
+            return Ok(Value::Int(n));
+        }
+        let f = buf
+            .parse::<f64>()
+            .map_err(|_| KError::runtime(format!("Invalid JSON number '{buf}'"), self.line))?;
+        if !f.is_finite() {
+            return Err(KError::runtime("JSON number out of range", self.line));
+        }
+        Ok(Value::Float(f))
+    }
+
+    fn parse_array(&mut self) -> Result<Value, KError> {
+        self.enter()?;
+        self.advance(); // '['
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(']') {
+            self.advance();
+            self.depth -= 1;
+            return Ok(Value::List(Rc::new(RefCell::new(items))));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.advance() {
+                Some(',') => continue,
+                Some(']') => break,
+                _ => {
+                    return Err(KError::runtime(
+                        "Expected ',' or ']' in JSON array",
+                        self.line,
+                    ));
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(Value::List(Rc::new(RefCell::new(items))))
+    }
+
+    fn parse_object(&mut self) -> Result<Value, KError> {
+        self.enter()?;
+        self.advance(); // '{'
+        self.skip_ws();
+        let mut map = OrderedMap::new();
+        if self.peek() == Some('}') {
+            self.advance();
+            self.depth -= 1;
+            return Ok(Value::Map(Rc::new(RefCell::new(map))));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some('"') {
+                return Err(KError::runtime("Expected string key in JSON object", self.line));
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.advance() != Some(':') {
+                return Err(KError::runtime("Expected ':' in JSON object", self.line));
+            }
+            let val = self.parse_value()?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.advance() {
+                Some(',') => continue,
+                Some('}') => break,
+                _ => {
+                    return Err(KError::runtime(
+                        "Expected ',' or '}' in JSON object",
+                        self.line,
+                    ));
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(Value::Map(Rc::new(RefCell::new(map))))
+    }
+}
+
+fn push_checked(out: &mut String, piece: &str, line: usize) -> Result<(), KError> {
+    if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
+        return Err(KError::runtime(
+            "JSON output exceeds 16 MiB size limit",
+            line,
+        ));
+    }
+    out.push_str(piece);
+    Ok(())
+}
+
+pub fn push_json_string(out: &mut String, s: &str, line: usize) -> Result<(), KError> {
+    push_checked(out, "\"", line)?;
+    for ch in s.chars() {
+        let mut tmp = [0u8; 4];
+        let esc = match ch {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\u{0008}' => "\\b",
+            '\u{000C}' => "\\f",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            c if (c as u32) < 0x20 => {
+                let hex = format!("\\u{:04x}", c as u32);
+                push_checked(out, &hex, line)?;
+                continue;
+            }
+            other => other.encode_utf8(&mut tmp),
+        };
+        push_checked(out, esc, line)?;
+    }
+    push_checked(out, "\"", line)
+}
+
+fn write_json(
+    value: &Value,
+    out: &mut String,
+    active: &mut Vec<usize>,
+    depth: usize,
+    line: usize,
+) -> Result<(), KError> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(KError::runtime(
+            format!("JSON nesting exceeds limit ({MAX_JSON_DEPTH})"),
+            line,
+        ));
+    }
+    match value {
+        Value::None => push_checked(out, "null", line),
+        Value::Bool(b) => push_checked(out, if *b { "true" } else { "false" }, line),
+        Value::Int(n) => push_checked(out, &n.to_string(), line),
+        Value::Float(f) => {
+            if !f.is_finite() {
+                return Err(KError::runtime(
+                    "Cannot serialize NaN or Infinity to JSON",
+                    line,
+                ));
+            }
+            push_checked(out, &f.to_string(), line)
+        }
+        Value::Text(s) => push_json_string(out, s, line),
+        Value::List(list) => {
+            let id = Rc::as_ptr(list).addr();
+            if active.contains(&id) {
+                return Err(KError::runtime(
+                    "Cannot serialize circular list to JSON",
+                    line,
+                ));
+            }
+            active.push(id);
+            push_checked(out, "[", line)?;
+            let borrowed = list.borrow();
+            for (idx, item) in borrowed.iter().enumerate() {
+                if idx > 0 {
+                    push_checked(out, ",", line)?;
+                }
+                write_json(item, out, active, depth + 1, line)?;
+            }
+            drop(borrowed);
+            active.pop();
+            push_checked(out, "]", line)
+        }
+        Value::Map(map) => {
+            let id = Rc::as_ptr(map).addr();
+            if active.contains(&id) {
+                return Err(KError::runtime(
+                    "Cannot serialize circular map to JSON",
+                    line,
+                ));
+            }
+            active.push(id);
+            write_entries(map.borrow().entries(), out, active, depth + 1, line)?;
+            active.pop();
+            Ok(())
+        }
+        Value::Instance(inst) => {
+            let id = Rc::as_ptr(inst).addr();
+            if active.contains(&id) {
+                return Err(KError::runtime(
+                    "Cannot serialize circular instance to JSON",
+                    line,
+                ));
+            }
+            active.push(id);
+            write_entries(
+                inst.borrow().fields.entries(),
+                out,
+                active,
+                depth + 1,
+                line,
+            )?;
+            active.pop();
+            Ok(())
+        }
+        other => Err(KError::runtime(
+            format!("Cannot serialize {} to JSON", other.type_name()),
+            line,
+        )),
+    }
+}
+
+fn write_entries(
+    entries: &[(String, Value)],
+    out: &mut String,
+    active: &mut Vec<usize>,
+    depth: usize,
+    line: usize,
+) -> Result<(), KError> {
+    push_checked(out, "{", line)?;
+    for (idx, (k, v)) in entries.iter().enumerate() {
+        if idx > 0 {
+            push_checked(out, ",", line)?;
+        }
+        push_json_string(out, k, line)?;
+        push_checked(out, ":", line)?;
+        write_json(v, out, active, depth, line)?;
+    }
+    push_checked(out, "}", line)
+}

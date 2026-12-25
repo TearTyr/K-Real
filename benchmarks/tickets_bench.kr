@@ -1,0 +1,18 @@
+customers = []
+next_ticket = 1
+
+when issue_ticket(customer):
+    ticket = {
+        id: next_ticket,
+        owner: customer,
+        status: "open"
+    }
+    customers.add(ticket)
+    next_ticket += 1
+    return ticket
+end
+
+repeat 5000 times:
+    issue_ticket("Kai")
+end
+print len(customers)

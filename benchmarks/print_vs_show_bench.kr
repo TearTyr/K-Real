@@ -1,0 +1,11 @@
+use sys
+t0 = sys.time_ms()
+repeat 2000 times:
+    print "ok"
+end
+t1 = sys.time_ms()
+repeat 2000 times:
+    show "ok"
+end
+t2 = sys.time_ms()
+print "BENCH print_ms={t1 - t0} show_ms={t2 - t1}"

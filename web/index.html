@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>K-Real Playground (v0.2)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1117;
+      --panel: #171b24;
+      --border: #2a3140;
+      --text: #e8edf5;
+      --muted: #93a0b8;
+      --accent: #4f9cf9;
+      --ok: #34d399;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    h1 { margin: 0; font-size: 1.3rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #081221;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card h2 {
+      margin: 0;
+      padding: 10px 14px;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+    }
+    textarea {
+      width: 100%;
+      min-height: 320px;
+      padding: 12px;
+      border: 0;
+      resize: vertical;
+      background: #11151d;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9rem;
+      line-height: 1.5;
+    }
+    pre {
+      margin: 0;
+      padding: 12px;
+      min-height: 160px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.86rem;
+      line-height: 1.45;
+    }
+    #dom-stage { padding: 12px; min-height: 120px; }
+    .err { color: var(--err); }
+    .ok { color: var(--ok); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>K-Real (KRL) v0.2 Playground</h1>
+      <div class="sub">"How you say it is how you code it." — Running pure WASM locally in your browser.</div>
+    </div>
+    <div class="controls">
+      <select id="preset">
+        <option value="tickets">Ticket System</option>
+        <option value="dom">Live DOM Demo</option>
+        <option value="json">JSON &amp; Random</option>
+        <option value="math">Math &amp; Safety</option>
+      </select>
+      <button id="run" class="primary" disabled>Loading WASM…</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2><span>Editor (.kr)</span><span id="status">initializing</span></h2>
+      <textarea id="code" spellcheck="false"></textarea>
+    </section>
+
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <section class="card">
+        <h2><span>Output (print / show)</span><span id="timing"></span></h2>
+        <pre id="output"></pre>
+      </section>
+
+      <section class="card">
+        <h2><span>DOM Preview (use web.dom)</span></h2>
+        <div id="dom-stage"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const PRESETS = {
+      tickets: `customers = []
+next_ticket = 1
+
+when issue_ticket(customer):
+    ticket = {
+        id: next_ticket,
+        owner: customer,
+        status: "open"
+    }
+    customers.add(ticket)
+    next_ticket += 1
+
+    print "Ticket #{ticket.id} issued to {customer}"
+    show ticket
+    return ticket
+end
+
+issue_ticket("Kai")
+issue_ticket("Mira")
+print "Total issued: {len(customers)}"`,
+
+      dom: `use web.dom
+
+dom.create("dom-stage", "h3", "title", "Hello from K-Real!")
+dom.set_style("title", "color", "#4f9cf9")
+dom.create("dom-stage", "p", "note", "Rendered safely via batched web.dom ops.")
+print "Current title: " + dom.get_text("title")`,
+
+      json: `use json
+use random
+
+random.seed(42)
+payload = {
+    lang: "K-Real",
+    roll: random.int(1, 100),
+    tags: ["fast", "safe", "readable"]
+}
+encoded = json.stringify(payload)
+print encoded
+
+decoded = json.parse(encoded)
+show decoded.tags`,
+
+      math: `use math
+
+print "PI = {math.PI}"
+print "E  = {math.E}"
+print "sin(0) = {math.sin(0)}"
+print "clamp(15, 0, 10) = {math.clamp(15, 0, 10)}"
+
+try:
+    bad = 5 + "hi"
+catch err:
+    show "Caught safely: {err}"
+end`
+    };
+
+    const SAFE_TAGS = new Set(["div","p","span","h1","h2","h3","ul","li","strong","em","code","button"]);
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let wasm = null;
+
+    const codeEl = document.getElementById("code");
+    const outEl = document.getElementById("output");
+    const stageEl = document.getElementById("dom-stage");
+    const statusEl = document.getElementById("status");
+    const timingEl = document.getElementById("timing");
+    const runBtn = document.getElementById("run");
+    const presetEl = document.getElementById("preset");
+
+    codeEl.value = PRESETS.tickets;
+    presetEl.addEventListener("change", () => {
+      codeEl.value = PRESETS[presetEl.value] || "";
+      if (wasm) execute();
+    });
+
+    function applyDomOps(ops) {
+      stageEl.textContent = "";
+      for (const [op, args] of ops) {
+        if (op === "set_text" && args.length === 2) {
+          const el = document.getElementById(args[0]);
+          if (el && stageEl.contains(el)) el.textContent = args[1];
+        } else if (op === "create" && args.length === 4) {
+          const parent = document.getElementById(args[0]);
+          const tag = args[1].toLowerCase();
+          if (parent && (parent === stageEl || stageEl.contains(parent)) && SAFE_TAGS.has(tag)) {
+            const node = document.createElement(tag);
+            if (args[2]) node.id = args[2];
+            node.textContent = args[3];
+            parent.appendChild(node);
+          }
+        } else if (op === "set_style" && args.length === 3) {
+          const el = document.getElementById(args[0]);
+          if (el && stageEl.contains(el)) el.style.setProperty(args[1], args[2]);
+        } else if (op === "clear" && args.length === 1) {
+          const el = document.getElementById(args[0]);
+          if (el && (el === stageEl || stageEl.contains(el))) el.textContent = "";
+        } else if (op === "alert" && args.length === 1) {
+          const banner = document.createElement("p");
+          banner.className = "ok";
+          banner.textContent = "[alert] " + args[0];
+          stageEl.appendChild(banner);
+        }
+      }
+    }
+
+    function execute() {
+      const bytes = encoder.encode(codeEl.value);
+      const ptr = wasm.kr_alloc(bytes.length);
+      if (bytes.length > 0 && ptr === 0) {
+        outEl.className = "err";
+        outEl.textContent = "Source too large (1 MiB limit).";
+        return;
+      }
+      const t0 = performance.now();
+      let resJson = "";
+      try {
+        if (bytes.length > 0) {
+          new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+        }
+        wasm.kr_eval(ptr, bytes.length, performance.now() - t0);
+        const outPtr = wasm.kr_out_ptr();
+        const outLen = wasm.kr_out_len();
+        resJson = decoder.decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
+      } finally {
+        if (ptr !== 0) wasm.kr_dealloc(ptr, bytes.length);
+      }
+      const dt = (performance.now() - t0).toFixed(2);
+      const res = JSON.parse(resJson);
+      timingEl.textContent = `${dt} ms`;
+      applyDomOps(res.dom_ops || []);
+      if (res.ok) {
+        outEl.className = "";
+        outEl.textContent = res.output || "(no output)";
+        statusEl.textContent = "ok";
+        statusEl.className = "ok";
+      } else {
+        outEl.className = "err";
+        outEl.textContent = (res.output ? res.output + "\n" : "") + (res.error || "Unknown error");
+        statusEl.textContent = "error";
+        statusEl.className = "err";
+      }
+    }
+
+    runBtn.addEventListener("click", execute);
+
+    WebAssembly.instantiateStreaming(fetch("kreal_wasm.wasm"))
+      .catch(() => fetch("kreal_wasm.wasm").then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b)))
+      .then(mod => {
+        wasm = mod.instance.exports;
+        runBtn.disabled = false;
+        runBtn.textContent = "Run";
+        statusEl.textContent = "ready";
+        execute();
+      })
+      .catch(err => {
+        statusEl.textContent = "wasm error";
+        statusEl.className = "err";
+        outEl.className = "err";
+        outEl.textContent = "Failed to load kreal_wasm.wasm: " + err;
+      });
+  </script>
+</body>
+</html>

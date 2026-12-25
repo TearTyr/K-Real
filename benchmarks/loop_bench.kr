@@ -1,0 +1,7 @@
+i = 0
+sum = 0
+while i < 200000:
+    sum += i
+    i += 1
+end
+print sum

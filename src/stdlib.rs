@@ -3,11 +3,13 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use crate::error::KError;
+use crate::json::{parse_json, stringify_json};
 use crate::value::{OrderedMap, Value};
 use crate::{Host, MAX_FS_BYTES};
 
 const I64_UPPER_EXCL: f64 = 9_223_372_036_854_775_808.0; // 2^63
 const I64_LOWER_INCL: f64 = -9_223_372_036_854_775_808.0; // -2^63
+const DEFAULT_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
 pub fn call_builtin(
     name: &str,
@@ -341,6 +343,49 @@ pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
             }
             Ok(Value::Float(x.sqrt()))
         }
+        "sin" => {
+            expect_argc("math.sin", 1, args.len(), line)?;
+            Ok(Value::Float(as_float(&args[0], "math.sin", line)?.sin()))
+        }
+        "cos" => {
+            expect_argc("math.cos", 1, args.len(), line)?;
+            Ok(Value::Float(as_float(&args[0], "math.cos", line)?.cos()))
+        }
+        "tan" => {
+            expect_argc("math.tan", 1, args.len(), line)?;
+            Ok(Value::Float(as_float(&args[0], "math.tan", line)?.tan()))
+        }
+        "log" => {
+            expect_argc("math.log", 1, args.len(), line)?;
+            let x = as_float(&args[0], "math.log", line)?;
+            if x <= 0.0 {
+                return Err(KError::runtime(
+                    "math.log domain error: input must be positive",
+                    line,
+                ));
+            }
+            Ok(Value::Float(x.ln()))
+        }
+        "exp" => {
+            expect_argc("math.exp", 1, args.len(), line)?;
+            Ok(Value::Float(as_float(&args[0], "math.exp", line)?.exp()))
+        }
+        "clamp" => {
+            expect_argc("math.clamp", 3, args.len(), line)?;
+            let x = as_float(&args[0], "math.clamp", line)?;
+            let lo = as_float(&args[1], "math.clamp", line)?;
+            let hi = as_float(&args[2], "math.clamp", line)?;
+            if lo > hi {
+                return Err(KError::runtime("math.clamp requires min <= max", line));
+            }
+            if x < lo {
+                Ok(args[1].clone())
+            } else if x > hi {
+                Ok(args[2].clone())
+            } else {
+                Ok(args[0].clone())
+            }
+        }
         "floor" => {
             expect_argc("math.floor", 1, args.len(), line)?;
             let x = as_float(&args[0], "math.floor", line)?;
@@ -387,6 +432,107 @@ pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
             line,
         )),
     }
+}
+
+pub fn call_json(method: &str, args: &[Value], line: usize) -> Result<Value, KError> {
+    match method {
+        "parse" => {
+            expect_argc("json.parse", 1, args.len(), line)?;
+            let raw = as_text(&args[0], "json.parse", line)?;
+            parse_json(raw, line)
+        }
+        "stringify" => {
+            expect_argc("json.stringify", 1, args.len(), line)?;
+            Ok(Value::Text(stringify_json(&args[0], line)?))
+        }
+        _ => Err(KError::runtime(
+            format!("json has no function '{method}'"),
+            line,
+        )),
+    }
+}
+
+pub fn call_sys(
+    method: &str,
+    args: &[Value],
+    host: &mut dyn Host,
+    line: usize,
+) -> Result<Value, KError> {
+    match method {
+        "args" => {
+            expect_argc("sys.args", 0, args.len(), line)?;
+            let list = host.cli_args().into_iter().map(Value::Text).collect();
+            Ok(Value::List(Rc::new(RefCell::new(list))))
+        }
+        "env" => {
+            expect_argc("sys.env", 1, args.len(), line)?;
+            let key = as_text(&args[0], "sys.env", line)?;
+            if key.is_empty() {
+                return Err(KError::runtime("sys.env key cannot be empty", line));
+            }
+            let val = host
+                .env_get(key)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            Ok(val.map_or(Value::None, Value::Text))
+        }
+        "time_ms" => {
+            expect_argc("sys.time_ms", 0, args.len(), line)?;
+            Ok(Value::Float(host.time_ms()))
+        }
+        _ => Err(KError::runtime(
+            format!("sys has no function '{method}'"),
+            line,
+        )),
+    }
+}
+
+pub fn call_random(
+    method: &str,
+    args: &[Value],
+    rng_state: &mut u64,
+    line: usize,
+) -> Result<Value, KError> {
+    match method {
+        "seed" => {
+            expect_argc("random.seed", 1, args.len(), line)?;
+            let n = as_int(&args[0], "random.seed", line)?;
+            *rng_state = if n == 0 { DEFAULT_SEED } else { n as u64 };
+            Ok(Value::None)
+        }
+        "float" => {
+            expect_argc("random.float", 0, args.len(), line)?;
+            let bits = next_u64(rng_state) >> 11;
+            Ok(Value::Float((bits as f64) * (1.0 / ((1u64 << 53) as f64))))
+        }
+        "int" => {
+            expect_argc("random.int", 2, args.len(), line)?;
+            let lo = as_int(&args[0], "random.int", line)?;
+            let hi = as_int(&args[1], "random.int", line)?;
+            if lo > hi {
+                return Err(KError::runtime("random.int requires min <= max", line));
+            }
+            let span = (i128::from(hi) - i128::from(lo)) as u128 + 1;
+            let raw = u128::from(next_u64(rng_state)) % span;
+            let val = i128::from(lo) + raw as i128;
+            Ok(Value::Int(val as i64))
+        }
+        _ => Err(KError::runtime(
+            format!("random has no function '{method}'"),
+            line,
+        )),
+    }
+}
+
+fn next_u64(state: &mut u64) -> u64 {
+    let mut x = *state;
+    if x == 0 {
+        x = DEFAULT_SEED;
+    }
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
 pub fn call_fs(

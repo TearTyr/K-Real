@@ -386,3 +386,82 @@ fn v02_repl_session_persists_state_and_recovers_from_errors() {
     assert_eq!(v3.display_debug(), "15");
     assert!(session.user_vars().iter().any(|(k, _)| k == "x"));
 }
+
+#[test]
+fn v02_fs_list_dir_respects_directory_boundary() {
+    let mut host = BufferHost::new();
+    host.files.insert("dir/a.txt".to_string(), "1".to_string());
+    host.files
+        .insert("dir_other/b.txt".to_string(), "2".to_string());
+    let src = "use sys.fs\nprint fs.list_dir(\"dir\")\n";
+    run_source(src, &mut host).expect("list_dir should succeed");
+    assert_eq!(host.output, "[\"dir/a.txt\"]\n");
+}
+
+#[test]
+fn v02_json_parse_stringify_and_guards() {
+    let src = r#"
+use json
+data = json.parse("{\"name\":\"Kai\",\"scores\":[1,2.5,true,null],\"emo\":\"\uD83D\uDE00\"}")
+print data.name
+print data.scores[1]
+print data.emo
+print json.stringify({ a: 1, b: [true, none] })
+"#;
+    let out = exec(src).expect("json should work");
+    assert_eq!(out, "Kai\n2.5\n\u{1F600}\n{\"a\":1,\"b\":[true,null]}\n");
+
+    let deep = format!("{}{}", "[".repeat(80), "]".repeat(80));
+    let src_deep = format!("use json\nprint json.parse(\"{deep}\")\n");
+    let err = exec(&src_deep).expect_err("deep JSON must error");
+    assert!(err.contains("nesting exceeds limit"));
+
+    let err = exec("use json\na = []\na.add(a)\nprint json.stringify(a)\n")
+        .expect_err("cycle must error");
+    assert!(err.contains("circular"));
+
+    let err = exec("use json\nprint json.stringify(10.0 ^ 400)\n").expect_err("inf must error");
+    assert!(err.contains("NaN or Infinity"));
+}
+
+#[test]
+fn v02_sys_args_time_and_gated_env() {
+    let mut host = BufferHost::new();
+    host.args = vec!["alpha".to_string(), "beta".to_string()];
+    host.env.insert("APP_MODE".to_string(), "dev".to_string());
+    let src = r#"
+use sys
+print sys.args()
+print sys.env("APP_MODE")
+print sys.env("UNSET_KEY")
+print sys.time_ms()
+"#;
+    run_source(src, &mut host).expect("sys should work when allowed");
+    assert_eq!(host.output, "[\"alpha\", \"beta\"]\ndev\nnone\n1700000000000.0\n");
+
+    let mut locked = BufferHost::new();
+    locked.allow_env = false;
+    let err = run_source("use sys\nprint sys.env(\"HOME\")\n", &mut locked)
+        .expect_err("locked env must error");
+    assert!(err.to_string().contains("--allow-env"));
+}
+
+#[test]
+fn v02_random_determinism_and_math_extras() {
+    let src = r#"
+use random
+use math
+random.seed(123)
+a = random.int(1, 100)
+b = random.float()
+random.seed(123)
+print a == random.int(1, 100)
+print b == random.float()
+print math.E > 2.7
+print math.sin(0)
+print math.cos(0)
+print math.clamp(12, 0, 10)
+"#;
+    let out = exec(src).expect("random and math extras should succeed");
+    assert_eq!(out, "true\ntrue\ntrue\n0.0\n1.0\n10\n");
+}

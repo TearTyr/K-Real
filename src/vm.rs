@@ -6,14 +6,15 @@ use crate::Host;
 use crate::bytecode::{CompiledProgram, OpCode};
 use crate::error::KError;
 use crate::stdlib::{
-    as_float, call_builtin, call_dom, call_fs, call_list_method, call_map_method, call_math,
-    call_text_method, resolve_index,
+    as_float, call_builtin, call_dom, call_fs, call_json, call_list_method, call_map_method,
+    call_math, call_random, call_sys, call_text_method, resolve_index,
 };
 use crate::value::{Instance, ModelDef, OrderedMap, Value};
 
 const MAX_CALL_DEPTH: usize = 256;
 const MAX_STACK_SIZE: usize = 16_384;
 const BUILTIN_NAMES: [&str; 6] = ["len", "type_of", "text", "num", "range", "input"];
+const DEFAULT_RNG_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
 enum LoopState {
     Iter { items: Vec<Value>, index: usize },
@@ -44,6 +45,7 @@ pub struct Vm {
     global_consts: HashSet<String>,
     frames: Vec<CallFrame>,
     handlers: Vec<ExceptionHandler>,
+    rng_state: u64,
 }
 
 impl Vm {
@@ -59,6 +61,7 @@ impl Vm {
             global_consts: HashSet::new(),
             frames: Vec::new(),
             handlers: Vec::new(),
+            rng_state: DEFAULT_RNG_SEED,
         }
     }
 
@@ -318,7 +321,10 @@ impl Vm {
                     .ok_or_else(|| KError::runtime("Empty module path", line))?;
                 let module = match joined.as_str() {
                     "math" => Value::Module("math"),
+                    "json" => Value::Module("json"),
+                    "sys" => Value::Module("sys"),
                     "sys.fs" => Value::Module("fs"),
+                    "random" => Value::Module("random"),
                     "web.dom" => Value::Module("dom"),
                     _ => {
                         return Err(KError::runtime(format!("Unknown module '{joined}'"), line));
@@ -377,7 +383,12 @@ impl Vm {
                     Value::Text(s) => call_text_method(s, &method, args, line)?,
                     Value::Map(map) => call_map_method(map, &method, args, line)?,
                     Value::Module("math") => call_math(&method, &args, line)?,
+                    Value::Module("json") => call_json(&method, &args, line)?,
+                    Value::Module("sys") => call_sys(&method, &args, host, line)?,
                     Value::Module("fs") => call_fs(&method, &args, host, line)?,
+                    Value::Module("random") => {
+                        call_random(&method, &args, &mut self.rng_state, line)?
+                    }
                     Value::Module("dom") => call_dom(&method, &args, host, line)?,
                     other => {
                         return Err(KError::runtime(
@@ -617,6 +628,7 @@ impl Vm {
             }
             Value::Module("math") => match name {
                 "PI" => Ok(Value::Float(std::f64::consts::PI)),
+                "E" => Ok(Value::Float(std::f64::consts::E)),
                 _ => Err(KError::runtime(
                     format!("math has no member '{name}'"),
                     line,

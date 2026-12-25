@@ -24,15 +24,15 @@ fn main() -> ExitCode {
 fn dispatch(args: &[String]) -> Result<(), KError> {
     match args.get(1).map(String::as_str) {
         Some("run") => {
-            let (path, allow_fs) = parse_run_args(&args[2..])?;
+            let (path, allow_fs, allow_env, script_args) = parse_run_args(&args[2..])?;
             let src = read_file(path)?;
-            let mut host = NativeHost::with_fs(allow_fs);
+            let mut host = NativeHost::configured(allow_fs, allow_env, script_args);
             let _ = run_source(&src, &mut host)?;
             Ok(())
         }
         Some("repl") => {
-            let allow_fs = parse_repl_args(&args[2..])?;
-            run_repl(allow_fs)
+            let (allow_fs, allow_env) = parse_repl_args(&args[2..])?;
+            run_repl(allow_fs, allow_env)
         }
         Some("check") => {
             let path = require_path(args, "check")?;
@@ -61,43 +61,59 @@ fn dispatch(args: &[String]) -> Result<(), KError> {
     }
 }
 
-fn parse_run_args(rest: &[String]) -> Result<(&str, bool), KError> {
+fn parse_run_args(rest: &[String]) -> Result<(&str, bool, bool, Vec<String>), KError> {
     let mut path: Option<&str> = None;
     let mut allow_fs = false;
-    for arg in rest {
-        if arg == "--allow-fs" {
+    let mut allow_env = false;
+    let mut script_args = Vec::new();
+    let mut iter = rest.iter();
+
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            script_args.extend(iter.cloned());
+            break;
+        } else if arg == "--allow-fs" {
             allow_fs = true;
+        } else if arg == "--allow-env" {
+            allow_env = true;
         } else if path.is_none() {
             path = Some(arg.as_str());
         } else {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let path =
-        path.ok_or_else(|| KError::io("Missing file path for 'kreal run [--allow-fs] <file.kr>'"))?;
-    Ok((path, allow_fs))
+    let path = path.ok_or_else(|| {
+        KError::io("Missing file path for 'kreal run [--allow-fs] [--allow-env] <file.kr>'")
+    })?;
+    Ok((path, allow_fs, allow_env, script_args))
 }
 
-fn parse_repl_args(rest: &[String]) -> Result<bool, KError> {
+fn parse_repl_args(rest: &[String]) -> Result<(bool, bool), KError> {
     let mut allow_fs = false;
+    let mut allow_env = false;
     for arg in rest {
         if arg == "--allow-fs" {
             allow_fs = true;
+        } else if arg == "--allow-env" {
+            allow_env = true;
         } else {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    Ok(allow_fs)
+    Ok((allow_fs, allow_env))
 }
 
-fn run_repl(allow_fs: bool) -> Result<(), KError> {
+fn run_repl(allow_fs: bool, allow_env: bool) -> Result<(), KError> {
     println!("K-Real v{VERSION} REPL — type ':help' for commands, ':quit' to exit.");
     if allow_fs {
         println!("Note: sys.fs file access is enabled (--allow-fs).");
     }
+    if allow_env {
+        println!("Note: sys.env access is enabled (--allow-env).");
+    }
     let stdin = io::stdin();
     let mut session = Session::new();
-    let mut host = NativeHost::with_fs(allow_fs);
+    let mut host = NativeHost::configured(allow_fs, allow_env, Vec::new());
     let mut buf = String::new();
     let mut line_buf = String::new();
 
@@ -193,10 +209,10 @@ fn print_help() {
     println!("K-Real (kreal) v{VERSION} — \"How you say it is how you code it.\"");
     println!();
     println!("Usage:");
-    println!("  kreal repl [--allow-fs]              Start interactive K-Real session");
-    println!("  kreal run [--allow-fs] <file.kr>     Execute a K-Real script");
-    println!("  kreal check <file.kr>                Validate syntax and bytecode");
-    println!("  kreal dis <file.kr>                  Disassemble compiled bytecode");
-    println!("  kreal version                        Show K-Real version");
-    println!("  kreal help                           Show this message");
+    println!("  kreal repl [--allow-fs] [--allow-env]");
+    println!("  kreal run [--allow-fs] [--allow-env] <file.kr> [-- args...]");
+    println!("  kreal check <file.kr>");
+    println!("  kreal dis <file.kr>");
+    println!("  kreal version");
+    println!("  kreal help");
 }
