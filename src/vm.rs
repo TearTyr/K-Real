@@ -313,6 +313,8 @@ impl Vm {
         self.sync_tables(0)?;
         let base_depth = self.frames.len();
         let base_reg = self.reg_top;
+        let saved_handlers = self.handlers.len();
+        let saved_loops = self.loops.len();
         let max_regs = usize::from(self.program.funcs[func_id as usize].max_regs);
         self.ensure_regs(base_reg + max_regs, 0)?;
         self.regs[base_reg..base_reg + max_regs].fill(Value::None);
@@ -322,8 +324,8 @@ impl Vm {
             ip: 0,
             base: base_reg,
             ret_reg: 0,
-            handler_base: self.handlers.len(),
-            loop_base: self.loops.len(),
+            handler_base: saved_handlers,
+            loop_base: saved_loops,
             closure: None,
         });
         match self.run_until_depth(base_depth, host) {
@@ -335,7 +337,12 @@ impl Vm {
                 if base_depth == 0 {
                     Err(self.fail_with_trace(err))
                 } else {
+                    if !self.open_upvalues.is_empty() {
+                        self.close_upvalues(base_reg);
+                    }
                     self.frames.truncate(base_depth);
+                    self.handlers.truncate(saved_handlers);
+                    self.loops.truncate(saved_loops);
                     self.reg_top = base_reg;
                     Err(err)
                 }
@@ -434,6 +441,9 @@ impl Vm {
             closure,
         });
         let res = self.run_until_depth(stop_depth, host);
+        if !self.open_upvalues.is_empty() {
+            self.close_upvalues(saved_reg_top);
+        }
         self.frames.truncate(stop_depth);
         self.handlers.truncate(saved_handlers);
         self.loops.truncate(saved_loops);
@@ -1066,9 +1076,13 @@ impl Vm {
             let line = self.line_of(caller_func_id, ip);
             self.ensure_regs(new_base + callee_max, line)?;
         }
-        self.regs[new_base..new_base + callee_max].fill(Value::None);
-        for idx in 0..argc {
-            self.regs[new_base + idx] = self.regs[arg_start + idx];
+        if arg_start != new_base {
+            for idx in 0..argc {
+                self.regs[new_base + idx] = self.regs[arg_start + idx];
+            }
+        }
+        if argc < callee_max {
+            self.regs[new_base + argc..new_base + callee_max].fill(Value::None);
         }
         for idx in argc..param_len {
             let param = &self.program.funcs[target_id as usize].params[idx];
@@ -2054,6 +2068,48 @@ impl Vm {
                     )?));
                 }
                 Some(Obj::Map(_)) => {
+                    if !matches!(method, "len" | "keys" | "values" | "has" | "get" | "remove") {
+                        let callee = self.intern.lookup(method).and_then(|sym| {
+                            let Some(Obj::Map(map)) = self.arena.get(id) else {
+                                return None;
+                            };
+                            let val = map.get(sym, &self.shapes)?;
+                            let ok = match val {
+                                Value::Fn(_) | Value::Builtin(_) => true,
+                                Value::Obj(cid) => {
+                                    let obj = self.arena.get(cid);
+                                    matches!(obj, Some(Obj::Closure { .. } | Obj::Model(_)))
+                                }
+                                _ => false,
+                            };
+                            ok.then_some(val)
+                        });
+                        if let Some(callee) = callee {
+                            let pushes = match callee {
+                                Value::Fn(_) => true,
+                                Value::Obj(cid) => {
+                                    let obj = self.arena.get(cid);
+                                    matches!(obj, Some(Obj::Closure { .. }))
+                                }
+                                _ => false,
+                            };
+                            self.call_named(
+                                callee,
+                                vec![None; args.len()],
+                                args.to_vec(),
+                                dst_reg,
+                                caller_func_id,
+                                line,
+                                host,
+                            )?;
+                            if pushes {
+                                return Ok(MethodOutcome::Pushed);
+                            }
+                            let caller_base = self.frames.last().map_or(0, |f| f.base);
+                            let val = self.regs[caller_base + usize::from(dst_reg)];
+                            return Ok(MethodOutcome::Value(val));
+                        }
+                    }
                     let mut ctx = RtCtx {
                         arena: &mut self.arena,
                         intern: &mut self.intern,
@@ -2184,6 +2240,7 @@ impl Vm {
         self.pinned_roots.push(Value::Obj(list_id));
         self.pinned_roots.push(callback);
         self.pinned_roots.push(out_val);
+        self.pinned_roots.extend_from_slice(&items);
 
         let res = (|| -> Result<(), KError> {
             let Value::Obj(out_id) = out_val else {

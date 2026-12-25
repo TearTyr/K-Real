@@ -475,12 +475,15 @@ fn resolve_upvalue_chain(
         return Ok(None);
     }
     if let Some(&idx) = upval_map.get(name) {
-        if writing && scopes.iter().rev().any(|s| s.defined_consts.contains(name)) {
-            return Err(KError::compile(
-                format!("Cannot reassign constant '{name}'"),
-                line,
-                1,
-            ));
+        if writing {
+            let target_scope = scopes.iter().rev().find(|s| s.locals.contains_key(name));
+            if target_scope.is_some_and(|s| s.defined_consts.contains(name)) {
+                return Err(KError::compile(
+                    format!("Cannot reassign constant '{name}'"),
+                    line,
+                    1,
+                ));
+            }
         }
         return Ok(Some(idx));
     }

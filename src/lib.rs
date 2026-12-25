@@ -550,6 +550,12 @@ impl Host for BufferHost {
                 }
                 Ok(None)
             }
+            "create" => {
+                if args.len() == 4 && !args[2].is_empty() {
+                    self.dom_text.insert(args[2].clone(), args[3].clone());
+                }
+                Ok(None)
+            }
             "get_text" => Ok(Some(
                 args.first()
                     .and_then(|id| self.dom_text.get(id))
