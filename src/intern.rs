@@ -1,0 +1,97 @@
+use std::collections::HashMap;
+
+use crate::error::KError;
+
+const MAX_SYMBOLS: usize = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SymId(pub u32);
+
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Global string interner storing deduplicated strings with memoized 64-bit hashes.
+pub struct Interner {
+    strings: Vec<Box<str>>,
+    hashes: Vec<u64>,
+    buckets: HashMap<u64, Vec<SymId>>,
+}
+
+impl Default for Interner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Interner {
+    pub fn new() -> Self {
+        let mut this = Self {
+            strings: Vec::with_capacity(64),
+            hashes: Vec::with_capacity(64),
+            buckets: HashMap::with_capacity(64),
+        };
+        let _ = this.intern_inner("");
+        this
+    }
+
+    pub fn intern(&mut self, s: &str, line: usize) -> Result<SymId, KError> {
+        let hash = fnv1a_64(s.as_bytes());
+        if let Some(list) = self.buckets.get(&hash) {
+            for &id in list {
+                if self.strings[id.0 as usize].as_ref() == s {
+                    return Ok(id);
+                }
+            }
+        }
+        if self.strings.len() >= MAX_SYMBOLS {
+            return Err(KError::runtime(
+                "Interned symbol limit (1,000,000) exceeded",
+                line,
+            ));
+        }
+        Ok(self.push_new(s, hash))
+    }
+
+    pub fn lookup(&self, s: &str) -> Option<SymId> {
+        let hash = fnv1a_64(s.as_bytes());
+        let list = self.buckets.get(&hash)?;
+        list.iter()
+            .copied()
+            .find(|&id| self.strings[id.0 as usize].as_ref() == s)
+    }
+
+    pub fn get(&self, id: SymId) -> &str {
+        self.strings.get(id.0 as usize).map_or("", Box::as_ref)
+    }
+
+    pub fn hash_of(&self, id: SymId) -> u64 {
+        self.hashes.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    pub fn len(&self) -> usize {
+        self.strings.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.strings.is_empty()
+    }
+
+    fn intern_inner(&mut self, s: &str) -> SymId {
+        let hash = fnv1a_64(s.as_bytes());
+        self.push_new(s, hash)
+    }
+
+    fn push_new(&mut self, s: &str, hash: u64) -> SymId {
+        let id = SymId(self.strings.len() as u32);
+        self.strings.push(Box::from(s));
+        self.hashes.push(hash);
+        self.buckets.entry(hash).or_default().push(id);
+        id
+    }
+}

@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "v0.2" ]
+    branches: [ "main", "v0.3" ]
   pull_request:
     branches: [ "main" ]
 
@@ -20,7 +20,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, aarch64-apple-ios, aarch64-linux-android
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -48,11 +48,13 @@ jobs:
           ./target/release/kreal run examples/basics.kr
           printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'
 
-      - name: Build WebAssembly library & browser module
+      - name: Check mobile and WebAssembly targets
         run: |
           cargo check --lib --target wasm32-unknown-unknown
+          cargo check --lib --target aarch64-apple-ios
+          cargo check --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
-      - name: Run v0.2 baseline benchmarks
+      - name: Run v0.3 Phase 3.1 benchmarks
         run: |
           bash benchmarks/run_bench.sh | tee -a "$GITHUB_STEP_SUMMARY"

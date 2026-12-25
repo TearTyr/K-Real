@@ -1,19 +1,21 @@
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use crate::Host;
-use crate::bytecode::{CompiledProgram, OpCode};
+use crate::arena::{Arena, GcStats};
+use crate::bytecode::{CompiledProgram, ConstLit, OpCode};
 use crate::error::KError;
+use crate::intern::Interner;
 use crate::stdlib::{
-    as_float, call_builtin, call_dom, call_fs, call_json, call_list_method, call_map_method,
+    RtCtx, as_float, call_builtin, call_dom, call_fs, call_json, call_list_method, call_map_method,
     call_math, call_random, call_sys, call_text_method, resolve_index,
 };
-use crate::value::{Instance, ModelDef, OrderedMap, Value};
+use crate::value::{
+    BUILTIN_NAMES, FuncId, Instance, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH, MOD_RANDOM, MOD_SYS,
+    ModelDef, Obj, ObjId, OrderedMap, Value, builtin_name,
+};
 
 const MAX_CALL_DEPTH: usize = 256;
 const MAX_STACK_SIZE: usize = 16_384;
-const BUILTIN_NAMES: [&str; 6] = ["len", "type_of", "text", "num", "range", "input"];
 const DEFAULT_RNG_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
 enum LoopState {
@@ -40,6 +42,8 @@ struct ExceptionHandler {
 
 pub struct Vm {
     program: CompiledProgram,
+    arena: Arena,
+    intern: Interner,
     stack: Vec<Value>,
     globals: HashMap<String, Value>,
     global_consts: HashSet<String>,
@@ -51,11 +55,13 @@ pub struct Vm {
 impl Vm {
     pub fn new(program: CompiledProgram) -> Self {
         let mut globals = HashMap::new();
-        for name in BUILTIN_NAMES {
-            globals.insert(name.to_string(), Value::Builtin(name));
+        for (idx, &name) in BUILTIN_NAMES.iter().enumerate() {
+            globals.insert(name.to_string(), Value::Builtin(idx as u16));
         }
         Self {
             program,
+            arena: Arena::new(),
+            intern: Interner::new(),
             stack: Vec::with_capacity(64),
             globals,
             global_consts: HashSet::new(),
@@ -69,12 +75,20 @@ impl Vm {
         &mut self.program
     }
 
+    pub fn gc_stats(&self) -> GcStats {
+        self.arena.stats()
+    }
+
+    pub fn format_value(&self, val: Value) -> String {
+        self.arena.display_debug(val, &self.intern)
+    }
+
     pub fn user_vars(&self) -> Vec<(String, String)> {
         let mut entries: Vec<(String, String)> = self
             .globals
             .iter()
             .filter(|(k, _)| !BUILTIN_NAMES.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.display_debug()))
+            .map(|(k, &v)| (k.clone(), self.arena.display_debug(v, &self.intern)))
             .collect();
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries
@@ -94,6 +108,9 @@ impl Vm {
         });
 
         while !self.frames.is_empty() {
+            if self.arena.should_collect() {
+                self.collect_garbage();
+            }
             let (cur_chunk, ip) = match self.frames.last() {
                 Some(f) => (f.chunk_id, f.ip),
                 None => break,
@@ -121,6 +138,21 @@ impl Vm {
         Ok(self.stack.pop().unwrap_or(Value::None))
     }
 
+    fn collect_garbage(&mut self) {
+        let mut roots = Vec::with_capacity(self.stack.len() + self.globals.len() + 32);
+        roots.extend_from_slice(&self.stack);
+        roots.extend(self.globals.values().copied());
+        for frame in &self.frames {
+            roots.extend(frame.locals.values().copied());
+            for loop_state in &frame.loops {
+                if let LoopState::Iter { items, .. } = loop_state {
+                    roots.extend_from_slice(items);
+                }
+            }
+        }
+        self.arena.collect(roots);
+    }
+
     fn recover(&mut self, err: KError) -> Result<(), KError> {
         let Some(handler) = self.handlers.pop() else {
             return Err(err);
@@ -132,8 +164,10 @@ impl Vm {
         };
         frame.loops.truncate(handler.loop_depth);
         frame.ip = handler.catch_ip;
-        let message = Value::Text(format!("[line:{}] {}", err.line, err.message));
-        self.bind(handler.err_name, message, err.line)
+        let msg = self
+            .arena
+            .alloc_text(format!("[line:{}] {}", err.line, err.message), err.line)?;
+        self.bind(handler.err_name, msg, err.line)
     }
 
     fn bind(&mut self, name: String, val: Value, line: usize) -> Result<(), KError> {
@@ -175,7 +209,17 @@ impl Vm {
 
     fn exec_op(&mut self, op: OpCode, line: usize, host: &mut dyn Host) -> Result<(), KError> {
         match op {
-            OpCode::Const(val) => self.push(val, line)?,
+            OpCode::Const(lit) => {
+                let val = match lit {
+                    ConstLit::Int(n) => Value::Int(n),
+                    ConstLit::Float(f) => Value::Float(f),
+                    ConstLit::Text(s) => Value::Sym(self.intern.intern(&s, line)?),
+                    ConstLit::Bool(b) => Value::Bool(b),
+                    ConstLit::None => Value::None,
+                    ConstLit::Function(id) => Value::Fn(FuncId(id as u32)),
+                };
+                self.push(val, line)?;
+            }
             OpCode::Pop => {
                 self.pop(line)?;
             }
@@ -183,7 +227,7 @@ impl Vm {
                 let top = self
                     .stack
                     .last()
-                    .cloned()
+                    .copied()
                     .ok_or_else(|| KError::runtime("Internal stack underflow", line))?;
                 self.push(top, line)?;
             }
@@ -191,8 +235,8 @@ impl Vm {
                 if self.stack.len() < 2 {
                     return Err(KError::runtime("Internal stack underflow", line));
                 }
-                let a = self.stack[self.stack.len() - 2].clone();
-                let b = self.stack[self.stack.len() - 1].clone();
+                let a = self.stack[self.stack.len() - 2];
+                let b = self.stack[self.stack.len() - 1];
                 self.push(a, line)?;
                 self.push(b, line)?;
             }
@@ -202,7 +246,7 @@ impl Vm {
                     .last()
                     .and_then(|f| f.locals.get(&name))
                     .or_else(|| self.globals.get(&name))
-                    .cloned();
+                    .copied();
                 match found {
                     Some(v) => self.push(v, line)?,
                     None => {
@@ -277,24 +321,34 @@ impl Vm {
             OpCode::BuildList(count) => {
                 let start = self.stack.len().saturating_sub(count);
                 let items: Vec<Value> = self.stack.drain(start..).collect();
-                self.push(Value::List(Rc::new(RefCell::new(items))), line)?;
+                let list = self.arena.alloc_list(items, line)?;
+                self.push(list, line)?;
             }
             OpCode::BuildMap(count) => {
                 let start = self.stack.len().saturating_sub(count * 2);
                 let raw: Vec<Value> = self.stack.drain(start..).collect();
                 let mut map = OrderedMap::new();
                 for pair in raw.as_chunks::<2>().0 {
-                    if let Value::Text(k) = &pair[0] {
-                        map.insert(k.clone(), pair[1].clone());
+                    if let Value::Sym(sym) = pair[0] {
+                        map.insert(sym, pair[1]);
+                    } else if let Some(s) = self.arena.str_of(pair[0], &self.intern) {
+                        let owned = s.to_string();
+                        let sym = self.intern.intern(&owned, line)?;
+                        map.insert(sym, pair[1]);
                     }
                 }
-                self.push(Value::Map(Rc::new(RefCell::new(map))), line)?;
+                let val = self.arena.alloc_map(map, line)?;
+                self.push(val, line)?;
             }
             OpCode::Concat(count) => {
                 let start = self.stack.len().saturating_sub(count);
                 let parts: Vec<Value> = self.stack.drain(start..).collect();
-                let out: String = parts.iter().map(Value::display_raw).collect();
-                self.push(Value::Text(out), line)?;
+                let mut out = String::new();
+                for part in parts {
+                    out.push_str(&self.arena.display_raw(part, &self.intern));
+                }
+                let val = self.arena.alloc_text(out, line)?;
+                self.push(val, line)?;
             }
             OpCode::DefineModel { name, fields } => {
                 let mut resolved = Vec::with_capacity(fields.len());
@@ -304,13 +358,18 @@ impl Vm {
                     } else {
                         None
                     };
-                    resolved.push((fname, def));
+                    let fsym = self.intern.intern(&fname, line)?;
+                    resolved.push((fsym, def));
                 }
                 resolved.reverse();
-                let model = Value::Model(Rc::new(ModelDef {
-                    name: name.clone(),
-                    fields: resolved,
-                }));
+                let name_sym = self.intern.intern(&name, line)?;
+                let model = self.arena.alloc_model(
+                    ModelDef {
+                        name: name_sym,
+                        fields: resolved,
+                    },
+                    line,
+                )?;
                 self.bind(name, model, line)?;
             }
             OpCode::Import(path) => {
@@ -320,12 +379,12 @@ impl Vm {
                     .cloned()
                     .ok_or_else(|| KError::runtime("Empty module path", line))?;
                 let module = match joined.as_str() {
-                    "math" => Value::Module("math"),
-                    "json" => Value::Module("json"),
-                    "sys" => Value::Module("sys"),
-                    "sys.fs" => Value::Module("fs"),
-                    "random" => Value::Module("random"),
-                    "web.dom" => Value::Module("dom"),
+                    "math" => Value::Module(MOD_MATH),
+                    "json" => Value::Module(MOD_JSON),
+                    "sys" => Value::Module(MOD_SYS),
+                    "sys.fs" => Value::Module(MOD_FS),
+                    "random" => Value::Module(MOD_RANDOM),
+                    "web.dom" => Value::Module(MOD_DOM),
                     _ => {
                         return Err(KError::runtime(format!("Unknown module '{joined}'"), line));
                     }
@@ -340,27 +399,7 @@ impl Vm {
             OpCode::SetField(name) => {
                 let val = self.pop(line)?;
                 let obj = self.pop(line)?;
-                match obj {
-                    Value::Map(map) => {
-                        map.borrow_mut().insert(name, val);
-                    }
-                    Value::Instance(inst) => {
-                        let mut b = inst.borrow_mut();
-                        if !b.fields.contains_key(&name) {
-                            return Err(KError::runtime(
-                                format!("Model '{}' has no field '{name}'", b.model_name),
-                                line,
-                            ));
-                        }
-                        b.fields.insert(name, val);
-                    }
-                    other => {
-                        return Err(KError::runtime(
-                            format!("Cannot set field '{name}' on {}", other.type_name()),
-                            line,
-                        ));
-                    }
-                }
+                self.set_field(obj, &name, val, line)?;
             }
             OpCode::GetIndex => {
                 let idx = self.pop(line)?;
@@ -378,25 +417,7 @@ impl Vm {
                 let start = self.stack.len().saturating_sub(argc);
                 let args: Vec<Value> = self.stack.drain(start..).collect();
                 let obj = self.pop(line)?;
-                let res = match obj {
-                    Value::List(list) => call_list_method(list, &method, args, line)?,
-                    Value::Text(s) => call_text_method(s, &method, args, line)?,
-                    Value::Map(map) => call_map_method(map, &method, args, line)?,
-                    Value::Module("math") => call_math(&method, &args, line)?,
-                    Value::Module("json") => call_json(&method, &args, line)?,
-                    Value::Module("sys") => call_sys(&method, &args, host, line)?,
-                    Value::Module("fs") => call_fs(&method, &args, host, line)?,
-                    Value::Module("random") => {
-                        call_random(&method, &args, &mut self.rng_state, line)?
-                    }
-                    Value::Module("dom") => call_dom(&method, &args, host, line)?,
-                    other => {
-                        return Err(KError::runtime(
-                            format!("{} has no method '{method}'", other.type_name()),
-                            line,
-                        ));
-                    }
-                };
+                let res = self.dispatch_method(obj, &method, &args, host, line)?;
                 self.push(res, line)?;
             }
             OpCode::Call(arg_names) => {
@@ -417,7 +438,7 @@ impl Vm {
                     Value::Float(f) => self.push(Value::Float(-f), line)?,
                     other => {
                         return Err(KError::runtime(
-                            format!("Cannot negate {}", other.type_name()),
+                            format!("Cannot negate {}", self.arena.type_name(other)),
                             line,
                         ));
                     }
@@ -425,7 +446,8 @@ impl Vm {
             }
             OpCode::Not => {
                 let v = self.pop(line)?;
-                self.push(Value::Bool(!v.is_truthy()), line)?;
+                let truthy = self.arena.is_truthy(v, &self.intern);
+                self.push(Value::Bool(!truthy), line)?;
             }
             OpCode::IsNone => {
                 let v = self.pop(line)?;
@@ -448,12 +470,14 @@ impl Vm {
             OpCode::Eq => {
                 let b = self.pop(line)?;
                 let a = self.pop(line)?;
-                self.push(Value::Bool(a.equals(&b)), line)?;
+                let eq = self.arena.values_equal(a, b, &self.intern);
+                self.push(Value::Bool(eq), line)?;
             }
             OpCode::NotEq => {
                 let b = self.pop(line)?;
                 let a = self.pop(line)?;
-                self.push(Value::Bool(!a.equals(&b)), line)?;
+                let eq = self.arena.values_equal(a, b, &self.intern);
+                self.push(Value::Bool(!eq), line)?;
             }
             OpCode::Lt => self.exec_cmp(line, |a, b| a < b, |a, b| a < b, |a, b| a < b)?,
             OpCode::Gt => self.exec_cmp(line, |a, b| a > b, |a, b| a > b, |a, b| a > b)?,
@@ -467,7 +491,7 @@ impl Vm {
             }
             OpCode::JumpIfFalse(target) => {
                 let v = self.pop(line)?;
-                if !v.is_truthy()
+                if !self.arena.is_truthy(v, &self.intern)
                     && let Some(frame) = self.frames.last_mut()
                 {
                     frame.ip = target;
@@ -475,7 +499,7 @@ impl Vm {
             }
             OpCode::JumpIfTrue(target) => {
                 let v = self.pop(line)?;
-                if v.is_truthy()
+                if self.arena.is_truthy(v, &self.intern)
                     && let Some(frame) = self.frames.last_mut()
                 {
                     frame.ip = target;
@@ -483,17 +507,7 @@ impl Vm {
             }
             OpCode::EnterIter => {
                 let iterable = self.pop(line)?;
-                let items = match iterable {
-                    Value::List(l) => l.borrow().clone(),
-                    Value::Text(s) => s.chars().map(|c| Value::Text(c.to_string())).collect(),
-                    Value::Map(m) => m.borrow().keys(),
-                    other => {
-                        return Err(KError::runtime(
-                            format!("Cannot iterate over {}", other.type_name()),
-                            line,
-                        ));
-                    }
-                };
+                let items = self.collect_iter_items(iterable, line)?;
                 if let Some(frame) = self.frames.last_mut() {
                     frame.loops.push(LoopState::Iter { items, index: 0 });
                 }
@@ -501,7 +515,7 @@ impl Vm {
             OpCode::StepIter(exit_ip) => {
                 let next_val = match self.frames.last_mut().and_then(|f| f.loops.last_mut()) {
                     Some(LoopState::Iter { items, index }) => {
-                        let val = items.get(*index).cloned();
+                        let val = items.get(*index).copied();
                         *index += 1;
                         val
                     }
@@ -523,7 +537,10 @@ impl Vm {
                     }
                     other => {
                         return Err(KError::runtime(
-                            format!("repeat count must be int, got {}", other.type_name()),
+                            format!(
+                                "repeat count must be int, got {}",
+                                self.arena.type_name(other)
+                            ),
                             line,
                         ));
                     }
@@ -570,7 +587,8 @@ impl Vm {
             }
             OpCode::Print => {
                 let val = self.pop(line)?;
-                host.write_out(&format!("{}\n", val.display_raw()));
+                let text = self.arena.display_raw(val, &self.intern);
+                host.write_out(&format!("{text}\n"));
             }
             OpCode::Show => {
                 let val = self.pop(line)?;
@@ -578,19 +596,20 @@ impl Vm {
                 let depth = self.frames.len().saturating_sub(1);
                 let out = format!(
                     "[{elapsed:.3}ms] [line:{line}] [depth:{depth}] [{}] {}\n",
-                    val.type_name(),
-                    val.display_debug()
+                    self.arena.type_name(val),
+                    self.arena.display_debug(val, &self.intern)
                 );
                 host.write_out(&out);
             }
             OpCode::Assert { has_msg } => {
                 let msg = if has_msg {
-                    Some(self.pop(line)?.display_raw())
+                    let v = self.pop(line)?;
+                    Some(self.arena.display_raw(v, &self.intern))
                 } else {
                     None
                 };
                 let cond = self.pop(line)?;
-                if !cond.is_truthy() {
+                if !self.arena.is_truthy(cond, &self.intern) {
                     let text = msg.unwrap_or_else(|| "Assertion failed".to_string());
                     return Err(KError::runtime(text, line));
                 }
@@ -610,23 +629,102 @@ impl Vm {
         Ok(())
     }
 
+    fn collect_iter_items(&mut self, iterable: Value, line: usize) -> Result<Vec<Value>, KError> {
+        if let Some(s) = self.arena.str_of(iterable, &self.intern) {
+            let chars: Vec<String> = s.chars().map(|c| c.to_string()).collect();
+            let mut out = Vec::with_capacity(chars.len());
+            for ch in chars {
+                out.push(self.arena.alloc_text(ch, line)?);
+            }
+            return Ok(out);
+        }
+        match iterable {
+            Value::Obj(id) => match self.arena.get(id) {
+                Some(Obj::List(list)) => Ok(list.clone()),
+                Some(Obj::Map(map)) => Ok(map.keys()),
+                _ => Err(KError::runtime(
+                    format!("Cannot iterate over {}", self.arena.type_name(iterable)),
+                    line,
+                )),
+            },
+            other => Err(KError::runtime(
+                format!("Cannot iterate over {}", self.arena.type_name(other)),
+                line,
+            )),
+        }
+    }
+
+    fn dispatch_method(
+        &mut self,
+        obj: Value,
+        method: &str,
+        args: &[Value],
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let mut ctx = RtCtx {
+            arena: &mut self.arena,
+            intern: &mut self.intern,
+            host,
+            rng_state: &mut self.rng_state,
+        };
+        if let Some(s) = ctx.arena.str_of(obj, ctx.intern) {
+            let owned = s.to_string();
+            return call_text_method(&owned, method, args, &mut ctx, line);
+        }
+        match obj {
+            Value::Obj(id) => match ctx.arena.get(id) {
+                Some(Obj::List(_)) => call_list_method(id, method, args, &mut ctx, line),
+                Some(Obj::Map(_)) => call_map_method(id, method, args, &mut ctx, line),
+                _ => Err(KError::runtime(
+                    format!("{} has no method '{method}'", ctx.arena.type_name(obj)),
+                    line,
+                )),
+            },
+            Value::Module(MOD_MATH) => call_math(method, args, ctx.arena, line),
+            Value::Module(MOD_JSON) => call_json(method, args, &mut ctx, line),
+            Value::Module(MOD_SYS) => call_sys(method, args, &mut ctx, line),
+            Value::Module(MOD_FS) => call_fs(method, args, &mut ctx, line),
+            Value::Module(MOD_RANDOM) => call_random(method, args, &mut ctx, line),
+            Value::Module(MOD_DOM) => call_dom(method, args, &mut ctx, line),
+            other => Err(KError::runtime(
+                format!("{} has no method '{method}'", ctx.arena.type_name(other)),
+                line,
+            )),
+        }
+    }
+
     fn get_field(&self, obj: Value, name: &str, line: usize) -> Result<Value, KError> {
         match obj {
-            Value::Map(map) => map
-                .borrow()
-                .get(name)
-                .cloned()
-                .ok_or_else(|| KError::runtime(format!("Map has no key '{name}'"), line)),
-            Value::Instance(inst) => {
-                let b = inst.borrow();
-                b.fields.get(name).cloned().ok_or_else(|| {
-                    KError::runtime(
-                        format!("Model '{}' has no field '{name}'", b.model_name),
-                        line,
-                    )
-                })
-            }
-            Value::Module("math") => match name {
+            Value::Obj(id) => match self.arena.get(id) {
+                Some(Obj::Map(map)) => self
+                    .intern
+                    .lookup(name)
+                    .and_then(|sym| map.get(sym))
+                    .ok_or_else(|| KError::runtime(format!("Map has no key '{name}'"), line)),
+                Some(Obj::Instance(inst)) => {
+                    let sym = self.intern.lookup(name);
+                    let idx = sym.and_then(|s| self.arena.instance_field_index(id, s));
+                    match idx.and_then(|i| inst.fields.get(i).copied()) {
+                        Some(v) => Ok(v),
+                        None => Err(KError::runtime(
+                            format!(
+                                "Model '{}' has no field '{name}'",
+                                self.arena.instance_model_name(id, &self.intern)
+                            ),
+                            line,
+                        )),
+                    }
+                }
+                _ => Err(KError::runtime(
+                    format!(
+                        "Cannot read field '{name}' on {}",
+                        self.arena.type_name(obj)
+                    ),
+                    line,
+                )),
+            },
+            Value::Module(MOD_MATH) => match name {
                 "PI" => Ok(Value::Float(std::f64::consts::PI)),
                 "E" => Ok(Value::Float(std::f64::consts::E)),
                 _ => Err(KError::runtime(
@@ -635,50 +733,169 @@ impl Vm {
                 )),
             },
             other => Err(KError::runtime(
-                format!("Cannot read field '{name}' on {}", other.type_name()),
+                format!(
+                    "Cannot read field '{name}' on {}",
+                    self.arena.type_name(other)
+                ),
                 line,
             )),
         }
     }
 
-    fn get_index(&self, obj: Value, idx: Value, line: usize) -> Result<Value, KError> {
-        match (obj, idx) {
-            (Value::List(list), Value::Int(i)) => {
-                let b = list.borrow();
-                let pos = resolve_index(i, b.len(), line)?;
-                Ok(b[pos].clone())
+    fn set_field(
+        &mut self,
+        obj: Value,
+        name: &str,
+        val: Value,
+        line: usize,
+    ) -> Result<(), KError> {
+        let Value::Obj(id) = obj else {
+            return Err(KError::runtime(
+                format!(
+                    "Cannot set field '{name}' on {}",
+                    self.arena.type_name(obj)
+                ),
+                line,
+            ));
+        };
+        match self.arena.get(id) {
+            Some(Obj::Map(_)) => {
+                let sym = self.intern.intern(name, line)?;
+                if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
+                    map.insert(sym, val);
+                }
+                Ok(())
             }
-            (Value::Text(s), Value::Int(i)) => {
+            Some(Obj::Instance(_)) => {
+                let idx = self
+                    .intern
+                    .lookup(name)
+                    .and_then(|sym| self.arena.instance_field_index(id, sym));
+                let Some(pos) = idx else {
+                    return Err(KError::runtime(
+                        format!(
+                            "Model '{}' has no field '{name}'",
+                            self.arena.instance_model_name(id, &self.intern)
+                        ),
+                        line,
+                    ));
+                };
+                if let Some(Obj::Instance(inst)) = self.arena.get_mut(id) {
+                    inst.fields[pos] = val;
+                }
+                Ok(())
+            }
+            _ => Err(KError::runtime(
+                format!(
+                    "Cannot set field '{name}' on {}",
+                    self.arena.type_name(obj)
+                ),
+                line,
+            )),
+        }
+    }
+
+    fn get_index(&mut self, obj: Value, idx: Value, line: usize) -> Result<Value, KError> {
+        if let Some(s) = self.arena.str_of(obj, &self.intern) {
+            if let Value::Int(i) = idx {
                 let chars: Vec<char> = s.chars().collect();
                 let pos = resolve_index(i, chars.len(), line)?;
-                Ok(Value::Text(chars[pos].to_string()))
+                return self.arena.alloc_text(chars[pos].to_string(), line);
             }
-            (Value::Map(map), Value::Text(k)) => map
-                .borrow()
-                .get(&k)
-                .cloned()
-                .ok_or_else(|| KError::runtime(format!("Map has no key '{k}'"), line)),
-            (o, i) => Err(KError::runtime(
-                format!("Cannot index {} with {}", o.type_name(), i.type_name()),
+            return Err(KError::runtime(
+                format!("Cannot index text with {}", self.arena.type_name(idx)),
+                line,
+            ));
+        }
+        match obj {
+            Value::Obj(id) => match self.arena.get(id) {
+                Some(Obj::List(list)) => {
+                    let Value::Int(i) = idx else {
+                        return Err(KError::runtime(
+                            format!("Cannot index list with {}", self.arena.type_name(idx)),
+                            line,
+                        ));
+                    };
+                    let pos = resolve_index(i, list.len(), line)?;
+                    Ok(list[pos])
+                }
+                Some(Obj::Map(map)) => {
+                    let Some(k) = self.arena.str_of(idx, &self.intern) else {
+                        return Err(KError::runtime(
+                            format!("Cannot index map with {}", self.arena.type_name(idx)),
+                            line,
+                        ));
+                    };
+                    self.intern
+                        .lookup(k)
+                        .and_then(|sym| map.get(sym))
+                        .ok_or_else(|| KError::runtime(format!("Map has no key '{k}'"), line))
+                }
+                _ => Err(KError::runtime(
+                    format!(
+                        "Cannot index {} with {}",
+                        self.arena.type_name(obj),
+                        self.arena.type_name(idx)
+                    ),
+                    line,
+                )),
+            },
+            other => Err(KError::runtime(
+                format!(
+                    "Cannot index {} with {}",
+                    self.arena.type_name(other),
+                    self.arena.type_name(idx)
+                ),
                 line,
             )),
         }
     }
 
-    fn set_index(&self, obj: Value, idx: Value, val: Value, line: usize) -> Result<(), KError> {
-        match (obj, idx) {
-            (Value::List(list), Value::Int(i)) => {
-                let mut b = list.borrow_mut();
-                let pos = resolve_index(i, b.len(), line)?;
-                b[pos] = val;
+    fn set_index(&mut self, obj: Value, idx: Value, val: Value, line: usize) -> Result<(), KError> {
+        let Value::Obj(id) = obj else {
+            return Err(KError::runtime(
+                format!(
+                    "Cannot assign index {} on {}",
+                    self.arena.type_name(idx),
+                    self.arena.type_name(obj)
+                ),
+                line,
+            ));
+        };
+        match self.arena.get(id) {
+            Some(Obj::List(list)) => {
+                let Value::Int(i) = idx else {
+                    return Err(KError::runtime(
+                        format!("Cannot assign index {} on list", self.arena.type_name(idx)),
+                        line,
+                    ));
+                };
+                let pos = resolve_index(i, list.len(), line)?;
+                if let Some(Obj::List(list_mut)) = self.arena.get_mut(id) {
+                    list_mut[pos] = val;
+                }
                 Ok(())
             }
-            (Value::Map(map), Value::Text(k)) => {
-                map.borrow_mut().insert(k, val);
+            Some(Obj::Map(_)) => {
+                let Some(k) = self.arena.str_of(idx, &self.intern) else {
+                    return Err(KError::runtime(
+                        format!("Cannot assign index {} on map", self.arena.type_name(idx)),
+                        line,
+                    ));
+                };
+                let key = k.to_string();
+                let sym = self.intern.intern(&key, line)?;
+                if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
+                    map.insert(sym, val);
+                }
                 Ok(())
             }
-            (o, i) => Err(KError::runtime(
-                format!("Cannot assign index {} on {}", i.type_name(), o.type_name()),
+            _ => Err(KError::runtime(
+                format!(
+                    "Cannot assign index {} on {}",
+                    self.arena.type_name(idx),
+                    self.arena.type_name(obj)
+                ),
                 line,
             )),
         }
@@ -693,14 +910,14 @@ impl Vm {
         line: usize,
     ) -> Result<(), KError> {
         match callee {
-            Value::Function(func_id) => {
+            Value::Fn(func_id) => {
                 if self.frames.len() >= MAX_CALL_DEPTH {
                     return Err(KError::runtime(
                         format!("Maximum call depth ({MAX_CALL_DEPTH}) exceeded"),
                         line,
                     ));
                 }
-                let meta = self.program.functions[func_id].clone();
+                let meta = self.program.functions[func_id.0 as usize].clone();
                 let mut locals = HashMap::new();
                 let mut positional_idx = 0usize;
 
@@ -760,81 +977,125 @@ impl Vm {
                 });
                 Ok(())
             }
-            Value::Model(def) => {
-                let mut given = OrderedMap::new();
-                let mut positional_idx = 0usize;
-                for (name_opt, val) in arg_names.into_iter().zip(args) {
-                    let field_name = if let Some(field_name) = name_opt {
-                        if !def.fields.iter().any(|(n, _)| n == &field_name) {
-                            return Err(KError::runtime(
-                                format!("Model '{}' has no field '{field_name}'", def.name),
-                                line,
-                            ));
-                        }
-                        field_name
-                    } else {
-                        let Some((fname, _)) = def.fields.get(positional_idx) else {
-                            return Err(KError::runtime(
-                                format!("Too many arguments for model '{}'", def.name),
-                                line,
-                            ));
-                        };
-                        positional_idx += 1;
-                        fname.clone()
-                    };
-                    if given.contains_key(&field_name) {
-                        return Err(KError::runtime(
-                            format!("Duplicate argument '{field_name}' for '{}'", def.name),
-                            line,
-                        ));
-                    }
-                    given.insert(field_name, val);
-                }
-                let mut fields = OrderedMap::new();
-                for (fname, fdef) in &def.fields {
-                    let val = match (given.get(fname), fdef) {
-                        (Some(v), _) => v.clone(),
-                        (None, Some(default_val)) => default_val.clone_default(),
-                        (None, None) => {
-                            return Err(KError::runtime(
-                                format!(
-                                    "Missing required field '{fname}' for model '{}'",
-                                    def.name
-                                ),
-                                line,
-                            ));
-                        }
-                    };
-                    fields.insert(fname.clone(), val);
-                }
-                self.push(
-                    Value::Instance(Rc::new(RefCell::new(Instance {
-                        model_name: def.name.clone(),
-                        fields,
-                    }))),
-                    line,
-                )
+            Value::Obj(model_id) => {
+                let Some(def) = self.arena.model_def(model_id).cloned() else {
+                    return Err(KError::runtime(
+                        format!(
+                            "Value of type {} is not callable",
+                            self.arena.type_name(callee)
+                        ),
+                        line,
+                    ));
+                };
+                self.instantiate_model(model_id, &def, arg_names, args, line)
             }
-            Value::Builtin(name) => {
+            Value::Builtin(id) => {
                 if arg_names.iter().any(Option::is_some) {
                     return Err(KError::runtime(
-                        format!("Built-in '{name}' does not accept named arguments"),
+                        format!(
+                            "Built-in '{}' does not accept named arguments",
+                            builtin_name(id)
+                        ),
                         line,
                     ));
                 }
-                let res = call_builtin(name, &args, host, line)?;
+                let mut ctx = RtCtx {
+                    arena: &mut self.arena,
+                    intern: &mut self.intern,
+                    host,
+                    rng_state: &mut self.rng_state,
+                };
+                let res = call_builtin(id, &args, &mut ctx, line)?;
                 self.push(res, line)
             }
             other => Err(KError::runtime(
-                format!("Value of type {} is not callable", other.type_name()),
+                format!(
+                    "Value of type {} is not callable",
+                    self.arena.type_name(other)
+                ),
                 line,
             )),
         }
     }
 
+    fn instantiate_model(
+        &mut self,
+        model_id: ObjId,
+        def: &ModelDef,
+        arg_names: Vec<Option<String>>,
+        args: Vec<Value>,
+        line: usize,
+    ) -> Result<(), KError> {
+        let model_name = self.intern.get(def.name).to_string();
+        let mut slots: Vec<Option<Value>> = vec![None; def.fields.len()];
+        let mut positional_idx = 0usize;
+
+        for (name_opt, val) in arg_names.into_iter().zip(args) {
+            let pos = if let Some(field_name) = name_opt {
+                let sym = self.intern.lookup(&field_name);
+                let found = sym.and_then(|s| def.fields.iter().position(|(n, _)| *n == s));
+                found.ok_or_else(|| {
+                    KError::runtime(
+                        format!("Model '{model_name}' has no field '{field_name}'"),
+                        line,
+                    )
+                })?
+            } else {
+                if positional_idx >= def.fields.len() {
+                    return Err(KError::runtime(
+                        format!("Too many arguments for model '{model_name}'"),
+                        line,
+                    ));
+                }
+                let p = positional_idx;
+                positional_idx += 1;
+                p
+            };
+            if slots[pos].is_some() {
+                let fname = self.intern.get(def.fields[pos].0);
+                return Err(KError::runtime(
+                    format!("Duplicate argument '{fname}' for '{model_name}'"),
+                    line,
+                ));
+            }
+            slots[pos] = Some(val);
+        }
+
+        let mut fields = Vec::with_capacity(def.fields.len());
+        for (pos, &(fname, fdef)) in def.fields.iter().enumerate() {
+            let val = match (slots[pos], fdef) {
+                (Some(v), _) => v,
+                (None, Some(default_val)) => self.arena.clone_default(default_val, 0, line)?,
+                (None, None) => {
+                    return Err(KError::runtime(
+                        format!(
+                            "Missing required field '{}' for model '{model_name}'",
+                            self.intern.get(fname)
+                        ),
+                        line,
+                    ));
+                }
+            };
+            fields.push(val);
+        }
+
+        let inst = self
+            .arena
+            .alloc_instance(Instance { model_id, fields }, line)?;
+        self.push(inst, line)
+    }
+
     fn exec_add(&mut self, line: usize) -> Result<(), KError> {
         let b = self.pop(line)?;
         let a = self.pop(line)?;
+        if let (Some(sx), Some(sy)) = (
+            self.arena.str_of(a, &self.intern),
+            self.arena.str_of(b, &self.intern),
+        ) {
+            let joined = format!("{sx}{sy}");
+            let val = self.arena.alloc_text(joined, line)?;
+            return self.push(val, line);
+        }
         let res = match (a, b) {
             (Value::Int(x), Value::Int(y)) => Value::Int(
                 x.checked_add(y)
@@ -843,13 +1104,12 @@ impl Vm {
             (Value::Float(x), Value::Float(y)) => Value::Float(x + y),
             (Value::Int(x), Value::Float(y)) => Value::Float(x as f64 + y),
             (Value::Float(x), Value::Int(y)) => Value::Float(x + y as f64),
-            (Value::Text(x), Value::Text(y)) => Value::Text(format!("{x}{y}")),
             (x, y) => {
                 return Err(KError::runtime(
                     format!(
                         "Cannot apply '+' to {} and {}",
-                        x.type_name(),
-                        y.type_name()
+                        self.arena.type_name(x),
+                        self.arena.type_name(y)
                     ),
                     line,
                 ));
@@ -879,8 +1139,8 @@ impl Vm {
                     return Err(KError::runtime(
                         format!(
                             "Cannot apply {op_name} to {} and {}",
-                            x.type_name(),
-                            y.type_name()
+                            self.arena.type_name(x),
+                            self.arena.type_name(y)
                         ),
                         line,
                     ));
@@ -907,8 +1167,8 @@ impl Vm {
                 }
             }
             (x, y) => {
-                let fx = as_float(&x, "/", line)?;
-                let fy = as_float(&y, "/", line)?;
+                let fx = as_float(x, &self.arena, "/", line)?;
+                let fy = as_float(y, &self.arena, "/", line)?;
                 if fy == 0.0 {
                     return Err(KError::runtime("Division by zero", line));
                 }
@@ -930,8 +1190,8 @@ impl Vm {
                     .ok_or_else(|| KError::runtime("Integer overflow in modulo", line))?,
             ),
             (x, y) => {
-                let fx = as_float(&x, "%", line)?;
-                let fy = as_float(&y, "%", line)?;
+                let fx = as_float(x, &self.arena, "%", line)?;
+                let fy = as_float(y, &self.arena, "%", line)?;
                 if fy == 0.0 {
                     return Err(KError::runtime("Modulo by zero", line));
                 }
@@ -955,7 +1215,11 @@ impl Vm {
                     Value::Float((x as f64).powf(y as f64))
                 }
             }
-            (x, y) => Value::Float(as_float(&x, "^", line)?.powf(as_float(&y, "^", line)?)),
+            (x, y) => {
+                let fx = as_float(x, &self.arena, "^", line)?;
+                let fy = as_float(y, &self.arena, "^", line)?;
+                Value::Float(fx.powf(fy))
+            }
         };
         self.push(res, line)
     }
@@ -969,15 +1233,24 @@ impl Vm {
     ) -> Result<(), KError> {
         let b = self.pop(line)?;
         let a = self.pop(line)?;
+        if let (Some(sx), Some(sy)) = (
+            self.arena.str_of(a, &self.intern),
+            self.arena.str_of(b, &self.intern),
+        ) {
+            return self.push(Value::Bool(text_cmp(sx, sy)), line);
+        }
         let res = match (a, b) {
             (Value::Int(x), Value::Int(y)) => int_cmp(x, y),
             (Value::Float(x), Value::Float(y)) => float_cmp(x, y),
             (Value::Int(x), Value::Float(y)) => float_cmp(x as f64, y),
             (Value::Float(x), Value::Int(y)) => float_cmp(x, y as f64),
-            (Value::Text(x), Value::Text(y)) => text_cmp(&x, &y),
             (x, y) => {
                 return Err(KError::runtime(
-                    format!("Cannot compare {} and {}", x.type_name(), y.type_name()),
+                    format!(
+                        "Cannot compare {} and {}",
+                        self.arena.type_name(x),
+                        self.arena.type_name(y)
+                    ),
                     line,
                 ));
             }
@@ -988,32 +1261,50 @@ impl Vm {
     fn exec_in(&mut self, line: usize) -> Result<(), KError> {
         let container = self.pop(line)?;
         let needle = self.pop(line)?;
+        if let Some(s) = self.arena.str_of(container, &self.intern) {
+            let Some(sub) = self.arena.str_of(needle, &self.intern) else {
+                return Err(KError::runtime(
+                    format!(
+                        "'in' on text requires text needle, got {}",
+                        self.arena.type_name(needle)
+                    ),
+                    line,
+                ));
+            };
+            return self.push(Value::Bool(s.contains(sub)), line);
+        }
         let found = match container {
-            Value::List(list) => list.borrow().iter().any(|item| item.equals(&needle)),
-            Value::Text(s) => match needle {
-                Value::Text(sub) => s.contains(sub.as_str()),
-                other => {
+            Value::Obj(id) => match self.arena.get(id) {
+                Some(Obj::List(list)) => list
+                    .iter()
+                    .any(|&item| self.arena.values_equal(item, needle, &self.intern)),
+                Some(Obj::Map(map)) => {
+                    let Some(k) = self.arena.str_of(needle, &self.intern) else {
+                        return Err(KError::runtime(
+                            format!(
+                                "'in' on map requires text key, got {}",
+                                self.arena.type_name(needle)
+                            ),
+                            line,
+                        ));
+                    };
+                    self.intern
+                        .lookup(k)
+                        .is_some_and(|sym| map.contains_key(sym))
+                }
+                _ => {
                     return Err(KError::runtime(
                         format!(
-                            "'in' on text requires text needle, got {}",
-                            other.type_name()
+                            "Cannot check membership in {}",
+                            self.arena.type_name(container)
                         ),
-                        line,
-                    ));
-                }
-            },
-            Value::Map(map) => match needle {
-                Value::Text(k) => map.borrow().contains_key(&k),
-                other => {
-                    return Err(KError::runtime(
-                        format!("'in' on map requires text key, got {}", other.type_name()),
                         line,
                     ));
                 }
             },
             other => {
                 return Err(KError::runtime(
-                    format!("Cannot check membership in {}", other.type_name()),
+                    format!("Cannot check membership in {}", self.arena.type_name(other)),
                     line,
                 ));
             }

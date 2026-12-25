@@ -370,12 +370,12 @@ fn v02_repl_session_persists_state_and_recovers_from_errors() {
     let v1 = session
         .eval_source("x = 10", &mut host)
         .expect("assign should work");
-    assert_eq!(v1.display_debug(), "none");
+    assert_eq!(session.format_value(v1), "none");
 
     let v2 = session
         .eval_source("when add_x(n): return x + n end", &mut host)
         .expect("fn def should work");
-    assert_eq!(v2.display_debug(), "none");
+    assert_eq!(session.format_value(v2), "none");
 
     assert!(session.eval_source("1 / 0", &mut host).is_err());
     assert!(session.eval_source("break", &mut host).is_err());
@@ -383,7 +383,7 @@ fn v02_repl_session_persists_state_and_recovers_from_errors() {
     let v3 = session
         .eval_source("add_x(5)", &mut host)
         .expect("state must survive runtime and compile errors");
-    assert_eq!(v3.display_debug(), "15");
+    assert_eq!(session.format_value(v3), "15");
     assert!(session.user_vars().iter().any(|(k, _)| k == "x"));
 }
 
@@ -467,4 +467,76 @@ print math.clamp(12, 0, 10)
 "#;
     let out = exec(src).expect("random and math extras should succeed");
     assert_eq!(out, "true\ntrue\ntrue\n0.0\n1.0\n10\n");
+}
+
+#[test]
+fn v03_value_is_16_bytes_copy() {
+    assert_eq!(std::mem::size_of::<kreal::value::Value>(), 16);
+}
+
+#[test]
+fn v03_interner_deduplicates_and_caches_hash() {
+    let mut intern = kreal::intern::Interner::new();
+    let a = intern.intern("ticket", 1).expect("intern should work");
+    let b = intern.intern("ticket", 1).expect("intern should work");
+    let c = intern.intern("owner", 1).expect("intern should work");
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert_eq!(intern.hash_of(a), intern.hash_of(b));
+    assert_eq!(intern.get(a), "ticket");
+    assert_eq!(intern.lookup("missing"), None);
+}
+
+#[test]
+fn v03_gc_collects_cyclic_lists_and_maps() {
+    let src = r#"
+repeat 25000 times:
+    a = []
+    a.add(a)
+    m = { link: a }
+    a.add(m)
+end
+print "done"
+"#;
+    let mut host = BufferHost::new();
+    let (_, stats) = kreal::run_source_with_stats(src, &mut host).expect("gc loop should work");
+    assert_eq!(host.output, "done\n");
+    assert!(stats.collections > 0, "GC should have triggered: {stats:?}");
+    assert!(
+        stats.live_objects < 4096,
+        "cyclic garbage leaked: {stats:?}"
+    );
+}
+
+#[test]
+fn v03_deep_runtime_nesting_and_cyclic_print_safe() {
+    let src = r#"
+a = []
+repeat 50000 times:
+    a = [a]
+end
+print a
+c = []
+c.add(c)
+c.add(c)
+print c
+"#;
+    let out = exec(src).expect("deep nesting and cyclic print must not crash");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].contains("..."));
+    assert_eq!(lines[1], "[[...], [...]]");
+}
+
+#[test]
+fn v03_cyclic_equality_terminates_cleanly() {
+    let src = r#"
+a = []
+a.add(a)
+b = []
+b.add(b)
+print a == a
+print a == b
+"#;
+    let out = exec(src).expect("cyclic equality must terminate safely");
+    assert_eq!(out, "true\nfalse\n");
 }

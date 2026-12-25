@@ -2,18 +2,26 @@ use crate::ast::{
     AssignTarget, BinOp, Expr, ExprKind, Param, Stmt, StmtKind, TemplateExpr, UnaryOp,
 };
 use crate::error::KError;
-use crate::value::Value;
+
+#[derive(Debug, Clone)]
+pub enum ConstLit {
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Bool(bool),
+    None,
+    Function(usize),
+}
 
 #[derive(Debug, Clone)]
 pub enum OpCode {
-    Const(Value),
+    Const(ConstLit),
     Pop,
     Dup,
     Dup2,
 
     LoadVar(String),
     StoreVar(String),
-    /// Binds a loop variable or parameter default in the current scope.
     StoreLocal(String),
     StoreConst(String),
     DefaultJumpIfSet {
@@ -185,8 +193,6 @@ pub fn compile(stmts: &[Stmt]) -> Result<CompiledProgram, KError> {
     Ok(program)
 }
 
-/// Appends a new compiled chunk and functions into an existing program (for REPL sessions).
-/// Rolls back cleanly on compile error so no partial chunks or functions leak.
 pub fn compile_into(
     stmts: &[Stmt],
     program: &mut CompiledProgram,
@@ -239,7 +245,7 @@ fn compile_entry_stmts(
         }
     }
     if !returned_expr {
-        compiler.emit(OpCode::Const(Value::None), 0);
+        compiler.emit(OpCode::Const(ConstLit::None), 0);
         compiler.emit(OpCode::Return, 0);
     }
     Ok(())
@@ -408,7 +414,7 @@ impl Compiler {
                 if let Some(val) = expr {
                     self.compile_expr(val)?;
                 } else {
-                    self.emit(OpCode::Const(Value::None), line);
+                    self.emit(OpCode::Const(ConstLit::None), line);
                 }
                 self.emit(OpCode::Return, line);
             }
@@ -602,7 +608,7 @@ impl Compiler {
         }
 
         self.compile_block(body)?;
-        self.emit(OpCode::Const(Value::None), line);
+        self.emit(OpCode::Const(ConstLit::None), line);
         self.emit(OpCode::Return, line);
 
         self.chunk_stack.pop();
@@ -616,7 +622,7 @@ impl Compiler {
             chunk_id,
         });
 
-        self.emit(OpCode::Const(Value::Function(func_id)), line);
+        self.emit(OpCode::Const(ConstLit::Function(func_id)), line);
         self.emit(OpCode::StoreVar(name.to_string()), line);
         Ok(())
     }
@@ -625,19 +631,19 @@ impl Compiler {
         let line = expr.line;
         match &expr.kind {
             ExprKind::Int(v) => {
-                self.emit(OpCode::Const(Value::Int(*v)), line);
+                self.emit(OpCode::Const(ConstLit::Int(*v)), line);
             }
             ExprKind::Float(v) => {
-                self.emit(OpCode::Const(Value::Float(*v)), line);
+                self.emit(OpCode::Const(ConstLit::Float(*v)), line);
             }
             ExprKind::Text(s) => {
-                self.emit(OpCode::Const(Value::Text(s.clone())), line);
+                self.emit(OpCode::Const(ConstLit::Text(s.clone())), line);
             }
             ExprKind::Template(parts) => {
                 for part in parts {
                     match part {
                         TemplateExpr::Literal(s) => {
-                            self.emit(OpCode::Const(Value::Text(s.clone())), line);
+                            self.emit(OpCode::Const(ConstLit::Text(s.clone())), line);
                         }
                         TemplateExpr::Expr(sub) => {
                             self.compile_expr(sub)?;
@@ -647,10 +653,10 @@ impl Compiler {
                 self.emit(OpCode::Concat(parts.len()), line);
             }
             ExprKind::Bool(b) => {
-                self.emit(OpCode::Const(Value::Bool(*b)), line);
+                self.emit(OpCode::Const(ConstLit::Bool(*b)), line);
             }
             ExprKind::None => {
-                self.emit(OpCode::Const(Value::None), line);
+                self.emit(OpCode::Const(ConstLit::None), line);
             }
             ExprKind::Var(name) => {
                 self.emit(OpCode::LoadVar(name.clone()), line);
@@ -663,7 +669,7 @@ impl Compiler {
             }
             ExprKind::Map(entries) => {
                 for (k, v) in entries {
-                    self.emit(OpCode::Const(Value::Text(k.clone())), line);
+                    self.emit(OpCode::Const(ConstLit::Text(k.clone())), line);
                     self.compile_expr(v)?;
                 }
                 self.emit(OpCode::BuildMap(entries.len()), line);

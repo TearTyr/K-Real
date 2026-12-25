@@ -1,13 +1,17 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use crate::MAX_FS_BYTES;
+use crate::arena::Arena;
 use crate::error::KError;
-use crate::value::{OrderedMap, Value};
+use crate::intern::{Interner, SymId};
+use crate::value::{Obj, ObjId, OrderedMap, Value};
 
 const MAX_JSON_DEPTH: usize = 64;
 
-pub fn parse_json(input: &str, line: usize) -> Result<Value, KError> {
+pub fn parse_json(
+    input: &str,
+    arena: &mut Arena,
+    intern: &mut Interner,
+    line: usize,
+) -> Result<Value, KError> {
     if input.len() > MAX_FS_BYTES {
         return Err(KError::runtime(
             "JSON input exceeds 16 MiB size limit",
@@ -19,6 +23,8 @@ pub fn parse_json(input: &str, line: usize) -> Result<Value, KError> {
         pos: 0,
         depth: 0,
         line,
+        arena,
+        intern,
     };
     parser.skip_ws();
     let value = parser.parse_value()?;
@@ -29,21 +35,28 @@ pub fn parse_json(input: &str, line: usize) -> Result<Value, KError> {
     Ok(value)
 }
 
-pub fn stringify_json(value: &Value, line: usize) -> Result<String, KError> {
+pub fn stringify_json(
+    value: Value,
+    arena: &Arena,
+    intern: &Interner,
+    line: usize,
+) -> Result<String, KError> {
     let mut out = String::new();
     let mut active = Vec::new();
-    write_json(value, &mut out, &mut active, 0, line)?;
+    write_json(value, arena, intern, &mut out, &mut active, 0, line)?;
     Ok(out)
 }
 
-struct JsonParser {
+struct JsonParser<'a> {
     chars: Vec<char>,
     pos: usize,
     depth: usize,
     line: usize,
+    arena: &'a mut Arena,
+    intern: &'a mut Interner,
 }
 
-impl JsonParser {
+impl JsonParser<'_> {
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
     }
@@ -89,7 +102,10 @@ impl JsonParser {
             Some('n') => self.expect_keyword("null", Value::None),
             Some('t') => self.expect_keyword("true", Value::Bool(true)),
             Some('f') => self.expect_keyword("false", Value::Bool(false)),
-            Some('"') => Ok(Value::Text(self.parse_string()?)),
+            Some('"') => {
+                let s = self.parse_string()?;
+                self.arena.alloc_text(s, self.line)
+            }
             Some('[') => self.parse_array(),
             Some('{') => self.parse_object(),
             Some('-' | '0'..='9') => self.parse_number(),
@@ -102,7 +118,7 @@ impl JsonParser {
     }
 
     fn parse_string(&mut self) -> Result<String, KError> {
-        self.advance(); // opening '"'
+        self.advance();
         let mut out = String::new();
         while let Some(ch) = self.advance() {
             match ch {
@@ -271,13 +287,13 @@ impl JsonParser {
 
     fn parse_array(&mut self) -> Result<Value, KError> {
         self.enter()?;
-        self.advance(); // '['
+        self.advance();
         self.skip_ws();
         let mut items = Vec::new();
         if self.peek() == Some(']') {
             self.advance();
             self.depth -= 1;
-            return Ok(Value::List(Rc::new(RefCell::new(items))));
+            return self.arena.alloc_list(items, self.line);
         }
         loop {
             items.push(self.parse_value()?);
@@ -294,18 +310,18 @@ impl JsonParser {
             }
         }
         self.depth -= 1;
-        Ok(Value::List(Rc::new(RefCell::new(items))))
+        self.arena.alloc_list(items, self.line)
     }
 
     fn parse_object(&mut self) -> Result<Value, KError> {
         self.enter()?;
-        self.advance(); // '{'
+        self.advance();
         self.skip_ws();
         let mut map = OrderedMap::new();
         if self.peek() == Some('}') {
             self.advance();
             self.depth -= 1;
-            return Ok(Value::Map(Rc::new(RefCell::new(map))));
+            return self.arena.alloc_map(map, self.line);
         }
         loop {
             self.skip_ws();
@@ -315,7 +331,8 @@ impl JsonParser {
                     self.line,
                 ));
             }
-            let key = self.parse_string()?;
+            let key_str = self.parse_string()?;
+            let key = self.intern.intern(&key_str, self.line)?;
             self.skip_ws();
             if self.advance() != Some(':') {
                 return Err(KError::runtime("Expected ':' in JSON object", self.line));
@@ -335,7 +352,7 @@ impl JsonParser {
             }
         }
         self.depth -= 1;
-        Ok(Value::Map(Rc::new(RefCell::new(map))))
+        self.arena.alloc_map(map, self.line)
     }
 }
 
@@ -375,9 +392,11 @@ pub fn push_json_string(out: &mut String, s: &str, line: usize) -> Result<(), KE
 }
 
 fn write_json(
-    value: &Value,
+    value: Value,
+    arena: &Arena,
+    intern: &Interner,
     out: &mut String,
-    active: &mut Vec<usize>,
+    active: &mut Vec<ObjId>,
     depth: usize,
     line: usize,
 ) -> Result<(), KError> {
@@ -389,7 +408,7 @@ fn write_json(
     }
     match value {
         Value::None => push_checked(out, "null", line),
-        Value::Bool(b) => push_checked(out, if *b { "true" } else { "false" }, line),
+        Value::Bool(b) => push_checked(out, if b { "true" } else { "false" }, line),
         Value::Int(n) => push_checked(out, &n.to_string(), line),
         Value::Float(f) => {
             if !f.is_finite() {
@@ -400,76 +419,87 @@ fn write_json(
             }
             push_checked(out, &f.to_string(), line)
         }
-        Value::Text(s) => push_json_string(out, s, line),
-        Value::List(list) => {
-            let id = Rc::as_ptr(list).addr();
-            if active.contains(&id) {
-                return Err(KError::runtime(
-                    "Cannot serialize circular list to JSON",
-                    line,
-                ));
-            }
-            active.push(id);
-            push_checked(out, "[", line)?;
-            let borrowed = list.borrow();
-            for (idx, item) in borrowed.iter().enumerate() {
-                if idx > 0 {
-                    push_checked(out, ",", line)?;
+        Value::Sym(sym) => push_json_string(out, intern.get(sym), line),
+        Value::Obj(id) => match arena.get(id) {
+            Some(Obj::Text(s)) => push_json_string(out, s, line),
+            Some(Obj::List(list)) => {
+                if active.contains(&id) {
+                    return Err(KError::runtime(
+                        "Cannot serialize circular list to JSON",
+                        line,
+                    ));
                 }
-                write_json(item, out, active, depth + 1, line)?;
+                active.push(id);
+                push_checked(out, "[", line)?;
+                for (idx, &item) in list.iter().enumerate() {
+                    if idx > 0 {
+                        push_checked(out, ",", line)?;
+                    }
+                    write_json(item, arena, intern, out, active, depth + 1, line)?;
+                }
+                active.pop();
+                push_checked(out, "]", line)
             }
-            drop(borrowed);
-            active.pop();
-            push_checked(out, "]", line)
-        }
-        Value::Map(map) => {
-            let id = Rc::as_ptr(map).addr();
-            if active.contains(&id) {
-                return Err(KError::runtime(
-                    "Cannot serialize circular map to JSON",
-                    line,
-                ));
+            Some(Obj::Map(map)) => {
+                if active.contains(&id) {
+                    return Err(KError::runtime(
+                        "Cannot serialize circular map to JSON",
+                        line,
+                    ));
+                }
+                active.push(id);
+                write_entries(map.entries(), arena, intern, out, active, depth + 1, line)?;
+                active.pop();
+                Ok(())
             }
-            active.push(id);
-            write_entries(map.borrow().entries(), out, active, depth + 1, line)?;
-            active.pop();
-            Ok(())
-        }
-        Value::Instance(inst) => {
-            let id = Rc::as_ptr(inst).addr();
-            if active.contains(&id) {
-                return Err(KError::runtime(
-                    "Cannot serialize circular instance to JSON",
-                    line,
-                ));
+            Some(Obj::Instance(inst)) => {
+                if active.contains(&id) {
+                    return Err(KError::runtime(
+                        "Cannot serialize circular instance to JSON",
+                        line,
+                    ));
+                }
+                let Some(def) = arena.model_def(inst.model_id) else {
+                    return Err(KError::runtime("Invalid model instance", line));
+                };
+                let pairs: Vec<(SymId, Value)> = def
+                    .fields
+                    .iter()
+                    .zip(inst.fields.iter())
+                    .map(|(&(k, _), &v)| (k, v))
+                    .collect();
+                active.push(id);
+                write_entries(&pairs, arena, intern, out, active, depth + 1, line)?;
+                active.pop();
+                Ok(())
             }
-            active.push(id);
-            write_entries(inst.borrow().fields.entries(), out, active, depth + 1, line)?;
-            active.pop();
-            Ok(())
-        }
+            Some(Obj::Model(_)) => Err(KError::runtime("Cannot serialize model to JSON", line)),
+            None => push_checked(out, "null", line),
+        },
         other => Err(KError::runtime(
-            format!("Cannot serialize {} to JSON", other.type_name()),
+            format!("Cannot serialize {} to JSON", arena.type_name(other)),
             line,
         )),
     }
 }
 
 fn write_entries(
-    entries: &[(String, Value)],
+    entries: &[(SymId, Value)],
+    arena: &Arena,
+    intern: &Interner,
     out: &mut String,
-    active: &mut Vec<usize>,
+    active: &mut Vec<ObjId>,
     depth: usize,
     line: usize,
 ) -> Result<(), KError> {
     push_checked(out, "{", line)?;
-    for (idx, (k, v)) in entries.iter().enumerate() {
+    for (idx, &(k, v)) in entries.iter().enumerate() {
         if idx > 0 {
             push_checked(out, ",", line)?;
         }
-        push_json_string(out, k, line)?;
+        push_json_string(out, intern.get(k), line)?;
         push_checked(out, ":", line)?;
-        write_json(v, out, active, depth, line)?;
+        write_json(v, arena, intern, out, active, depth, line)?;
     }
     push_checked(out, "}", line)
 }

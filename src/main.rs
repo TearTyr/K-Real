@@ -165,7 +165,7 @@ fn run_repl(allow_fs: bool, allow_env: bool) -> Result<(), KError> {
         }
         match session.eval_source(&buf, &mut host) {
             Ok(Value::None) => {}
-            Ok(val) => println!("=> {}", val.display_debug()),
+            Ok(val) => println!("=> {}", session.format_value(val)),
             Err(err) => eprintln!("{err}"),
         }
         buf.clear();

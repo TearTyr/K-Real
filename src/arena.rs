@@ -1,0 +1,502 @@
+use crate::error::KError;
+use crate::intern::{Interner, SymId};
+use crate::value::{
+    Instance, ModelDef, Obj, ObjId, OrderedMap, Value, builtin_name, module_name,
+};
+
+const MAX_EQ_DEPTH: usize = 64;
+const MAX_FORMAT_DEPTH: usize = 16;
+const MAX_FORMAT_BYTES: usize = 1024 * 1024;
+const MAX_CLONE_DEPTH: usize = 64;
+const INITIAL_GC_THRESHOLD: usize = 1024;
+
+const COLOR_WHITE: u8 = 0;
+const COLOR_BLACK: u8 = 2;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GcStats {
+    pub live_objects: usize,
+    pub total_slots: usize,
+    pub collections: u64,
+    pub gc_threshold: usize,
+}
+
+struct Slot {
+    obj: Option<Obj>,
+    color: u8,
+}
+
+/// Flat arena heap with free-list slot reuse and iterative tri-color mark-sweep GC.
+/// Collection runs strictly at VM instruction safepoints (never inside `alloc`).
+pub struct Arena {
+    slots: Vec<Slot>,
+    free_list: Vec<u32>,
+    live_count: usize,
+    gc_threshold: usize,
+    collections: u64,
+    /// Pre-wired write-barrier list reserved for generational GC upgrade.
+    remembered: Vec<ObjId>,
+}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Arena {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::with_capacity(256),
+            free_list: Vec::new(),
+            live_count: 0,
+            gc_threshold: INITIAL_GC_THRESHOLD,
+            collections: 0,
+            remembered: Vec::new(),
+        }
+    }
+
+    pub fn stats(&self) -> GcStats {
+        GcStats {
+            live_objects: self.live_count,
+            total_slots: self.slots.len(),
+            collections: self.collections,
+            gc_threshold: self.gc_threshold,
+        }
+    }
+
+    pub fn should_collect(&self) -> bool {
+        self.live_count >= self.gc_threshold
+    }
+
+    pub fn alloc(&mut self, obj: Obj, line: usize) -> Result<ObjId, KError> {
+        if let Some(idx) = self.free_list.pop() {
+            let slot = &mut self.slots[idx as usize];
+            slot.obj = Some(obj);
+            slot.color = COLOR_WHITE;
+            self.live_count += 1;
+            return Ok(ObjId(idx));
+        }
+        let idx = u32::try_from(self.slots.len())
+            .map_err(|_| KError::runtime("Arena object limit exceeded", line))?;
+        self.slots.push(Slot {
+            obj: Some(obj),
+            color: COLOR_WHITE,
+        });
+        self.live_count += 1;
+        Ok(ObjId(idx))
+    }
+
+    pub fn alloc_text(&mut self, text: String, line: usize) -> Result<Value, KError> {
+        if text.is_empty() {
+            return Ok(Value::Sym(SymId(0)));
+        }
+        Ok(Value::Obj(self.alloc(Obj::Text(text), line)?))
+    }
+
+    pub fn alloc_list(&mut self, items: Vec<Value>, line: usize) -> Result<Value, KError> {
+        Ok(Value::Obj(self.alloc(Obj::List(items), line)?))
+    }
+
+    pub fn alloc_map(&mut self, map: OrderedMap, line: usize) -> Result<Value, KError> {
+        Ok(Value::Obj(self.alloc(Obj::Map(map), line)?))
+    }
+
+    pub fn alloc_model(&mut self, def: ModelDef, line: usize) -> Result<Value, KError> {
+        Ok(Value::Obj(self.alloc(Obj::Model(def), line)?))
+    }
+
+    pub fn alloc_instance(&mut self, inst: Instance, line: usize) -> Result<Value, KError> {
+        Ok(Value::Obj(self.alloc(Obj::Instance(inst), line)?))
+    }
+
+    pub fn get(&self, id: ObjId) -> Option<&Obj> {
+        self.slots.get(id.0 as usize).and_then(|s| s.obj.as_ref())
+    }
+
+    pub fn get_mut(&mut self, id: ObjId) -> Option<&mut Obj> {
+        self.slots.get_mut(id.0 as usize).and_then(|s| s.obj.as_mut())
+    }
+
+    pub fn str_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a str> {
+        match val {
+            Value::Sym(sym) => Some(intern.get(sym)),
+            Value::Obj(id) => match self.get(id) {
+                Some(Obj::Text(s)) => Some(s.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn take_list(&mut self, id: ObjId, line: usize) -> Result<Vec<Value>, KError> {
+        match self.get_mut(id) {
+            Some(Obj::List(v)) => Ok(std::mem::take(v)),
+            _ => Err(KError::runtime("Internal error: expected list object", line)),
+        }
+    }
+
+    pub fn put_list(&mut self, id: ObjId, items: Vec<Value>) {
+        if let Some(Obj::List(v)) = self.get_mut(id) {
+            *v = items;
+        }
+    }
+
+    pub fn type_name(&self, val: Value) -> &'static str {
+        match val {
+            Value::Int(_) => "int",
+            Value::Float(_) => "float",
+            Value::Sym(_) => "text",
+            Value::Bool(_) => "bool",
+            Value::None => "none",
+            Value::Fn(_) | Value::Builtin(_) => "function",
+            Value::Module(_) => "module",
+            Value::Obj(id) => match self.get(id) {
+                Some(Obj::Text(_)) => "text",
+                Some(Obj::List(_)) => "list",
+                Some(Obj::Map(_)) => "map",
+                Some(Obj::Model(_)) => "model",
+                Some(Obj::Instance(_)) => "instance",
+                None => "none",
+            },
+        }
+    }
+
+    pub fn is_truthy(&self, val: Value, intern: &Interner) -> bool {
+        match val {
+            Value::Bool(b) => b,
+            Value::None => false,
+            Value::Int(n) => n != 0,
+            Value::Float(f) => f != 0.0 && !f.is_nan(),
+            Value::Sym(sym) => !intern.get(sym).is_empty(),
+            Value::Fn(_) | Value::Builtin(_) | Value::Module(_) => true,
+            Value::Obj(id) => match self.get(id) {
+                Some(Obj::Text(s)) => !s.is_empty(),
+                Some(Obj::List(l)) => !l.is_empty(),
+                Some(Obj::Map(m)) => !m.is_empty(),
+                Some(Obj::Model(_)) | Some(Obj::Instance(_)) => true,
+                None => false,
+            },
+        }
+    }
+
+    pub fn model_def(&self, model_id: ObjId) -> Option<&ModelDef> {
+        match self.get(model_id) {
+            Some(Obj::Model(def)) => Some(def),
+            _ => None,
+        }
+    }
+
+    pub fn instance_field_index(&self, inst_id: ObjId, field: SymId) -> Option<usize> {
+        let Obj::Instance(inst) = self.get(inst_id)? else {
+            return None;
+        };
+        let def = self.model_def(inst.model_id)?;
+        def.fields.iter().position(|(name, _)| *name == field)
+    }
+
+    pub fn instance_model_name<'a>(&'a self, inst_id: ObjId, intern: &'a Interner) -> &'a str {
+        let Some(Obj::Instance(inst)) = self.get(inst_id) else {
+            return "<unknown>";
+        };
+        let Some(def) = self.model_def(inst.model_id) else {
+            return "<unknown>";
+        };
+        intern.get(def.name)
+    }
+
+    pub fn clone_default(&mut self, val: Value, depth: usize, line: usize) -> Result<Value, KError> {
+        if depth > MAX_CLONE_DEPTH {
+            return Err(KError::runtime(
+                "Default value nesting exceeds limit (64)",
+                line,
+            ));
+        }
+        let Value::Obj(id) = val else {
+            return Ok(val);
+        };
+        match self.get(id) {
+            Some(Obj::List(items)) => {
+                let snapshot = items.clone();
+                let mut cloned = Vec::with_capacity(snapshot.len());
+                for item in snapshot {
+                    cloned.push(self.clone_default(item, depth + 1, line)?);
+                }
+                self.alloc_list(cloned, line)
+            }
+            Some(Obj::Map(map)) => {
+                let snapshot: Vec<(SymId, Value)> = map.entries().to_vec();
+                let mut out = OrderedMap::new();
+                for (k, v) in snapshot {
+                    let cv = self.clone_default(v, depth + 1, line)?;
+                    out.insert(k, cv);
+                }
+                self.alloc_map(out, line)
+            }
+            _ => Ok(val),
+        }
+    }
+
+    /// Iterative structural equality (never recurses on the native stack).
+    pub fn values_equal(&self, a: Value, b: Value, intern: &Interner) -> bool {
+        let mut stack = vec![(a, b, 0usize)];
+        while let Some((x, y, depth)) = stack.pop() {
+            if depth > MAX_EQ_DEPTH {
+                return false;
+            }
+            match (x, y) {
+                (Value::Int(i), Value::Int(j)) if i == j => {}
+                (Value::Float(i), Value::Float(j)) if i == j => {}
+                (Value::Int(i), Value::Float(j)) if (i as f64) == j => {}
+                (Value::Float(i), Value::Int(j)) if i == (j as f64) => {}
+                (Value::Sym(i), Value::Sym(j)) if i == j => {}
+                (Value::Bool(i), Value::Bool(j)) if i == j => {}
+                (Value::None, Value::None) => {}
+                (Value::Fn(i), Value::Fn(j)) if i == j => {}
+                (Value::Builtin(i), Value::Builtin(j)) if i == j => {}
+                (Value::Module(i), Value::Module(j)) if i == j => {}
+                (Value::Obj(i), Value::Obj(j)) if i == j => {}
+                (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => match self.get(o) {
+                    Some(Obj::Text(t)) if t.as_str() == intern.get(s) => {}
+                    _ => return false,
+                },
+                (Value::Obj(i), Value::Obj(j)) => match (self.get(i), self.get(j)) {
+                    (Some(Obj::Text(s1)), Some(Obj::Text(s2))) if s1 == s2 => {}
+                    (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
+                        for (&v1, &v2) in l1.iter().zip(l2.iter()) {
+                            stack.push((v1, v2, depth + 1));
+                        }
+                    }
+                    (Some(Obj::Map(m1)), Some(Obj::Map(m2))) if m1.len() == m2.len() => {
+                        for &(k, v1) in m1.entries() {
+                            let Some(v2) = m2.get(k) else {
+                                return false;
+                            };
+                            stack.push((v1, v2, depth + 1));
+                        }
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub fn display_raw(&self, val: Value, intern: &Interner) -> String {
+        if let Some(s) = self.str_of(val, intern) {
+            return s.to_string();
+        }
+        self.display_debug(val, intern)
+    }
+
+    /// Iterative, cycle-safe formatter matching K-Real v0.2 output format.
+    pub fn display_debug(&self, val: Value, intern: &Interner) -> String {
+        enum Task {
+            Val(Value, usize),
+            Lit(&'static str),
+            Owned(String),
+            Exit(ObjId),
+        }
+
+        let mut out = String::new();
+        let mut active: Vec<ObjId> = Vec::new();
+        let mut tasks = vec![Task::Val(val, 0)];
+
+        while let Some(task) = tasks.pop() {
+            if out.len() >= MAX_FORMAT_BYTES {
+                out.push_str("...");
+                break;
+            }
+            match task {
+                Task::Lit(s) => out.push_str(s),
+                Task::Owned(s) => out.push_str(&s),
+                Task::Exit(id) => {
+                    if let Some(pos) = active.iter().rposition(|&x| x == id) {
+                        active.remove(pos);
+                    }
+                }
+                Task::Val(cur, depth) => {
+                    if depth > MAX_FORMAT_DEPTH {
+                        out.push_str("...");
+                        continue;
+                    }
+                    match cur {
+                        Value::Int(n) => out.push_str(&n.to_string()),
+                        Value::Float(f) => {
+                            if f.fract() == 0.0 && f.is_finite() {
+                                out.push_str(&format!("{f:.1}"));
+                            } else {
+                                out.push_str(&f.to_string());
+                            }
+                        }
+                        Value::Sym(sym) => {
+                            out.push('"');
+                            out.push_str(intern.get(sym));
+                            out.push('"');
+                        }
+                        Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
+                        Value::None => out.push_str("none"),
+                        Value::Fn(id) => out.push_str(&format!("<fn#{}>", id.0)),
+                        Value::Builtin(id) => out.push_str(&format!("<builtin {}>", builtin_name(id))),
+                        Value::Module(id) => out.push_str(&format!("<module {}>", module_name(id))),
+                        Value::Obj(id) => match self.get(id) {
+                            Some(Obj::Text(s)) => {
+                                out.push('"');
+                                out.push_str(s);
+                                out.push('"');
+                            }
+                            Some(Obj::Model(def)) => {
+                                out.push_str(&format!("<model {}>", intern.get(def.name)));
+                            }
+                            Some(Obj::List(items)) => {
+                                if active.contains(&id) {
+                                    out.push_str("[...]");
+                                    continue;
+                                }
+                                active.push(id);
+                                out.push('[');
+                                tasks.push(Task::Exit(id));
+                                tasks.push(Task::Lit("]"));
+                                for (idx, &item) in items.iter().enumerate().rev() {
+                                    tasks.push(Task::Val(item, depth + 1));
+                                    if idx > 0 {
+                                        tasks.push(Task::Lit(", "));
+                                    }
+                                }
+                            }
+                            Some(Obj::Map(map)) => {
+                                if active.contains(&id) {
+                                    out.push_str("{...}");
+                                    continue;
+                                }
+                                active.push(id);
+                                out.push('{');
+                                tasks.push(Task::Exit(id));
+                                tasks.push(Task::Lit("}"));
+                                let entries = map.entries();
+                                for (idx, &(k, v)) in entries.iter().enumerate().rev() {
+                                    tasks.push(Task::Val(v, depth + 1));
+                                    tasks.push(Task::Owned(format!("{}: ", intern.get(k))));
+                                    if idx > 0 {
+                                        tasks.push(Task::Lit(", "));
+                                    }
+                                }
+                            }
+                            Some(Obj::Instance(inst)) => {
+                                let Some(def) = self.model_def(inst.model_id) else {
+                                    out.push_str("<instance>");
+                                    continue;
+                                };
+                                let mname = intern.get(def.name);
+                                if active.contains(&id) {
+                                    out.push_str(&format!("{mname}(...)"));
+                                    continue;
+                                }
+                                active.push(id);
+                                out.push_str(mname);
+                                out.push('(');
+                                tasks.push(Task::Exit(id));
+                                tasks.push(Task::Lit(")"));
+                                for (idx, (&(fname, _), &fval)) in
+                                    def.fields.iter().zip(inst.fields.iter()).enumerate().rev()
+                                {
+                                    tasks.push(Task::Val(fval, depth + 1));
+                                    tasks.push(Task::Owned(format!("{}: ", intern.get(fname))));
+                                    if idx > 0 {
+                                        tasks.push(Task::Lit(", "));
+                                    }
+                                }
+                            }
+                            None => out.push_str("none"),
+                        },
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Iterative tri-color mark-sweep collector. Reclaims cycles without native recursion.
+    pub fn collect(&mut self, roots: impl IntoIterator<Item = Value>) {
+        let mut mark_stack = Vec::new();
+        for root in roots {
+            if let Value::Obj(id) = root {
+                self.mark_gray(id, &mut mark_stack);
+            }
+        }
+
+        while let Some(id) = mark_stack.pop() {
+            let Some(slot) = self.slots.get_mut(id.0 as usize) else {
+                continue;
+            };
+            slot.color = COLOR_BLACK;
+            let Some(obj) = slot.obj.as_ref() else {
+                continue;
+            };
+            let mut children = Vec::new();
+            match obj {
+                Obj::Text(_) => {}
+                Obj::List(items) => {
+                    for &item in items {
+                        if let Value::Obj(child) = item {
+                            children.push(child);
+                        }
+                    }
+                }
+                Obj::Map(map) => {
+                    for &(_, v) in map.entries() {
+                        if let Value::Obj(child) = v {
+                            children.push(child);
+                        }
+                    }
+                }
+                Obj::Model(def) => {
+                    for &(_, def_val) in &def.fields {
+                        if let Some(Value::Obj(child)) = def_val {
+                            children.push(child);
+                        }
+                    }
+                }
+                Obj::Instance(inst) => {
+                    children.push(inst.model_id);
+                    for &fval in &inst.fields {
+                        if let Value::Obj(child) = fval {
+                            children.push(child);
+                        }
+                    }
+                }
+            }
+            for child in children {
+                self.mark_gray(child, &mut mark_stack);
+            }
+        }
+
+        let mut live = 0usize;
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.obj.is_some() {
+                if slot.color == COLOR_WHITE {
+                    slot.obj = None;
+                    self.free_list.push(idx as u32);
+                } else {
+                    slot.color = COLOR_WHITE;
+                    live += 1;
+                }
+            }
+        }
+        self.live_count = live;
+        self.collections += 1;
+        self.remembered.clear();
+        self.gc_threshold = (live.saturating_mul(2)).max(INITIAL_GC_THRESHOLD);
+    }
+
+    fn mark_gray(&mut self, id: ObjId, mark_stack: &mut Vec<ObjId>) {
+        if let Some(slot) = self.slots.get_mut(id.0 as usize)
+            && slot.obj.is_some()
+            && slot.color == COLOR_WHITE
+        {
+            slot.color = 1;
+            mark_stack.push(id);
+        }
+    }
+}

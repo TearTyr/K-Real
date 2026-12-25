@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+pub mod arena;
 pub mod ast;
 pub mod bytecode;
 pub mod error;
+pub mod intern;
 pub mod json;
 pub mod lexer;
 pub mod parser;
@@ -14,6 +16,7 @@ pub mod vm;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
+pub use crate::arena::GcStats;
 use crate::bytecode::CompiledProgram;
 use crate::error::KError;
 use crate::lexer::Lexer;
@@ -490,6 +493,14 @@ impl Session {
         self.vm.run_chunk(chunk_id, host)
     }
 
+    pub fn format_value(&self, val: Value) -> String {
+        self.vm.format_value(val)
+    }
+
+    pub fn gc_stats(&self) -> GcStats {
+        self.vm.gc_stats()
+    }
+
     pub fn reset(&mut self) {
         self.vm = Vm::new(CompiledProgram::new());
     }
@@ -516,8 +527,17 @@ pub fn disassemble_source(source: &str) -> Result<String, KError> {
 }
 
 pub fn run_source(source: &str, host: &mut dyn Host) -> Result<Value, KError> {
+    let (val, _) = run_source_with_stats(source, host)?;
+    Ok(val)
+}
+
+pub fn run_source_with_stats(
+    source: &str,
+    host: &mut dyn Host,
+) -> Result<(Value, GcStats), KError> {
     let program = compile_source(source)?;
     let entry = program.entry_chunk;
     let mut vm = Vm::new(program);
-    vm.run_chunk(entry, host)
+    let val = vm.run_chunk(entry, host)?;
+    Ok((val, vm.gc_stats()))
 }
