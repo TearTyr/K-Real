@@ -256,7 +256,7 @@ impl<'a> Vm<'a> {
                 let start = self.stack.len().saturating_sub(count * 2);
                 let raw: Vec<Value> = self.stack.drain(start..).collect();
                 let mut map = OrderedMap::new();
-                for pair in raw.chunks_exact(2) {
+                for pair in raw.as_chunks::<2>().0 {
                     if let Value::Text(k) = &pair[0] {
                         map.insert(k.clone(), pair[1].clone());
                     }
