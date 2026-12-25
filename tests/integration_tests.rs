@@ -299,14 +299,14 @@ print m.keys()
 fn v02_sort_rejects_mixed_types_and_nan() {
     let err = exec(r#"x = [1, "a"]; x.sort()"#).expect_err("mixed sort must fail");
     assert!(err.contains("all numbers or all text"));
-    let err = exec("x = [1.0, 0.0 / 0.0]; x.sort()").expect_err("NaN sort must fail");
+    let err = exec("x = [1.0, (-1.0) ^ 0.5]; x.sort()").expect_err("NaN sort must fail");
     assert!(err.contains("NaN"));
 }
 
 #[test]
 fn v02_math_floor_ceil_round_reject_non_finite() {
     for fn_name in ["floor", "ceil", "round"] {
-        let src = format!("use math\nprint math.{fn_name}(0.0 / 0.0)\n");
+        let src = format!("use math\nprint math.{fn_name}((-1.0) ^ 0.5)\n");
         let err = exec(&src).expect_err("NaN conversion must error");
         assert!(err.contains("out of int range"), "{err}");
     }
