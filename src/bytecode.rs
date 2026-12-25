@@ -138,9 +138,26 @@ pub struct CompiledProgram {
     pub entry_chunk: usize,
 }
 
+impl Default for CompiledProgram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompiledProgram {
+    pub fn new() -> Self {
+        Self {
+            chunks: Vec::new(),
+            functions: Vec::new(),
+            entry_chunk: 0,
+        }
+    }
+
     pub fn disassemble(&self) -> String {
-        let mut out = self.chunks[self.entry_chunk].disassemble("<script>");
+        let Some(entry) = self.chunks.get(self.entry_chunk) else {
+            return String::new();
+        };
+        let mut out = entry.disassemble("<script>");
         for func in &self.functions {
             out.push('\n');
             out.push_str(&self.chunks[func.chunk_id].disassemble(&format!("when {}", func.name)));
@@ -163,25 +180,69 @@ struct LoopCtx {
 }
 
 pub fn compile(stmts: &[Stmt]) -> Result<CompiledProgram, KError> {
+    let mut program = CompiledProgram::new();
+    program.entry_chunk = compile_into(stmts, &mut program, false)?;
+    Ok(program)
+}
+
+/// Appends a new compiled chunk and functions into an existing program (for REPL sessions).
+/// Rolls back cleanly on compile error so no partial chunks or functions leak.
+pub fn compile_into(
+    stmts: &[Stmt],
+    program: &mut CompiledProgram,
+    return_last_expr: bool,
+) -> Result<usize, KError> {
+    let orig_chunks = program.chunks.len();
+    let orig_funcs = program.functions.len();
+    let entry_id = orig_chunks;
+
+    let mut chunks = std::mem::take(&mut program.chunks);
+    let mut functions = std::mem::take(&mut program.functions);
+    chunks.push(Chunk::new());
+
     let mut compiler = Compiler {
-        chunks: vec![Chunk::new()],
-        functions: Vec::new(),
-        chunk_stack: vec![0],
+        chunks,
+        functions,
+        chunk_stack: vec![entry_id],
         loop_stack: Vec::new(),
         try_depth: 0,
     };
 
-    for stmt in stmts {
-        compiler.compile_stmt(stmt)?;
-    }
-    compiler.emit(OpCode::Const(Value::None), 0);
-    compiler.emit(OpCode::Return, 0);
+    let result = compile_entry_stmts(&mut compiler, stmts, return_last_expr);
+    chunks = compiler.chunks;
+    functions = compiler.functions;
 
-    Ok(CompiledProgram {
-        chunks: compiler.chunks,
-        functions: compiler.functions,
-        entry_chunk: 0,
-    })
+    if result.is_err() {
+        chunks.truncate(orig_chunks);
+        functions.truncate(orig_funcs);
+    }
+    program.chunks = chunks;
+    program.functions = functions;
+    result?;
+    Ok(entry_id)
+}
+
+fn compile_entry_stmts(
+    compiler: &mut Compiler,
+    stmts: &[Stmt],
+    return_last_expr: bool,
+) -> Result<(), KError> {
+    let mut returned_expr = false;
+    if let Some((last, prefix)) = stmts.split_last() {
+        compiler.compile_block(prefix)?;
+        if return_last_expr && let StmtKind::Expr(expr) = &last.kind {
+            compiler.compile_expr(expr)?;
+            compiler.emit(OpCode::Return, last.line);
+            returned_expr = true;
+        } else {
+            compiler.compile_stmt(last)?;
+        }
+    }
+    if !returned_expr {
+        compiler.emit(OpCode::Const(Value::None), 0);
+        compiler.emit(OpCode::Return, 0);
+    }
+    Ok(())
 }
 
 struct Compiler {
@@ -254,7 +315,6 @@ impl Compiler {
         Ok(())
     }
 
-    /// Compiles a loop body, then patches the exit jump and every `break`.
     fn compile_loop(
         &mut self,
         kind: LoopKind,
@@ -516,7 +576,6 @@ impl Compiler {
         let chunk_id = self.chunks.len();
         self.chunks.push(Chunk::new());
         let saved_try_depth = self.try_depth;
-        // A function body cannot `break` or `continue` a loop outside it.
         let saved_loops = std::mem::take(&mut self.loop_stack);
         self.try_depth = 0;
         self.chunk_stack.push(chunk_id);

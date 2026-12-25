@@ -5,10 +5,12 @@ pub mod bytecode;
 pub mod error;
 pub mod lexer;
 pub mod parser;
+pub mod stdlib;
 pub mod token;
 pub mod value;
 pub mod vm;
 
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
 use crate::bytecode::CompiledProgram;
@@ -17,16 +19,52 @@ use crate::lexer::Lexer;
 use crate::value::Value;
 use crate::vm::Vm;
 
+/// Hard cap for single-file reads/writes and text expansions (16 MiB).
+pub const MAX_FS_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_INPUT_BYTES: u64 = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_DIR_ENTRIES: usize = 10_000;
+
 /// Platform bridge so K-Real runs cleanly on native OS, tests, and WebAssembly.
 pub trait Host {
     fn write_out(&mut self, text: &str);
     fn elapsed_ms(&self) -> f64;
+
+    fn read_line(&mut self, _prompt: &str) -> Result<String, KError> {
+        Err(KError::runtime("input() is not supported on this host", 0))
+    }
+
+    fn fs_read(&mut self, _path: &str) -> Result<String, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_write(&mut self, _path: &str, _content: &str) -> Result<(), KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_append(&mut self, _path: &str, _content: &str) -> Result<(), KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_exists(&self, _path: &str) -> Result<bool, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_list_dir(&self, _path: &str) -> Result<Vec<String>, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn dom_call(&mut self, _op: &str, _args: &[String]) -> Result<Option<String>, KError> {
+        Err(KError::runtime("web.dom is not supported on this host", 0))
+    }
 }
 
-/// Native stdout host with monotonic elapsed timing (falls back to 0.0 on bare WASM).
+/// Native stdout host with gated filesystem access (disabled unless `with_fs(true)`).
 pub struct NativeHost {
     #[cfg(not(target_arch = "wasm32"))]
     start: std::time::Instant,
+    allow_fs: bool,
 }
 
 impl Default for NativeHost {
@@ -37,10 +75,32 @@ impl Default for NativeHost {
 
 impl NativeHost {
     pub fn new() -> Self {
+        Self::with_fs(false)
+    }
+
+    pub fn with_fs(allow_fs: bool) -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             start: std::time::Instant::now(),
+            allow_fs,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn require_fs(&self) -> Result<(), KError> {
+        if !self.allow_fs {
+            return Err(KError::runtime(
+                "File access disabled — pass --allow-fs to enable sys.fs",
+                0,
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn require_fs(&self) -> Result<(), KError> {
+        let _ = self.allow_fs;
+        Err(KError::runtime("sys.fs is not supported on WebAssembly", 0))
     }
 }
 
@@ -60,12 +120,131 @@ impl Host for NativeHost {
             0.0
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
+        use std::io::BufRead;
+        if !prompt.is_empty() {
+            self.write_out(prompt);
+            let _ = std::io::stdout().flush();
+        }
+        let stdin = std::io::stdin();
+        let mut buf = String::new();
+        stdin
+            .lock()
+            .take(MAX_INPUT_BYTES)
+            .read_line(&mut buf)
+            .map_err(|e| KError::runtime(format!("Failed to read input: {e}"), 0))?;
+        while buf.ends_with('\n') || buf.ends_with('\r') {
+            buf.pop();
+        }
+        Ok(buf)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_read(&mut self, path: &str) -> Result<String, KError> {
+        use std::io::Read;
+        self.require_fs()?;
+        let file = std::fs::File::open(path)
+            .map_err(|e| KError::runtime(format!("Cannot open '{path}': {e}"), 0))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| KError::runtime(format!("Cannot stat '{path}': {e}"), 0))?;
+        if meta.len() > MAX_FS_BYTES as u64 {
+            return Err(KError::runtime(
+                format!("File '{path}' exceeds 16 MiB read limit"),
+                0,
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take((MAX_FS_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| KError::runtime(format!("Cannot read '{path}': {e}"), 0))?;
+        if bytes.len() > MAX_FS_BYTES {
+            return Err(KError::runtime(
+                format!("File '{path}' exceeds 16 MiB read limit"),
+                0,
+            ));
+        }
+        String::from_utf8(bytes)
+            .map_err(|_| KError::runtime(format!("File '{path}' is not valid UTF-8 text"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_write(&mut self, path: &str, content: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        if content.len() > MAX_FS_BYTES {
+            return Err(KError::runtime("Write payload exceeds 16 MiB limit", 0));
+        }
+        std::fs::write(path, content)
+            .map_err(|e| KError::runtime(format!("Cannot write '{path}': {e}"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_append(&mut self, path: &str, content: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        if content.len() > MAX_FS_BYTES {
+            return Err(KError::runtime("Append payload exceeds 16 MiB limit", 0));
+        }
+        let existing = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if existing.saturating_add(content.len() as u64) > MAX_FS_BYTES as u64 {
+            return Err(KError::runtime(
+                format!("Appending to '{path}' exceeds 16 MiB limit"),
+                0,
+            ));
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| KError::runtime(format!("Cannot open '{path}' for append: {e}"), 0))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| KError::runtime(format!("Cannot append to '{path}': {e}"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_exists(&self, path: &str) -> Result<bool, KError> {
+        self.require_fs()?;
+        Ok(std::path::Path::new(path).exists())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_list_dir(&self, path: &str) -> Result<Vec<String>, KError> {
+        self.require_fs()?;
+        let entries = std::fs::read_dir(path)
+            .map_err(|e| KError::runtime(format!("Cannot list directory '{path}': {e}"), 0))?;
+        let mut names = Vec::new();
+        for entry in entries {
+            if names.len() >= MAX_DIR_ENTRIES {
+                return Err(KError::runtime(
+                    format!("Directory '{path}' exceeds {MAX_DIR_ENTRIES} entry limit"),
+                    0,
+                ));
+            }
+            let entry =
+                entry.map_err(|e| KError::runtime(format!("Directory read error: {e}"), 0))?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn fs_read(&mut self, _path: &str) -> Result<String, KError> {
+        self.require_fs()?;
+        Ok(String::new())
+    }
 }
 
-/// Deterministic in-memory host used by tests and embedders.
+/// Deterministic in-memory host used by tests and embedders (never touches disk).
 pub struct BufferHost {
     pub output: String,
     pub clock_ms: f64,
+    pub inputs: VecDeque<String>,
+    pub files: HashMap<String, String>,
+    pub allow_fs: bool,
+    pub dom_text: HashMap<String, String>,
+    pub dom_log: Vec<(String, Vec<String>)>,
 }
 
 impl Default for BufferHost {
@@ -79,7 +258,22 @@ impl BufferHost {
         Self {
             output: String::new(),
             clock_ms: 0.0,
+            inputs: VecDeque::new(),
+            files: HashMap::new(),
+            allow_fs: true,
+            dom_text: HashMap::new(),
+            dom_log: Vec::new(),
         }
+    }
+
+    fn require_fs(&self) -> Result<(), KError> {
+        if !self.allow_fs {
+            return Err(KError::runtime(
+                "File access disabled — pass --allow-fs to enable sys.fs",
+                0,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -90,6 +284,121 @@ impl Host for BufferHost {
 
     fn elapsed_ms(&self) -> f64 {
         self.clock_ms
+    }
+
+    fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
+        if !prompt.is_empty() {
+            self.output.push_str(prompt);
+        }
+        Ok(self.inputs.pop_front().unwrap_or_default())
+    }
+
+    fn fs_read(&mut self, path: &str) -> Result<String, KError> {
+        self.require_fs()?;
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| KError::runtime(format!("Cannot open '{path}': not found"), 0))
+    }
+
+    fn fs_write(&mut self, path: &str, content: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        if content.len() > MAX_FS_BYTES {
+            return Err(KError::runtime("Write payload exceeds 16 MiB limit", 0));
+        }
+        self.files.insert(path.to_string(), content.to_string());
+        Ok(())
+    }
+
+    fn fs_append(&mut self, path: &str, content: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        let current = self.files.entry(path.to_string()).or_default();
+        if current.len().saturating_add(content.len()) > MAX_FS_BYTES {
+            return Err(KError::runtime("Append exceeds 16 MiB limit", 0));
+        }
+        current.push_str(content);
+        Ok(())
+    }
+
+    fn fs_exists(&self, path: &str) -> Result<bool, KError> {
+        self.require_fs()?;
+        Ok(self.files.contains_key(path))
+    }
+
+    fn fs_list_dir(&self, path: &str) -> Result<Vec<String>, KError> {
+        self.require_fs()?;
+        let prefix = if path == "." || path.is_empty() {
+            ""
+        } else {
+            path.trim_end_matches('/')
+        };
+        let mut names: Vec<String> = self
+            .files
+            .keys()
+            .filter(|k| prefix.is_empty() || k.starts_with(prefix))
+            .cloned()
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn dom_call(&mut self, op: &str, args: &[String]) -> Result<Option<String>, KError> {
+        self.dom_log.push((op.to_string(), args.to_vec()));
+        match op {
+            "set_text" => {
+                if args.len() == 2 {
+                    self.dom_text.insert(args[0].clone(), args[1].clone());
+                }
+                Ok(None)
+            }
+            "get_text" => Ok(Some(
+                args.first()
+                    .and_then(|id| self.dom_text.get(id))
+                    .cloned()
+                    .unwrap_or_default(),
+            )),
+            "clear" => {
+                if let Some(id) = args.first() {
+                    self.dom_text.remove(id);
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+/// Persistent interactive session used by `kreal repl` and embedders.
+pub struct Session {
+    vm: Vm,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self {
+            vm: Vm::new(CompiledProgram::new()),
+        }
+    }
+
+    pub fn eval_source(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, KError> {
+        let tokens = Lexer::new(source).tokenize()?;
+        let stmts = parser::parse(tokens)?;
+        let chunk_id = bytecode::compile_into(&stmts, self.vm.program_mut(), true)?;
+        self.vm.run_chunk(chunk_id, host)
+    }
+
+    pub fn reset(&mut self) {
+        self.vm = Vm::new(CompiledProgram::new());
+    }
+
+    pub fn user_vars(&self) -> Vec<(String, String)> {
+        self.vm.user_vars()
     }
 }
 
@@ -111,6 +420,7 @@ pub fn disassemble_source(source: &str) -> Result<String, KError> {
 
 pub fn run_source(source: &str, host: &mut dyn Host) -> Result<Value, KError> {
     let program = compile_source(source)?;
-    let mut vm = Vm::new(program, host);
-    vm.run()
+    let entry = program.entry_chunk;
+    let mut vm = Vm::new(program);
+    vm.run_chunk(entry, host)
 }

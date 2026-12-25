@@ -5,10 +5,15 @@ use std::rc::Rc;
 use crate::Host;
 use crate::bytecode::{CompiledProgram, OpCode};
 use crate::error::KError;
+use crate::stdlib::{
+    as_float, call_builtin, call_dom, call_fs, call_list_method, call_map_method, call_math,
+    call_text_method, resolve_index,
+};
 use crate::value::{Instance, ModelDef, OrderedMap, Value};
 
 const MAX_CALL_DEPTH: usize = 256;
 const MAX_STACK_SIZE: usize = 16_384;
+const BUILTIN_NAMES: [&str; 6] = ["len", "type_of", "text", "num", "range", "input"];
 
 enum LoopState {
     Iter { items: Vec<Value>, index: usize },
@@ -32,9 +37,8 @@ struct ExceptionHandler {
     err_name: String,
 }
 
-pub struct Vm<'a> {
+pub struct Vm {
     program: CompiledProgram,
-    host: &'a mut dyn Host,
     stack: Vec<Value>,
     globals: HashMap<String, Value>,
     global_consts: HashSet<String>,
@@ -42,38 +46,56 @@ pub struct Vm<'a> {
     handlers: Vec<ExceptionHandler>,
 }
 
-impl<'a> Vm<'a> {
-    pub fn new(program: CompiledProgram, host: &'a mut dyn Host) -> Self {
+impl Vm {
+    pub fn new(program: CompiledProgram) -> Self {
         let mut globals = HashMap::new();
-        for name in ["len", "type_of", "text", "num", "range"] {
+        for name in BUILTIN_NAMES {
             globals.insert(name.to_string(), Value::Builtin(name));
         }
-        let entry_chunk = program.entry_chunk;
         Self {
             program,
-            host,
             stack: Vec::with_capacity(64),
             globals,
             global_consts: HashSet::new(),
-            frames: vec![CallFrame {
-                chunk_id: entry_chunk,
-                ip: 0,
-                locals: HashMap::new(),
-                local_consts: HashSet::new(),
-                loops: Vec::new(),
-                handler_base: 0,
-            }],
+            frames: Vec::new(),
             handlers: Vec::new(),
         }
     }
 
-    pub fn run(&mut self) -> Result<Value, KError> {
+    pub fn program_mut(&mut self) -> &mut CompiledProgram {
+        &mut self.program
+    }
+
+    pub fn user_vars(&self) -> Vec<(String, String)> {
+        let mut entries: Vec<(String, String)> = self
+            .globals
+            .iter()
+            .filter(|(k, _)| !BUILTIN_NAMES.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.display_debug()))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
+    pub fn run_chunk(&mut self, chunk_id: usize, host: &mut dyn Host) -> Result<Value, KError> {
+        self.frames.clear();
+        self.stack.clear();
+        self.handlers.clear();
+        self.frames.push(CallFrame {
+            chunk_id,
+            ip: 0,
+            locals: HashMap::new(),
+            local_consts: HashSet::new(),
+            loops: Vec::new(),
+            handler_base: 0,
+        });
+
         while !self.frames.is_empty() {
-            let (chunk_id, ip) = match self.frames.last() {
+            let (cur_chunk, ip) = match self.frames.last() {
                 Some(f) => (f.chunk_id, f.ip),
                 None => break,
             };
-            let chunk = &self.program.chunks[chunk_id];
+            let chunk = &self.program.chunks[cur_chunk];
             if ip >= chunk.code.len() {
                 self.frames.pop();
                 continue;
@@ -84,14 +106,18 @@ impl<'a> Vm<'a> {
                 frame.ip += 1;
             }
 
-            if let Err(err) = self.exec_op(op, line) {
-                self.recover(err)?;
+            if let Err(err) = self.exec_op(op, line, host)
+                && let Err(fatal) = self.recover(err)
+            {
+                self.frames.clear();
+                self.stack.clear();
+                self.handlers.clear();
+                return Err(fatal);
             }
         }
         Ok(self.stack.pop().unwrap_or(Value::None))
     }
 
-    /// Unwinds to the nearest `catch`, or returns the error if there is none.
     fn recover(&mut self, err: KError) -> Result<(), KError> {
         let Some(handler) = self.handlers.pop() else {
             return Err(err);
@@ -107,8 +133,6 @@ impl<'a> Vm<'a> {
         self.bind(handler.err_name, message, err.line)
     }
 
-    /// Binds a loop variable, `catch` name or parameter default:
-    /// global at the top level, local inside a function.
     fn bind(&mut self, name: String, val: Value, line: usize) -> Result<(), KError> {
         let top_level = self.frames.len() == 1;
         let is_const = if top_level {
@@ -146,7 +170,7 @@ impl<'a> Vm<'a> {
             .ok_or_else(|| KError::runtime("Internal stack underflow", line))
     }
 
-    fn exec_op(&mut self, op: OpCode, line: usize) -> Result<(), KError> {
+    fn exec_op(&mut self, op: OpCode, line: usize, host: &mut dyn Host) -> Result<(), KError> {
         match op {
             OpCode::Const(val) => self.push(val, line)?,
             OpCode::Pop => {
@@ -288,20 +312,19 @@ impl<'a> Vm<'a> {
             }
             OpCode::Import(path) => {
                 let joined = path.join(".");
-                match joined.as_str() {
-                    "math" => {
-                        self.globals.insert(joined, Value::Module("math"));
-                    }
-                    "web.dom" | "sys.fs" => {
-                        return Err(KError::runtime(
-                            format!("Module '{joined}' is planned for K-Real v0.2"),
-                            line,
-                        ));
-                    }
+                let binding = path
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| KError::runtime("Empty module path", line))?;
+                let module = match joined.as_str() {
+                    "math" => Value::Module("math"),
+                    "sys.fs" => Value::Module("fs"),
+                    "web.dom" => Value::Module("dom"),
                     _ => {
                         return Err(KError::runtime(format!("Unknown module '{joined}'"), line));
                     }
-                }
+                };
+                self.bind(binding, module, line)?;
             }
             OpCode::GetField(name) => {
                 let obj = self.pop(line)?;
@@ -349,14 +372,27 @@ impl<'a> Vm<'a> {
                 let start = self.stack.len().saturating_sub(argc);
                 let args: Vec<Value> = self.stack.drain(start..).collect();
                 let obj = self.pop(line)?;
-                let res = self.call_method(obj, &method, args, line)?;
+                let res = match obj {
+                    Value::List(list) => call_list_method(list, &method, args, line)?,
+                    Value::Text(s) => call_text_method(s, &method, args, line)?,
+                    Value::Map(map) => call_map_method(map, &method, args, line)?,
+                    Value::Module("math") => call_math(&method, &args, line)?,
+                    Value::Module("fs") => call_fs(&method, &args, host, line)?,
+                    Value::Module("dom") => call_dom(&method, &args, host, line)?,
+                    other => {
+                        return Err(KError::runtime(
+                            format!("{} has no method '{method}'", other.type_name()),
+                            line,
+                        ));
+                    }
+                };
                 self.push(res, line)?;
             }
             OpCode::Call(arg_names) => {
                 let start = self.stack.len().saturating_sub(arg_names.len());
                 let args: Vec<Value> = self.stack.drain(start..).collect();
                 let callee = self.pop(line)?;
-                self.call_value(callee, arg_names, args, line)?;
+                self.call_value(callee, arg_names, args, host, line)?;
             }
             OpCode::Neg => {
                 let v = self.pop(line)?;
@@ -523,18 +559,18 @@ impl<'a> Vm<'a> {
             }
             OpCode::Print => {
                 let val = self.pop(line)?;
-                self.host.write_out(&format!("{}\n", val.display_raw()));
+                host.write_out(&format!("{}\n", val.display_raw()));
             }
             OpCode::Show => {
                 let val = self.pop(line)?;
-                let elapsed = self.host.elapsed_ms();
+                let elapsed = host.elapsed_ms();
                 let depth = self.frames.len().saturating_sub(1);
                 let out = format!(
                     "[{elapsed:.3}ms] [line:{line}] [depth:{depth}] [{}] {}\n",
                     val.type_name(),
                     val.display_debug()
                 );
-                self.host.write_out(&out);
+                host.write_out(&out);
             }
             OpCode::Assert { has_msg } => {
                 let msg = if has_msg {
@@ -636,107 +672,12 @@ impl<'a> Vm<'a> {
         }
     }
 
-    fn call_method(
-        &self,
-        obj: Value,
-        method: &str,
-        args: Vec<Value>,
-        line: usize,
-    ) -> Result<Value, KError> {
-        match obj {
-            Value::List(list) => match method {
-                "add" => {
-                    expect_argc(method, 1, args.len(), line)?;
-                    list.borrow_mut().push(args[0].clone());
-                    Ok(Value::None)
-                }
-                "pop" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    list.borrow_mut()
-                        .pop()
-                        .ok_or_else(|| KError::runtime("Cannot pop from empty list", line))
-                }
-                "len" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    Ok(Value::Int(list.borrow().len() as i64))
-                }
-                "get" => {
-                    expect_argc(method, 1, args.len(), line)?;
-                    let i = as_int(&args[0], method, line)?;
-                    let b = list.borrow();
-                    let pos = resolve_index(i, b.len(), line)?;
-                    Ok(b[pos].clone())
-                }
-                _ => Err(KError::runtime(
-                    format!("list has no method '{method}'"),
-                    line,
-                )),
-            },
-            Value::Text(s) => match method {
-                "len" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    Ok(Value::Int(s.chars().count() as i64))
-                }
-                "upper" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    Ok(Value::Text(s.to_uppercase()))
-                }
-                "lower" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    Ok(Value::Text(s.to_lowercase()))
-                }
-                "contains" => {
-                    expect_argc(method, 1, args.len(), line)?;
-                    match &args[0] {
-                        Value::Text(sub) => Ok(Value::Bool(s.contains(sub.as_str()))),
-                        other => Err(KError::runtime(
-                            format!("contains() expects text, got {}", other.type_name()),
-                            line,
-                        )),
-                    }
-                }
-                _ => Err(KError::runtime(
-                    format!("text has no method '{method}'"),
-                    line,
-                )),
-            },
-            Value::Map(map) => match method {
-                "len" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    Ok(Value::Int(map.borrow().len() as i64))
-                }
-                "keys" => {
-                    expect_argc(method, 0, args.len(), line)?;
-                    Ok(Value::List(Rc::new(RefCell::new(map.borrow().keys()))))
-                }
-                "has" => {
-                    expect_argc(method, 1, args.len(), line)?;
-                    match &args[0] {
-                        Value::Text(k) => Ok(Value::Bool(map.borrow().contains_key(k))),
-                        other => Err(KError::runtime(
-                            format!("has() expects text key, got {}", other.type_name()),
-                            line,
-                        )),
-                    }
-                }
-                _ => Err(KError::runtime(
-                    format!("map has no method '{method}'"),
-                    line,
-                )),
-            },
-            Value::Module("math") => call_math(method, &args, line),
-            other => Err(KError::runtime(
-                format!("{} has no method '{method}'", other.type_name()),
-                line,
-            )),
-        }
-    }
-
     fn call_value(
         &mut self,
         callee: Value,
         arg_names: Vec<Option<String>>,
         args: Vec<Value>,
+        host: &mut dyn Host,
         line: usize,
     ) -> Result<(), KError> {
         match callee {
@@ -837,7 +778,6 @@ impl<'a> Vm<'a> {
                     }
                     given.insert(field_name, val);
                 }
-                // Build in declaration order so `show` output is predictable.
                 let mut fields = OrderedMap::new();
                 for (fname, fdef) in &def.fields {
                     let val = match (given.get(fname), fdef) {
@@ -870,7 +810,7 @@ impl<'a> Vm<'a> {
                         line,
                     ));
                 }
-                let res = call_builtin(name, &args, line)?;
+                let res = call_builtin(name, &args, host, line)?;
                 self.push(res, line)
             }
             other => Err(KError::runtime(
@@ -945,7 +885,6 @@ impl<'a> Vm<'a> {
                 return Err(KError::runtime("Division by zero", line));
             }
             (Value::Int(x), Value::Int(y)) => {
-                // `checked_rem` is None for i64::MIN and -1, where `%` would panic.
                 let rem = x
                     .checked_rem(y)
                     .ok_or_else(|| KError::runtime("Integer overflow in division", line))?;
@@ -1068,200 +1007,5 @@ impl<'a> Vm<'a> {
             }
         };
         self.push(Value::Bool(found), line)
-    }
-}
-
-fn resolve_index(i: i64, len: usize, line: usize) -> Result<usize, KError> {
-    let resolved = if i < 0 {
-        (len as i64).checked_add(i)
-    } else {
-        Some(i)
-    };
-    match resolved {
-        Some(pos) if pos >= 0 && (pos as usize) < len => Ok(pos as usize),
-        _ => Err(KError::runtime(
-            format!("Index {i} out of bounds for length {len}"),
-            line,
-        )),
-    }
-}
-
-fn expect_argc(name: &str, expected: usize, got: usize, line: usize) -> Result<(), KError> {
-    if expected != got {
-        return Err(KError::runtime(
-            format!("'{name}' expected {expected} argument(s), got {got}"),
-            line,
-        ));
-    }
-    Ok(())
-}
-
-fn as_int(val: &Value, ctx: &str, line: usize) -> Result<i64, KError> {
-    match val {
-        Value::Int(n) => Ok(*n),
-        other => Err(KError::runtime(
-            format!("'{ctx}' expected int, got {}", other.type_name()),
-            line,
-        )),
-    }
-}
-
-fn as_float(val: &Value, ctx: &str, line: usize) -> Result<f64, KError> {
-    match val {
-        Value::Int(n) => Ok(*n as f64),
-        Value::Float(f) => Ok(*f),
-        other => Err(KError::runtime(
-            format!("'{ctx}' expected number, got {}", other.type_name()),
-            line,
-        )),
-    }
-}
-
-fn call_builtin(name: &str, args: &[Value], line: usize) -> Result<Value, KError> {
-    match name {
-        "len" => {
-            expect_argc("len", 1, args.len(), line)?;
-            match &args[0] {
-                Value::List(l) => Ok(Value::Int(l.borrow().len() as i64)),
-                Value::Text(s) => Ok(Value::Int(s.chars().count() as i64)),
-                Value::Map(m) => Ok(Value::Int(m.borrow().len() as i64)),
-                other => Err(KError::runtime(
-                    format!("len() unsupported for {}", other.type_name()),
-                    line,
-                )),
-            }
-        }
-        "type_of" => {
-            expect_argc("type_of", 1, args.len(), line)?;
-            Ok(Value::Text(args[0].type_name().to_string()))
-        }
-        "text" => {
-            expect_argc("text", 1, args.len(), line)?;
-            Ok(Value::Text(args[0].display_raw()))
-        }
-        "num" => {
-            expect_argc("num", 1, args.len(), line)?;
-            match &args[0] {
-                Value::Int(n) => Ok(Value::Int(*n)),
-                Value::Float(f) => Ok(Value::Float(*f)),
-                Value::Text(s) => {
-                    let trimmed = s.trim();
-                    if let Ok(n) = trimmed.parse::<i64>() {
-                        Ok(Value::Int(n))
-                    } else if let Ok(f) = trimmed.parse::<f64>() {
-                        Ok(Value::Float(f))
-                    } else {
-                        Err(KError::runtime(
-                            format!("Cannot convert '{s}' to number"),
-                            line,
-                        ))
-                    }
-                }
-                other => Err(KError::runtime(
-                    format!("Cannot convert {} to number", other.type_name()),
-                    line,
-                )),
-            }
-        }
-        "range" => {
-            let (start, end) = match args.len() {
-                1 => (0, as_int(&args[0], "range", line)?),
-                2 => (
-                    as_int(&args[0], "range", line)?,
-                    as_int(&args[1], "range", line)?,
-                ),
-                got => {
-                    return Err(KError::runtime(
-                        format!("range() expected 1 or 2 arguments, got {got}"),
-                        line,
-                    ));
-                }
-            };
-            if end.saturating_sub(start) > 1_000_000 {
-                return Err(KError::runtime(
-                    "range() size limit (1,000,000) exceeded",
-                    line,
-                ));
-            }
-            let items: Vec<Value> = (start..end).map(Value::Int).collect();
-            Ok(Value::List(Rc::new(RefCell::new(items))))
-        }
-        _ => Err(KError::runtime(format!("Unknown built-in '{name}'"), line)),
-    }
-}
-
-fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KError> {
-    match method {
-        "abs" => {
-            expect_argc("math.abs", 1, args.len(), line)?;
-            match args[0] {
-                Value::Int(n) => {
-                    Ok(Value::Int(n.checked_abs().ok_or_else(|| {
-                        KError::runtime("Integer overflow in math.abs", line)
-                    })?))
-                }
-                Value::Float(f) => Ok(Value::Float(f.abs())),
-                ref other => Err(KError::runtime(
-                    format!("math.abs expects number, got {}", other.type_name()),
-                    line,
-                )),
-            }
-        }
-        "sqrt" => {
-            expect_argc("math.sqrt", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.sqrt", line)?;
-            if x < 0.0 {
-                return Err(KError::runtime(
-                    "math.sqrt domain error: negative input",
-                    line,
-                ));
-            }
-            Ok(Value::Float(x.sqrt()))
-        }
-        "floor" => {
-            expect_argc("math.floor", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.floor", line)?;
-            Ok(Value::Int(x.floor() as i64))
-        }
-        "ceil" => {
-            expect_argc("math.ceil", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.ceil", line)?;
-            Ok(Value::Int(x.ceil() as i64))
-        }
-        "round" => {
-            expect_argc("math.round", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.round", line)?;
-            Ok(Value::Int(x.round() as i64))
-        }
-        "min" => {
-            expect_argc("math.min", 2, args.len(), line)?;
-            let a = as_float(&args[0], "math.min", line)?;
-            let b = as_float(&args[1], "math.min", line)?;
-            Ok(if a <= b {
-                args[0].clone()
-            } else {
-                args[1].clone()
-            })
-        }
-        "max" => {
-            expect_argc("math.max", 2, args.len(), line)?;
-            let a = as_float(&args[0], "math.max", line)?;
-            let b = as_float(&args[1], "math.max", line)?;
-            Ok(if a >= b {
-                args[0].clone()
-            } else {
-                args[1].clone()
-            })
-        }
-        "pow" => {
-            expect_argc("math.pow", 2, args.len(), line)?;
-            let a = as_float(&args[0], "math.pow", line)?;
-            let b = as_float(&args[1], "math.pow", line)?;
-            Ok(Value::Float(a.powf(b)))
-        }
-        _ => Err(KError::runtime(
-            format!("math has no function '{method}'"),
-            line,
-        )),
     }
 }

@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "v0.2" ]
   pull_request:
     branches: [ "main" ]
 
@@ -37,11 +37,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Verify example scripts
+      - name: Verify examples and REPL
         run: |
           ./target/release/kreal check examples/ticket_system.kr
           ./target/release/kreal run examples/ticket_system.kr
           ./target/release/kreal run examples/basics.kr
+          printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'
 
       - name: Check WebAssembly (library) build
         run: cargo check --lib --target wasm32-unknown-unknown

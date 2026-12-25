@@ -34,6 +34,17 @@ impl OrderedMap {
         }
     }
 
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        let pos = self.index.remove(key)?;
+        let (_, val) = self.entries.remove(pos);
+        for idx in self.index.values_mut() {
+            if *idx > pos {
+                *idx -= 1;
+            }
+        }
+        Some(val)
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.index.get(key).map(|&pos| &self.entries[pos].1)
     }
@@ -55,6 +66,10 @@ impl OrderedMap {
             .iter()
             .map(|(k, _)| Value::Text(k.clone()))
             .collect()
+    }
+
+    pub fn values(&self) -> Vec<Value> {
+        self.entries.iter().map(|(_, v)| v.clone()).collect()
     }
 
     pub fn entries(&self) -> &[(String, Value)] {

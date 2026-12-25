@@ -261,3 +261,128 @@ fn model_fields_keep_declaration_order_and_reject_duplicates() {
     let err = exec(&format!("{model}x = T(1, \"Kai\", id: 2)\n")).expect_err("duplicate field");
     assert!(err.contains("Duplicate argument 'id'"));
 }
+
+#[test]
+fn v02_text_list_and_map_methods() {
+    let src = r#"
+s = "  hello,world,kreal  "
+parts = s.trim().split(",")
+print parts.join(" | ")
+print s.trim().replace("world", "web")
+print "kreal".starts_with("kr")
+print "kreal".ends_with("al")
+print "héllo".slice(0, 3)
+
+nums = [3, 1, 2.5, 2]
+nums.sort()
+print nums
+nums.reverse()
+print nums.slice(1, 3)
+print nums.remove(0)
+nums.clear()
+print len(nums)
+
+m = { a: 1, b: 2 }
+print m.values()
+print m.get("missing", 99)
+print m.remove("a")
+print m.keys()
+"#;
+    let out = exec(src).expect("v0.2 stdlib methods should succeed");
+    assert_eq!(
+        out,
+        "hello | world | kreal\nhello,web,kreal\ntrue\ntrue\nhél\n[1, 2, 2.5, 3]\n[2.5, 2]\n3\n0\n[1, 2]\n99\n1\n[\"b\"]\n"
+    );
+}
+
+#[test]
+fn v02_sort_rejects_mixed_types_and_nan() {
+    let err = exec(r#"x = [1, "a"]; x.sort()"#).expect_err("mixed sort must fail");
+    assert!(err.contains("all numbers or all text"));
+    let err = exec("x = [1.0, 0.0 / 0.0]; x.sort()").expect_err("NaN sort must fail");
+    assert!(err.contains("NaN"));
+}
+
+#[test]
+fn v02_math_floor_ceil_round_reject_non_finite() {
+    for fn_name in ["floor", "ceil", "round"] {
+        let src = format!("use math\nprint math.{fn_name}(0.0 / 0.0)\n");
+        let err = exec(&src).expect_err("NaN conversion must error");
+        assert!(err.contains("out of int range"), "{err}");
+    }
+}
+
+#[test]
+fn v02_fs_works_when_allowed_and_errors_when_blocked() {
+    let src = r#"
+use sys.fs
+fs.write("note.txt", "hello")
+fs.append("note.txt", " kreal")
+print fs.exists("note.txt")
+print fs.read("note.txt")
+print fs.list_dir(".")
+"#;
+    let mut host = BufferHost::new();
+    run_source(src, &mut host).expect("fs should work on BufferHost");
+    assert_eq!(host.output, "true\nhello kreal\n[\"note.txt\"]\n");
+
+    let mut locked = BufferHost::new();
+    locked.allow_fs = false;
+    let err = run_source(src, &mut locked).expect_err("locked fs must fail");
+    assert!(err.to_string().contains("--allow-fs"));
+}
+
+#[test]
+fn v02_import_respects_const_and_dom_bridge() {
+    let err = exec("const fs = 1\nuse sys.fs\n").expect_err("import must not overwrite const");
+    assert!(err.contains("Cannot reassign constant 'fs'"));
+
+    let src = r#"
+use web.dom
+dom.set_text("title", "K-Real Live")
+print dom.get_text("title")
+dom.clear("title")
+print dom.get_text("title")
+"#;
+    let mut host = BufferHost::new();
+    run_source(src, &mut host).expect("dom calls should succeed on BufferHost");
+    assert_eq!(host.output, "K-Real Live\n\n");
+    assert_eq!(host.dom_log.len(), 4);
+}
+
+#[test]
+fn v02_input_and_replace_guards() {
+    let mut host = BufferHost::new();
+    host.inputs.push_back("Kai".to_string());
+    run_source("name = input(\"> \")\nprint \"Hi {name}\"\n", &mut host)
+        .expect("input should succeed");
+    assert_eq!(host.output, "> Hi Kai\n");
+
+    let err = exec(r#"print "abc".replace("", "x")"#).expect_err("empty replace must fail");
+    assert!(err.contains("cannot be empty"));
+}
+
+#[test]
+fn v02_repl_session_persists_state_and_recovers_from_errors() {
+    let mut session = kreal::Session::new();
+    let mut host = BufferHost::new();
+
+    let v1 = session
+        .eval_source("x = 10", &mut host)
+        .expect("assign should work");
+    assert_eq!(v1.display_debug(), "none");
+
+    let v2 = session
+        .eval_source("when add_x(n): return x + n end", &mut host)
+        .expect("fn def should work");
+    assert_eq!(v2.display_debug(), "none");
+
+    assert!(session.eval_source("1 / 0", &mut host).is_err());
+    assert!(session.eval_source("break", &mut host).is_err());
+
+    let v3 = session
+        .eval_source("add_x(5)", &mut host)
+        .expect("state must survive runtime and compile errors");
+    assert_eq!(v3.display_debug(), "15");
+    assert!(session.user_vars().iter().any(|(k, _)| k == "x"));
+}

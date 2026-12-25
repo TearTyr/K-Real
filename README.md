@@ -2,20 +2,22 @@
 
 > ***"How you say it is how you code it."***
 
-**K-Real** (`.kr`) is a fast, stable, readable dynamic programming language built for **both software and web**. It blends **Python readability**, **Lua simplicity**, and **C#-style structural clarity**—easy enough to learn in one week, deep enough to master for real production systems.
+**K-Real** (`.kr`) is a personal, open-source dynamic programming language built for **both software and web**. It blends **Python readability**, **Lua simplicity**, and **C#-style `model` clarity**—easy enough to learn in one week, built as a clean alternative rather than a replacement for industry giants.
 
-## Why K-Real?
-- **Plan it = Type it:** Write logic almost the way you explain it out loud.
-- **Signature `print` vs `show`:**
-  - `print` = fast, raw output with zero diagnostic overhead.
-  - `show` = built-in diagnostic output with `[elapsed_ms] [line:N] [depth:D] [type] value`.
-- **Fast & Stable Core:** Compiles directly to bytecode executed by a stack VM with `#![forbid(unsafe_code)]`, checked integer math, and call-depth, stack and nesting limits.
-- **Modern *and* Legacy Friendly:** Zero external runtime dependencies and a clean `Host` trait—runs on modern desktops, servers, older/low-spec hardware, embedded wrappers, and WebAssembly (`wasm32-unknown-unknown`).
-- **Self-Hosting Roadmap:** Built in Rust today for safety and WASM reach, designed to bootstrap into K-Real itself as the language matures.
+## Where K-Real Fits
+**Strengths (our niche):**
+- **Plan it = Type it:** Plain intent keywords (`when`, `for each`, `repeat ... times`, `end`) that read cleanly aloud and edit smoothly on mobile or web.
+- **Signature `print` vs `show`:** `print` outputs raw text with zero diagnostic overhead; `show` emits `[elapsed_ms] [line:N] [depth:D] [type] value` without setting up a debugger.
+- **Safe by Default:** `#![forbid(unsafe_code)]`, checked integer math (including `checked_rem`), strict types (`5 + "hi"` errors cleanly), bounded nesting/calls/memory caps, and `--allow-fs` permission gating for file access.
+- **Portable & Lightweight:** Zero external runtime dependencies behind a clean `Host` trait—runs on modern machines, older/low-spec hardware, and WebAssembly (`wasm32-unknown-unknown`).
+
+**Honest Downsides (vs Python / Lua / JS / Rust):**
+- Tiny ecosystem—no massive package registry or C-extension stack like Python/npm.
+- Bytecode VM without a JIT yet—not intended to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
+- No closures or cycle-collecting GC yet (documented in [`docs/SPEC.md`](docs/SPEC.md)).
 
 ## Quick Example (`examples/ticket_system.kr`)
 ```kreal
-# Customer Ticket System
 customers = []
 next_ticket = 1
 
@@ -42,28 +44,22 @@ Requires Rust 1.88 or newer.
 
 ```bash
 cargo build --release
-./target/release/kreal run examples/ticket_system.kr     # Execute a .kr script
-./target/release/kreal check examples/ticket_system.kr   # Lex, parse & compile without running
-./target/release/kreal dis examples/ticket_system.kr     # Inspect generated K-Real bytecode
-./target/release/kreal version                           # Print version
-./target/release/kreal help                              # Print help
+./target/release/kreal repl                              # Interactive session
+./target/release/kreal run examples/ticket_system.kr     # Sandboxed (no file access)
+./target/release/kreal run --allow-fs script.kr          # Allow use sys.fs
+./target/release/kreal check examples/ticket_system.kr   # Lex, parse & compile only
+./target/release/kreal dis examples/ticket_system.kr     # Inspect bytecode
 ```
 
-## Goals & Roadmap
+## Roadmap
 - [x] **v0.1 (Foundation):** Spec, zero-dep Rust bytecode compiler & VM, `print`/`show`, `when`, `model`, `match`, `try/catch`, loops, `use math`, CI + WASM lib check.
-- [ ] **v0.2 (Stdlib & Web Bridge):** `web.dom` WASM bindings, `sys.fs` native bindings, REPL, string/list utility expansion.
-- [ ] **v0.3 (Performance Engine):** Register-style or superinstruction bytecode, inline caching, NaN-boxed `Value`, automated benchmark CI.
-- [ ] **v0.4 (Pro Layer):** Optional static type hints (`when add(a: int, b: int) -> int:`), `async when` / `await`, package manager.
-- [ ] **v1.0 (Self-Hosting):** Rewrite lexer, parser, and bytecode compiler in K-Real itself.
+- [ ] **v0.2 (Stdlib, REPL & Web Bridge):** `kreal repl`, expanded `text`/`list`/`map`, `input()`, gated `use sys.fs`, `use web.dom` host hook *(Commit 1)* → `kreal-wasm` browser playground, real benchmarks & release workflow *(Commit 2)*.
+- [ ] **v0.3 (Performance Engine):** Indexed local slots, NaN-boxed `Value`, inline caching.
+- [ ] **v0.4 (Pro Layer):** Optional static type hints, `async when` / `await`.
+- [ ] **v1.0 (Self-Hosting):** Rewrite lexer, parser, and compiler in K-Real itself.
 
-## Documentation
-- [`docs/SPEC.md`](docs/SPEC.md) — Complete v0.1 language rules & keywords
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — How every file works & how to extend it
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — Projected speed targets & benchmark plan
-- [`AGENTS.md`](AGENTS.md) — Guidelines for AI coding assistants
-
-## Developing Without a Laptop
-Open this repo in **GitHub Codespaces** (cloud VS Code in browser), or edit directly on GitHub—**GitHub Actions** automatically runs formatting, Clippy lints, tests, release build, example verification, and the WASM check on every push to `main` and every pull request.
+## Docs
+- [`docs/SPEC.md`](docs/SPEC.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`AGENTS.md`](AGENTS.md)
 
 ## License
 MIT
