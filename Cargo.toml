@@ -1,0 +1,22 @@
+[package]
+name = "kreal"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "K-Real (KRL) — Fast, stable, readable dynamic language for software and web."
+license = "MIT"
+readme = "README.md"
+
+[lib]
+name = "kreal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kreal"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+overflow-checks = true

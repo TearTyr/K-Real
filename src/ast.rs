@@ -1,0 +1,174 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+    Eq,
+    NotEq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    In,
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+    IsNone,
+    IsNotNone,
+}
+
+#[derive(Debug, Clone)]
+pub enum TemplateExpr {
+    Literal(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct CallArg {
+    pub name: Option<String>,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Template(Vec<TemplateExpr>),
+    Bool(bool),
+    None,
+    Var(String),
+    List(Vec<Expr>),
+    Map(Vec<(String, Expr)>),
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<CallArg>,
+    },
+    Field {
+        object: Box<Expr>,
+        name: String,
+    },
+    MethodCall {
+        object: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub default: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelField {
+    pub name: String,
+    pub default: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub enum AssignTarget {
+    Var(String),
+    Field { object: Expr, name: String },
+    Index { object: Expr, index: Expr },
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Expr,
+    pub body: Stmt,
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
+    Assign {
+        target: AssignTarget,
+        op: Option<BinOp>,
+        value: Expr,
+    },
+    Const {
+        name: String,
+        value: Expr,
+    },
+    Print(Expr),
+    Show(Expr),
+    Assert {
+        condition: Expr,
+        message: Option<Expr>,
+    },
+    Use(Vec<String>),
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    Match {
+        subject: Expr,
+        arms: Vec<MatchArm>,
+        default_body: Option<Box<Stmt>>,
+    },
+    ForEach {
+        var_name: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    Repeat {
+        count: Expr,
+        body: Vec<Stmt>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
+    Function {
+        name: String,
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+    },
+    Model {
+        name: String,
+        fields: Vec<ModelField>,
+    },
+    TryCatch {
+        try_body: Vec<Stmt>,
+        err_name: String,
+        catch_body: Vec<Stmt>,
+    },
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub line: usize,
+}

@@ -1,0 +1,42 @@
+# K-Real v0.1 Feature Tour
+use math
+
+const APP = "K-Real"
+print "Welcome to {APP} v0.1!"
+show math.sqrt(16)
+
+# Models (lightweight structs)
+model Ticket:
+    id
+    owner
+    status = "open"
+end
+
+t = Ticket(id: 101, owner: "Kai")
+t.status = "done"
+show t
+
+# Match branching
+match t.status:
+    "open"  -> print "Still waiting"
+    "done"  -> print "Completed!"
+    default -> print "Unknown"
+end
+
+# Loops
+sum = 0
+for each n in range(1, 6):
+    sum += n
+end
+print "Sum 1..5 = {sum}"
+
+repeat 3 times:
+    print "tick"
+end
+
+# Safe error handling
+try:
+    bad = 10 / 0
+catch err:
+    show "Caught safely: {err}"
+end

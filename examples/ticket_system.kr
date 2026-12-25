@@ -1,0 +1,23 @@
+# K-Real v0.1 Example: Customer Ticket System
+# Trademark: "How you say it is how you code it."
+
+customers = []
+next_ticket = 1
+
+when issue_ticket(customer):
+    ticket = {
+        id: next_ticket,
+        owner: customer,
+        status: "open"
+    }
+    customers.add(ticket)
+    next_ticket += 1
+
+    print "Ticket #{ticket.id} issued to {customer}"
+    show ticket
+    return ticket
+end
+
+issue_ticket("Kai")
+issue_ticket("Mira")
+print "Total issued: {len(customers)}"

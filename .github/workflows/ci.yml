@@ -1,0 +1,47 @@
+name: K-Real CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Strict lint check
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run hardened test suite
+        run: cargo test --verbose
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Verify example scripts
+        run: |
+          ./target/release/kreal check examples/ticket_system.kr
+          ./target/release/kreal run examples/ticket_system.kr
+          ./target/release/kreal run examples/basics.kr
+
+      - name: Check WebAssembly (library) build
+        run: cargo check --lib --target wasm32-unknown-unknown
