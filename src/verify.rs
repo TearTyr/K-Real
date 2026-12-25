@@ -1,13 +1,18 @@
 use crate::error::KError;
 use crate::regcode::{ConstVal, FuncCode, MAX_REGS, Op, Program, a_of, b_of, bx_of, c_of, op_of};
 
-/// Validates every register, jump target, constant, global, and AUX boundary before execution.
+/// Validates every register, jump target, constant, global, IC slot, upvalue, and AUX boundary.
 pub fn verify_program(program: &Program) -> Result<(), KError> {
     if program.funcs.is_empty() {
         return Err(KError::compile("Program has no functions", 0, 0));
     }
     if (program.entry_func as usize) >= program.funcs.len() {
         return Err(KError::compile("Invalid entry function index", 0, 0));
+    }
+    for &(_, fid) in &program.tests {
+        if (fid as usize) >= program.funcs.len() {
+            return Err(KError::compile("Invalid test function index", 0, 0));
+        }
     }
     for func in &program.funcs {
         verify_func(func, program)?;
@@ -108,7 +113,13 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
 
         match op {
             Op::Nop | Op::ExitLoop | Op::PopHandler => {}
-            Op::LoadNone | Op::Print | Op::Show | Op::Return | Op::EnterIter | Op::EnterRepeat => {
+            Op::LoadNone
+            | Op::Print
+            | Op::Show
+            | Op::Return
+            | Op::EnterIter
+            | Op::EnterRepeat
+            | Op::CloseUpvals => {
                 check_reg(a, "operand")?;
             }
             Op::LoadK => {
@@ -128,6 +139,20 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
             Op::Move | Op::Neg | Op::Not | Op::IsNone | Op::IsNotNone | Op::ListAppend => {
                 check_reg(a, "a")?;
                 check_reg(b, "b")?;
+            }
+            Op::AddIK | Op::SubIK | Op::LtIK | Op::LeIK | Op::GtIK | Op::GeIK => {
+                check_reg(a, "dst")?;
+                check_reg(b, "lhs")?;
+            }
+            Op::LoadUpval | Op::StoreUpval => {
+                check_reg(a, "reg")?;
+                if usize::from(b) >= func.upvalues.len() {
+                    return Err(KError::compile(
+                        format!("Upvalue index {b} out of bounds"),
+                        0,
+                        0,
+                    ));
+                }
             }
             Op::BuildList | Op::Concat => {
                 check_reg(a, "dst")?;
@@ -188,7 +213,16 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
             Op::GetField | Op::SetField => {
                 check_reg(a, "a")?;
                 check_reg(b, "b")?;
-                check_const(aux as usize)?;
+                let const_idx = (aux & 0xffff) as usize;
+                let ic_id = (aux >> 16) as u16;
+                check_const(const_idx)?;
+                if ic_id >= func.ic_count {
+                    return Err(KError::compile(
+                        format!("Field IC index {ic_id} out of bounds"),
+                        0,
+                        0,
+                    ));
+                }
             }
             Op::CallNamed => {
                 check_reg(a, "callee")?;
@@ -222,10 +256,31 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
                         check_reg(r, "model default")?;
                     }
                 }
+                for &(_, mfid) in &meta.methods {
+                    let Some(mf) = program.funcs.get(mfid as usize) else {
+                        return Err(KError::compile("Model method func_id out of bounds", 0, 0));
+                    };
+                    if mf.params.is_empty() {
+                        return Err(KError::compile("Model method must accept 'self'", 0, 0));
+                    }
+                }
             }
-            Op::Import => {
+            Op::Import | Op::ImportFile => {
                 check_slot(a, bx)?;
                 check_const(aux as usize)?;
+            }
+            Op::Closure => {
+                check_reg(a, "closure dst")?;
+                let Some(child) = program.funcs.get(aux as usize) else {
+                    return Err(KError::compile("Closure func_id out of bounds", 0, 0));
+                };
+                for uv in &child.upvalues {
+                    if uv.is_local {
+                        check_reg(uv.index, "captured local")?;
+                    } else if usize::from(uv.index) >= func.upvalues.len() {
+                        return Err(KError::compile("Captured upvalue out of bounds", 0, 0));
+                    }
+                }
             }
         }
         ip += if op.has_aux() { 2 } else { 1 };

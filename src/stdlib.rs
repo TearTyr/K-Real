@@ -4,6 +4,7 @@ use crate::arena::Arena;
 use crate::error::KError;
 use crate::intern::Interner;
 use crate::json::{parse_json, stringify_json};
+use crate::shape::ShapeTable;
 use crate::value::{Obj, ObjId, Value, builtin_name};
 use crate::{Host, MAX_FS_BYTES};
 
@@ -14,6 +15,7 @@ const DEFAULT_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 pub struct RtCtx<'a> {
     pub arena: &'a mut Arena,
     pub intern: &'a mut Interner,
+    pub shapes: &'a mut ShapeTable,
     pub host: &'a mut dyn Host,
     pub rng_state: &'a mut u64,
 }
@@ -53,7 +55,7 @@ pub fn call_builtin(
         }
         "text" => {
             expect_argc("text", 1, args.len(), line)?;
-            let out = ctx.arena.display_raw(args[0], ctx.intern);
+            let out = ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes);
             ctx.arena.alloc_text(out, line)
         }
         "num" => {
@@ -109,7 +111,7 @@ pub fn call_builtin(
         "input" => {
             let prompt = match args.len() {
                 0 => String::new(),
-                1 => ctx.arena.display_raw(args[0], ctx.intern),
+                1 => ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes),
                 got => {
                     return Err(KError::runtime(
                         format!("input() expected 0 or 1 argument(s), got {got}"),
@@ -203,7 +205,7 @@ pub fn call_list_method(
                     }
                     out.push_str(&sep);
                 }
-                let piece = ctx.arena.display_raw(item, ctx.intern);
+                let piece = ctx.arena.display_raw(item, ctx.intern, ctx.shapes);
                 if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
                     return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
                 }
@@ -338,7 +340,7 @@ pub fn call_map_method(
         "keys" => {
             expect_argc(method, 0, args.len(), line)?;
             let keys = match ctx.arena.get(map_id) {
-                Some(Obj::Map(m)) => m.keys(),
+                Some(Obj::Map(m)) => m.keys(ctx.shapes),
                 _ => Vec::new(),
             };
             ctx.arena.alloc_list(keys, line)
@@ -355,7 +357,7 @@ pub fn call_map_method(
             expect_argc(method, 1, args.len(), line)?;
             let key = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
             let found = ctx.intern.lookup(key).is_some_and(
-                |sym| matches!(ctx.arena.get(map_id), Some(Obj::Map(m)) if m.contains_key(sym)),
+                |sym| matches!(ctx.arena.get(map_id), Some(Obj::Map(m)) if m.contains_key(sym, ctx.shapes)),
             );
             Ok(Value::Bool(found))
         }
@@ -372,7 +374,7 @@ pub fn call_map_method(
                 .intern
                 .lookup(key)
                 .and_then(|sym| match ctx.arena.get(map_id) {
-                    Some(Obj::Map(m)) => m.get(sym),
+                    Some(Obj::Map(m)) => m.get(sym, ctx.shapes),
                     _ => None,
                 });
             Ok(found.unwrap_or(fallback))
@@ -384,7 +386,7 @@ pub fn call_map_method(
                 return Ok(Value::None);
             };
             let removed = match ctx.arena.get_mut(map_id) {
-                Some(Obj::Map(m)) => m.remove(sym),
+                Some(Obj::Map(m)) => m.remove(sym, ctx.shapes),
                 _ => None,
             };
             Ok(removed.unwrap_or(Value::None))
@@ -530,11 +532,11 @@ pub fn call_json(
         "parse" => {
             expect_argc("json.parse", 1, args.len(), line)?;
             let raw = as_text(args[0], ctx.arena, ctx.intern, "json.parse", line)?.to_string();
-            parse_json(&raw, ctx.arena, ctx.intern, line)
+            parse_json(&raw, ctx.arena, ctx.intern, ctx.shapes, line)
         }
         "stringify" => {
             expect_argc("json.stringify", 1, args.len(), line)?;
-            let encoded = stringify_json(args[0], ctx.arena, ctx.intern, line)?;
+            let encoded = stringify_json(args[0], ctx.arena, ctx.intern, ctx.shapes, line)?;
             ctx.arena.alloc_text(encoded, line)
         }
         _ => Err(KError::runtime(
@@ -721,7 +723,7 @@ pub fn call_dom(
     expect_argc(&format!("dom.{method}"), expected, args.len(), line)?;
     let str_args: Vec<String> = args
         .iter()
-        .map(|&v| ctx.arena.display_raw(v, ctx.intern))
+        .map(|&v| ctx.arena.display_raw(v, ctx.intern, ctx.shapes))
         .collect();
     let result = ctx
         .host
@@ -808,7 +810,7 @@ fn list_len(arena: &Arena, id: ObjId) -> usize {
     }
 }
 
-fn expect_argc(name: &str, expected: usize, got: usize, line: usize) -> Result<(), KError> {
+pub fn expect_argc(name: &str, expected: usize, got: usize, line: usize) -> Result<(), KError> {
     if expected != got {
         return Err(KError::runtime(
             format!("'{name}' expected {expected} argument(s), got {got}"),

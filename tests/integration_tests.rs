@@ -693,3 +693,188 @@ fn v032_seeded_fuzzer_1000_programs_never_panic() {
         let _ = kreal::run_source_with_fuel(&src, &mut host, Some(200));
     }
 }
+
+#[test]
+fn v033_shapes_and_inline_caches_work_with_dict_fallback() {
+    let src = r#"
+tickets = []
+i = 0
+while i < 50:
+    t = { id: i, owner: "Kai", status: "open" }
+    t.status = "done"
+    tickets.add(t)
+    i += 1
+end
+print tickets[49].id
+print tickets[49].status
+
+big = {}
+big.k0 = 0; big.k1 = 1; big.k2 = 2; big.k3 = 3
+big.k4 = 4; big.k5 = 5; big.k6 = 6; big.k7 = 7
+big.k8 = 8; big.k9 = 9; big.k10 = 10; big.k11 = 11
+big.k12 = 12; big.k13 = 13; big.k14 = 14; big.k15 = 15
+big.k16 = 16; big.k17 = 17
+print len(big)
+print big.k17
+
+s = { a: 1, b: 2 }
+s.remove("a")
+print s == { b: 2 }
+"#;
+    let out = exec(src).expect("shapes, ICs, and dict fallback should work");
+    assert_eq!(out, "49\ndone\n18\n17\ntrue\n");
+}
+
+#[test]
+fn v033_model_methods_and_self() {
+    let src = r#"
+model Ticket:
+    id
+    owner
+    status = "open"
+
+    when close():
+        self.status = "done"
+    end
+
+    when label(prefix = "#"):
+        return "{prefix}{self.id}:{self.owner}:{self.status}"
+    end
+end
+
+t = Ticket(id: 7, owner: "Kai")
+t.close()
+print t.label()
+print t.label("@")
+"#;
+    let out = exec(src).expect("model methods should work");
+    assert_eq!(out, "#7:Kai:done\n@7:Kai:done\n");
+
+    let bad = "when outer():\n x = 1\n model M:\n when f(): return x end\n end\nend\n";
+    let err = exec(bad).expect_err("model method capturing local must fail cleanly");
+    assert!(err.contains("cannot capture"), "{err}");
+}
+
+#[test]
+fn v033_closures_upvalues_and_list_higher_order() {
+    let src = r#"
+when make_counter(start):
+    n = start
+    return when():
+        n += 1
+        return n
+    end
+end
+
+c1 = make_counter(10)
+c2 = make_counter(100)
+print c1()
+print c1()
+print c2()
+
+when pair(init):
+    v = init
+    inc = when(d): v += d end
+    get = when(): return v end
+    return [inc, get]
+end
+p = pair(5)
+p[0](3)
+print p[1]()
+
+when nest(a):
+    return when(b):
+        return when(c):
+            return a + b + c
+        end
+    end
+end
+print nest(1)(2)(3)
+
+nums = [1, 2, 3, 4]
+res = nums.filter(when(x): return x % 2 == 0 end).map(when(x): return x * 10 end)
+print res
+"#;
+    let out = exec(src).expect("closures and higher-order list methods should work");
+    assert_eq!(out, "11\n12\n101\n8\n6\n[20, 40]\n");
+}
+
+#[test]
+fn v033_multi_file_imports_cache_and_cycle_detection() {
+    let mut host = BufferHost::new();
+    host.modules.insert(
+        "sub/math_extra.kr".to_string(),
+        "const FACTOR = 3\nwhen triple(x): return x * FACTOR end\n".to_string(),
+    );
+    host.modules.insert(
+        "helpers.kr".to_string(),
+        "use \"./sub/math_extra.kr\"\ninit_count = 0\ninit_count += 1\nwhen run(v): return math_extra.triple(v) end\n".to_string(),
+    );
+    let src = r#"
+use "./helpers.kr" as h1
+use "./helpers.kr" as h2
+print h1.run(4)
+print h1.init_count == h2.init_count
+"#;
+    run_source(src, &mut host).expect("multi-file imports should work");
+    assert_eq!(host.output, "12\ntrue\n");
+
+    let mut cyc = BufferHost::new();
+    cyc.modules
+        .insert("a.kr".to_string(), "use \"./b.kr\"\n".to_string());
+    cyc.modules
+        .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
+    let err = run_source("use \"./a.kr\"\n", &mut cyc).expect_err("cycle must fail");
+    assert!(err.to_string().contains("Circular import detected"), "{err}");
+}
+
+#[test]
+fn v033_builtin_test_runner_and_dom_on_click() {
+    let src = r#"
+when add(a, b):
+    return a + b
+end
+test "adds ints":
+    assert add(2, 3) == 5
+end
+test "fails cleanly":
+    assert false, "boom"
+end
+print "main ok"
+"#;
+    let run_out = exec(src).expect("run mode should skip test blocks");
+    assert_eq!(run_out, "main ok\n");
+
+    let mut thost = BufferHost::new();
+    let report = kreal::run_tests_source(src, &mut thost, None).expect("test runner ok");
+    assert_eq!(report.passed, 1);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, "fails cleanly");
+
+    let mut session = kreal::Session::new();
+    let mut whost = BufferHost::new();
+    let click_src = r#"
+use web.dom
+clicks = 0
+dom.on_click("btn", when():
+    clicks += 1
+    dom.set_text("lbl", "clicks={clicks}")
+end)
+"#;
+    session
+        .eval_source(click_src, &mut whost)
+        .expect("dom.on_click setup ok");
+    assert!(session.trigger_dom_event("btn", &mut whost).expect("click 1"));
+    assert!(session.trigger_dom_event("btn", &mut whost).expect("click 2"));
+    assert_eq!(whost.dom_text.get("lbl").map(String::as_str), Some("clicks=2"));
+}
+
+#[test]
+fn v033_immediate_ops_preserve_overflow_and_float_semantics() {
+    let out = exec("print 1.5 + 2\nprint 10 - 3\n").expect("mixed immediate math ok");
+    assert_eq!(out, "3.5\n7\n");
+    let err = exec("print 9223372036854775807 + 1\n").expect_err("overflow must error");
+    assert!(err.contains("Integer overflow"), "{err}");
+    let cmp_err = exec("print \"a\" < 5\n").expect_err("cmp mismatch must error");
+    assert!(cmp_err.contains("Cannot compare"), "{cmp_err}");
+}

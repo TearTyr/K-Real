@@ -1,6 +1,9 @@
 use crate::error::KError;
 use crate::intern::{Interner, SymId};
-use crate::value::{Instance, ModelDef, Obj, ObjId, OrderedMap, Value, builtin_name, module_name};
+use crate::shape::ShapeTable;
+use crate::value::{
+    Instance, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name, module_name,
+};
 
 const MAX_EQ_DEPTH: usize = 64;
 const MAX_FORMAT_DEPTH: usize = 16;
@@ -95,7 +98,7 @@ impl Arena {
         Ok(Value::Obj(self.alloc(Obj::List(items), line)?))
     }
 
-    pub fn alloc_map(&mut self, map: OrderedMap, line: usize) -> Result<Value, KError> {
+    pub fn alloc_map(&mut self, map: MapRepr, line: usize) -> Result<Value, KError> {
         Ok(Value::Obj(self.alloc(Obj::Map(map), line)?))
     }
 
@@ -105,6 +108,21 @@ impl Arena {
 
     pub fn alloc_instance(&mut self, inst: Instance, line: usize) -> Result<Value, KError> {
         Ok(Value::Obj(self.alloc(Obj::Instance(inst), line)?))
+    }
+
+    pub fn alloc_upvalue(&mut self, state: UpvalueState, line: usize) -> Result<ObjId, KError> {
+        self.alloc(Obj::Upvalue(state), line)
+    }
+
+    pub fn alloc_closure(
+        &mut self,
+        func_id: u32,
+        upvalues: Vec<ObjId>,
+        line: usize,
+    ) -> Result<Value, KError> {
+        Ok(Value::Obj(
+            self.alloc(Obj::Closure { func_id, upvalues }, line)?,
+        ))
     }
 
     pub fn get(&self, id: ObjId) -> Option<&Obj> {
@@ -159,7 +177,8 @@ impl Arena {
                 Some(Obj::Map(_)) => "map",
                 Some(Obj::Model(_)) => "model",
                 Some(Obj::Instance(_)) => "instance",
-                None => "none",
+                Some(Obj::Closure { .. }) => "function",
+                Some(Obj::Upvalue(_)) | None => "none",
             },
         }
     }
@@ -176,8 +195,8 @@ impl Arena {
                 Some(Obj::Text(s)) => !s.is_empty(),
                 Some(Obj::List(l)) => !l.is_empty(),
                 Some(Obj::Map(m)) => !m.is_empty(),
-                Some(Obj::Model(_)) | Some(Obj::Instance(_)) => true,
-                None => false,
+                Some(Obj::Model(_)) | Some(Obj::Instance(_)) | Some(Obj::Closure { .. }) => true,
+                Some(Obj::Upvalue(_)) | None => false,
             },
         }
     }
@@ -210,6 +229,7 @@ impl Arena {
     pub fn clone_default(
         &mut self,
         val: Value,
+        shapes: &mut ShapeTable,
         depth: usize,
         line: usize,
     ) -> Result<Value, KError> {
@@ -227,16 +247,16 @@ impl Arena {
                 let snapshot = items.clone();
                 let mut cloned = Vec::with_capacity(snapshot.len());
                 for item in snapshot {
-                    cloned.push(self.clone_default(item, depth + 1, line)?);
+                    cloned.push(self.clone_default(item, shapes, depth + 1, line)?);
                 }
                 self.alloc_list(cloned, line)
             }
             Some(Obj::Map(map)) => {
-                let snapshot: Vec<(SymId, Value)> = map.entries().to_vec();
-                let mut out = OrderedMap::new();
+                let snapshot = map.entries_vec(shapes);
+                let mut out = MapRepr::new();
                 for (k, v) in snapshot {
-                    let cv = self.clone_default(v, depth + 1, line)?;
-                    out.insert(k, cv);
+                    let cv = self.clone_default(v, shapes, depth + 1, line)?;
+                    out.insert(k, cv, shapes);
                 }
                 self.alloc_map(out, line)
             }
@@ -245,7 +265,7 @@ impl Arena {
     }
 
     /// Iterative structural equality (never recurses on the native stack).
-    pub fn values_equal(&self, a: Value, b: Value, intern: &Interner) -> bool {
+    pub fn values_equal(&self, a: Value, b: Value, intern: &Interner, shapes: &ShapeTable) -> bool {
         let mut stack = vec![(a, b, 0usize)];
         while let Some((x, y, depth)) = stack.pop() {
             if depth > MAX_EQ_DEPTH {
@@ -277,11 +297,28 @@ impl Arena {
                         }
                     }
                     (Some(Obj::Map(m1)), Some(Obj::Map(m2))) if m1.len() == m2.len() => {
-                        for &(k, v1) in m1.entries() {
-                            let Some(v2) = m2.get(k) else {
-                                return false;
-                            };
-                            stack.push((v1, v2, depth + 1));
+                        if let (
+                            MapRepr::Shaped {
+                                shape: s1,
+                                slots: sl1,
+                            },
+                            MapRepr::Shaped {
+                                shape: s2,
+                                slots: sl2,
+                            },
+                        ) = (m1, m2)
+                            && s1 == s2
+                        {
+                            for (&v1, &v2) in sl1.iter().zip(sl2.iter()) {
+                                stack.push((v1, v2, depth + 1));
+                            }
+                        } else {
+                            for (k, v1) in m1.entries_vec(shapes) {
+                                let Some(v2) = m2.get(k, shapes) else {
+                                    return false;
+                                };
+                                stack.push((v1, v2, depth + 1));
+                            }
                         }
                     }
                     _ => return false,
@@ -292,15 +329,15 @@ impl Arena {
         true
     }
 
-    pub fn display_raw(&self, val: Value, intern: &Interner) -> String {
+    pub fn display_raw(&self, val: Value, intern: &Interner, shapes: &ShapeTable) -> String {
         if let Some(s) = self.str_of(val, intern) {
             return s.to_string();
         }
-        self.display_debug(val, intern)
+        self.display_debug(val, intern, shapes)
     }
 
     /// Iterative, cycle-safe formatter matching K-Real v0.2 output format.
-    pub fn display_debug(&self, val: Value, intern: &Interner) -> String {
+    pub fn display_debug(&self, val: Value, intern: &Interner, shapes: &ShapeTable) -> String {
         enum Task {
             Val(Value, usize),
             Lit(&'static str),
@@ -360,6 +397,10 @@ impl Arena {
                             Some(Obj::Model(def)) => {
                                 out.push_str(&format!("<model {}>", intern.get(def.name)));
                             }
+                            Some(Obj::Closure { func_id, .. }) => {
+                                out.push_str(&format!("<fn#{func_id}>"));
+                            }
+                            Some(Obj::Upvalue(_)) => out.push_str("<upvalue>"),
                             Some(Obj::List(items)) => {
                                 if active.contains(&id) {
                                     out.push_str("[...]");
@@ -385,7 +426,7 @@ impl Arena {
                                 out.push('{');
                                 tasks.push(Task::Exit(id));
                                 tasks.push(Task::Lit("}"));
-                                let entries = map.entries();
+                                let entries = map.entries_vec(shapes);
                                 for (idx, &(k, v)) in entries.iter().enumerate().rev() {
                                     tasks.push(Task::Val(v, depth + 1));
                                     tasks.push(Task::Owned(format!("{}: ", intern.get(k))));
@@ -447,7 +488,15 @@ impl Arena {
             };
             let mut children = Vec::new();
             match obj {
-                Obj::Text(_) => {}
+                Obj::Text(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
+                Obj::Upvalue(UpvalueState::Closed(v)) => {
+                    if let Value::Obj(child) = *v {
+                        children.push(child);
+                    }
+                }
+                Obj::Closure { upvalues, .. } => {
+                    children.extend_from_slice(upvalues);
+                }
                 Obj::List(items) => {
                     for &item in items {
                         if let Value::Obj(child) = item {
@@ -455,8 +504,15 @@ impl Arena {
                         }
                     }
                 }
-                Obj::Map(map) => {
-                    for &(_, v) in map.entries() {
+                Obj::Map(MapRepr::Shaped { slots, .. }) => {
+                    for &v in slots {
+                        if let Value::Obj(child) = v {
+                            children.push(child);
+                        }
+                    }
+                }
+                Obj::Map(MapRepr::Dict(dict)) => {
+                    for &(_, v) in dict.entries() {
                         if let Value::Obj(child) = v {
                             children.push(child);
                         }

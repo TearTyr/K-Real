@@ -1,20 +1,78 @@
+use std::collections::HashMap;
+
 use crate::Host;
 use crate::arena::{Arena, GcStats};
 use crate::error::KError;
 use crate::intern::{Interner, SymId};
+use crate::kir::compile_module_into;
+use crate::lexer::Lexer;
+use crate::parser;
 use crate::regcode::{ConstVal, Op, Program, a_of, b_of, bx_of, c_of, op_of};
+use crate::shape::ShapeTable;
 use crate::stdlib::{
     RtCtx, as_float, call_builtin, call_dom, call_fs, call_json, call_list_method, call_map_method,
-    call_math, call_random, call_sys, call_text_method, resolve_index,
+    call_math, call_random, call_sys, call_text_method, expect_argc, resolve_index,
 };
 use crate::value::{
     BUILTIN_NAMES, FuncId, Instance, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH, MOD_RANDOM, MOD_SYS,
-    ModelDef, Obj, ObjId, OrderedMap, Value, builtin_name,
+    MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
 };
+use crate::verify::verify_program;
 
 const MAX_CALL_DEPTH: usize = 256;
 const MAX_STACK_REGS: usize = 32_768;
 const DEFAULT_RNG_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+const MODEL_TAG_BIT: u32 = 0x8000_0000;
+
+#[derive(Clone, Copy)]
+enum IcState {
+    Empty,
+    Poly {
+        len: u8,
+        entries: [(u32, u16); 4],
+    },
+    Mega,
+}
+
+impl IcState {
+    fn lookup(self, tag: u32) -> Option<u16> {
+        if let Self::Poly { len, entries } = self {
+            for idx in 0..usize::from(len) {
+                if entries[idx].0 == tag {
+                    return Some(entries[idx].1);
+                }
+            }
+        }
+        None
+    }
+
+    fn record(&mut self, tag: u32, offset: u16) {
+        match self {
+            Self::Empty => {
+                *self = Self::Poly {
+                    len: 1,
+                    entries: [(tag, offset), (0, 0), (0, 0), (0, 0)],
+                };
+            }
+            Self::Poly { len, entries } => {
+                let count = usize::from(*len);
+                for entry in &mut entries[..count] {
+                    if entry.0 == tag {
+                        entry.1 = offset;
+                        return;
+                    }
+                }
+                if count < 4 {
+                    entries[count] = (tag, offset);
+                    *len += 1;
+                } else {
+                    *self = Self::Mega;
+                }
+            }
+            Self::Mega => {}
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct CallFrame {
@@ -24,6 +82,7 @@ struct CallFrame {
     ret_reg: u8,
     handler_base: usize,
     loop_base: usize,
+    closure: Option<ObjId>,
 }
 
 enum LoopState {
@@ -40,10 +99,22 @@ struct ExceptionHandler {
     slot: u16,
 }
 
+enum MethodOutcome {
+    Value(Value),
+    Pushed,
+}
+
+pub struct TestReport {
+    pub passed: usize,
+    pub failed: Vec<(String, String)>,
+}
+
 pub struct Vm {
     program: Program,
     arena: Arena,
     intern: Interner,
+    shapes: ShapeTable,
+    func_ics: Vec<Vec<IcState>>,
     consts: Vec<Value>,
     globals: Vec<Value>,
     global_consts: Vec<bool>,
@@ -52,6 +123,13 @@ pub struct Vm {
     frames: Vec<CallFrame>,
     loops: Vec<LoopState>,
     handlers: Vec<ExceptionHandler>,
+    open_upvalues: Vec<(usize, ObjId)>,
+    pinned_roots: Vec<Value>,
+    module_cache: HashMap<String, Value>,
+    loading_modules: Vec<String>,
+    module_paths: Vec<Option<String>>,
+    next_module_scope: u32,
+    dom_handlers: HashMap<String, Value>,
     last_trace: Vec<(String, usize)>,
     fuel: Option<u64>,
     rng_state: u64,
@@ -63,6 +141,8 @@ impl Vm {
             program,
             arena: Arena::new(),
             intern: Interner::new(),
+            shapes: ShapeTable::new(),
+            func_ics: Vec::new(),
             consts: Vec::new(),
             globals: Vec::new(),
             global_consts: Vec::new(),
@@ -71,6 +151,13 @@ impl Vm {
             frames: Vec::with_capacity(64),
             loops: Vec::with_capacity(32),
             handlers: Vec::with_capacity(16),
+            open_upvalues: Vec::new(),
+            pinned_roots: Vec::new(),
+            module_cache: HashMap::new(),
+            loading_modules: Vec::new(),
+            module_paths: vec![None],
+            next_module_scope: 1,
+            dom_handlers: HashMap::new(),
             last_trace: Vec::new(),
             fuel: None,
             rng_state: DEFAULT_RNG_SEED,
@@ -83,6 +170,14 @@ impl Vm {
         self.fuel = fuel;
     }
 
+    pub fn set_entry_path(&mut self, path: Option<String>) {
+        if self.module_paths.is_empty() {
+            self.module_paths.push(path);
+        } else {
+            self.module_paths[0] = path;
+        }
+    }
+
     pub fn program_mut(&mut self) -> &mut Program {
         &mut self.program
     }
@@ -92,7 +187,7 @@ impl Vm {
     }
 
     pub fn format_value(&self, val: Value) -> String {
-        self.arena.display_debug(val, &self.intern)
+        self.arena.display_debug(val, &self.intern, &self.shapes)
     }
 
     pub fn last_trace(&self) -> &[(String, usize)] {
@@ -118,13 +213,16 @@ impl Vm {
     pub fn user_vars(&self) -> Vec<(String, String)> {
         let mut entries = Vec::new();
         for (idx, name) in self.program.global_names.iter().enumerate() {
-            if BUILTIN_NAMES.contains(&name.as_str()) {
+            if BUILTIN_NAMES.contains(&name.as_str()) || name.starts_with("mod#") {
                 continue;
             }
             if let Some(&val) = self.globals.get(idx)
                 && !matches!(val, Value::Uninit)
             {
-                entries.push((name.clone(), self.arena.display_debug(val, &self.intern)));
+                entries.push((
+                    name.clone(),
+                    self.arena.display_debug(val, &self.intern, &self.shapes),
+                ));
             }
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -155,6 +253,11 @@ impl Vm {
             };
             self.consts.push(cv);
         }
+        while self.func_ics.len() < self.program.funcs.len() {
+            let idx = self.func_ics.len();
+            let ic_len = usize::from(self.program.funcs[idx].ic_count);
+            self.func_ics.push(vec![IcState::Empty; ic_len]);
+        }
         Ok(())
     }
 
@@ -163,6 +266,8 @@ impl Vm {
         self.frames.clear();
         self.loops.clear();
         self.handlers.clear();
+        self.open_upvalues.clear();
+        self.pinned_roots.clear();
         self.last_trace.clear();
 
         let max_regs = usize::from(self.program.funcs[func_id as usize].max_regs);
@@ -176,56 +281,1265 @@ impl Vm {
             ret_reg: 0,
             handler_base: 0,
             loop_base: 0,
+            closure: None,
         });
+        match self.run_until_depth(0, host) {
+            Ok(v) => Ok(v),
+            Err(err) => Err(self.fail_with_trace(err)),
+        }
+    }
 
-        while let Some(cur) = self.frames.last().copied() {
-            if self.arena.should_collect() {
-                self.collect_garbage();
+    pub fn run_tests(&mut self, host: &mut dyn Host) -> Result<TestReport, KError> {
+        let entry = self.program.entry_func;
+        self.run_func(entry, host)?;
+        let tests = self.program.tests.clone();
+        let mut passed = 0usize;
+        let mut failed = Vec::new();
+        for (name, fid) in tests {
+            match self.run_func_keep_state(fid, host) {
+                Ok(_) => passed += 1,
+                Err(err) => failed.push((name, err.to_string())),
             }
-            let func = &self.program.funcs[cur.func_id as usize];
-            if cur.ip >= func.code.len() {
-                self.frames.pop();
-                self.loops.truncate(cur.loop_base);
-                self.handlers.truncate(cur.handler_base);
-                if let Some(caller) = self.frames.last() {
-                    let cmax = usize::from(self.program.funcs[caller.func_id as usize].max_regs);
-                    self.reg_top = caller.base + cmax;
-                    self.regs[caller.base + usize::from(cur.ret_reg)] = Value::None;
+        }
+        Ok(TestReport { passed, failed })
+    }
+
+    pub fn trigger_dom_event(&mut self, id: &str, host: &mut dyn Host) -> Result<bool, KError> {
+        let Some(cb) = self.dom_handlers.get(id).copied() else {
+            return Ok(false);
+        };
+        let _ = self.call_callable_sync(cb, &[], host, 0)?;
+        Ok(true)
+    }
+
+    fn run_func_keep_state(
+        &mut self,
+        func_id: u32,
+        host: &mut dyn Host,
+    ) -> Result<Value, KError> {
+        self.sync_tables(0)?;
+        let base_depth = self.frames.len();
+        let base_reg = self.reg_top;
+        let max_regs = usize::from(self.program.funcs[func_id as usize].max_regs);
+        self.ensure_regs(base_reg + max_regs, 0)?;
+        self.regs[base_reg..base_reg + max_regs].fill(Value::None);
+        self.reg_top = base_reg + max_regs;
+        self.frames.push(CallFrame {
+            func_id,
+            ip: 0,
+            base: base_reg,
+            ret_reg: 0,
+            handler_base: self.handlers.len(),
+            loop_base: self.loops.len(),
+            closure: None,
+        });
+        match self.run_until_depth(base_depth, host) {
+            Ok(v) => {
+                self.reg_top = base_reg;
+                Ok(v)
+            }
+            Err(err) => {
+                if base_depth == 0 {
+                    Err(self.fail_with_trace(err))
                 } else {
-                    return Ok(Value::None);
-                }
-                continue;
-            }
-            let word = func.code[cur.ip];
-            let Some(op) = Op::from_u8(op_of(word)) else {
-                let err = KError::runtime("Invalid bytecode instruction", func.line_at(cur.ip));
-                return Err(self.fail_with_trace(err));
-            };
-            let aux = if op.has_aux() {
-                func.code[cur.ip + 1]
-            } else {
-                0
-            };
-            let step = if op.has_aux() { 2 } else { 1 };
-            let inst_ip = cur.ip;
-            if let Some(top) = self.frames.last_mut() {
-                top.ip += step;
-            }
-
-            let res = self.exec_op(op, word, aux, cur.func_id, cur.base, inst_ip, host);
-            match res {
-                Ok(Some(ret_val)) => return Ok(ret_val),
-                Ok(None) => {}
-                Err(err) => {
-                    if let Err(fatal) = self.recover(err) {
-                        return Err(self.fail_with_trace(fatal));
-                    }
+                    self.frames.truncate(base_depth);
+                    self.reg_top = base_reg;
+                    Err(err)
                 }
             }
         }
-        Ok(Value::None)
     }
 
+    fn call_callable_sync(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let stop_depth = self.frames.len();
+        let saved_reg_top = self.reg_top;
+        let saved_handlers = self.handlers.len();
+        let saved_loops = self.loops.len();
+
+        let (target_id, closure) = match callee {
+            Value::Fn(fid) => (fid.0, None),
+            Value::Obj(cid) => match self.arena.get(cid) {
+                Some(Obj::Closure { func_id, .. }) => (*func_id, Some(cid)),
+                _ => {
+                    return Err(KError::runtime(
+                        format!(
+                            "Value of type {} is not callable",
+                            self.arena.type_name(callee)
+                        ),
+                        line,
+                    ));
+                }
+            },
+            Value::Builtin(id) => {
+                let mut ctx = RtCtx {
+                    arena: &mut self.arena,
+                    intern: &mut self.intern,
+                    shapes: &mut self.shapes,
+                    host,
+                    rng_state: &mut self.rng_state,
+                };
+                return call_builtin(id, args, &mut ctx, line);
+            }
+            other => {
+                return Err(KError::runtime(
+                    format!(
+                        "Value of type {} is not callable",
+                        self.arena.type_name(other)
+                    ),
+                    line,
+                ));
+            }
+        };
+
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(KError::runtime(
+                format!("Maximum call depth ({MAX_CALL_DEPTH}) exceeded"),
+                line,
+            ));
+        }
+        self.consume_fuel(line)?;
+        let param_len = self.program.funcs[target_id as usize].params.len();
+        let callee_max = usize::from(self.program.funcs[target_id as usize].max_regs);
+        if args.len() > param_len {
+            let fname = &self.program.funcs[target_id as usize].name;
+            return Err(KError::runtime(
+                format!("Too many arguments for function '{fname}'"),
+                line,
+            ));
+        }
+        let new_base = saved_reg_top;
+        self.ensure_regs(new_base + callee_max, line)?;
+        self.regs[new_base..new_base + callee_max].fill(Value::None);
+        for (idx, &arg) in args.iter().enumerate() {
+            self.regs[new_base + idx] = arg;
+        }
+        for idx in args.len()..param_len {
+            let param = &self.program.funcs[target_id as usize].params[idx];
+            if !param.has_default {
+                let fname = &self.program.funcs[target_id as usize].name;
+                return Err(KError::runtime(
+                    format!("Missing required argument '{}' for '{fname}'", param.name),
+                    line,
+                ));
+            }
+            self.regs[new_base + idx] = Value::Uninit;
+        }
+        self.reg_top = new_base + callee_max;
+        self.frames.push(CallFrame {
+            func_id: target_id,
+            ip: 0,
+            base: new_base,
+            ret_reg: 0,
+            handler_base: saved_handlers,
+            loop_base: saved_loops,
+            closure,
+        });
+        let res = self.run_until_depth(stop_depth, host);
+        self.frames.truncate(stop_depth);
+        self.handlers.truncate(saved_handlers);
+        self.loops.truncate(saved_loops);
+        self.reg_top = saved_reg_top;
+        res
+    }
+
+    fn run_until_depth(&mut self, stop_depth: usize, host: &mut dyn Host) -> Result<Value, KError> {
+        let mut frame_idx = self.frames.len() - 1;
+        let mut cur_func = self.frames[frame_idx].func_id;
+        let mut cur_base = self.frames[frame_idx].base;
+        let mut ip = self.frames[frame_idx].ip;
+        let mut cur_closure = self.frames[frame_idx].closure;
+
+        loop {
+            if self.arena.should_collect() {
+                self.frames[frame_idx].ip = ip;
+                self.collect_garbage();
+            }
+
+            let code_len = self.program.funcs[cur_func as usize].code.len();
+            if ip >= code_len {
+                if !self.open_upvalues.is_empty() {
+                    self.close_upvalues(cur_base);
+                }
+                let frame = self
+                    .frames
+                    .pop()
+                    .ok_or_else(|| KError::runtime("Internal frame underflow", 0))?;
+                self.handlers.truncate(frame.handler_base);
+                self.loops.truncate(frame.loop_base);
+                if self.frames.len() <= stop_depth {
+                    self.reg_top = frame.base;
+                    return Ok(Value::None);
+                }
+                frame_idx = self.frames.len() - 1;
+                let caller = self.frames[frame_idx];
+                cur_func = caller.func_id;
+                cur_base = caller.base;
+                ip = caller.ip;
+                cur_closure = caller.closure;
+                let cmax = usize::from(self.program.funcs[cur_func as usize].max_regs);
+                self.reg_top = cur_base + cmax;
+                self.regs[cur_base + usize::from(frame.ret_reg)] = Value::None;
+                continue;
+            }
+
+            let word = self.program.funcs[cur_func as usize].code[ip];
+            let op_byte = op_of(word);
+            let Some(op) = Op::from_u8(op_byte) else {
+                self.frames[frame_idx].ip = ip + 1;
+                return Err(KError::runtime(
+                    "Invalid bytecode instruction",
+                    self.line_of(cur_func, ip),
+                ));
+            };
+            let inst_ip = ip;
+            let aux = if op.has_aux() {
+                ip += 2;
+                self.program.funcs[cur_func as usize].code[inst_ip + 1]
+            } else {
+                ip += 1;
+                0
+            };
+
+            let a = usize::from(a_of(word));
+            let b = usize::from(b_of(word));
+            let c = usize::from(c_of(word));
+
+            let step_res: Result<(), KError> = match op {
+                Op::Nop => Ok(()),
+                Op::LoadK => {
+                    self.regs[cur_base + a] = self.consts[usize::from(bx_of(word))];
+                    Ok(())
+                }
+                Op::LoadG => {
+                    let g = usize::from(bx_of(word));
+                    let val = self.globals[g];
+                    if matches!(val, Value::Uninit) {
+                        Err(self.undefined_global_err(g, cur_func, inst_ip))
+                    } else {
+                        self.regs[cur_base + a] = val;
+                        Ok(())
+                    }
+                }
+                Op::StoreG => {
+                    let g = bx_of(word);
+                    let val = self.regs[cur_base + a];
+                    if self.global_consts[usize::from(g)] {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.store_slot(true, g, cur_base, val, line)
+                    } else {
+                        self.globals[usize::from(g)] = val;
+                        Ok(())
+                    }
+                }
+                Op::StoreConstG => {
+                    let g = usize::from(bx_of(word));
+                    if self.global_consts[g] || !matches!(self.globals[g], Value::Uninit) {
+                        Err(self.const_redef_err(g, cur_func, inst_ip))
+                    } else {
+                        self.global_consts[g] = true;
+                        self.globals[g] = self.regs[cur_base + a];
+                        Ok(())
+                    }
+                }
+                Op::Move => {
+                    self.regs[cur_base + a] = self.regs[cur_base + b];
+                    Ok(())
+                }
+                Op::LoadNone => {
+                    self.regs[cur_base + a] = Value::None;
+                    Ok(())
+                }
+                Op::Add => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        match i.checked_add(j) {
+                            Some(sum) => {
+                                self.regs[cur_base + a] = Value::Int(sum);
+                                Ok(())
+                            }
+                            None => Err(self.overflow_err("addition", cur_func, inst_ip)),
+                        }
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_add_slow(x, y, line).map(|v| {
+                            self.regs[cur_base + a] = v;
+                        })
+                    }
+                }
+                Op::Sub => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        match i.checked_sub(j) {
+                            Some(d) => {
+                                self.regs[cur_base + a] = Value::Int(d);
+                                Ok(())
+                            }
+                            None => Err(self.overflow_err("subtraction", cur_func, inst_ip)),
+                        }
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_num_slow(x, y, "subtraction", |p, q| p - q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::Mul => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        match i.checked_mul(j) {
+                            Some(p) => {
+                                self.regs[cur_base + a] = Value::Int(p);
+                                Ok(())
+                            }
+                            None => Err(self.overflow_err("multiplication", cur_func, inst_ip)),
+                        }
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_num_slow(x, y, "multiplication", |p, q| p * q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::AddIK => {
+                    let x = self.regs[cur_base + b];
+                    let imm = c as i64;
+                    if let Value::Int(i) = x {
+                        match i.checked_add(imm) {
+                            Some(sum) => {
+                                self.regs[cur_base + a] = Value::Int(sum);
+                                Ok(())
+                            }
+                            None => Err(self.overflow_err("addition", cur_func, inst_ip)),
+                        }
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_add_slow(x, Value::Int(imm), line).map(|v| {
+                            self.regs[cur_base + a] = v;
+                        })
+                    }
+                }
+                Op::SubIK => {
+                    let x = self.regs[cur_base + b];
+                    let imm = c as i64;
+                    if let Value::Int(i) = x {
+                        match i.checked_sub(imm) {
+                            Some(d) => {
+                                self.regs[cur_base + a] = Value::Int(d);
+                                Ok(())
+                            }
+                            None => Err(self.overflow_err("subtraction", cur_func, inst_ip)),
+                        }
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_num_slow(x, Value::Int(imm), "subtraction", |p, q| p - q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::Lt => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        self.regs[cur_base + a] = Value::Bool(i < j);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, y, |p, q| p < q, |p, q| p < q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::LtIK => {
+                    let x = self.regs[cur_base + b];
+                    let imm = c as i64;
+                    if let Value::Int(i) = x {
+                        self.regs[cur_base + a] = Value::Bool(i < imm);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, Value::Int(imm), |p, q| p < q, |p, q| p < q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::LeIK => {
+                    let x = self.regs[cur_base + b];
+                    let imm = c as i64;
+                    if let Value::Int(i) = x {
+                        self.regs[cur_base + a] = Value::Bool(i <= imm);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, Value::Int(imm), |p, q| p <= q, |p, q| p <= q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::GtIK => {
+                    let x = self.regs[cur_base + b];
+                    let imm = c as i64;
+                    if let Value::Int(i) = x {
+                        self.regs[cur_base + a] = Value::Bool(i > imm);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, Value::Int(imm), |p, q| p > q, |p, q| p > q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::GeIK => {
+                    let x = self.regs[cur_base + b];
+                    let imm = c as i64;
+                    if let Value::Int(i) = x {
+                        self.regs[cur_base + a] = Value::Bool(i >= imm);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, Value::Int(imm), |p, q| p >= q, |p, q| p >= q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::Gt => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        self.regs[cur_base + a] = Value::Bool(i > j);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, y, |p, q| p > q, |p, q| p > q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::LtEq => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        self.regs[cur_base + a] = Value::Bool(i <= j);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, y, |p, q| p <= q, |p, q| p <= q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::GtEq => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let (Value::Int(i), Value::Int(j)) = (x, y) {
+                        self.regs[cur_base + a] = Value::Bool(i >= j);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_cmp_slow(x, y, |p, q| p >= q, |p, q| p >= q, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::Eq => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    let eq = match (x, y) {
+                        (Value::Int(i), Value::Int(j)) => i == j,
+                        _ => self.arena.values_equal(x, y, &self.intern, &self.shapes),
+                    };
+                    self.regs[cur_base + a] = Value::Bool(eq);
+                    Ok(())
+                }
+                Op::NotEq => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    let neq = match (x, y) {
+                        (Value::Int(i), Value::Int(j)) => i != j,
+                        _ => !self.arena.values_equal(x, y, &self.intern, &self.shapes),
+                    };
+                    self.regs[cur_base + a] = Value::Bool(neq);
+                    Ok(())
+                }
+                Op::Jmp => {
+                    let target = aux as usize;
+                    let r = if target <= inst_ip && self.fuel.is_some() {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.consume_fuel(line)
+                    } else {
+                        Ok(())
+                    };
+                    if r.is_ok() {
+                        ip = target;
+                    }
+                    r
+                }
+                Op::JmpIfFalse => {
+                    if !self.arena.is_truthy(self.regs[cur_base + a], &self.intern) {
+                        let target = aux as usize;
+                        let r = if target <= inst_ip && self.fuel.is_some() {
+                            let line = self.line_of(cur_func, inst_ip);
+                            self.consume_fuel(line)
+                        } else {
+                            Ok(())
+                        };
+                        if r.is_ok() {
+                            ip = target;
+                        }
+                        r
+                    } else {
+                        Ok(())
+                    }
+                }
+                Op::JmpIfTrue => {
+                    if self.arena.is_truthy(self.regs[cur_base + a], &self.intern) {
+                        let target = aux as usize;
+                        let r = if target <= inst_ip && self.fuel.is_some() {
+                            let line = self.line_of(cur_func, inst_ip);
+                            self.consume_fuel(line)
+                        } else {
+                            Ok(())
+                        };
+                        if r.is_ok() {
+                            ip = target;
+                        }
+                        r
+                    } else {
+                        Ok(())
+                    }
+                }
+                Op::JmpIfSet => {
+                    if !matches!(self.regs[cur_base + a], Value::Uninit) {
+                        ip = aux as usize;
+                    }
+                    Ok(())
+                }
+                Op::CallPos => {
+                    self.frames[frame_idx].ip = ip;
+                    let callee = self.regs[cur_base + a];
+                    if let Value::Fn(target_id) = callee {
+                        let r = self.push_fn_frame(
+                            target_id.0,
+                            None,
+                            cur_base + a + 1,
+                            b,
+                            c as u8,
+                            cur_func,
+                            inst_ip,
+                        );
+                        if r.is_ok() {
+                            frame_idx = self.frames.len() - 1;
+                            let f = self.frames[frame_idx];
+                            cur_func = f.func_id;
+                            cur_base = f.base;
+                            ip = 0;
+                            cur_closure = None;
+                        }
+                        r
+                    } else {
+                        let r = self.call_pos_slow(
+                            callee,
+                            cur_base + a + 1,
+                            b,
+                            c as u8,
+                            cur_func,
+                            inst_ip,
+                            host,
+                        );
+                        if r.is_ok() {
+                            frame_idx = self.frames.len() - 1;
+                            let f = self.frames[frame_idx];
+                            cur_func = f.func_id;
+                            cur_base = f.base;
+                            ip = f.ip;
+                            cur_closure = f.closure;
+                        }
+                        r
+                    }
+                }
+                Op::Return => {
+                    let ret = self.regs[cur_base + a];
+                    if !self.open_upvalues.is_empty() {
+                        self.close_upvalues(cur_base);
+                    }
+                    let frame = self
+                        .frames
+                        .pop()
+                        .ok_or_else(|| KError::runtime("Internal frame underflow", 0))?;
+                    self.handlers.truncate(frame.handler_base);
+                    self.loops.truncate(frame.loop_base);
+                    if self.frames.len() <= stop_depth {
+                        self.reg_top = frame.base;
+                        return Ok(ret);
+                    }
+                    frame_idx = self.frames.len() - 1;
+                    let caller = self.frames[frame_idx];
+                    cur_func = caller.func_id;
+                    cur_base = caller.base;
+                    ip = caller.ip;
+                    cur_closure = caller.closure;
+                    let cmax = usize::from(self.program.funcs[cur_func as usize].max_regs);
+                    self.reg_top = cur_base + cmax;
+                    self.regs[cur_base + usize::from(frame.ret_reg)] = ret;
+                    Ok(())
+                }
+                Op::GetField => {
+                    let obj = self.regs[cur_base + b];
+                    let ic_id = (aux >> 16) as usize;
+                    let const_idx = (aux & 0xffff) as usize;
+                    if let Some(val) = self.get_field_fast(cur_func, ic_id, obj) {
+                        self.regs[cur_base + a] = val;
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.get_field_slow(cur_func, ic_id, const_idx, obj, line)
+                            .map(|v| {
+                                self.regs[cur_base + a] = v;
+                            })
+                    }
+                }
+                Op::SetField => {
+                    let obj = self.regs[cur_base + a];
+                    let val = self.regs[cur_base + b];
+                    let ic_id = (aux >> 16) as usize;
+                    let const_idx = (aux & 0xffff) as usize;
+                    if self.set_field_fast(cur_func, ic_id, obj, val) {
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.set_field_slow(cur_func, ic_id, const_idx, obj, val, line)
+                    }
+                }
+                Op::LoadUpval => {
+                    let val = self.read_upvalue(cur_closure, b);
+                    self.regs[cur_base + a] = val;
+                    Ok(())
+                }
+                Op::StoreUpval => {
+                    let val = self.regs[cur_base + a];
+                    self.write_upvalue(cur_closure, b, val);
+                    Ok(())
+                }
+                Op::CloseUpvals => {
+                    self.close_upvalues(cur_base + a);
+                    Ok(())
+                }
+                _ => {
+                    self.frames[frame_idx].ip = ip;
+                    let res = self.exec_cold_op(
+                        op,
+                        word,
+                        aux,
+                        cur_func,
+                        cur_base,
+                        inst_ip,
+                        cur_closure,
+                        &mut ip,
+                        host,
+                    );
+                    if res.is_ok() {
+                        frame_idx = self.frames.len() - 1;
+                        let f = self.frames[frame_idx];
+                        cur_func = f.func_id;
+                        cur_base = f.base;
+                        ip = f.ip;
+                        cur_closure = f.closure;
+                    }
+                    res
+                }
+            };
+
+            if let Err(err) = step_res {
+                self.frames[frame_idx].ip = ip;
+                if let Some(top) = self.handlers.last()
+                    && top.frame_depth > stop_depth
+                {
+                    self.recover(err)?;
+                    frame_idx = self.frames.len() - 1;
+                    let f = self.frames[frame_idx];
+                    cur_func = f.func_id;
+                    cur_base = f.base;
+                    ip = f.ip;
+                    cur_closure = f.closure;
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn get_field_fast(&self, func_id: u32, ic_id: usize, obj: Value) -> Option<Value> {
+        let Value::Obj(id) = obj else {
+            return None;
+        };
+        let ic = self.func_ics[func_id as usize][ic_id];
+        match self.arena.get(id)? {
+            Obj::Map(MapRepr::Shaped { shape, slots }) => {
+                let off = ic.lookup(shape.0)?;
+                slots.get(usize::from(off)).copied()
+            }
+            Obj::Instance(inst) => {
+                let off = ic.lookup(MODEL_TAG_BIT | inst.model_id.0)?;
+                inst.fields.get(usize::from(off)).copied()
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn set_field_fast(&mut self, func_id: u32, ic_id: usize, obj: Value, val: Value) -> bool {
+        let Value::Obj(id) = obj else {
+            return false;
+        };
+        let ic = self.func_ics[func_id as usize][ic_id];
+        match self.arena.get_mut(id) {
+            Some(Obj::Map(MapRepr::Shaped { shape, slots })) => {
+                if let Some(off) = ic.lookup(shape.0)
+                    && let Some(slot) = slots.get_mut(usize::from(off))
+                {
+                    *slot = val;
+                    return true;
+                }
+                false
+            }
+            Some(Obj::Instance(inst)) => {
+                if let Some(off) = ic.lookup(MODEL_TAG_BIT | inst.model_id.0)
+                    && let Some(slot) = inst.fields.get_mut(usize::from(off))
+                {
+                    *slot = val;
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_fn_frame(
+        &mut self,
+        target_id: u32,
+        closure: Option<ObjId>,
+        arg_start: usize,
+        argc: usize,
+        dst_reg: u8,
+        caller_func_id: u32,
+        ip: usize,
+    ) -> Result<(), KError> {
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(KError::runtime(
+                format!("Maximum call depth ({MAX_CALL_DEPTH}) exceeded"),
+                self.line_of(caller_func_id, ip),
+            ));
+        }
+        if self.fuel.is_some() {
+            let line = self.line_of(caller_func_id, ip);
+            self.consume_fuel(line)?;
+        }
+        let caller_max = usize::from(self.program.funcs[caller_func_id as usize].max_regs);
+        let new_base = self.frames.last().map_or(0, |f| f.base) + caller_max;
+        let param_len = self.program.funcs[target_id as usize].params.len();
+        let callee_max = usize::from(self.program.funcs[target_id as usize].max_regs);
+        if argc > param_len {
+            let line = self.line_of(caller_func_id, ip);
+            let name = &self.program.funcs[target_id as usize].name;
+            return Err(KError::runtime(
+                format!("Too many arguments for function '{name}'"),
+                line,
+            ));
+        }
+        if new_base + callee_max > self.regs.len() {
+            let line = self.line_of(caller_func_id, ip);
+            self.ensure_regs(new_base + callee_max, line)?;
+        }
+        self.regs[new_base..new_base + callee_max].fill(Value::None);
+        for idx in 0..argc {
+            self.regs[new_base + idx] = self.regs[arg_start + idx];
+        }
+        for idx in argc..param_len {
+            let param = &self.program.funcs[target_id as usize].params[idx];
+            if !param.has_default {
+                let line = self.line_of(caller_func_id, ip);
+                let fname = &self.program.funcs[target_id as usize].name;
+                return Err(KError::runtime(
+                    format!("Missing required argument '{}' for '{fname}'", param.name),
+                    line,
+                ));
+            }
+            self.regs[new_base + idx] = Value::Uninit;
+        }
+        self.reg_top = new_base + callee_max;
+        self.frames.push(CallFrame {
+            func_id: target_id,
+            ip: 0,
+            base: new_base,
+            ret_reg: dst_reg,
+            handler_base: self.handlers.len(),
+            loop_base: self.loops.len(),
+            closure,
+        });
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn exec_cold_op(
+        &mut self,
+        op: Op,
+        word: u32,
+        aux: u32,
+        func_id: u32,
+        base: usize,
+        inst_ip: usize,
+        cur_closure: Option<ObjId>,
+        ip_ref: &mut usize,
+        host: &mut dyn Host,
+    ) -> Result<(), KError> {
+        let a = usize::from(a_of(word));
+        let b = usize::from(b_of(word));
+        let c = usize::from(c_of(word));
+        let line = self.line_of(func_id, inst_ip);
+
+        match op {
+            Op::BuildList => {
+                let items = self.regs[base + b..base + b + c].to_vec();
+                self.regs[base + a] = self.arena.alloc_list(items, line)?;
+            }
+            Op::ListAppend => {
+                let item = self.regs[base + b];
+                if let Value::Obj(id) = self.regs[base + a]
+                    && let Some(Obj::List(list)) = self.arena.get_mut(id)
+                {
+                    list.push(item);
+                }
+            }
+            Op::BuildMap => {
+                let mut map = MapRepr::new();
+                for pair_idx in 0..c {
+                    let k = self.regs[base + b + pair_idx * 2];
+                    let v = self.regs[base + b + pair_idx * 2 + 1];
+                    let sym = self.intern_key(k, line)?;
+                    map.insert(sym, v, &mut self.shapes);
+                }
+                self.regs[base + a] = self.arena.alloc_map(map, line)?;
+            }
+            Op::MapSet => {
+                let k = self.regs[base + b];
+                let v = self.regs[base + c];
+                if let Value::Obj(id) = self.regs[base + a] {
+                    let sym = self.intern_key(k, line)?;
+                    if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
+                        map.insert(sym, v, &mut self.shapes);
+                    }
+                }
+            }
+            Op::Concat => {
+                let mut out = String::new();
+                for idx in 0..c {
+                    let v = self.regs[base + b + idx];
+                    out.push_str(&self.arena.display_raw(v, &self.intern, &self.shapes));
+                }
+                self.regs[base + a] = self.arena.alloc_text(out, line)?;
+            }
+            Op::GetIndex => {
+                let obj = self.regs[base + b];
+                let idx = self.regs[base + c];
+                self.regs[base + a] = self.get_index(obj, idx, line)?;
+            }
+            Op::SetIndex => {
+                let obj = self.regs[base + a];
+                let idx = self.regs[base + b];
+                let val = self.regs[base + c];
+                self.set_index(obj, idx, val, line)?;
+            }
+            Op::Neg => {
+                self.regs[base + a] = match self.regs[base + b] {
+                    Value::Int(n) => Value::Int(
+                        n.checked_neg()
+                            .ok_or_else(|| KError::runtime("Integer overflow in negation", line))?,
+                    ),
+                    Value::Float(f) => Value::Float(-f),
+                    other => {
+                        return Err(KError::runtime(
+                            format!("Cannot negate {}", self.arena.type_name(other)),
+                            line,
+                        ));
+                    }
+                };
+            }
+            Op::Not => {
+                let truthy = self.arena.is_truthy(self.regs[base + b], &self.intern);
+                self.regs[base + a] = Value::Bool(!truthy);
+            }
+            Op::IsNone => {
+                self.regs[base + a] = Value::Bool(matches!(self.regs[base + b], Value::None));
+            }
+            Op::IsNotNone => {
+                self.regs[base + a] = Value::Bool(!matches!(self.regs[base + b], Value::None));
+            }
+            Op::Div => {
+                self.regs[base + a] =
+                    self.exec_div(self.regs[base + b], self.regs[base + c], line)?;
+            }
+            Op::Mod => {
+                self.regs[base + a] =
+                    self.exec_mod(self.regs[base + b], self.regs[base + c], line)?;
+            }
+            Op::Pow => {
+                self.regs[base + a] =
+                    self.exec_pow(self.regs[base + b], self.regs[base + c], line)?;
+            }
+            Op::In => {
+                self.regs[base + a] =
+                    self.exec_in(self.regs[base + b], self.regs[base + c], line)?;
+            }
+            Op::EnterIter => {
+                let items = self.collect_iter_items(self.regs[base + a], line)?;
+                self.loops.push(LoopState::Iter { items, index: 0 });
+            }
+            Op::StepIter => {
+                self.consume_fuel(line)?;
+                let next_val = match self.loops.last_mut() {
+                    Some(LoopState::Iter { items, index }) => {
+                        let val = items.get(*index).copied();
+                        *index += 1;
+                        val
+                    }
+                    _ => return Err(KError::runtime("Internal iterator state error", line)),
+                };
+                if let Some(val) = next_val {
+                    self.store_slot(a == 1, bx_of(word), base, val, line)?;
+                } else {
+                    self.loops.pop();
+                    *ip_ref = aux as usize;
+                    if let Some(top) = self.frames.last_mut() {
+                        top.ip = *ip_ref;
+                    }
+                }
+            }
+            Op::EnterRepeat => {
+                let n = match self.regs[base + a] {
+                    Value::Int(n) if n >= 0 => n,
+                    Value::Int(_) => {
+                        return Err(KError::runtime("repeat count cannot be negative", line));
+                    }
+                    other => {
+                        return Err(KError::runtime(
+                            format!(
+                                "repeat count must be int, got {}",
+                                self.arena.type_name(other)
+                            ),
+                            line,
+                        ));
+                    }
+                };
+                self.loops.push(LoopState::Repeat { remaining: n });
+            }
+            Op::StepRepeat => {
+                self.consume_fuel(line)?;
+                let keep_going = match self.loops.last_mut() {
+                    Some(LoopState::Repeat { remaining }) if *remaining > 0 => {
+                        *remaining -= 1;
+                        true
+                    }
+                    Some(LoopState::Repeat { .. }) => false,
+                    _ => return Err(KError::runtime("Internal repeat state error", line)),
+                };
+                if !keep_going {
+                    self.loops.pop();
+                    *ip_ref = aux as usize;
+                    if let Some(top) = self.frames.last_mut() {
+                        top.ip = *ip_ref;
+                    }
+                }
+            }
+            Op::ExitLoop => {
+                self.loops.pop();
+            }
+            Op::PushHandler => {
+                self.handlers.push(ExceptionHandler {
+                    frame_depth: self.frames.len(),
+                    loop_depth: self.loops.len(),
+                    catch_ip: aux as usize,
+                    is_global: a == 1,
+                    slot: bx_of(word),
+                });
+            }
+            Op::PopHandler => {
+                self.handlers.pop();
+            }
+            Op::CallNamed => {
+                let callee = self.regs[base + a];
+                let meta_idx = usize::from(bx_of(word));
+                let arg_names = self.program.funcs[func_id as usize].call_metas[meta_idx]
+                    .arg_names
+                    .clone();
+                let arg_start = base + a + 1;
+                let args = self.regs[arg_start..arg_start + arg_names.len()].to_vec();
+                self.call_named(callee, arg_names, args, aux as u8, func_id, line, host)?;
+            }
+            Op::CallMethod => {
+                let obj = self.regs[base + a];
+                let arg_start = base + a + 1;
+                let args = self.regs[arg_start..arg_start + b].to_vec();
+                let method = self.const_str(aux as usize).to_string();
+                match self.dispatch_method(obj, &method, &args, c as u8, func_id, inst_ip, host)? {
+                    MethodOutcome::Value(v) => {
+                        self.regs[base + c] = v;
+                    }
+                    MethodOutcome::Pushed => {}
+                }
+            }
+            Op::DefineModel => {
+                let meta = self.program.funcs[func_id as usize].model_metas[aux as usize].clone();
+                let mut fields = Vec::with_capacity(meta.fields.len());
+                for (fname, def_reg) in meta.fields {
+                    let fsym = self.intern.intern(&fname, line)?;
+                    let def_val = def_reg.map(|r| self.regs[base + usize::from(r)]);
+                    fields.push((fsym, def_val));
+                }
+                let mut methods = HashMap::with_capacity(meta.methods.len());
+                for (mname, fid) in meta.methods {
+                    let msym = self.intern.intern(&mname, line)?;
+                    methods.insert(msym, fid);
+                }
+                let name_sym = self.intern.intern(&meta.name, line)?;
+                let model = self.arena.alloc_model(
+                    ModelDef {
+                        name: name_sym,
+                        fields,
+                        methods,
+                    },
+                    line,
+                )?;
+                self.store_slot(a == 1, bx_of(word), base, model, line)?;
+            }
+            Op::Import => {
+                let joined = self.const_str(aux as usize).to_string();
+                let module = match joined.as_str() {
+                    "math" => Value::Module(MOD_MATH),
+                    "json" => Value::Module(MOD_JSON),
+                    "sys" => Value::Module(MOD_SYS),
+                    "sys.fs" => Value::Module(MOD_FS),
+                    "random" => Value::Module(MOD_RANDOM),
+                    "web.dom" => Value::Module(MOD_DOM),
+                    _ => return Err(KError::runtime(format!("Unknown module '{joined}'"), line)),
+                };
+                self.store_slot(a == 1, bx_of(word), base, module, line)?;
+            }
+            Op::ImportFile => {
+                let spec = self.const_str(aux as usize).to_string();
+                let exported = self.import_file(&spec, host, line)?;
+                self.store_slot(a == 1, bx_of(word), base, exported, line)?;
+            }
+            Op::Closure => {
+                let child_id = aux;
+                let descs = self.program.funcs[child_id as usize].upvalues.clone();
+                let mut uvs = Vec::with_capacity(descs.len());
+                for uv in descs {
+                    if uv.is_local {
+                        let reg_idx = base + usize::from(uv.index);
+                        uvs.push(self.capture_upvalue(reg_idx, line)?);
+                    } else {
+                        let Some(cid) = cur_closure else {
+                            return Err(KError::runtime("Missing closure context", line));
+                        };
+                        let Some(Obj::Closure { upvalues, .. }) = self.arena.get(cid) else {
+                            return Err(KError::runtime("Invalid closure object", line));
+                        };
+                        let captured = upvalues
+                            .get(usize::from(uv.index))
+                            .copied()
+                            .ok_or_else(|| KError::runtime("Upvalue index out of bounds", line))?;
+                        uvs.push(captured);
+                    }
+                }
+                self.regs[base + a] = self.arena.alloc_closure(child_id, uvs, line)?;
+            }
+            Op::Print => {
+                let text = self
+                    .arena
+                    .display_raw(self.regs[base + a], &self.intern, &self.shapes);
+                host.write_out(&format!("{text}\n"));
+            }
+            Op::Show => {
+                let val = self.regs[base + a];
+                let elapsed = host.elapsed_ms();
+                let depth = self.frames.len().saturating_sub(1);
+                let out = format!(
+                    "[{elapsed:.3}ms] [line:{line}] [depth:{depth}] [{}] {}\n",
+                    self.arena.type_name(val),
+                    self.arena.display_debug(val, &self.intern, &self.shapes)
+                );
+                host.write_out(&out);
+            }
+            Op::Assert => {
+                if !self.arena.is_truthy(self.regs[base + a], &self.intern) {
+                    let msg = if c == 1 {
+                        self.arena
+                            .display_raw(self.regs[base + b], &self.intern, &self.shapes)
+                    } else {
+                        "Assertion failed".to_string()
+                    };
+                    return Err(KError::runtime(msg, line));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn import_file(
+        &mut self,
+        spec: &str,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let from_path = self.module_paths.last().and_then(Clone::clone);
+        let (canonical, source) = host
+            .read_module(from_path.as_deref(), spec)
+            .map_err(|e| KError::runtime(e.message, line))?;
+
+        if let Some(pos) = self.loading_modules.iter().position(|p| p == &canonical) {
+            let mut chain: Vec<String> = self.loading_modules[pos..].to_vec();
+            chain.push(canonical);
+            return Err(KError::runtime(
+                format!("Circular import detected: {}", chain.join(" -> ")),
+                line,
+            ));
+        }
+        if let Some(&cached) = self.module_cache.get(&canonical) {
+            return Ok(cached);
+        }
+
+        self.loading_modules.push(canonical.clone());
+        self.module_paths.push(Some(canonical.clone()));
+        let res = (|| -> Result<Value, KError> {
+            let tokens = Lexer::new(&source).tokenize()?;
+            let stmts = parser::parse(tokens)?;
+            let scope_id = self.next_module_scope;
+            self.next_module_scope = self
+                .next_module_scope
+                .checked_add(1)
+                .ok_or_else(|| KError::runtime("Module scope limit exceeded", line))?;
+            let (entry_fid, exports) = compile_module_into(&stmts, &mut self.program, scope_id)?;
+            verify_program(&self.program)?;
+            self.sync_tables(line)?;
+            let _ = self.run_func_keep_state(entry_fid, host)?;
+
+            let mut map = MapRepr::new();
+            for (name, slot) in exports {
+                if let Some(&val) = self.globals.get(usize::from(slot))
+                    && !matches!(val, Value::Uninit)
+                {
+                    let sym = self.intern.intern(&name, line)?;
+                    map.insert(sym, val, &mut self.shapes);
+                }
+            }
+            let obj = self.arena.alloc_map(map, line)?;
+            self.module_cache.insert(canonical.clone(), obj);
+            Ok(obj)
+        })();
+        self.module_paths.pop();
+        self.loading_modules.pop();
+        res
+    }
+
+    fn capture_upvalue(&mut self, reg_idx: usize, line: usize) -> Result<ObjId, KError> {
+        for &(existing_reg, id) in &self.open_upvalues {
+            if existing_reg == reg_idx {
+                return Ok(id);
+            }
+        }
+        let id = self
+            .arena
+            .alloc_upvalue(UpvalueState::Open(reg_idx), line)?;
+        self.open_upvalues.push((reg_idx, id));
+        Ok(id)
+    }
+
+    fn close_upvalues(&mut self, from_reg: usize) {
+        let mut idx = 0usize;
+        while idx < self.open_upvalues.len() {
+            let (reg_idx, uv_id) = self.open_upvalues[idx];
+            if reg_idx >= from_reg {
+                self.open_upvalues.swap_remove(idx);
+                let val = self.regs[reg_idx];
+                if let Some(Obj::Upvalue(state)) = self.arena.get_mut(uv_id) {
+                    *state = UpvalueState::Closed(val);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+    }
+
+    fn read_upvalue(&self, closure: Option<ObjId>, idx: usize) -> Value {
+        let Some(cid) = closure else {
+            return Value::None;
+        };
+        let Some(Obj::Closure { upvalues, .. }) = self.arena.get(cid) else {
+            return Value::None;
+        };
+        let Some(&uv_id) = upvalues.get(idx) else {
+            return Value::None;
+        };
+        match self.arena.get(uv_id) {
+            Some(Obj::Upvalue(UpvalueState::Open(reg_idx))) => self.regs[*reg_idx],
+            Some(Obj::Upvalue(UpvalueState::Closed(v))) => *v,
+            _ => Value::None,
+        }
+    }
+
+    fn write_upvalue(&mut self, closure: Option<ObjId>, idx: usize, val: Value) {
+        let Some(cid) = closure else {
+            return;
+        };
+        let uv_id = match self.arena.get(cid) {
+            Some(Obj::Closure { upvalues, .. }) => upvalues.get(idx).copied(),
+            _ => None,
+        };
+        let Some(uv_id) = uv_id else {
+            return;
+        };
+        match self.arena.get_mut(uv_id) {
+            Some(Obj::Upvalue(UpvalueState::Open(reg_idx))) => {
+                let r = *reg_idx;
+                self.regs[r] = val;
+            }
+            Some(Obj::Upvalue(UpvalueState::Closed(slot))) => {
+                *slot = val;
+            }
+            _ => {}
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     fn fail_with_trace(&mut self, err: KError) -> KError {
         self.last_trace.clear();
         for frame in &self.frames {
@@ -237,8 +1551,40 @@ impl Vm {
         self.frames.clear();
         self.loops.clear();
         self.handlers.clear();
+        self.open_upvalues.clear();
+        self.pinned_roots.clear();
         self.reg_top = 0;
         err
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn undefined_global_err(&self, g: usize, func_id: u32, ip: usize) -> KError {
+        let line = self.line_of(func_id, ip);
+        let name = &self.program.global_names[g];
+        let hint = suggest_name(name, &self.program.global_names, &self.globals);
+        let msg = match hint {
+            Some(s) => format!("Undefined variable '{name}' (Did you mean '{s}'?)"),
+            None => format!("Undefined variable '{name}'"),
+        };
+        KError::runtime(msg, line)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn const_redef_err(&self, g: usize, func_id: u32, ip: usize) -> KError {
+        let line = self.line_of(func_id, ip);
+        let name = &self.program.global_names[g];
+        KError::runtime(format!("Constant '{name}' is already defined"), line)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn overflow_err(&self, op_name: &str, func_id: u32, ip: usize) -> KError {
+        KError::runtime(
+            format!("Integer overflow in {op_name}"),
+            self.line_of(func_id, ip),
+        )
     }
 
     fn line_of(&self, func_id: u32, ip: usize) -> usize {
@@ -266,12 +1612,27 @@ impl Vm {
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
     fn collect_garbage(&mut self) {
-        let mut roots =
-            Vec::with_capacity(self.consts.len() + self.globals.len() + self.reg_top + 16);
+        let mut roots = Vec::with_capacity(
+            self.consts.len()
+                + self.globals.len()
+                + self.reg_top
+                + self.pinned_roots.len()
+                + self.dom_handlers.len()
+                + self.module_cache.len()
+                + 16,
+        );
         roots.extend_from_slice(&self.consts);
         roots.extend_from_slice(&self.globals);
         roots.extend_from_slice(&self.regs[..self.reg_top]);
+        roots.extend_from_slice(&self.pinned_roots);
+        roots.extend(self.module_cache.values().copied());
+        roots.extend(self.dom_handlers.values().copied());
+        for &(_, uv_id) in &self.open_upvalues {
+            roots.push(Value::Obj(uv_id));
+        }
         for loop_state in &self.loops {
             if let LoopState::Iter { items, .. } = loop_state {
                 roots.extend_from_slice(items);
@@ -280,10 +1641,16 @@ impl Vm {
         self.arena.collect(roots);
     }
 
+    #[cold]
+    #[inline(never)]
     fn recover(&mut self, err: KError) -> Result<(), KError> {
         let Some(handler) = self.handlers.pop() else {
             return Err(err);
         };
+        if !self.open_upvalues.is_empty() && handler.frame_depth < self.frames.len() {
+            let unwind_base = self.frames[handler.frame_depth].base;
+            self.close_upvalues(unwind_base);
+        }
         self.frames.truncate(handler.frame_depth);
         self.loops.truncate(handler.loop_depth);
         let Some(frame) = self.frames.last_mut() else {
@@ -323,517 +1690,10 @@ impl Vm {
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn exec_op(
-        &mut self,
-        op: Op,
-        word: u32,
-        aux: u32,
-        func_id: u32,
-        base: usize,
-        ip: usize,
-        host: &mut dyn Host,
-    ) -> Result<Option<Value>, KError> {
-        let a = usize::from(a_of(word));
-        let b = usize::from(b_of(word));
-        let c = usize::from(c_of(word));
-
-        match op {
-            Op::Nop => {}
-            Op::LoadK => {
-                self.regs[base + a] = self.consts[usize::from(bx_of(word))];
-            }
-            Op::LoadG => {
-                let g = usize::from(bx_of(word));
-                let val = self.globals[g];
-                if matches!(val, Value::Uninit) {
-                    let line = self.line_of(func_id, ip);
-                    let name = self.program.global_names[g].clone();
-                    let hint = suggest_name(&name, &self.program.global_names, &self.globals);
-                    let msg = match hint {
-                        Some(s) => format!("Undefined variable '{name}' (Did you mean '{s}'?)"),
-                        None => format!("Undefined variable '{name}'"),
-                    };
-                    return Err(KError::runtime(msg, line));
-                }
-                self.regs[base + a] = val;
-            }
-            Op::StoreG => {
-                let g = bx_of(word);
-                let val = self.regs[base + a];
-                let line = if self.global_consts[usize::from(g)] {
-                    self.line_of(func_id, ip)
-                } else {
-                    0
-                };
-                self.store_slot(true, g, base, val, line)?;
-            }
-            Op::StoreConstG => {
-                let g = usize::from(bx_of(word));
-                let line = self.line_of(func_id, ip);
-                if self.global_consts[g] || !matches!(self.globals[g], Value::Uninit) {
-                    let name = &self.program.global_names[g];
-                    return Err(KError::runtime(
-                        format!("Constant '{name}' is already defined"),
-                        line,
-                    ));
-                }
-                self.global_consts[g] = true;
-                self.globals[g] = self.regs[base + a];
-            }
-            Op::Move => {
-                self.regs[base + a] = self.regs[base + b];
-            }
-            Op::LoadNone => {
-                self.regs[base + a] = Value::None;
-            }
-            Op::BuildList => {
-                let start = base + b;
-                let items = self.regs[start..start + c].to_vec();
-                let line = self.line_of(func_id, ip);
-                self.regs[base + a] = self.arena.alloc_list(items, line)?;
-            }
-            Op::ListAppend => {
-                let item = self.regs[base + b];
-                if let Value::Obj(id) = self.regs[base + a]
-                    && let Some(Obj::List(list)) = self.arena.get_mut(id)
-                {
-                    list.push(item);
-                }
-            }
-            Op::BuildMap => {
-                let line = self.line_of(func_id, ip);
-                let mut map = OrderedMap::new();
-                for pair_idx in 0..c {
-                    let k = self.regs[base + b + pair_idx * 2];
-                    let v = self.regs[base + b + pair_idx * 2 + 1];
-                    let sym = self.intern_key(k, line)?;
-                    map.insert(sym, v);
-                }
-                self.regs[base + a] = self.arena.alloc_map(map, line)?;
-            }
-            Op::MapSet => {
-                let k = self.regs[base + b];
-                let v = self.regs[base + c];
-                let line = self.line_of(func_id, ip);
-                if let Value::Obj(id) = self.regs[base + a] {
-                    let sym = self.intern_key(k, line)?;
-                    if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
-                        map.insert(sym, v);
-                    }
-                }
-            }
-            Op::Concat => {
-                let line = self.line_of(func_id, ip);
-                let mut out = String::new();
-                for idx in 0..c {
-                    let v = self.regs[base + b + idx];
-                    out.push_str(&self.arena.display_raw(v, &self.intern));
-                }
-                self.regs[base + a] = self.arena.alloc_text(out, line)?;
-            }
-            Op::GetField => {
-                let line = self.line_of(func_id, ip);
-                let obj = self.regs[base + b];
-                let name = self.const_str(aux as usize).to_string();
-                self.regs[base + a] = self.get_field(obj, &name, line)?;
-            }
-            Op::SetField => {
-                let line = self.line_of(func_id, ip);
-                let obj = self.regs[base + a];
-                let val = self.regs[base + b];
-                let name = self.const_str(aux as usize).to_string();
-                self.set_field(obj, &name, val, line)?;
-            }
-            Op::GetIndex => {
-                let line = self.line_of(func_id, ip);
-                let obj = self.regs[base + b];
-                let idx = self.regs[base + c];
-                self.regs[base + a] = self.get_index(obj, idx, line)?;
-            }
-            Op::SetIndex => {
-                let line = self.line_of(func_id, ip);
-                let obj = self.regs[base + a];
-                let idx = self.regs[base + b];
-                let val = self.regs[base + c];
-                self.set_index(obj, idx, val, line)?;
-            }
-            Op::Neg => {
-                let line = self.line_of(func_id, ip);
-                self.regs[base + a] = match self.regs[base + b] {
-                    Value::Int(n) => Value::Int(
-                        n.checked_neg()
-                            .ok_or_else(|| KError::runtime("Integer overflow in negation", line))?,
-                    ),
-                    Value::Float(f) => Value::Float(-f),
-                    other => {
-                        return Err(KError::runtime(
-                            format!("Cannot negate {}", self.arena.type_name(other)),
-                            line,
-                        ));
-                    }
-                };
-            }
-            Op::Not => {
-                let truthy = self.arena.is_truthy(self.regs[base + b], &self.intern);
-                self.regs[base + a] = Value::Bool(!truthy);
-            }
-            Op::IsNone => {
-                self.regs[base + a] = Value::Bool(matches!(self.regs[base + b], Value::None));
-            }
-            Op::IsNotNone => {
-                self.regs[base + a] = Value::Bool(!matches!(self.regs[base + b], Value::None));
-            }
-            Op::Add => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    let sum = i.checked_add(j).ok_or_else(|| {
-                        KError::runtime("Integer overflow in addition", self.line_of(func_id, ip))
-                    })?;
-                    self.regs[base + a] = Value::Int(sum);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] = self.exec_add_slow(x, y, line)?;
-                }
-            }
-            Op::Sub => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    let d = i.checked_sub(j).ok_or_else(|| {
-                        KError::runtime(
-                            "Integer overflow in subtraction",
-                            self.line_of(func_id, ip),
-                        )
-                    })?;
-                    self.regs[base + a] = Value::Int(d);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] =
-                        self.exec_num_slow(x, y, "subtraction", |p, q| p - q, line)?;
-                }
-            }
-            Op::Mul => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    let p = i.checked_mul(j).ok_or_else(|| {
-                        KError::runtime(
-                            "Integer overflow in multiplication",
-                            self.line_of(func_id, ip),
-                        )
-                    })?;
-                    self.regs[base + a] = Value::Int(p);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] =
-                        self.exec_num_slow(x, y, "multiplication", |p, q| p * q, line)?;
-                }
-            }
-            Op::Div => {
-                let line = self.line_of(func_id, ip);
-                self.regs[base + a] =
-                    self.exec_div(self.regs[base + b], self.regs[base + c], line)?;
-            }
-            Op::Mod => {
-                let line = self.line_of(func_id, ip);
-                self.regs[base + a] =
-                    self.exec_mod(self.regs[base + b], self.regs[base + c], line)?;
-            }
-            Op::Pow => {
-                let line = self.line_of(func_id, ip);
-                self.regs[base + a] =
-                    self.exec_pow(self.regs[base + b], self.regs[base + c], line)?;
-            }
-            Op::Eq => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                self.regs[base + a] = match (x, y) {
-                    (Value::Int(i), Value::Int(j)) => Value::Bool(i == j),
-                    _ => Value::Bool(self.arena.values_equal(x, y, &self.intern)),
-                };
-            }
-            Op::NotEq => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                self.regs[base + a] = match (x, y) {
-                    (Value::Int(i), Value::Int(j)) => Value::Bool(i != j),
-                    _ => Value::Bool(!self.arena.values_equal(x, y, &self.intern)),
-                };
-            }
-            Op::Lt => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    self.regs[base + a] = Value::Bool(i < j);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] =
-                        self.exec_cmp_slow(x, y, |p, q| p < q, |p, q| p < q, line)?;
-                }
-            }
-            Op::Gt => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    self.regs[base + a] = Value::Bool(i > j);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] =
-                        self.exec_cmp_slow(x, y, |p, q| p > q, |p, q| p > q, line)?;
-                }
-            }
-            Op::LtEq => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    self.regs[base + a] = Value::Bool(i <= j);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] =
-                        self.exec_cmp_slow(x, y, |p, q| p <= q, |p, q| p <= q, line)?;
-                }
-            }
-            Op::GtEq => {
-                let x = self.regs[base + b];
-                let y = self.regs[base + c];
-                if let (Value::Int(i), Value::Int(j)) = (x, y) {
-                    self.regs[base + a] = Value::Bool(i >= j);
-                } else {
-                    let line = self.line_of(func_id, ip);
-                    self.regs[base + a] =
-                        self.exec_cmp_slow(x, y, |p, q| p >= q, |p, q| p >= q, line)?;
-                }
-            }
-            Op::In => {
-                let line = self.line_of(func_id, ip);
-                self.regs[base + a] =
-                    self.exec_in(self.regs[base + b], self.regs[base + c], line)?;
-            }
-            Op::Jmp => {
-                let target = aux as usize;
-                if target <= ip {
-                    let line = self.line_of(func_id, ip);
-                    self.consume_fuel(line)?;
-                }
-                if let Some(top) = self.frames.last_mut() {
-                    top.ip = target;
-                }
-            }
-            Op::JmpIfFalse => {
-                if !self.arena.is_truthy(self.regs[base + a], &self.intern) {
-                    let target = aux as usize;
-                    if target <= ip {
-                        let line = self.line_of(func_id, ip);
-                        self.consume_fuel(line)?;
-                    }
-                    if let Some(top) = self.frames.last_mut() {
-                        top.ip = target;
-                    }
-                }
-            }
-            Op::JmpIfTrue => {
-                if self.arena.is_truthy(self.regs[base + a], &self.intern) {
-                    let target = aux as usize;
-                    if target <= ip {
-                        let line = self.line_of(func_id, ip);
-                        self.consume_fuel(line)?;
-                    }
-                    if let Some(top) = self.frames.last_mut() {
-                        top.ip = target;
-                    }
-                }
-            }
-            Op::JmpIfSet => {
-                if !matches!(self.regs[base + a], Value::Uninit)
-                    && let Some(top) = self.frames.last_mut()
-                {
-                    top.ip = aux as usize;
-                }
-            }
-            Op::EnterIter => {
-                let line = self.line_of(func_id, ip);
-                let items = self.collect_iter_items(self.regs[base + a], line)?;
-                self.loops.push(LoopState::Iter { items, index: 0 });
-            }
-            Op::StepIter => {
-                let line = self.line_of(func_id, ip);
-                self.consume_fuel(line)?;
-                let next_val = match self.loops.last_mut() {
-                    Some(LoopState::Iter { items, index }) => {
-                        let val = items.get(*index).copied();
-                        *index += 1;
-                        val
-                    }
-                    _ => return Err(KError::runtime("Internal iterator state error", line)),
-                };
-                if let Some(val) = next_val {
-                    self.store_slot(a == 1, bx_of(word), base, val, line)?;
-                } else {
-                    self.loops.pop();
-                    if let Some(top) = self.frames.last_mut() {
-                        top.ip = aux as usize;
-                    }
-                }
-            }
-            Op::EnterRepeat => {
-                let line = self.line_of(func_id, ip);
-                let n = match self.regs[base + a] {
-                    Value::Int(n) if n >= 0 => n,
-                    Value::Int(_) => {
-                        return Err(KError::runtime("repeat count cannot be negative", line));
-                    }
-                    other => {
-                        return Err(KError::runtime(
-                            format!(
-                                "repeat count must be int, got {}",
-                                self.arena.type_name(other)
-                            ),
-                            line,
-                        ));
-                    }
-                };
-                self.loops.push(LoopState::Repeat { remaining: n });
-            }
-            Op::StepRepeat => {
-                let line = self.line_of(func_id, ip);
-                self.consume_fuel(line)?;
-                let keep_going = match self.loops.last_mut() {
-                    Some(LoopState::Repeat { remaining }) if *remaining > 0 => {
-                        *remaining -= 1;
-                        true
-                    }
-                    Some(LoopState::Repeat { .. }) => false,
-                    _ => return Err(KError::runtime("Internal repeat state error", line)),
-                };
-                if !keep_going {
-                    self.loops.pop();
-                    if let Some(top) = self.frames.last_mut() {
-                        top.ip = aux as usize;
-                    }
-                }
-            }
-            Op::ExitLoop => {
-                self.loops.pop();
-            }
-            Op::PushHandler => {
-                self.handlers.push(ExceptionHandler {
-                    frame_depth: self.frames.len(),
-                    loop_depth: self.loops.len(),
-                    catch_ip: aux as usize,
-                    is_global: a == 1,
-                    slot: bx_of(word),
-                });
-            }
-            Op::PopHandler => {
-                self.handlers.pop();
-            }
-            Op::CallPos => {
-                let callee = self.regs[base + a];
-                self.call_positional(callee, base + a + 1, b, c as u8, func_id, ip, host)?;
-            }
-            Op::CallNamed => {
-                let line = self.line_of(func_id, ip);
-                let callee = self.regs[base + a];
-                let meta_idx = usize::from(bx_of(word));
-                let arg_names = self.program.funcs[func_id as usize].call_metas[meta_idx]
-                    .arg_names
-                    .clone();
-                let arg_start = base + a + 1;
-                let args = self.regs[arg_start..arg_start + arg_names.len()].to_vec();
-                self.call_named(callee, arg_names, args, aux as u8, func_id, line, host)?;
-            }
-            Op::CallMethod => {
-                let line = self.line_of(func_id, ip);
-                let obj = self.regs[base + a];
-                let arg_start = base + a + 1;
-                let args = self.regs[arg_start..arg_start + b].to_vec();
-                let method = self.const_str(aux as usize).to_string();
-                self.regs[base + c] = self.dispatch_method(obj, &method, &args, host, line)?;
-            }
-            Op::DefineModel => {
-                let line = self.line_of(func_id, ip);
-                let meta = self.program.funcs[func_id as usize].model_metas[aux as usize].clone();
-                let mut fields = Vec::with_capacity(meta.fields.len());
-                for (fname, def_reg) in meta.fields {
-                    let fsym = self.intern.intern(&fname, line)?;
-                    let def_val = def_reg.map(|r| self.regs[base + usize::from(r)]);
-                    fields.push((fsym, def_val));
-                }
-                let name_sym = self.intern.intern(&meta.name, line)?;
-                let model = self.arena.alloc_model(
-                    ModelDef {
-                        name: name_sym,
-                        fields,
-                    },
-                    line,
-                )?;
-                self.store_slot(a == 1, bx_of(word), base, model, line)?;
-            }
-            Op::Import => {
-                let line = self.line_of(func_id, ip);
-                let joined = self.const_str(aux as usize).to_string();
-                let module = match joined.as_str() {
-                    "math" => Value::Module(MOD_MATH),
-                    "json" => Value::Module(MOD_JSON),
-                    "sys" => Value::Module(MOD_SYS),
-                    "sys.fs" => Value::Module(MOD_FS),
-                    "random" => Value::Module(MOD_RANDOM),
-                    "web.dom" => Value::Module(MOD_DOM),
-                    _ => return Err(KError::runtime(format!("Unknown module '{joined}'"), line)),
-                };
-                self.store_slot(a == 1, bx_of(word), base, module, line)?;
-            }
-            Op::Print => {
-                let text = self.arena.display_raw(self.regs[base + a], &self.intern);
-                host.write_out(&format!("{text}\n"));
-            }
-            Op::Show => {
-                let line = self.line_of(func_id, ip);
-                let val = self.regs[base + a];
-                let elapsed = host.elapsed_ms();
-                let depth = self.frames.len().saturating_sub(1);
-                let out = format!(
-                    "[{elapsed:.3}ms] [line:{line}] [depth:{depth}] [{}] {}\n",
-                    self.arena.type_name(val),
-                    self.arena.display_debug(val, &self.intern)
-                );
-                host.write_out(&out);
-            }
-            Op::Assert => {
-                let line = self.line_of(func_id, ip);
-                if !self.arena.is_truthy(self.regs[base + a], &self.intern) {
-                    let msg = if c == 1 {
-                        self.arena.display_raw(self.regs[base + b], &self.intern)
-                    } else {
-                        "Assertion failed".to_string()
-                    };
-                    return Err(KError::runtime(msg, line));
-                }
-            }
-            Op::Return => {
-                let ret = self.regs[base + a];
-                let frame = self
-                    .frames
-                    .pop()
-                    .ok_or_else(|| KError::runtime("Internal frame underflow", 0))?;
-                self.handlers.truncate(frame.handler_base);
-                self.loops.truncate(frame.loop_base);
-                let Some(caller) = self.frames.last() else {
-                    self.reg_top = 0;
-                    return Ok(Some(ret));
-                };
-                let cmax = usize::from(self.program.funcs[caller.func_id as usize].max_regs);
-                self.reg_top = caller.base + cmax;
-                self.regs[caller.base + usize::from(frame.ret_reg)] = ret;
-            }
-        }
-        Ok(None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn call_positional(
+    fn call_pos_slow(
         &mut self,
         callee: Value,
         arg_start: usize,
@@ -844,67 +1704,13 @@ impl Vm {
         host: &mut dyn Host,
     ) -> Result<(), KError> {
         match callee {
-            Value::Fn(target_id) => {
-                if self.frames.len() >= MAX_CALL_DEPTH {
-                    let line = self.line_of(caller_func_id, ip);
-                    return Err(KError::runtime(
-                        format!("Maximum call depth ({MAX_CALL_DEPTH}) exceeded"),
-                        line,
-                    ));
-                }
-                if self.fuel.is_some() {
-                    let line = self.line_of(caller_func_id, ip);
-                    self.consume_fuel(line)?;
-                }
-                let caller_max = usize::from(self.program.funcs[caller_func_id as usize].max_regs);
-                let new_base = self.frames.last().map_or(0, |f| f.base) + caller_max;
-                let param_len = self.program.funcs[target_id.0 as usize].params.len();
-                let callee_max = usize::from(self.program.funcs[target_id.0 as usize].max_regs);
-                if argc > param_len {
-                    let line = self.line_of(caller_func_id, ip);
-                    let name = &self.program.funcs[target_id.0 as usize].name;
-                    return Err(KError::runtime(
-                        format!("Too many arguments for function '{name}'"),
-                        line,
-                    ));
-                }
-                if new_base + callee_max > self.regs.len() {
-                    let line = self.line_of(caller_func_id, ip);
-                    self.ensure_regs(new_base + callee_max, line)?;
-                }
-                self.regs[new_base..new_base + callee_max].fill(Value::None);
-                for idx in 0..argc {
-                    self.regs[new_base + idx] = self.regs[arg_start + idx];
-                }
-                for idx in argc..param_len {
-                    let param = &self.program.funcs[target_id.0 as usize].params[idx];
-                    if !param.has_default {
-                        let line = self.line_of(caller_func_id, ip);
-                        let fname = &self.program.funcs[target_id.0 as usize].name;
-                        return Err(KError::runtime(
-                            format!("Missing required argument '{}' for '{fname}'", param.name),
-                            line,
-                        ));
-                    }
-                    self.regs[new_base + idx] = Value::Uninit;
-                }
-                self.reg_top = new_base + callee_max;
-                self.frames.push(CallFrame {
-                    func_id: target_id.0,
-                    ip: 0,
-                    base: new_base,
-                    ret_reg: dst_reg,
-                    handler_base: self.handlers.len(),
-                    loop_base: self.loops.len(),
-                });
-                Ok(())
-            }
             Value::Builtin(id) => {
                 let line = self.line_of(caller_func_id, ip);
                 let args = self.regs[arg_start..arg_start + argc].to_vec();
                 let mut ctx = RtCtx {
                     arena: &mut self.arena,
                     intern: &mut self.intern,
+                    shapes: &mut self.shapes,
                     host,
                     rng_state: &mut self.rng_state,
                 };
@@ -913,7 +1719,19 @@ impl Vm {
                 self.regs[caller_base + usize::from(dst_reg)] = res;
                 Ok(())
             }
-            Value::Obj(_) => {
+            Value::Obj(obj_id) => {
+                if let Some(Obj::Closure { func_id, .. }) = self.arena.get(obj_id) {
+                    let fid = *func_id;
+                    return self.push_fn_frame(
+                        fid,
+                        Some(obj_id),
+                        arg_start,
+                        argc,
+                        dst_reg,
+                        caller_func_id,
+                        ip,
+                    );
+                }
                 let line = self.line_of(caller_func_id, ip);
                 let args = self.regs[arg_start..arg_start + argc].to_vec();
                 self.call_named(
@@ -926,19 +1744,18 @@ impl Vm {
                     host,
                 )
             }
-            other => {
-                let line = self.line_of(caller_func_id, ip);
-                Err(KError::runtime(
-                    format!(
-                        "Value of type {} is not callable",
-                        self.arena.type_name(other)
-                    ),
-                    line,
-                ))
-            }
+            other => Err(KError::runtime(
+                format!(
+                    "Value of type {} is not callable",
+                    self.arena.type_name(other)
+                ),
+                self.line_of(caller_func_id, ip),
+            )),
         }
     }
 
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn call_named(
         &mut self,
@@ -951,83 +1768,93 @@ impl Vm {
         host: &mut dyn Host,
     ) -> Result<(), KError> {
         let caller_base = self.frames.last().map_or(0, |f| f.base);
-        match callee {
-            Value::Fn(target_id) => {
-                if self.frames.len() >= MAX_CALL_DEPTH {
+        let closure_info = match callee {
+            Value::Fn(fid) => Some((fid.0, None)),
+            Value::Obj(cid) => match self.arena.get(cid) {
+                Some(Obj::Closure { func_id, .. }) => Some((*func_id, Some(cid))),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((target_id, closure)) = closure_info {
+            if self.frames.len() >= MAX_CALL_DEPTH {
+                return Err(KError::runtime(
+                    format!("Maximum call depth ({MAX_CALL_DEPTH}) exceeded"),
+                    line,
+                ));
+            }
+            self.consume_fuel(line)?;
+            let target = self.program.funcs[target_id as usize].clone();
+            let caller_max = usize::from(self.program.funcs[caller_func_id as usize].max_regs);
+            let new_base = caller_base + caller_max;
+            let callee_max = usize::from(target.max_regs);
+            self.ensure_regs(new_base + callee_max, line)?;
+            self.regs[new_base..new_base + callee_max].fill(Value::None);
+            self.regs[new_base..new_base + target.params.len()].fill(Value::Uninit);
+
+            let mut pos_idx = 0usize;
+            for (name_opt, val) in arg_names.into_iter().zip(args) {
+                let slot = if let Some(arg_name) = name_opt {
+                    target
+                        .params
+                        .iter()
+                        .position(|p| p.name == arg_name)
+                        .ok_or_else(|| {
+                            KError::runtime(
+                                format!(
+                                    "Function '{}' has no parameter '{arg_name}'",
+                                    target.name
+                                ),
+                                line,
+                            )
+                        })?
+                } else {
+                    if pos_idx >= target.params.len() {
+                        return Err(KError::runtime(
+                            format!("Too many arguments for function '{}'", target.name),
+                            line,
+                        ));
+                    }
+                    let p = pos_idx;
+                    pos_idx += 1;
+                    p
+                };
+                if !matches!(self.regs[new_base + slot], Value::Uninit) {
                     return Err(KError::runtime(
-                        format!("Maximum call depth ({MAX_CALL_DEPTH}) exceeded"),
+                        format!(
+                            "Duplicate argument '{}' for '{}'",
+                            target.params[slot].name, target.name
+                        ),
                         line,
                     ));
                 }
-                self.consume_fuel(line)?;
-                let target = self.program.funcs[target_id.0 as usize].clone();
-                let caller_max = usize::from(self.program.funcs[caller_func_id as usize].max_regs);
-                let new_base = caller_base + caller_max;
-                let callee_max = usize::from(target.max_regs);
-                self.ensure_regs(new_base + callee_max, line)?;
-                self.regs[new_base..new_base + callee_max].fill(Value::None);
-                self.regs[new_base..new_base + target.params.len()].fill(Value::Uninit);
-
-                let mut pos_idx = 0usize;
-                for (name_opt, val) in arg_names.into_iter().zip(args) {
-                    let slot = if let Some(arg_name) = name_opt {
-                        target
-                            .params
-                            .iter()
-                            .position(|p| p.name == arg_name)
-                            .ok_or_else(|| {
-                                KError::runtime(
-                                    format!(
-                                        "Function '{}' has no parameter '{arg_name}'",
-                                        target.name
-                                    ),
-                                    line,
-                                )
-                            })?
-                    } else {
-                        if pos_idx >= target.params.len() {
-                            return Err(KError::runtime(
-                                format!("Too many arguments for function '{}'", target.name),
-                                line,
-                            ));
-                        }
-                        let p = pos_idx;
-                        pos_idx += 1;
-                        p
-                    };
-                    if !matches!(self.regs[new_base + slot], Value::Uninit) {
-                        return Err(KError::runtime(
-                            format!(
-                                "Duplicate argument '{}' for '{}'",
-                                target.params[slot].name, target.name
-                            ),
-                            line,
-                        ));
-                    }
-                    self.regs[new_base + slot] = val;
-                }
-                for (idx, param) in target.params.iter().enumerate() {
-                    if !param.has_default && matches!(self.regs[new_base + idx], Value::Uninit) {
-                        return Err(KError::runtime(
-                            format!(
-                                "Missing required argument '{}' for '{}'",
-                                param.name, target.name
-                            ),
-                            line,
-                        ));
-                    }
-                }
-                self.reg_top = new_base + callee_max;
-                self.frames.push(CallFrame {
-                    func_id: target_id.0,
-                    ip: 0,
-                    base: new_base,
-                    ret_reg: dst_reg,
-                    handler_base: self.handlers.len(),
-                    loop_base: self.loops.len(),
-                });
-                Ok(())
+                self.regs[new_base + slot] = val;
             }
+            for (idx, param) in target.params.iter().enumerate() {
+                if !param.has_default && matches!(self.regs[new_base + idx], Value::Uninit) {
+                    return Err(KError::runtime(
+                        format!(
+                            "Missing required argument '{}' for '{}'",
+                            param.name, target.name
+                        ),
+                        line,
+                    ));
+                }
+            }
+            self.reg_top = new_base + callee_max;
+            self.frames.push(CallFrame {
+                func_id: target_id,
+                ip: 0,
+                base: new_base,
+                ret_reg: dst_reg,
+                handler_base: self.handlers.len(),
+                loop_base: self.loops.len(),
+                closure,
+            });
+            return Ok(());
+        }
+
+        match callee {
             Value::Obj(model_id) => {
                 let Some(def) = self.arena.model_def(model_id).cloned() else {
                     return Err(KError::runtime(
@@ -1055,6 +1882,7 @@ impl Vm {
                 let mut ctx = RtCtx {
                     arena: &mut self.arena,
                     intern: &mut self.intern,
+                    shapes: &mut self.shapes,
                     host,
                     rng_state: &mut self.rng_state,
                 };
@@ -1119,7 +1947,10 @@ impl Vm {
         for (pos, &(fname, fdef)) in def.fields.iter().enumerate() {
             let val = match (slots[pos], fdef) {
                 (Some(v), _) => v,
-                (None, Some(default_val)) => self.arena.clone_default(default_val, 0, line)?,
+                (None, Some(default_val)) => {
+                    self.arena
+                        .clone_default(default_val, &mut self.shapes, 0, line)?
+                }
                 (None, None) => {
                     return Err(KError::runtime(
                         format!(
@@ -1169,7 +2000,7 @@ impl Vm {
         match iterable {
             Value::Obj(id) => match self.arena.get(id) {
                 Some(Obj::List(list)) => Ok(list.clone()),
-                Some(Obj::Map(map)) => Ok(map.keys()),
+                Some(Obj::Map(map)) => Ok(map.keys(&self.shapes)),
                 _ => Err(KError::runtime(
                     format!("Cannot iterate over {}", self.arena.type_name(iterable)),
                     line,
@@ -1182,67 +2013,253 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_method(
         &mut self,
         obj: Value,
         method: &str,
         args: &[Value],
+        dst_reg: u8,
+        caller_func_id: u32,
+        ip: usize,
         host: &mut dyn Host,
-        line: usize,
-    ) -> Result<Value, KError> {
+    ) -> Result<MethodOutcome, KError> {
+        let line = self.line_of(caller_func_id, ip);
+        if let Some(s) = self.arena.str_of(obj, &self.intern) {
+            let owned = s.to_string();
+            let mut ctx = RtCtx {
+                arena: &mut self.arena,
+                intern: &mut self.intern,
+                shapes: &mut self.shapes,
+                host,
+                rng_state: &mut self.rng_state,
+            };
+            return Ok(MethodOutcome::Value(call_text_method(
+                &owned, method, args, &mut ctx, line,
+            )?));
+        }
+
+        if let Value::Obj(id) = obj {
+            match self.arena.get(id) {
+                Some(Obj::List(_)) => {
+                    if method == "map" || method == "filter" {
+                        expect_argc(method, 1, args.len(), line)?;
+                        return Ok(MethodOutcome::Value(self.list_higher_order(
+                            id,
+                            args[0],
+                            method == "filter",
+                            host,
+                            line,
+                        )?));
+                    }
+                    let mut ctx = RtCtx {
+                        arena: &mut self.arena,
+                        intern: &mut self.intern,
+                        shapes: &mut self.shapes,
+                        host,
+                        rng_state: &mut self.rng_state,
+                    };
+                    return Ok(MethodOutcome::Value(call_list_method(
+                        id, method, args, &mut ctx, line,
+                    )?));
+                }
+                Some(Obj::Map(_)) => {
+                    let mut ctx = RtCtx {
+                        arena: &mut self.arena,
+                        intern: &mut self.intern,
+                        shapes: &mut self.shapes,
+                        host,
+                        rng_state: &mut self.rng_state,
+                    };
+                    return Ok(MethodOutcome::Value(call_map_method(
+                        id, method, args, &mut ctx, line,
+                    )?));
+                }
+                Some(Obj::Instance(inst)) => {
+                    let model_id = inst.model_id;
+                    let method_fid = self
+                        .intern
+                        .lookup(method)
+                        .and_then(|sym| self.arena.model_def(model_id)?.methods.get(&sym).copied());
+                    if let Some(fid) = method_fid {
+                        let caller_base = self.frames.last().map_or(0, |f| f.base);
+                        let caller_max =
+                            usize::from(self.program.funcs[caller_func_id as usize].max_regs);
+                        let scratch_start = caller_base + caller_max;
+                        self.ensure_regs(scratch_start + 1 + args.len(), line)?;
+                        let orig_top = self.reg_top;
+                        self.regs[scratch_start] = obj;
+                        for (idx, &a) in args.iter().enumerate() {
+                            self.regs[scratch_start + 1 + idx] = a;
+                        }
+                        self.reg_top = scratch_start + 1 + args.len();
+                        let res = self.push_fn_frame(
+                            fid,
+                            None,
+                            scratch_start,
+                            1 + args.len(),
+                            dst_reg,
+                            caller_func_id,
+                            ip,
+                        );
+                        if res.is_err() {
+                            self.reg_top = orig_top;
+                        }
+                        res?;
+                        return Ok(MethodOutcome::Pushed);
+                    }
+                    let mname = self.arena.instance_model_name(id, &self.intern).to_string();
+                    return Err(KError::runtime(
+                        format!("Model '{mname}' has no method '{method}'"),
+                        line,
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        if obj_is_dom_on_click(obj, method) {
+            expect_argc("dom.on_click", 2, args.len(), line)?;
+            let id_str = self
+                .arena
+                .str_of(args[0], &self.intern)
+                .ok_or_else(|| {
+                    KError::runtime(
+                        format!(
+                            "'dom.on_click' expected text element id, got {}",
+                            self.arena.type_name(args[0])
+                        ),
+                        line,
+                    )
+                })?
+                .to_string();
+            let cb = args[1];
+            let is_callable = matches!(cb, Value::Fn(_))
+                || matches!(cb, Value::Obj(cid) if matches!(self.arena.get(cid), Some(Obj::Closure { .. })));
+            if !is_callable {
+                return Err(KError::runtime(
+                    format!(
+                        "'dom.on_click' callback must be function, got {}",
+                        self.arena.type_name(cb)
+                    ),
+                    line,
+                ));
+            }
+            self.dom_handlers.insert(id_str.clone(), cb);
+            host.dom_call("on_click", &[id_str])
+                .map_err(|e| KError::runtime(e.message, line))?;
+            return Ok(MethodOutcome::Value(Value::None));
+        }
+
         let mut ctx = RtCtx {
             arena: &mut self.arena,
             intern: &mut self.intern,
+            shapes: &mut self.shapes,
             host,
             rng_state: &mut self.rng_state,
         };
-        if let Some(s) = ctx.arena.str_of(obj, ctx.intern) {
-            let owned = s.to_string();
-            return call_text_method(&owned, method, args, &mut ctx, line);
-        }
-        match obj {
-            Value::Obj(id) => match ctx.arena.get(id) {
-                Some(Obj::List(_)) => call_list_method(id, method, args, &mut ctx, line),
-                Some(Obj::Map(_)) => call_map_method(id, method, args, &mut ctx, line),
-                _ => Err(KError::runtime(
-                    format!("{} has no method '{method}'", ctx.arena.type_name(obj)),
+        let val = match obj {
+            Value::Module(MOD_MATH) => call_math(method, args, ctx.arena, line)?,
+            Value::Module(MOD_JSON) => call_json(method, args, &mut ctx, line)?,
+            Value::Module(MOD_SYS) => call_sys(method, args, &mut ctx, line)?,
+            Value::Module(MOD_FS) => call_fs(method, args, &mut ctx, line)?,
+            Value::Module(MOD_RANDOM) => call_random(method, args, &mut ctx, line)?,
+            Value::Module(MOD_DOM) => call_dom(method, args, &mut ctx, line)?,
+            other => {
+                return Err(KError::runtime(
+                    format!("{} has no method '{method}'", ctx.arena.type_name(other)),
                     line,
-                )),
-            },
-            Value::Module(MOD_MATH) => call_math(method, args, ctx.arena, line),
-            Value::Module(MOD_JSON) => call_json(method, args, &mut ctx, line),
-            Value::Module(MOD_SYS) => call_sys(method, args, &mut ctx, line),
-            Value::Module(MOD_FS) => call_fs(method, args, &mut ctx, line),
-            Value::Module(MOD_RANDOM) => call_random(method, args, &mut ctx, line),
-            Value::Module(MOD_DOM) => call_dom(method, args, &mut ctx, line),
-            other => Err(KError::runtime(
-                format!("{} has no method '{method}'", ctx.arena.type_name(other)),
-                line,
-            )),
-        }
+                ));
+            }
+        };
+        Ok(MethodOutcome::Value(val))
     }
 
-    fn get_field(&self, obj: Value, name: &str, line: usize) -> Result<Value, KError> {
+    fn list_higher_order(
+        &mut self,
+        list_id: ObjId,
+        callback: Value,
+        is_filter: bool,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let items = match self.arena.get(list_id) {
+            Some(Obj::List(v)) => v.clone(),
+            _ => return Err(KError::runtime("Internal error: expected list", line)),
+        };
+        let out_val = self.arena.alloc_list(Vec::with_capacity(items.len()), line)?;
+        let pin_base = self.pinned_roots.len();
+        self.pinned_roots.push(Value::Obj(list_id));
+        self.pinned_roots.push(callback);
+        self.pinned_roots.push(out_val);
+
+        let res = (|| -> Result<(), KError> {
+            let Value::Obj(out_id) = out_val else {
+                return Ok(());
+            };
+            for item in items {
+                let produced = self.call_callable_sync(callback, &[item], host, line)?;
+                if is_filter {
+                    if self.arena.is_truthy(produced, &self.intern)
+                        && let Some(Obj::List(out)) = self.arena.get_mut(out_id)
+                    {
+                        out.push(item);
+                    }
+                } else if let Some(Obj::List(out)) = self.arena.get_mut(out_id) {
+                    out.push(produced);
+                }
+            }
+            Ok(())
+        })();
+        self.pinned_roots.truncate(pin_base);
+        res?;
+        Ok(out_val)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_field_slow(
+        &mut self,
+        func_id: u32,
+        ic_id: usize,
+        const_idx: usize,
+        obj: Value,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let name = self.const_str(const_idx).to_string();
         match obj {
             Value::Obj(id) => match self.arena.get(id) {
-                Some(Obj::Map(map)) => self
-                    .intern
-                    .lookup(name)
-                    .and_then(|sym| map.get(sym))
-                    .ok_or_else(|| KError::runtime(format!("Map has no key '{name}'"), line)),
-                Some(Obj::Instance(inst)) => {
-                    let sym = self.intern.lookup(name);
-                    let idx = sym.and_then(|s| self.arena.instance_field_index(id, s));
-                    match idx.and_then(|i| inst.fields.get(i).copied()) {
-                        Some(v) => Ok(v),
-                        None => Err(KError::runtime(
-                            format!(
-                                "Model '{}' has no field '{name}'",
-                                self.arena.instance_model_name(id, &self.intern)
-                            ),
-                            line,
-                        )),
+                Some(Obj::Map(map)) => {
+                    let sym = self.intern.lookup(&name);
+                    if let (Some(sym), MapRepr::Shaped { shape, slots }) = (sym, map)
+                        && let Some(off) = self.shapes.field_offset(*shape, sym)
+                        && let Some(&v) = slots.get(usize::from(off))
+                    {
+                        self.func_ics[func_id as usize][ic_id].record(shape.0, off);
+                        return Ok(v);
                     }
+                    sym.and_then(|s| map.get(s, &self.shapes))
+                        .ok_or_else(|| KError::runtime(format!("Map has no key '{name}'"), line))
+                }
+                Some(Obj::Instance(inst)) => {
+                    let sym = self.intern.lookup(&name);
+                    let model_id = inst.model_id;
+                    let idx = sym.and_then(|s| self.arena.instance_field_index(id, s));
+                    if let (Some(pos), Some(v)) = (idx, idx.and_then(|i| inst.fields.get(i).copied()))
+                    {
+                        self.func_ics[func_id as usize][ic_id]
+                            .record(MODEL_TAG_BIT | model_id.0, pos as u16);
+                        return Ok(v);
+                    }
+                    Err(KError::runtime(
+                        format!(
+                            "Model '{}' has no field '{name}'",
+                            self.arena.instance_model_name(id, &self.intern)
+                        ),
+                        line,
+                    ))
                 }
                 _ => Err(KError::runtime(
                     format!(
@@ -1252,7 +2269,7 @@ impl Vm {
                     line,
                 )),
             },
-            Value::Module(MOD_MATH) => match name {
+            Value::Module(MOD_MATH) => match name.as_str() {
                 "PI" => Ok(Value::Float(std::f64::consts::PI)),
                 "E" => Ok(Value::Float(std::f64::consts::E)),
                 _ => Err(KError::runtime(
@@ -1270,7 +2287,18 @@ impl Vm {
         }
     }
 
-    fn set_field(&mut self, obj: Value, name: &str, val: Value, line: usize) -> Result<(), KError> {
+    #[cold]
+    #[inline(never)]
+    fn set_field_slow(
+        &mut self,
+        func_id: u32,
+        ic_id: usize,
+        const_idx: usize,
+        obj: Value,
+        val: Value,
+        line: usize,
+    ) -> Result<(), KError> {
+        let name = self.const_str(const_idx).to_string();
         let Value::Obj(id) = obj else {
             return Err(KError::runtime(
                 format!("Cannot set field '{name}' on {}", self.arena.type_name(obj)),
@@ -1279,16 +2307,22 @@ impl Vm {
         };
         match self.arena.get(id) {
             Some(Obj::Map(_)) => {
-                let sym = self.intern.intern(name, line)?;
+                let sym = self.intern.intern(&name, line)?;
                 if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
-                    map.insert(sym, val);
+                    map.insert(sym, val, &mut self.shapes);
+                    if let MapRepr::Shaped { shape, .. } = map
+                        && let Some(off) = self.shapes.field_offset(*shape, sym)
+                    {
+                        self.func_ics[func_id as usize][ic_id].record(shape.0, off);
+                    }
                 }
                 Ok(())
             }
-            Some(Obj::Instance(_)) => {
+            Some(Obj::Instance(inst)) => {
+                let model_id = inst.model_id;
                 let idx = self
                     .intern
-                    .lookup(name)
+                    .lookup(&name)
                     .and_then(|sym| self.arena.instance_field_index(id, sym));
                 let Some(pos) = idx else {
                     return Err(KError::runtime(
@@ -1299,9 +2333,11 @@ impl Vm {
                         line,
                     ));
                 };
-                if let Some(Obj::Instance(inst)) = self.arena.get_mut(id) {
-                    inst.fields[pos] = val;
+                if let Some(Obj::Instance(inst_mut)) = self.arena.get_mut(id) {
+                    inst_mut.fields[pos] = val;
                 }
+                self.func_ics[func_id as usize][ic_id]
+                    .record(MODEL_TAG_BIT | model_id.0, pos as u16);
                 Ok(())
             }
             _ => Err(KError::runtime(
@@ -1344,7 +2380,7 @@ impl Vm {
                     };
                     self.intern
                         .lookup(k)
-                        .and_then(|sym| map.get(sym))
+                        .and_then(|sym| map.get(sym, &self.shapes))
                         .ok_or_else(|| KError::runtime(format!("Map has no key '{k}'"), line))
                 }
                 _ => Err(KError::runtime(
@@ -1402,7 +2438,7 @@ impl Vm {
                 let key = k.to_string();
                 let sym = self.intern.intern(&key, line)?;
                 if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
-                    map.insert(sym, val);
+                    map.insert(sym, val, &mut self.shapes);
                 }
                 Ok(())
             }
@@ -1417,6 +2453,8 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_add_slow(&mut self, a: Value, b: Value, line: usize) -> Result<Value, KError> {
         if let (Some(sx), Some(sy)) = (
             self.arena.str_of(a, &self.intern),
@@ -1440,6 +2478,8 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_num_slow(
         &self,
         a: Value,
@@ -1463,6 +2503,8 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_div(&self, a: Value, b: Value, line: usize) -> Result<Value, KError> {
         match (a, b) {
             (Value::Int(_), Value::Int(0)) => Err(KError::runtime("Division by zero", line)),
@@ -1487,6 +2529,8 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_mod(&self, a: Value, b: Value, line: usize) -> Result<Value, KError> {
         match (a, b) {
             (Value::Int(_), Value::Int(0)) => Err(KError::runtime("Modulo by zero", line)),
@@ -1506,6 +2550,8 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_pow(&self, a: Value, b: Value, line: usize) -> Result<Value, KError> {
         match (a, b) {
             (Value::Int(x), Value::Int(y)) if y >= 0 => {
@@ -1525,6 +2571,8 @@ impl Vm {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_cmp_slow(
         &self,
         a: Value,
@@ -1557,6 +2605,8 @@ impl Vm {
         Ok(Value::Bool(res))
     }
 
+    #[cold]
+    #[inline(never)]
     fn exec_in(&self, needle: Value, container: Value, line: usize) -> Result<Value, KError> {
         if let Some(s) = self.arena.str_of(container, &self.intern) {
             let Some(sub) = self.arena.str_of(needle, &self.intern) else {
@@ -1574,7 +2624,7 @@ impl Vm {
             Value::Obj(id) => match self.arena.get(id) {
                 Some(Obj::List(list)) => list
                     .iter()
-                    .any(|&item| self.arena.values_equal(item, needle, &self.intern)),
+                    .any(|&item| self.arena.values_equal(item, needle, &self.intern, &self.shapes)),
                 Some(Obj::Map(map)) => {
                     let Some(k) = self.arena.str_of(needle, &self.intern) else {
                         return Err(KError::runtime(
@@ -1587,7 +2637,7 @@ impl Vm {
                     };
                     self.intern
                         .lookup(k)
-                        .is_some_and(|sym| map.contains_key(sym))
+                        .is_some_and(|sym| map.contains_key(sym, &self.shapes))
                 }
                 _ => {
                     return Err(KError::runtime(
@@ -1610,10 +2660,14 @@ impl Vm {
     }
 }
 
+fn obj_is_dom_on_click(obj: Value, method: &str) -> bool {
+    matches!(obj, Value::Module(MOD_DOM)) && method == "on_click"
+}
+
 fn suggest_name<'a>(target: &str, names: &'a [String], vals: &[Value]) -> Option<&'a str> {
     let mut best: Option<(&str, usize)> = None;
     for (idx, name) in names.iter().enumerate() {
-        if idx >= vals.len() || matches!(vals[idx], Value::Uninit) {
+        if name.starts_with("mod#") || idx >= vals.len() || matches!(vals[idx], Value::Uninit) {
             continue;
         }
         let dist = edit_distance(target, name);

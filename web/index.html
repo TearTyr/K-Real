@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>K-Real Playground (v0.2)</title>
+  <title>K-Real Playground (v0.3)</title>
   <style>
     :root {
       color-scheme: dark;
@@ -96,7 +96,7 @@
       font-size: 0.86rem;
       line-height: 1.45;
     }
-    #dom-stage { padding: 12px; min-height: 120px; }
+    #dom-stage { padding: 12px; min-height: 120px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
     .err { color: var(--err); }
     .ok { color: var(--ok); }
   </style>
@@ -104,12 +104,13 @@
 <body>
   <header>
     <div>
-      <h1>K-Real (KRL) v0.2 Playground</h1>
+      <h1>K-Real (KRL) v0.3 Playground</h1>
       <div class="sub">"How you say it is how you code it." — Running pure WASM locally in your browser.</div>
     </div>
     <div class="controls">
       <select id="preset">
-        <option value="tickets">Ticket System</option>
+        <option value="counter">Interactive Counter (Closures)</option>
+        <option value="tickets">Ticket System (Models)</option>
         <option value="dom">Live DOM Demo</option>
         <option value="json">JSON &amp; Random</option>
         <option value="math">Math &amp; Safety</option>
@@ -139,26 +140,31 @@
 
   <script>
     const PRESETS = {
-      tickets: `customers = []
-next_ticket = 1
+      counter: `use web.dom
 
-when issue_ticket(customer):
-    ticket = {
-        id: next_ticket,
-        owner: customer,
-        status: "open"
-    }
-    customers.add(ticket)
-    next_ticket += 1
+count = 0
+dom.create("dom-stage", "h3", "counter", "Clicks: 0")
+dom.create("dom-stage", "button", "inc_btn", "Click me (+1)")
+dom.on_click("inc_btn", when():
+    count += 1
+    dom.set_text("counter", "Clicks: {count}")
+    print "Clicked -> count={count}"
+end)
+print "Click the button in DOM Preview!"`,
 
-    print "Ticket #{ticket.id} issued to {customer}"
-    show ticket
-    return ticket
+      tickets: `model Ticket:
+    id
+    owner
+    status = "open"
+
+    when close():
+        self.status = "done"
+    end
 end
 
-issue_ticket("Kai")
-issue_ticket("Mira")
-print "Total issued: {len(customers)}"`,
+t = Ticket(id: 1, owner: "Kai")
+t.close()
+show t`,
 
       dom: `use web.dom
 
@@ -209,14 +215,38 @@ end`
     const runBtn = document.getElementById("run");
     const presetEl = document.getElementById("preset");
 
-    codeEl.value = PRESETS.tickets;
+    codeEl.value = PRESETS.counter;
     presetEl.addEventListener("change", () => {
       codeEl.value = PRESETS[presetEl.value] || "";
       if (wasm) execute();
     });
 
-    function applyDomOps(ops) {
-      stageEl.textContent = "";
+    function callWasmStr(fn, text) {
+      const bytes = encoder.encode(text);
+      const ptr = wasm.kr_alloc(bytes.length);
+      if (bytes.length > 0 && ptr === 0) {
+        return { ok: false, output: "", error: "Input exceeds 1 MiB limit.", dom_ops: [] };
+      }
+      const t0 = performance.now();
+      let resJson = "";
+      try {
+        if (bytes.length > 0) {
+          new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+        }
+        fn(ptr, bytes.length, performance.now());
+        const outPtr = wasm.kr_out_ptr();
+        const outLen = wasm.kr_out_len();
+        resJson = decoder.decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
+      } finally {
+        if (ptr !== 0) wasm.kr_dealloc(ptr, bytes.length);
+      }
+      const dt = (performance.now() - t0).toFixed(2);
+      timingEl.textContent = `${dt} ms`;
+      return JSON.parse(resJson);
+    }
+
+    function applyDomOps(ops, incremental) {
+      if (!incremental) stageEl.textContent = "";
       for (const [op, args] of ops) {
         if (op === "set_text" && args.length === 2) {
           const el = document.getElementById(args[0]);
@@ -236,6 +266,11 @@ end`
         } else if (op === "clear" && args.length === 1) {
           const el = document.getElementById(args[0]);
           if (el && (el === stageEl || stageEl.contains(el))) el.textContent = "";
+        } else if (op === "on_click" && args.length === 1) {
+          const el = document.getElementById(args[0]);
+          if (el && stageEl.contains(el)) {
+            el.addEventListener("click", () => triggerEvent(args[0]));
+          }
         } else if (op === "alert" && args.length === 1) {
           const banner = document.createElement("p");
           banner.className = "ok";
@@ -245,34 +280,15 @@ end`
       }
     }
 
-    function execute() {
-      const bytes = encoder.encode(codeEl.value);
-      const ptr = wasm.kr_alloc(bytes.length);
-      if (bytes.length > 0 && ptr === 0) {
-        outEl.className = "err";
-        outEl.textContent = "Source too large (1 MiB limit).";
-        return;
-      }
-      const t0 = performance.now();
-      let resJson = "";
-      try {
-        if (bytes.length > 0) {
-          new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
-        }
-        wasm.kr_eval(ptr, bytes.length, performance.now() - t0);
-        const outPtr = wasm.kr_out_ptr();
-        const outLen = wasm.kr_out_len();
-        resJson = decoder.decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
-      } finally {
-        if (ptr !== 0) wasm.kr_dealloc(ptr, bytes.length);
-      }
-      const dt = (performance.now() - t0).toFixed(2);
-      const res = JSON.parse(resJson);
-      timingEl.textContent = `${dt} ms`;
-      applyDomOps(res.dom_ops || []);
+    function renderResponse(res, incremental) {
+      applyDomOps(res.dom_ops || [], incremental);
       if (res.ok) {
         outEl.className = "";
-        outEl.textContent = res.output || "(no output)";
+        if (incremental) {
+          if (res.output) outEl.textContent += res.output;
+        } else {
+          outEl.textContent = res.output || "(no output)";
+        }
         statusEl.textContent = "ok";
         statusEl.className = "ok";
       } else {
@@ -281,6 +297,15 @@ end`
         statusEl.textContent = "error";
         statusEl.className = "err";
       }
+    }
+
+    function execute() {
+      renderResponse(callWasmStr(wasm.kr_eval, codeEl.value), false);
+    }
+
+    function triggerEvent(id) {
+      if (!wasm) return;
+      renderResponse(callWasmStr(wasm.kr_trigger, id), true);
     }
 
     runBtn.addEventListener("click", execute);

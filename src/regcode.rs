@@ -47,6 +47,15 @@ pub enum Op {
     Show = 37,
     Assert = 38,
     Return = 39,
+    AddIK = 40,
+    SubIK = 41,
+    LtIK = 42,
+    LeIK = 43,
+    GtIK = 44,
+    GeIK = 45,
+    LoadUpval = 46,
+    StoreUpval = 47,
+    CloseUpvals = 48,
 
     // Two-word instructions (followed by a single `AUX: u32` word).
     Jmp = 50,
@@ -62,6 +71,8 @@ pub enum Op {
     CallMethod = 60,
     DefineModel = 61,
     Import = 62,
+    Closure = 63,
+    ImportFile = 64,
 }
 
 impl Op {
@@ -107,6 +118,15 @@ impl Op {
             37 => Self::Show,
             38 => Self::Assert,
             39 => Self::Return,
+            40 => Self::AddIK,
+            41 => Self::SubIK,
+            42 => Self::LtIK,
+            43 => Self::LeIK,
+            44 => Self::GtIK,
+            45 => Self::GeIK,
+            46 => Self::LoadUpval,
+            47 => Self::StoreUpval,
+            48 => Self::CloseUpvals,
             50 => Self::Jmp,
             51 => Self::JmpIfFalse,
             52 => Self::JmpIfTrue,
@@ -120,6 +140,8 @@ impl Op {
             60 => Self::CallMethod,
             61 => Self::DefineModel,
             62 => Self::Import,
+            63 => Self::Closure,
+            64 => Self::ImportFile,
             _ => return None,
         };
         Some(op)
@@ -181,6 +203,12 @@ pub struct DebugSpan {
     pub col: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpvalueDesc {
+    pub is_local: bool,
+    pub index: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParamMeta {
     pub name: String,
@@ -196,6 +224,7 @@ pub struct CallMeta {
 pub struct ModelMeta {
     pub name: String,
     pub fields: Vec<(String, Option<u8>)>,
+    pub methods: Vec<(String, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +232,8 @@ pub struct FuncCode {
     pub name: String,
     pub params: Vec<ParamMeta>,
     pub max_regs: u8,
+    pub ic_count: u16,
+    pub upvalues: Vec<UpvalueDesc>,
     pub code: Vec<u32>,
     /// Cold debug side table aligned with `code` (never read on hot dispatch path).
     pub spans: Vec<DebugSpan>,
@@ -254,6 +285,7 @@ pub struct Program {
     pub global_names: Vec<String>,
     pub global_index: HashMap<String, u16>,
     pub funcs: Vec<FuncCode>,
+    pub tests: Vec<(String, u32)>,
     pub entry_func: u32,
 }
 
@@ -270,6 +302,7 @@ impl Program {
             global_names: Vec::new(),
             global_index: HashMap::new(),
             funcs: Vec::new(),
+            tests: Vec::new(),
             entry_func: 0,
         };
         for name in crate::value::BUILTIN_NAMES {
@@ -287,6 +320,18 @@ impl Program {
         self.global_names.push(name.to_string());
         self.global_index.insert(name.to_string(), idx);
         Ok(idx)
+    }
+
+    pub fn ensure_scoped_global(
+        &mut self,
+        scope_id: u32,
+        name: &str,
+    ) -> Result<u16, crate::error::KError> {
+        if scope_id == 0 {
+            return self.ensure_global(name);
+        }
+        let scoped_key = format!("mod#{scope_id}.{name}");
+        self.ensure_global(&scoped_key)
     }
 
     pub fn add_const(&mut self, val: ConstVal) -> Result<u16, crate::error::KError> {

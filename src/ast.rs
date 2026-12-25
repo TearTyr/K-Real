@@ -48,6 +48,10 @@ pub enum ExprKind {
     Var(String),
     List(Vec<Expr>),
     Map(Vec<(String, Expr)>),
+    Lambda {
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+    },
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,
@@ -95,6 +99,20 @@ pub struct ModelField {
 }
 
 #[derive(Debug, Clone)]
+pub struct ModelMethod {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub body: Vec<Stmt>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum UseTarget {
+    Module(Vec<String>),
+    File { path: String, alias: Option<String> },
+}
+
+#[derive(Debug, Clone)]
 pub enum AssignTarget {
     Var(String),
     Field { object: Expr, name: String },
@@ -124,7 +142,11 @@ pub enum StmtKind {
         condition: Expr,
         message: Option<Expr>,
     },
-    Use(Vec<String>),
+    Use(UseTarget),
+    Test {
+        name: String,
+        body: Vec<Stmt>,
+    },
     Return(Option<Expr>),
     Break,
     Continue,
@@ -158,6 +180,7 @@ pub enum StmtKind {
     Model {
         name: String,
         fields: Vec<ModelField>,
+        methods: Vec<ModelMethod>,
     },
     TryCatch {
         try_body: Vec<Stmt>,

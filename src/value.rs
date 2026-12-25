@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::intern::SymId;
+use crate::shape::{ShapeId, ShapeTable};
 
 pub const BUILTIN_NAMES: [&str; 6] = ["len", "type_of", "text", "num", "range", "input"];
 pub const MODULE_NAMES: [&str; 6] = ["math", "json", "sys", "fs", "random", "dom"];
@@ -35,7 +36,7 @@ pub enum Value {
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OrderedMap {
     entries: Vec<(SymId, Value)>,
     index: HashMap<SymId, usize>,
@@ -105,26 +106,156 @@ impl OrderedMap {
     }
 }
 
+/// Dynamic maps use hidden shapes up to 16 keys and fall back cleanly to dictionary mode.
+#[derive(Debug, Clone)]
+pub enum MapRepr {
+    Shaped { shape: ShapeId, slots: Vec<Value> },
+    Dict(OrderedMap),
+}
+
+impl Default for MapRepr {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MapRepr {
+    pub fn new() -> Self {
+        Self::Shaped {
+            shape: ShapeId(0),
+            slots: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Shaped { slots, .. } => slots.len(),
+            Self::Dict(d) => d.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, key: SymId, shapes: &ShapeTable) -> Option<Value> {
+        match self {
+            Self::Shaped { shape, slots } => shapes
+                .field_offset(*shape, key)
+                .and_then(|off| slots.get(off as usize).copied()),
+            Self::Dict(d) => d.get(key),
+        }
+    }
+
+    pub fn contains_key(&self, key: SymId, shapes: &ShapeTable) -> bool {
+        match self {
+            Self::Shaped { shape, .. } => shapes.field_offset(*shape, key).is_some(),
+            Self::Dict(d) => d.contains_key(key),
+        }
+    }
+
+    pub fn insert(&mut self, key: SymId, val: Value, shapes: &mut ShapeTable) {
+        match self {
+            Self::Shaped { shape, slots } => {
+                if let Some(off) = shapes.field_offset(*shape, key) {
+                    slots[off as usize] = val;
+                    return;
+                }
+                if let Some(next_shape) = shapes.transition(*shape, key) {
+                    *shape = next_shape;
+                    slots.push(val);
+                    return;
+                }
+                self.promote_to_dict(shapes);
+                if let Self::Dict(d) = self {
+                    d.insert(key, val);
+                }
+            }
+            Self::Dict(d) => d.insert(key, val),
+        }
+    }
+
+    pub fn remove(&mut self, key: SymId, shapes: &ShapeTable) -> Option<Value> {
+        if matches!(self, Self::Shaped { .. }) {
+            self.promote_to_dict(shapes);
+        }
+        match self {
+            Self::Dict(d) => d.remove(key),
+            Self::Shaped { .. } => None,
+        }
+    }
+
+    pub fn keys(&self, shapes: &ShapeTable) -> Vec<Value> {
+        match self {
+            Self::Shaped { shape, .. } => shapes
+                .keys_of(*shape)
+                .iter()
+                .map(|&k| Value::Sym(k))
+                .collect(),
+            Self::Dict(d) => d.keys(),
+        }
+    }
+
+    pub fn values(&self) -> Vec<Value> {
+        match self {
+            Self::Shaped { slots, .. } => slots.clone(),
+            Self::Dict(d) => d.values(),
+        }
+    }
+
+    pub fn entries_vec(&self, shapes: &ShapeTable) -> Vec<(SymId, Value)> {
+        match self {
+            Self::Shaped { shape, slots } => shapes
+                .keys_of(*shape)
+                .iter()
+                .copied()
+                .zip(slots.iter().copied())
+                .collect(),
+            Self::Dict(d) => d.entries().to_vec(),
+        }
+    }
+
+    fn promote_to_dict(&mut self, shapes: &ShapeTable) {
+        let Self::Shaped { shape, slots } = self else {
+            return;
+        };
+        let mut dict = OrderedMap::new();
+        for (&k, &v) in shapes.keys_of(*shape).iter().zip(slots.iter()) {
+            dict.insert(k, v);
+        }
+        *self = Self::Dict(dict);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelDef {
     pub name: SymId,
     pub fields: Vec<(SymId, Option<Value>)>,
+    pub methods: HashMap<SymId, u32>,
 }
 
-/// Model instances store dense field slots in declaration order (zero per-instance HashMap).
+/// Model instances store dense field slots in declaration order.
 #[derive(Debug)]
 pub struct Instance {
     pub model_id: ObjId,
     pub fields: Vec<Value>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum UpvalueState {
+    Open(usize),
+    Closed(Value),
+}
+
 #[derive(Debug)]
 pub enum Obj {
     Text(String),
     List(Vec<Value>),
-    Map(OrderedMap),
+    Map(MapRepr),
     Model(ModelDef),
     Instance(Instance),
+    Upvalue(UpvalueState),
+    Closure { func_id: u32, upvalues: Vec<ObjId> },
 }
 
 pub fn builtin_name(id: u16) -> &'static str {

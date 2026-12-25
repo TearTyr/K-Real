@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
 use crate::error::KError;
-use crate::regcode::{CallMeta, ConstVal, DebugSpan, FuncCode, ModelMeta, ParamMeta, Program};
+use crate::regcode::{
+    CallMeta, ConstVal, DebugSpan, FuncCode, ModelMeta, ParamMeta, Program, UpvalueDesc,
+};
 use crate::verify::verify_program;
 
 pub const KRC_MAGIC: &[u8; 4] = b"KRL\x03";
-const KRC_VERSION: u16 = 1;
+const KRC_VERSION: u16 = 2;
 const MAX_KRC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TABLE_LEN: usize = 65_535;
 const MAX_CODE_LEN: usize = 1_000_000;
@@ -61,6 +63,11 @@ pub fn encode_krc(program: &Program) -> Result<Vec<u8>, KError> {
         }
     }
     write_u32(&mut payload, program.entry_func);
+    write_u32(&mut payload, program.tests.len() as u32);
+    for (name, fid) in &program.tests {
+        write_str(&mut payload, name)?;
+        write_u32(&mut payload, *fid);
+    }
     write_u32(&mut payload, program.funcs.len() as u32);
     for f in &program.funcs {
         write_str(&mut payload, &f.name)?;
@@ -70,6 +77,12 @@ pub fn encode_krc(program: &Program) -> Result<Vec<u8>, KError> {
             payload.push(u8::from(p.has_default));
         }
         payload.push(f.max_regs);
+        write_u16(&mut payload, f.ic_count);
+        write_u16(&mut payload, f.upvalues.len() as u16);
+        for uv in &f.upvalues {
+            payload.push(u8::from(uv.is_local));
+            payload.push(uv.index);
+        }
         write_u32(&mut payload, f.code.len() as u32);
         for &word in &f.code {
             write_u32(&mut payload, word);
@@ -105,6 +118,11 @@ pub fn encode_krc(program: &Program) -> Result<Vec<u8>, KError> {
                     }
                     None => payload.push(0),
                 }
+            }
+            write_u16(&mut payload, mm.methods.len() as u16);
+            for (mname, fid) in &mm.methods {
+                write_str(&mut payload, mname)?;
+                write_u32(&mut payload, *fid);
             }
         }
     }
@@ -161,6 +179,7 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
         global_names: Vec::with_capacity(global_count),
         global_index: HashMap::with_capacity(global_count),
         funcs: Vec::new(),
+        tests: Vec::new(),
         entry_func: 0,
     };
     for idx in 0..global_count {
@@ -188,6 +207,16 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
     }
 
     program.entry_func = pr.u32()?;
+    let test_count = pr.u32()? as usize;
+    if test_count > MAX_TABLE_LEN {
+        return Err(KError::io("Invalid .krc test table size"));
+    }
+    for _ in 0..test_count {
+        let tname = pr.str()?;
+        let tfid = pr.u32()?;
+        program.tests.push((tname, tfid));
+    }
+
     let func_count = pr.u32()? as usize;
     if func_count > MAX_TABLE_LEN {
         return Err(KError::io("Invalid .krc function table size"));
@@ -206,6 +235,18 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
             });
         }
         let max_regs = pr.u8()?;
+        let ic_count = pr.u16()?;
+        let uv_count = pr.u16()? as usize;
+        if uv_count > MAX_TABLE_LEN {
+            return Err(KError::io("Invalid .krc upvalue table size"));
+        }
+        let mut upvalues = Vec::with_capacity(uv_count);
+        for _ in 0..uv_count {
+            upvalues.push(UpvalueDesc {
+                is_local: pr.u8()? != 0,
+                index: pr.u8()?,
+            });
+        }
         let code_len = pr.u32()? as usize;
         if code_len > MAX_CODE_LEN {
             return Err(KError::io("Invalid .krc code size"));
@@ -262,15 +303,26 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
                 let def = if pr.u8()? == 1 { Some(pr.u8()?) } else { None };
                 fields.push((fname, def));
             }
+            let mlen = pr.u16()? as usize;
+            if mlen > MAX_TABLE_LEN {
+                return Err(KError::io("Invalid .krc model method count"));
+            }
+            let mut methods = Vec::with_capacity(mlen);
+            for _ in 0..mlen {
+                methods.push((pr.str()?, pr.u32()?));
+            }
             model_metas.push(ModelMeta {
                 name: mname,
                 fields,
+                methods,
             });
         }
         program.funcs.push(FuncCode {
             name,
             params,
             max_regs,
+            ic_count,
+            upvalues,
             code,
             spans,
             call_metas,

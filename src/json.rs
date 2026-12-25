@@ -2,7 +2,8 @@ use crate::MAX_FS_BYTES;
 use crate::arena::Arena;
 use crate::error::KError;
 use crate::intern::{Interner, SymId};
-use crate::value::{Obj, ObjId, OrderedMap, Value};
+use crate::shape::ShapeTable;
+use crate::value::{MapRepr, Obj, ObjId, Value};
 
 const MAX_JSON_DEPTH: usize = 64;
 
@@ -10,6 +11,7 @@ pub fn parse_json(
     input: &str,
     arena: &mut Arena,
     intern: &mut Interner,
+    shapes: &mut ShapeTable,
     line: usize,
 ) -> Result<Value, KError> {
     if input.len() > MAX_FS_BYTES {
@@ -25,6 +27,7 @@ pub fn parse_json(
         line,
         arena,
         intern,
+        shapes,
     };
     parser.skip_ws();
     let value = parser.parse_value()?;
@@ -39,11 +42,12 @@ pub fn stringify_json(
     value: Value,
     arena: &Arena,
     intern: &Interner,
+    shapes: &ShapeTable,
     line: usize,
 ) -> Result<String, KError> {
     let mut out = String::new();
     let mut active = Vec::new();
-    write_json(value, arena, intern, &mut out, &mut active, 0, line)?;
+    write_json(value, arena, intern, shapes, &mut out, &mut active, 0, line)?;
     Ok(out)
 }
 
@@ -54,6 +58,7 @@ struct JsonParser<'a> {
     line: usize,
     arena: &'a mut Arena,
     intern: &'a mut Interner,
+    shapes: &'a mut ShapeTable,
 }
 
 impl JsonParser<'_> {
@@ -317,7 +322,7 @@ impl JsonParser<'_> {
         self.enter()?;
         self.advance();
         self.skip_ws();
-        let mut map = OrderedMap::new();
+        let mut map = MapRepr::new();
         if self.peek() == Some('}') {
             self.advance();
             self.depth -= 1;
@@ -338,7 +343,7 @@ impl JsonParser<'_> {
                 return Err(KError::runtime("Expected ':' in JSON object", self.line));
             }
             let val = self.parse_value()?;
-            map.insert(key, val);
+            map.insert(key, val, self.shapes);
             self.skip_ws();
             match self.advance() {
                 Some(',') => continue,
@@ -391,10 +396,12 @@ pub fn push_json_string(out: &mut String, s: &str, line: usize) -> Result<(), KE
     push_checked(out, "\"", line)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_json(
     value: Value,
     arena: &Arena,
     intern: &Interner,
+    shapes: &ShapeTable,
     out: &mut String,
     active: &mut Vec<ObjId>,
     depth: usize,
@@ -435,7 +442,7 @@ fn write_json(
                     if idx > 0 {
                         push_checked(out, ",", line)?;
                     }
-                    write_json(item, arena, intern, out, active, depth + 1, line)?;
+                    write_json(item, arena, intern, shapes, out, active, depth + 1, line)?;
                 }
                 active.pop();
                 push_checked(out, "]", line)
@@ -448,7 +455,8 @@ fn write_json(
                     ));
                 }
                 active.push(id);
-                write_entries(map.entries(), arena, intern, out, active, depth + 1, line)?;
+                let entries = map.entries_vec(shapes);
+                write_entries(&entries, arena, intern, shapes, out, active, depth + 1, line)?;
                 active.pop();
                 Ok(())
             }
@@ -469,11 +477,13 @@ fn write_json(
                     .map(|(&(k, _), &v)| (k, v))
                     .collect();
                 active.push(id);
-                write_entries(&pairs, arena, intern, out, active, depth + 1, line)?;
+                write_entries(&pairs, arena, intern, shapes, out, active, depth + 1, line)?;
                 active.pop();
                 Ok(())
             }
-            Some(Obj::Model(_)) => Err(KError::runtime("Cannot serialize model to JSON", line)),
+            Some(Obj::Model(_)) | Some(Obj::Closure { .. }) | Some(Obj::Upvalue(_)) => Err(
+                KError::runtime(format!("Cannot serialize {} to JSON", arena.type_name(value)), line),
+            ),
             None => push_checked(out, "null", line),
         },
         other => Err(KError::runtime(
@@ -483,10 +493,12 @@ fn write_json(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_entries(
     entries: &[(SymId, Value)],
     arena: &Arena,
     intern: &Interner,
+    shapes: &ShapeTable,
     out: &mut String,
     active: &mut Vec<ObjId>,
     depth: usize,
@@ -499,7 +511,7 @@ fn write_entries(
         }
         push_json_string(out, intern.get(k), line)?;
         push_checked(out, ":", line)?;
-        write_json(v, arena, intern, out, active, depth, line)?;
+        write_json(v, arena, intern, shapes, out, active, depth, line)?;
     }
     push_checked(out, "}", line)
 }

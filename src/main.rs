@@ -10,8 +10,8 @@ use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
 use kreal::{
-    NativeHost, Session, check_source, compile_source, disassemble_source, run_program_with_fuel,
-    run_source_with_fuel,
+    NativeHost, Session, check_source, compile_source, disassemble_source, run_file_source,
+    run_program_with_fuel, run_tests_source,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,14 +42,42 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
             let bytes = fs::read(cfg.path)
                 .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
-            let mut host = NativeHost::configured(cfg.allow_fs, cfg.allow_env, cfg.script_args);
+            let mut host = NativeHost::with_entry(
+                cfg.allow_fs,
+                cfg.allow_env,
+                cfg.script_args,
+                Some(cfg.path),
+            );
             if is_krc_bytes(&bytes) || cfg.path.ends_with(".krc") {
                 let program = decode_krc(&bytes).map_err(|e| e.to_string())?;
                 run_program_with_fuel(program, &mut host, cfg.fuel, None)?;
             } else {
                 let src = String::from_utf8(bytes)
                     .map_err(|_| format!("IoError — '{}' is not valid UTF-8", cfg.path))?;
-                run_source_with_fuel(&src, &mut host, cfg.fuel)?;
+                run_file_source(&src, &mut host, cfg.fuel, Some(cfg.path))?;
+            }
+            Ok(())
+        }
+        Some("test") => {
+            let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
+            let src = read_file(cfg.path).map_err(|e| e.to_string())?;
+            let mut host = NativeHost::with_entry(
+                cfg.allow_fs,
+                cfg.allow_env,
+                cfg.script_args,
+                Some(cfg.path),
+            );
+            let report = run_tests_source(&src, &mut host, Some(cfg.path))?;
+            for (name, err) in &report.failed {
+                eprintln!("FAIL {name}: {err}");
+            }
+            println!(
+                "{} passed, {} failed",
+                report.passed,
+                report.failed.len()
+            );
+            if !report.failed.is_empty() {
+                return Err(String::new());
             }
             Ok(())
         }
@@ -267,6 +295,7 @@ fn needs_more_lines(source: &str) -> bool {
             | TokenKind::While
             | TokenKind::When
             | TokenKind::Model
+            | TokenKind::Test
             | TokenKind::Try => depth += 1,
             TokenKind::End => depth -= 1,
             _ => {}
@@ -291,6 +320,7 @@ fn print_help() {
     println!("Usage:");
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.krc> [-- args...]");
+    println!("  kreal test [--allow-fs] [--allow-env] <file.kr>");
     println!("  kreal build <file.kr> [-o out.krc]");
     println!("  kreal check <file.kr>");
     println!("  kreal dis <file.kr|.krc>");
