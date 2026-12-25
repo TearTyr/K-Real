@@ -402,7 +402,7 @@ fn v02_fs_list_dir_respects_directory_boundary() {
 fn v02_json_parse_stringify_and_guards() {
     let src = r#"
 use json
-data = json.parse("{\"name\":\"Kai\",\"scores\":[1,2.5,true,null],\"emo\":\"\\uD83D\\uDE00\"}")
+data = json.parse("\{\"name\":\"Kai\",\"scores\":[1,2.5,true,null],\"emo\":\"\\uD83D\\uDE00\"\}")
 print data.name
 print data.scores[1]
 print data.emo
