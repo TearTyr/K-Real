@@ -2,17 +2,17 @@
 
 > ***"How you say it is how you code it."***
 
-**K-Real** (`.kr`) is a personal, open-source dynamic programming language built for **both software and web**. It blends **Python readability**, **Lua simplicity**, and **C#-style `model` clarity**—easy enough to learn in one week, built as a clean alternative rather than a replacement for industry giants.
+**K-Real** (`.kr`) is a personal, open-source dynamic programming language built for **both software and web**. It blends **Python readability**, **Lua simplicity**, and **C#-style `model` clarity**—easy enough to learn in one week, built as a focused alternative rather than a replacement for established industry languages.
 
 ## Where K-Real Fits
-**Strengths (our niche):**
-- **Plan it = Type it:** Plain intent keywords (`when`, `for each`, `repeat ... times`, `end`) that read cleanly aloud and edit smoothly on mobile or web.
+**Strengths:**
+- **Plan it = Type it:** Plain intent keywords (`when`, `for each`, `repeat ... times`, `end`) that read cleanly aloud and keep block structure explicit without strict whitespace rules.
 - **Signature `print` vs `show`:** `print` outputs raw text with zero diagnostic overhead; `show` emits `[elapsed_ms] [line:N] [depth:D] [type] value` without setting up a debugger.
 - **Safe by Default:** `#![forbid(unsafe_code)]`, checked integer math (including `checked_rem`), strict types (`5 + "hi"` errors cleanly), bounded nesting/calls/memory caps, and `--allow-fs` permission gating for file access.
-- **Portable & Lightweight:** Zero external runtime dependencies behind a clean `Host` trait—runs on modern machines, older/low-spec hardware, and WebAssembly (`wasm32-unknown-unknown`).
+- **Portable & Lightweight:** Zero external runtime dependencies behind a clean `Host` trait—runs on modern systems, older/low-spec hardware, and WebAssembly (`wasm32-unknown-unknown`).
 
-**Honest Downsides (vs Python / Lua / JS / Rust):**
-- Tiny ecosystem—no massive package registry or C-extension stack like Python/npm.
+**Tradeoffs (vs Python / Lua / JS / Rust):**
+- Small ecosystem—no large package registry or C-extension stack like Python or npm.
 - Bytecode VM without a JIT yet—not intended to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
 - No closures or cycle-collecting GC yet (documented in [`docs/SPEC.md`](docs/SPEC.md)).
 
@@ -53,7 +53,7 @@ cargo build --release
 
 ## Roadmap
 - [x] **v0.1 (Foundation):** Spec, zero-dep Rust bytecode compiler & VM, `print`/`show`, `when`, `model`, `match`, `try/catch`, loops, `use math`, CI + WASM lib check.
-- [ ] **v0.2 (Stdlib, REPL & Web Bridge):** `kreal repl`, expanded `text`/`list`/`map`, `input()`, gated `use sys.fs`, `use web.dom` host hook *(Commit 1)* → `kreal-wasm` browser playground, real benchmarks & release workflow *(Commit 2)*.
+- [ ] **v0.2 (Stdlib, REPL & Web Bridge):** `kreal repl`, expanded `text`/`list`/`map`, `input()`, gated `use sys.fs`, `use web.dom` host hook *(done)* → `kreal-wasm` browser playground, real benchmarks & release workflow *(next)*.
 - [ ] **v0.3 (Performance Engine):** Indexed local slots, NaN-boxed `Value`, inline caching.
 - [ ] **v0.4 (Pro Layer):** Optional static type hints, `async when` / `await`.
 - [ ] **v1.0 (Self-Hosting):** Rewrite lexer, parser, and compiler in K-Real itself.
