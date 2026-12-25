@@ -225,7 +225,10 @@ impl JsonParser {
                 }
             }
             if digits == 0 {
-                return Err(KError::runtime("Invalid fraction in JSON number", self.line));
+                return Err(KError::runtime(
+                    "Invalid fraction in JSON number",
+                    self.line,
+                ));
             }
         }
         if matches!(self.peek(), Some('e' | 'E')) {
@@ -247,7 +250,10 @@ impl JsonParser {
                 }
             }
             if digits == 0 {
-                return Err(KError::runtime("Invalid exponent in JSON number", self.line));
+                return Err(KError::runtime(
+                    "Invalid exponent in JSON number",
+                    self.line,
+                ));
             }
         }
 
@@ -304,7 +310,10 @@ impl JsonParser {
         loop {
             self.skip_ws();
             if self.peek() != Some('"') {
-                return Err(KError::runtime("Expected string key in JSON object", self.line));
+                return Err(KError::runtime(
+                    "Expected string key in JSON object",
+                    self.line,
+                ));
             }
             let key = self.parse_string()?;
             self.skip_ws();
@@ -435,13 +444,7 @@ fn write_json(
                 ));
             }
             active.push(id);
-            write_entries(
-                inst.borrow().fields.entries(),
-                out,
-                active,
-                depth + 1,
-                line,
-            )?;
+            write_entries(inst.borrow().fields.entries(), out, active, depth + 1, line)?;
             active.pop();
             Ok(())
         }

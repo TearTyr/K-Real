@@ -437,7 +437,10 @@ print sys.env("UNSET_KEY")
 print sys.time_ms()
 "#;
     run_source(src, &mut host).expect("sys should work when allowed");
-    assert_eq!(host.output, "[\"alpha\", \"beta\"]\ndev\nnone\n1700000000000.0\n");
+    assert_eq!(
+        host.output,
+        "[\"alpha\", \"beta\"]\ndev\nnone\n1700000000000.0\n"
+    );
 
     let mut locked = BufferHost::new();
     locked.allow_env = false;
