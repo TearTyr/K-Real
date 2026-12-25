@@ -318,6 +318,9 @@ fn use_binding_name(target: &UseTarget, line: usize) -> Result<String, KError> {
     }
 }
 
+/// Local register map, register count, and names declared `const`.
+type FnLocals = (HashMap<String, u8>, u8, HashSet<String>);
+
 fn collect_fn_locals(
     params: &[Param],
     body: &[Stmt],
@@ -325,7 +328,7 @@ fn collect_fn_locals(
     scope_id: u32,
     enclosing: &[EnclosingScope],
     line: usize,
-) -> Result<(HashMap<String, u8>, u8, HashSet<String>), KError> {
+) -> Result<FnLocals, KError> {
     let mut locals: HashMap<String, u8> = HashMap::new();
     let mut consts: HashSet<String> = HashSet::new();
     let mut next = 0u8;

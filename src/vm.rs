@@ -34,9 +34,9 @@ enum IcState {
 impl IcState {
     fn lookup(self, tag: u32) -> Option<u16> {
         if let Self::Poly { len, entries } = self {
-            for idx in 0..usize::from(len) {
-                if entries[idx].0 == tag {
-                    return Some(entries[idx].1);
+            for entry in entries.iter().take(usize::from(len)) {
+                if entry.0 == tag {
+                    return Some(entry.1);
                 }
             }
         }
@@ -1388,16 +1388,14 @@ impl Vm {
                 );
                 host.write_out(&out);
             }
-            Op::Assert => {
-                if !self.arena.is_truthy(self.regs[base + a], &self.intern) {
-                    let msg = if c == 1 {
-                        self.arena
-                            .display_raw(self.regs[base + b], &self.intern, &self.shapes)
-                    } else {
-                        "Assertion failed".to_string()
-                    };
-                    return Err(KError::runtime(msg, line));
-                }
+            Op::Assert if !self.arena.is_truthy(self.regs[base + a], &self.intern) => {
+                let msg = if c == 1 {
+                    self.arena
+                        .display_raw(self.regs[base + b], &self.intern, &self.shapes)
+                } else {
+                    "Assertion failed".to_string()
+                };
+                return Err(KError::runtime(msg, line));
             }
             _ => {}
         }
