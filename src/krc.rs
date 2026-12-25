@@ -1,0 +1,361 @@
+use std::collections::HashMap;
+
+use crate::error::KError;
+use crate::regcode::{CallMeta, ConstVal, DebugSpan, FuncCode, ModelMeta, ParamMeta, Program};
+use crate::verify::verify_program;
+
+pub const KRC_MAGIC: &[u8; 4] = b"KRL\x03";
+const KRC_VERSION: u16 = 1;
+const MAX_KRC_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TABLE_LEN: usize = 65_535;
+const MAX_CODE_LEN: usize = 1_000_000;
+
+pub fn is_krc_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && &bytes[..4] == KRC_MAGIC
+}
+
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Encodes a verified `Program` into a versioned `.krc` binary with IEEE CRC32 checksum.
+pub fn encode_krc(program: &Program) -> Result<Vec<u8>, KError> {
+    verify_program(program)?;
+    let mut payload = Vec::new();
+    write_u16(&mut payload, program.global_names.len() as u16);
+    for g in &program.global_names {
+        write_str(&mut payload, g)?;
+    }
+    write_u32(&mut payload, program.consts.len() as u32);
+    for c in &program.consts {
+        match c {
+            ConstVal::None => payload.push(0),
+            ConstVal::Bool(b) => {
+                payload.push(1);
+                payload.push(u8::from(*b));
+            }
+            ConstVal::Int(n) => {
+                payload.push(2);
+                payload.extend_from_slice(&n.to_le_bytes());
+            }
+            ConstVal::Float(f) => {
+                payload.push(3);
+                payload.extend_from_slice(&f.to_le_bytes());
+            }
+            ConstVal::Text(s) => {
+                payload.push(4);
+                write_str(&mut payload, s)?;
+            }
+            ConstVal::Fn(fid) => {
+                payload.push(5);
+                write_u32(&mut payload, *fid);
+            }
+        }
+    }
+    write_u32(&mut payload, program.entry_func);
+    write_u32(&mut payload, program.funcs.len() as u32);
+    for f in &program.funcs {
+        write_str(&mut payload, &f.name)?;
+        write_u16(&mut payload, f.params.len() as u16);
+        for p in &f.params {
+            write_str(&mut payload, &p.name)?;
+            payload.push(u8::from(p.has_default));
+        }
+        payload.push(f.max_regs);
+        write_u32(&mut payload, f.code.len() as u32);
+        for &word in &f.code {
+            write_u32(&mut payload, word);
+        }
+        write_u32(&mut payload, f.spans.len() as u32);
+        for sp in &f.spans {
+            write_u32(&mut payload, sp.line);
+            write_u16(&mut payload, sp.col);
+        }
+        write_u32(&mut payload, f.call_metas.len() as u32);
+        for cm in &f.call_metas {
+            write_u16(&mut payload, cm.arg_names.len() as u16);
+            for arg in &cm.arg_names {
+                match arg {
+                    Some(name) => {
+                        payload.push(1);
+                        write_str(&mut payload, name)?;
+                    }
+                    None => payload.push(0),
+                }
+            }
+        }
+        write_u32(&mut payload, f.model_metas.len() as u32);
+        for mm in &f.model_metas {
+            write_str(&mut payload, &mm.name)?;
+            write_u16(&mut payload, mm.fields.len() as u16);
+            for (fname, def_reg) in &mm.fields {
+                write_str(&mut payload, fname)?;
+                match def_reg {
+                    Some(r) => {
+                        payload.push(1);
+                        payload.push(*r);
+                    }
+                    None => payload.push(0),
+                }
+            }
+        }
+    }
+
+    if payload.len() > MAX_KRC_BYTES {
+        return Err(KError::compile("Encoded .krc exceeds 16 MiB limit", 0, 0));
+    }
+    let checksum = crc32(&payload);
+    let mut out = Vec::with_capacity(14 + payload.len());
+    out.extend_from_slice(KRC_MAGIC);
+    write_u16(&mut out, KRC_VERSION);
+    write_u32(&mut out, payload.len() as u32);
+    write_u32(&mut out, checksum);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// Decodes, CRC-checks, and verifies a `.krc` bytecode binary before execution.
+pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
+    if bytes.len() < 14 || bytes.len() > MAX_KRC_BYTES {
+        return Err(KError::io("Invalid .krc file size"));
+    }
+    if &bytes[..4] != KRC_MAGIC {
+        return Err(KError::io("Invalid .krc magic header"));
+    }
+    let mut r = Reader {
+        buf: &bytes[4..],
+        pos: 0,
+    };
+    let ver = r.u16()?;
+    if ver != KRC_VERSION {
+        return Err(KError::io(format!("Unsupported .krc version {ver}")));
+    }
+    let payload_len = r.u32()? as usize;
+    let expected_crc = r.u32()?;
+    if payload_len != r.buf.len() - r.pos {
+        return Err(KError::io("Corrupted .krc payload length"));
+    }
+    let payload = &r.buf[r.pos..];
+    if crc32(payload) != expected_crc {
+        return Err(KError::io("Corrupted .krc checksum mismatch"));
+    }
+    let mut pr = Reader {
+        buf: payload,
+        pos: 0,
+    };
+
+    let global_count = pr.u16()? as usize;
+    if global_count > MAX_TABLE_LEN {
+        return Err(KError::io("Invalid .krc global table size"));
+    }
+    let mut program = Program {
+        consts: Vec::new(),
+        global_names: Vec::with_capacity(global_count),
+        global_index: HashMap::with_capacity(global_count),
+        funcs: Vec::new(),
+        entry_func: 0,
+    };
+    for idx in 0..global_count {
+        let name = pr.str()?;
+        program.global_index.insert(name.clone(), idx as u16);
+        program.global_names.push(name);
+    }
+
+    let const_count = pr.u32()? as usize;
+    if const_count > MAX_TABLE_LEN {
+        return Err(KError::io("Invalid .krc constant pool size"));
+    }
+    for _ in 0..const_count {
+        let tag = pr.u8()?;
+        let val = match tag {
+            0 => ConstVal::None,
+            1 => ConstVal::Bool(pr.u8()? != 0),
+            2 => ConstVal::Int(pr.i64()?),
+            3 => ConstVal::Float(pr.f64()?),
+            4 => ConstVal::Text(pr.str()?),
+            5 => ConstVal::Fn(pr.u32()?),
+            _ => return Err(KError::io("Invalid .krc constant tag")),
+        };
+        program.consts.push(val);
+    }
+
+    program.entry_func = pr.u32()?;
+    let func_count = pr.u32()? as usize;
+    if func_count > MAX_TABLE_LEN {
+        return Err(KError::io("Invalid .krc function table size"));
+    }
+    for _ in 0..func_count {
+        let name = pr.str()?;
+        let param_count = pr.u16()? as usize;
+        if param_count > MAX_TABLE_LEN {
+            return Err(KError::io("Invalid .krc param table size"));
+        }
+        let mut params = Vec::with_capacity(param_count);
+        for _ in 0..param_count {
+            params.push(ParamMeta {
+                name: pr.str()?,
+                has_default: pr.u8()? != 0,
+            });
+        }
+        let max_regs = pr.u8()?;
+        let code_len = pr.u32()? as usize;
+        if code_len > MAX_CODE_LEN {
+            return Err(KError::io("Invalid .krc code size"));
+        }
+        let mut code = Vec::with_capacity(code_len);
+        for _ in 0..code_len {
+            code.push(pr.u32()?);
+        }
+        let span_len = pr.u32()? as usize;
+        if span_len > MAX_CODE_LEN {
+            return Err(KError::io("Invalid .krc debug span table size"));
+        }
+        let mut spans = Vec::with_capacity(span_len);
+        for _ in 0..span_len {
+            spans.push(DebugSpan {
+                line: pr.u32()?,
+                col: pr.u16()?,
+            });
+        }
+        let call_len = pr.u32()? as usize;
+        if call_len > MAX_TABLE_LEN {
+            return Err(KError::io("Invalid .krc call metadata size"));
+        }
+        let mut call_metas = Vec::with_capacity(call_len);
+        for _ in 0..call_len {
+            let argc = pr.u16()? as usize;
+            if argc > 255 {
+                return Err(KError::io("Invalid .krc arg count"));
+            }
+            let mut arg_names = Vec::with_capacity(argc);
+            for _ in 0..argc {
+                if pr.u8()? == 1 {
+                    arg_names.push(Some(pr.str()?));
+                } else {
+                    arg_names.push(None);
+                }
+            }
+            call_metas.push(CallMeta { arg_names });
+        }
+        let model_len = pr.u32()? as usize;
+        if model_len > MAX_TABLE_LEN {
+            return Err(KError::io("Invalid .krc model metadata size"));
+        }
+        let mut model_metas = Vec::with_capacity(model_len);
+        for _ in 0..model_len {
+            let mname = pr.str()?;
+            let flen = pr.u16()? as usize;
+            if flen > MAX_TABLE_LEN {
+                return Err(KError::io("Invalid .krc model field count"));
+            }
+            let mut fields = Vec::with_capacity(flen);
+            for _ in 0..flen {
+                let fname = pr.str()?;
+                let def = if pr.u8()? == 1 {
+                    Some(pr.u8()?)
+                } else {
+                    None
+                };
+                fields.push((fname, def));
+            }
+            model_metas.push(ModelMeta {
+                name: mname,
+                fields,
+            });
+        }
+        program.funcs.push(FuncCode {
+            name,
+            params,
+            max_regs,
+            code,
+            spans,
+            call_metas,
+            model_metas,
+        });
+    }
+    if pr.pos != pr.buf.len() {
+        return Err(KError::io("Unexpected trailing bytes in .krc file"));
+    }
+    verify_program(&program)?;
+    Ok(program)
+}
+
+fn write_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_str(out: &mut Vec<u8>, s: &str) -> Result<(), KError> {
+    let len = u32::try_from(s.len())
+        .map_err(|_| KError::compile("String too long for .krc encoding", 0, 0))?;
+    write_u32(out, len);
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8], KError> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| KError::io("Truncated .krc data"))?;
+        if end > self.buf.len() {
+            return Err(KError::io("Truncated .krc data"));
+        }
+        let slice = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, KError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, KError> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, KError> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn i64(&mut self) -> Result<i64, KError> {
+        let b = self.take(8)?;
+        Ok(i64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn f64(&mut self) -> Result<f64, KError> {
+        let b = self.take(8)?;
+        Ok(f64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn str(&mut self) -> Result<String, KError> {
+        let len = self.u32()? as usize;
+        let bytes = self.take(len)?;
+        std::str::from_utf8(bytes)
+            .map(ToString::to_string)
+            .map_err(|_| KError::io("Invalid UTF-8 string in .krc file"))
+    }
+}

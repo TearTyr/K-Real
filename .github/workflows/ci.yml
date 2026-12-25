@@ -41,10 +41,13 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Verify examples, REPL, and permission gates
+      - name: Verify examples, .krc build/run, and REPL
         run: |
           ./target/release/kreal check examples/ticket_system.kr
           ./target/release/kreal run examples/ticket_system.kr
+          ./target/release/kreal build examples/ticket_system.kr -o /tmp/tickets.krc
+          ./target/release/kreal run /tmp/tickets.krc
+          ./target/release/kreal dis /tmp/tickets.krc | grep -q "CallMethod"
           ./target/release/kreal run examples/basics.kr
           printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'
 
@@ -55,6 +58,6 @@ jobs:
           cargo check --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
-      - name: Run v0.3 Phase 3.1 benchmarks
+      - name: Run v0.3 Phase 3.2 benchmarks
         run: |
           bash benchmarks/run_bench.sh | tee -a "$GITHUB_STEP_SUMMARY"

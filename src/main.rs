@@ -5,46 +5,87 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 use kreal::error::KError;
+use kreal::krc::{decode_krc, encode_krc, is_krc_bytes};
 use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
-use kreal::{NativeHost, Session, check_source, disassemble_source, run_source};
+use kreal::{
+    NativeHost, Session, check_source, compile_source, disassemble_source, run_program_with_fuel,
+    run_source_with_fuel,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+struct RunConfig<'a> {
+    path: &'a str,
+    allow_fs: bool,
+    allow_env: bool,
+    fuel: Option<u64>,
+    script_args: Vec<String>,
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if let Err(err) = dispatch(&args) {
-        eprintln!("{err}");
+    if let Err(msg) = dispatch(&args) {
+        eprint!("{msg}");
+        if !msg.ends_with('\n') {
+            eprintln!();
+        }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn dispatch(args: &[String]) -> Result<(), KError> {
+fn dispatch(args: &[String]) -> Result<(), String> {
     match args.get(1).map(String::as_str) {
         Some("run") => {
-            let (path, allow_fs, allow_env, script_args) = parse_run_args(&args[2..])?;
-            let src = read_file(path)?;
-            let mut host = NativeHost::configured(allow_fs, allow_env, script_args);
-            let _ = run_source(&src, &mut host)?;
+            let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
+            let bytes = fs::read(cfg.path)
+                .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
+            let mut host = NativeHost::configured(cfg.allow_fs, cfg.allow_env, cfg.script_args);
+            if is_krc_bytes(&bytes) || cfg.path.ends_with(".krc") {
+                let program = decode_krc(&bytes).map_err(|e| e.to_string())?;
+                run_program_with_fuel(program, &mut host, cfg.fuel, None)?;
+            } else {
+                let src = String::from_utf8(bytes)
+                    .map_err(|_| format!("IoError — '{}' is not valid UTF-8", cfg.path))?;
+                run_source_with_fuel(&src, &mut host, cfg.fuel)?;
+            }
+            Ok(())
+        }
+        Some("build") => {
+            let (input, output) = parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
+            let src = read_file(input).map_err(|e| e.to_string())?;
+            let program = compile_source(&src).map_err(|e| e.to_string())?;
+            let bytes = encode_krc(&program).map_err(|e| e.to_string())?;
+            fs::write(&output, bytes)
+                .map_err(|e| format!("IoError — Could not write '{output}': {e}"))?;
+            println!("Built {output}");
             Ok(())
         }
         Some("repl") => {
-            let (allow_fs, allow_env) = parse_repl_args(&args[2..])?;
-            run_repl(allow_fs, allow_env)
+            let (allow_fs, allow_env) = parse_repl_args(&args[2..]).map_err(|e| e.to_string())?;
+            run_repl(allow_fs, allow_env).map_err(|e| e.to_string())
         }
         Some("check") => {
-            let path = require_path(args, "check")?;
-            let src = read_file(path)?;
-            check_source(&src)?;
+            let path = require_path(args, "check").map_err(|e| e.to_string())?;
+            let src = read_file(path).map_err(|e| e.to_string())?;
+            check_source(&src).map_err(|e| e.to_string())?;
             println!("OK: {path}");
             Ok(())
         }
         Some("dis") => {
-            let path = require_path(args, "dis")?;
-            let src = read_file(path)?;
-            print!("{}", disassemble_source(&src)?);
+            let path = require_path(args, "dis").map_err(|e| e.to_string())?;
+            let bytes =
+                fs::read(path).map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
+            if is_krc_bytes(&bytes) || path.ends_with(".krc") {
+                let program = decode_krc(&bytes).map_err(|e| e.to_string())?;
+                print!("{}", program.disassemble());
+            } else {
+                let src = String::from_utf8(bytes)
+                    .map_err(|_| format!("IoError — '{path}' is not valid UTF-8"))?;
+                print!("{}", disassemble_source(&src).map_err(|e| e.to_string())?);
+            }
             Ok(())
         }
         Some("version") | Some("--version") | Some("-V") => {
@@ -55,16 +96,17 @@ fn dispatch(args: &[String]) -> Result<(), KError> {
             print_help();
             Ok(())
         }
-        Some(other) => Err(KError::io(format!(
-            "Unknown command '{other}'. Run 'kreal help' for usage."
-        ))),
+        Some(other) => Err(format!(
+            "IoError — Unknown command '{other}'. Run 'kreal help' for usage."
+        )),
     }
 }
 
-fn parse_run_args(rest: &[String]) -> Result<(&str, bool, bool, Vec<String>), KError> {
+fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
     let mut path: Option<&str> = None;
     let mut allow_fs = false;
     let mut allow_env = false;
+    let mut fuel: Option<u64> = None;
     let mut script_args = Vec::new();
     let mut iter = rest.iter();
 
@@ -76,6 +118,14 @@ fn parse_run_args(rest: &[String]) -> Result<(&str, bool, bool, Vec<String>), KE
             allow_fs = true;
         } else if arg == "--allow-env" {
             allow_env = true;
+        } else if arg == "--fuel" {
+            let raw = iter
+                .next()
+                .ok_or_else(|| KError::io("Missing numeric value after '--fuel'"))?;
+            let parsed = raw
+                .parse::<u64>()
+                .map_err(|_| KError::io(format!("Invalid fuel value '{raw}'")))?;
+            fuel = Some(parsed);
         } else if path.is_none() {
             path = Some(arg.as_str());
         } else {
@@ -83,9 +133,42 @@ fn parse_run_args(rest: &[String]) -> Result<(&str, bool, bool, Vec<String>), KE
         }
     }
     let path = path.ok_or_else(|| {
-        KError::io("Missing file path for 'kreal run [--allow-fs] [--allow-env] <file.kr>'")
+        KError::io(
+            "Missing file path for 'kreal run [--allow-fs] [--allow-env] [--fuel N] <file>'",
+        )
     })?;
-    Ok((path, allow_fs, allow_env, script_args))
+    Ok(RunConfig {
+        path,
+        allow_fs,
+        allow_env,
+        fuel,
+        script_args,
+    })
+}
+
+fn parse_build_args(rest: &[String]) -> Result<(&str, String), KError> {
+    let mut input: Option<&str> = None;
+    let mut output: Option<String> = None;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-o" {
+            let out = iter
+                .next()
+                .ok_or_else(|| KError::io("Missing output path after '-o'"))?;
+            output = Some(out.clone());
+        } else if input.is_none() {
+            input = Some(arg.as_str());
+        } else {
+            return Err(KError::io(format!("Unexpected argument '{arg}'")));
+        }
+    }
+    let input =
+        input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
+    let out_path = output.unwrap_or_else(|| match input.strip_suffix(".kr") {
+        Some(stem) => format!("{stem}.krc"),
+        None => format!("{input}.krc"),
+    });
+    Ok((input, out_path))
 }
 
 fn parse_repl_args(rest: &[String]) -> Result<(bool, bool), KError> {
@@ -166,7 +249,7 @@ fn run_repl(allow_fs: bool, allow_env: bool) -> Result<(), KError> {
         match session.eval_source(&buf, &mut host) {
             Ok(Value::None) => {}
             Ok(val) => println!("=> {}", session.format_value(val)),
-            Err(err) => eprintln!("{err}"),
+            Err(err) => eprint!("{}", session.format_diagnostic(&err, Some(&buf))),
         }
         buf.clear();
     }
@@ -198,7 +281,7 @@ fn needs_more_lines(source: &str) -> bool {
 fn require_path<'a>(args: &'a [String], cmd: &str) -> Result<&'a str, KError> {
     args.get(2)
         .map(String::as_str)
-        .ok_or_else(|| KError::io(format!("Missing file path for 'kreal {cmd} <file.kr>'")))
+        .ok_or_else(|| KError::io(format!("Missing file path for 'kreal {cmd} <file>'")))
 }
 
 fn read_file(path: &str) -> Result<String, KError> {
@@ -210,9 +293,10 @@ fn print_help() {
     println!();
     println!("Usage:");
     println!("  kreal repl [--allow-fs] [--allow-env]");
-    println!("  kreal run [--allow-fs] [--allow-env] <file.kr> [-- args...]");
+    println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.krc> [-- args...]");
+    println!("  kreal build <file.kr> [-o out.krc]");
     println!("  kreal check <file.kr>");
-    println!("  kreal dis <file.kr>");
+    println!("  kreal dis <file.kr|.krc>");
     println!("  kreal version");
     println!("  kreal help");
 }

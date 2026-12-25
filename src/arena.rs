@@ -32,7 +32,6 @@ pub struct Arena {
     live_count: usize,
     gc_threshold: usize,
     collections: u64,
-    /// Pre-wired write-barrier list reserved for generational GC upgrade.
     remembered: Vec<ObjId>,
 }
 
@@ -151,7 +150,7 @@ impl Arena {
             Value::Float(_) => "float",
             Value::Sym(_) => "text",
             Value::Bool(_) => "bool",
-            Value::None => "none",
+            Value::None | Value::Uninit => "none",
             Value::Fn(_) | Value::Builtin(_) => "function",
             Value::Module(_) => "module",
             Value::Obj(id) => match self.get(id) {
@@ -168,7 +167,7 @@ impl Arena {
     pub fn is_truthy(&self, val: Value, intern: &Interner) -> bool {
         match val {
             Value::Bool(b) => b,
-            Value::None => false,
+            Value::None | Value::Uninit => false,
             Value::Int(n) => n != 0,
             Value::Float(f) => f != 0.0 && !f.is_nan(),
             Value::Sym(sym) => !intern.get(sym).is_empty(),
@@ -346,7 +345,7 @@ impl Arena {
                             out.push('"');
                         }
                         Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
-                        Value::None => out.push_str("none"),
+                        Value::None | Value::Uninit => out.push_str("none"),
                         Value::Fn(id) => out.push_str(&format!("<fn#{}>", id.0)),
                         Value::Builtin(id) => {
                             out.push_str(&format!("<builtin {}>", builtin_name(id)))

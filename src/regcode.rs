@@ -1,0 +1,317 @@
+use std::collections::HashMap;
+
+pub const MAX_REGS: usize = 250;
+
+/// Fixed-width 32-bit register instruction opcodes (Lua 5.4 / Luau inspired).
+/// Single-word ops occupy `0..=49`; two-word ops (with trailing AUX `u32`) occupy `50..`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Nop = 0,
+    LoadK = 1,
+    LoadG = 2,
+    StoreG = 3,
+    StoreConstG = 4,
+    Move = 5,
+    LoadNone = 6,
+    BuildList = 7,
+    ListAppend = 8,
+    BuildMap = 9,
+    MapSet = 10,
+    Concat = 11,
+    GetIndex = 12,
+    SetIndex = 13,
+    Neg = 14,
+    Not = 15,
+    IsNone = 16,
+    IsNotNone = 17,
+    Add = 18,
+    Sub = 19,
+    Mul = 20,
+    Div = 21,
+    Mod = 22,
+    Pow = 23,
+    Eq = 24,
+    NotEq = 25,
+    Lt = 26,
+    Gt = 27,
+    LtEq = 28,
+    GtEq = 29,
+    In = 30,
+    CallPos = 31,
+    EnterIter = 32,
+    EnterRepeat = 33,
+    ExitLoop = 34,
+    PopHandler = 35,
+    Print = 36,
+    Show = 37,
+    Assert = 38,
+    Return = 39,
+
+    // Two-word instructions (followed by a single `AUX: u32` word).
+    Jmp = 50,
+    JmpIfFalse = 51,
+    JmpIfTrue = 52,
+    JmpIfSet = 53,
+    StepIter = 54,
+    StepRepeat = 55,
+    PushHandler = 56,
+    GetField = 57,
+    SetField = 58,
+    CallNamed = 59,
+    CallMethod = 60,
+    DefineModel = 61,
+    Import = 62,
+}
+
+impl Op {
+    pub fn from_u8(byte: u8) -> Option<Self> {
+        let op = match byte {
+            0 => Self::Nop,
+            1 => Self::LoadK,
+            2 => Self::LoadG,
+            3 => Self::StoreG,
+            4 => Self::StoreConstG,
+            5 => Self::Move,
+            6 => Self::LoadNone,
+            7 => Self::BuildList,
+            8 => Self::ListAppend,
+            9 => Self::BuildMap,
+            10 => Self::MapSet,
+            11 => Self::Concat,
+            12 => Self::GetIndex,
+            13 => Self::SetIndex,
+            14 => Self::Neg,
+            15 => Self::Not,
+            16 => Self::IsNone,
+            17 => Self::IsNotNone,
+            18 => Self::Add,
+            19 => Self::Sub,
+            20 => Self::Mul,
+            21 => Self::Div,
+            22 => Self::Mod,
+            23 => Self::Pow,
+            24 => Self::Eq,
+            25 => Self::NotEq,
+            26 => Self::Lt,
+            27 => Self::Gt,
+            28 => Self::LtEq,
+            29 => Self::GtEq,
+            30 => Self::In,
+            31 => Self::CallPos,
+            32 => Self::EnterIter,
+            33 => Self::EnterRepeat,
+            34 => Self::ExitLoop,
+            35 => Self::PopHandler,
+            36 => Self::Print,
+            37 => Self::Show,
+            38 => Self::Assert,
+            39 => Self::Return,
+            50 => Self::Jmp,
+            51 => Self::JmpIfFalse,
+            52 => Self::JmpIfTrue,
+            53 => Self::JmpIfSet,
+            54 => Self::StepIter,
+            55 => Self::StepRepeat,
+            56 => Self::PushHandler,
+            57 => Self::GetField,
+            58 => Self::SetField,
+            59 => Self::CallNamed,
+            60 => Self::CallMethod,
+            61 => Self::DefineModel,
+            62 => Self::Import,
+            _ => return None,
+        };
+        Some(op)
+    }
+
+    pub fn has_aux(self) -> bool {
+        (self as u8) >= 50
+    }
+}
+
+#[inline]
+pub fn abc(op: Op, a: u8, b: u8, c: u8) -> u32 {
+    (op as u32) | (u32::from(a) << 8) | (u32::from(b) << 16) | (u32::from(c) << 24)
+}
+
+#[inline]
+pub fn abx(op: Op, a: u8, bx: u16) -> u32 {
+    (op as u32) | (u32::from(a) << 8) | (u32::from(bx) << 16)
+}
+
+#[inline]
+pub fn op_of(w: u32) -> u8 {
+    (w & 0xff) as u8
+}
+
+#[inline]
+pub fn a_of(w: u32) -> u8 {
+    ((w >> 8) & 0xff) as u8
+}
+
+#[inline]
+pub fn b_of(w: u32) -> u8 {
+    ((w >> 16) & 0xff) as u8
+}
+
+#[inline]
+pub fn c_of(w: u32) -> u8 {
+    ((w >> 24) & 0xff) as u8
+}
+
+#[inline]
+pub fn bx_of(w: u32) -> u16 {
+    (w >> 16) as u16
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstVal {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Fn(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugSpan {
+    pub line: u32,
+    pub col: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParamMeta {
+    pub name: String,
+    pub has_default: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallMeta {
+    pub arg_names: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelMeta {
+    pub name: String,
+    pub fields: Vec<(String, Option<u8>)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FuncCode {
+    pub name: String,
+    pub params: Vec<ParamMeta>,
+    pub max_regs: u8,
+    pub code: Vec<u32>,
+    /// Cold debug side table aligned with `code` (never read on hot dispatch path).
+    pub spans: Vec<DebugSpan>,
+    pub call_metas: Vec<CallMeta>,
+    pub model_metas: Vec<ModelMeta>,
+}
+
+impl FuncCode {
+    pub fn line_at(&self, ip: usize) -> usize {
+        self.spans.get(ip).map_or(0, |s| s.line as usize)
+    }
+
+    pub fn disassemble(&self, label: &str) -> String {
+        let mut out = format!("=== {label} (regs: {}) ===\n", self.max_regs);
+        let mut ip = 0usize;
+        while ip < self.code.len() {
+            let word = self.code[ip];
+            let line = self.line_at(ip);
+            let Some(op) = Op::from_u8(op_of(word)) else {
+                out.push_str(&format!("{ip:04}  line {line:4}  Invalid({word:#x})\n"));
+                ip += 1;
+                continue;
+            };
+            if op.has_aux() {
+                let aux = self.code.get(ip + 1).copied().unwrap_or(0);
+                out.push_str(&format!(
+                    "{ip:04}  line {line:4}  {op:?} a={} bx={} aux={aux}\n",
+                    a_of(word),
+                    bx_of(word)
+                ));
+                ip += 2;
+            } else {
+                out.push_str(&format!(
+                    "{ip:04}  line {line:4}  {op:?} a={} b={} c={}\n",
+                    a_of(word),
+                    b_of(word),
+                    c_of(word)
+                ));
+                ip += 1;
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub consts: Vec<ConstVal>,
+    pub global_names: Vec<String>,
+    pub global_index: HashMap<String, u16>,
+    pub funcs: Vec<FuncCode>,
+    pub entry_func: u32,
+}
+
+impl Default for Program {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Program {
+    pub fn new() -> Self {
+        let mut program = Self {
+            consts: Vec::new(),
+            global_names: Vec::new(),
+            global_index: HashMap::new(),
+            funcs: Vec::new(),
+            entry_func: 0,
+        };
+        for name in crate::value::BUILTIN_NAMES {
+            let _ = program.ensure_global(name);
+        }
+        program
+    }
+
+    pub fn ensure_global(&mut self, name: &str) -> Result<u16, crate::error::KError> {
+        if let Some(&idx) = self.global_index.get(name) {
+            return Ok(idx);
+        }
+        let idx = u16::try_from(self.global_names.len())
+            .map_err(|_| crate::error::KError::compile("Global slot limit exceeded", 0, 0))?;
+        self.global_names.push(name.to_string());
+        self.global_index.insert(name.to_string(), idx);
+        Ok(idx)
+    }
+
+    pub fn add_const(&mut self, val: ConstVal) -> Result<u16, crate::error::KError> {
+        if let Some(pos) = self.consts.iter().position(|existing| existing == &val) {
+            return Ok(pos as u16);
+        }
+        let idx = u16::try_from(self.consts.len())
+            .map_err(|_| crate::error::KError::compile("Constant pool limit exceeded", 0, 0))?;
+        self.consts.push(val);
+        Ok(idx)
+    }
+
+    pub fn disassemble(&self) -> String {
+        let mut out = String::new();
+        for (idx, func) in self.funcs.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            let label = if idx as u32 == self.entry_func {
+                "<script>".to_string()
+            } else {
+                format!("when {}", func.name)
+            };
+            out.push_str(&func.disassemble(&label));
+        }
+        out
+    }
+}

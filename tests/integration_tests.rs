@@ -540,3 +540,156 @@ print a == b
     let out = exec(src).expect("cyclic equality must terminate safely");
     assert_eq!(out, "true\nfalse\n");
 }
+
+#[test]
+fn v032_regcode_instruction_is_4_bytes() {
+    use kreal::regcode::{Op, a_of, abc, abx, b_of, bx_of, c_of, op_of};
+    let w = abc(Op::Add, 1, 2, 3);
+    assert_eq!(std::mem::size_of_val(&w), 4);
+    assert_eq!(op_of(w), Op::Add as u8);
+    assert_eq!((a_of(w), b_of(w), c_of(w)), (1, 2, 3));
+    let k = abx(Op::LoadK, 7, 513);
+    assert_eq!(op_of(k), Op::LoadK as u8);
+    assert_eq!((a_of(k), bx_of(k)), (7, 513));
+}
+
+#[test]
+fn v032_krc_roundtrip_and_corruption_rejected() {
+    let src = "x = 10\ny = 32\nprint x + y\n";
+    let expected = exec(src).expect("source should run");
+    let program = kreal::compile_source(src).expect("compile should succeed");
+    let mut bytes = kreal::krc::encode_krc(&program).expect("krc encode should succeed");
+    assert!(kreal::krc::is_krc_bytes(&bytes));
+
+    let decoded = kreal::krc::decode_krc(&bytes).expect("krc decode should succeed");
+    let mut host = BufferHost::new();
+    kreal::run_program_with_fuel(decoded, &mut host, None, None).expect("krc run ok");
+    assert_eq!(host.output, expected);
+
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    assert!(kreal::krc::decode_krc(&bytes).is_err());
+
+    bytes[0] = b'X';
+    assert!(kreal::krc::decode_krc(&bytes).is_err());
+}
+
+#[test]
+fn v032_verifier_rejects_bad_jumps_and_regs() {
+    use kreal::regcode::{FuncCode, Op, Program, abc, abx};
+    use kreal::verify::verify_program;
+
+    let mut bad_op = Program::new();
+    bad_op.funcs.push(FuncCode {
+        name: "bad".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        code: vec![0xff],
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_op).is_err());
+
+    let mut bad_jmp = Program::new();
+    bad_jmp.funcs.push(FuncCode {
+        name: "aux_jmp".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        code: vec![abc(Op::Jmp, 0, 0, 0), 1],
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_jmp).is_err());
+
+    let mut bad_reg = Program::new();
+    bad_reg.funcs.push(FuncCode {
+        name: "oob_reg".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        code: vec![abc(Op::LoadNone, 9, 0, 0)],
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_reg).is_err());
+
+    let mut bad_const = Program::new();
+    bad_const.funcs.push(FuncCode {
+        name: "oob_const".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        code: vec![abx(Op::LoadK, 0, 99)],
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_const).is_err());
+}
+
+#[test]
+fn v032_fuel_budget_stops_infinite_loop() {
+    let mut host = BufferHost::new();
+    let err = kreal::run_source_with_fuel("while true:\nend\n", &mut host, Some(500))
+        .expect_err("infinite loop must stop when fuel runs out");
+    assert!(err.contains("Fuel budget exhausted"), "{err}");
+}
+
+#[test]
+fn v032_rich_diagnostics_caret_backtrace_and_typo_hint() {
+    let src = "when inner():\n    x = 1 / 0\nend\nwhen outer():\n    inner()\nend\nouter()\n";
+    let mut host = BufferHost::new();
+    let diag = kreal::run_source_with_fuel(src, &mut host, None)
+        .expect_err("divide by zero must produce diagnostic");
+    assert!(diag.contains("^"), "{diag}");
+    assert!(diag.contains("in inner"), "{diag}");
+    assert!(diag.contains("in outer"), "{diag}");
+    assert!(diag.contains("in <script>"), "{diag}");
+
+    let typo_src = "next_ticket = 1\nprint next_tiket\n";
+    let mut host2 = BufferHost::new();
+    let typo_err = kreal::run_source_with_fuel(typo_src, &mut host2, None)
+        .expect_err("undefined typo must error");
+    assert!(typo_err.contains("next_ticket"), "{typo_err}");
+}
+
+#[test]
+fn v032_seeded_fuzzer_1000_programs_never_panic() {
+    fn next(s: &mut u64) -> usize {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s as usize
+    }
+
+    let frags = [
+        "x = 1\n",
+        "y = 2.5\n",
+        "z = x + y\n",
+        "s = \"hi {x}\"\n",
+        "a = [1, 2, 3]\n",
+        "a.add(x)\n",
+        "m = { k: 1 }\n",
+        "if x > 0:\n print x\nend\n",
+        "while true:\n break\nend\n",
+        "try:\n v = 1 / 0\ncatch e:\n print e\nend\n",
+        "repeat 3 times:\n x += 1\nend\n",
+        "when f(n):\n return n\nend\n",
+        "f(1)\n",
+        "1 % 0\n",
+        "a[9]\n",
+        "bad syntax (\n",
+        "model M:\n id\nend\n",
+    ];
+    let mut seed = 0x1234_5678_9abc_def0_u64;
+    for _ in 0..1000 {
+        let len = 1 + (next(&mut seed) % 6);
+        let mut src = String::new();
+        for _ in 0..len {
+            src.push_str(frags[next(&mut seed) % frags.len()]);
+        }
+        let mut host = BufferHost::new();
+        let _ = kreal::run_source_with_fuel(&src, &mut host, Some(200));
+    }
+}

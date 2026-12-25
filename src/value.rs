@@ -22,6 +22,7 @@ pub struct FuncId(pub u32);
 #[derive(Debug, Clone, Copy)]
 pub enum Value {
     None,
+    Uninit,
     Bool(bool),
     Int(i64),
     Float(f64),

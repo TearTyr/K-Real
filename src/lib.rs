@@ -2,25 +2,29 @@
 
 pub mod arena;
 pub mod ast;
-pub mod bytecode;
 pub mod error;
 pub mod intern;
 pub mod json;
+pub mod kir;
+pub mod krc;
 pub mod lexer;
 pub mod parser;
+pub mod regcode;
 pub mod stdlib;
 pub mod token;
 pub mod value;
+pub mod verify;
 pub mod vm;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
 pub use crate::arena::GcStats;
-use crate::bytecode::CompiledProgram;
 use crate::error::KError;
 use crate::lexer::Lexer;
+use crate::regcode::Program;
 use crate::value::Value;
+use crate::verify::verify_program;
 use crate::vm::Vm;
 
 /// Hard cap for single-file reads/writes, JSON, and text expansions (16 MiB).
@@ -482,19 +486,24 @@ impl Default for Session {
 impl Session {
     pub fn new() -> Self {
         Self {
-            vm: Vm::new(CompiledProgram::new()),
+            vm: Vm::new(Program::new()),
         }
     }
 
     pub fn eval_source(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, KError> {
         let tokens = Lexer::new(source).tokenize()?;
         let stmts = parser::parse(tokens)?;
-        let chunk_id = bytecode::compile_into(&stmts, self.vm.program_mut(), true)?;
-        self.vm.run_chunk(chunk_id, host)
+        let func_id = kir::compile_into(&stmts, self.vm.program_mut(), true)?;
+        verify_program(self.vm.program_mut())?;
+        self.vm.run_func(func_id, host)
     }
 
     pub fn format_value(&self, val: Value) -> String {
         self.vm.format_value(val)
+    }
+
+    pub fn format_diagnostic(&self, err: &KError, source: Option<&str>) -> String {
+        self.vm.format_diagnostic(err, source)
     }
 
     pub fn gc_stats(&self) -> GcStats {
@@ -502,7 +511,7 @@ impl Session {
     }
 
     pub fn reset(&mut self) {
-        self.vm = Vm::new(CompiledProgram::new());
+        self.vm = Vm::new(Program::new());
     }
 
     pub fn user_vars(&self) -> Vec<(String, String)> {
@@ -510,11 +519,12 @@ impl Session {
     }
 }
 
-pub fn compile_source(source: &str) -> Result<CompiledProgram, KError> {
-    let mut lex = Lexer::new(source);
-    let tokens = lex.tokenize()?;
+pub fn compile_source(source: &str) -> Result<Program, KError> {
+    let tokens = Lexer::new(source).tokenize()?;
     let stmts = parser::parse(tokens)?;
-    bytecode::compile(&stmts)
+    let program = kir::compile_program(&stmts)?;
+    verify_program(&program)?;
+    Ok(program)
 }
 
 pub fn check_source(source: &str) -> Result<(), KError> {
@@ -536,8 +546,35 @@ pub fn run_source_with_stats(
     host: &mut dyn Host,
 ) -> Result<(Value, GcStats), KError> {
     let program = compile_source(source)?;
-    let entry = program.entry_chunk;
+    let entry = program.entry_func;
     let mut vm = Vm::new(program);
-    let val = vm.run_chunk(entry, host)?;
+    let val = vm.run_func(entry, host)?;
     Ok((val, vm.gc_stats()))
+}
+
+pub fn run_source_with_fuel(
+    source: &str,
+    host: &mut dyn Host,
+    fuel: Option<u64>,
+) -> Result<Value, String> {
+    let program = compile_source(source).map_err(|e| e.to_string())?;
+    let entry = program.entry_func;
+    let mut vm = Vm::new(program);
+    vm.set_fuel(fuel);
+    vm.run_func(entry, host)
+        .map_err(|e| vm.format_diagnostic(&e, Some(source)))
+}
+
+pub fn run_program_with_fuel(
+    program: Program,
+    host: &mut dyn Host,
+    fuel: Option<u64>,
+    source: Option<&str>,
+) -> Result<Value, String> {
+    verify_program(&program).map_err(|e| e.to_string())?;
+    let entry = program.entry_func;
+    let mut vm = Vm::new(program);
+    vm.set_fuel(fuel);
+    vm.run_func(entry, host)
+        .map_err(|e| vm.format_diagnostic(&e, source))
 }
