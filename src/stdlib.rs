@@ -18,7 +18,12 @@ pub struct RtCtx<'a> {
     pub rng_state: &'a mut u64,
 }
 
-pub fn call_builtin(id: u16, args: &[Value], ctx: &mut RtCtx<'_>, line: usize) -> Result<Value, KError> {
+pub fn call_builtin(
+    id: u16,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
+    line: usize,
+) -> Result<Value, KError> {
     match builtin_name(id) {
         "len" => {
             expect_argc("len", 1, args.len(), line)?;
@@ -118,10 +123,7 @@ pub fn call_builtin(id: u16, args: &[Value], ctx: &mut RtCtx<'_>, line: usize) -
                 .map_err(|e| KError::runtime(e.message, line))?;
             ctx.arena.alloc_text(line_text, line)
         }
-        other => Err(KError::runtime(
-            format!("Unknown built-in '{other}'"),
-            line,
-        )),
+        other => Err(KError::runtime(format!("Unknown built-in '{other}'"), line)),
     }
 }
 
@@ -352,9 +354,9 @@ pub fn call_map_method(
         "has" => {
             expect_argc(method, 1, args.len(), line)?;
             let key = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
-            let found = ctx.intern.lookup(key).is_some_and(|sym| {
-                matches!(ctx.arena.get(map_id), Some(Obj::Map(m)) if m.contains_key(sym))
-            });
+            let found = ctx.intern.lookup(key).is_some_and(
+                |sym| matches!(ctx.arena.get(map_id), Some(Obj::Map(m)) if m.contains_key(sym)),
+            );
             Ok(Value::Bool(found))
         }
         "get" => {
@@ -869,9 +871,7 @@ fn sort_values(
     let all_num = items
         .iter()
         .all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
-    let all_text = items
-        .iter()
-        .all(|v| arena.str_of(*v, intern).is_some());
+    let all_text = items.iter().all(|v| arena.str_of(*v, intern).is_some());
 
     if all_num {
         if items

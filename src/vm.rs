@@ -742,19 +742,10 @@ impl Vm {
         }
     }
 
-    fn set_field(
-        &mut self,
-        obj: Value,
-        name: &str,
-        val: Value,
-        line: usize,
-    ) -> Result<(), KError> {
+    fn set_field(&mut self, obj: Value, name: &str, val: Value, line: usize) -> Result<(), KError> {
         let Value::Obj(id) = obj else {
             return Err(KError::runtime(
-                format!(
-                    "Cannot set field '{name}' on {}",
-                    self.arena.type_name(obj)
-                ),
+                format!("Cannot set field '{name}' on {}", self.arena.type_name(obj)),
                 line,
             ));
         };
@@ -786,10 +777,7 @@ impl Vm {
                 Ok(())
             }
             _ => Err(KError::runtime(
-                format!(
-                    "Cannot set field '{name}' on {}",
-                    self.arena.type_name(obj)
-                ),
+                format!("Cannot set field '{name}' on {}", self.arena.type_name(obj)),
                 line,
             )),
         }

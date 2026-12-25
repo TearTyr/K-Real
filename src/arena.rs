@@ -1,8 +1,6 @@
 use crate::error::KError;
 use crate::intern::{Interner, SymId};
-use crate::value::{
-    Instance, ModelDef, Obj, ObjId, OrderedMap, Value, builtin_name, module_name,
-};
+use crate::value::{Instance, ModelDef, Obj, ObjId, OrderedMap, Value, builtin_name, module_name};
 
 const MAX_EQ_DEPTH: usize = 64;
 const MAX_FORMAT_DEPTH: usize = 16;
@@ -115,7 +113,9 @@ impl Arena {
     }
 
     pub fn get_mut(&mut self, id: ObjId) -> Option<&mut Obj> {
-        self.slots.get_mut(id.0 as usize).and_then(|s| s.obj.as_mut())
+        self.slots
+            .get_mut(id.0 as usize)
+            .and_then(|s| s.obj.as_mut())
     }
 
     pub fn str_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a str> {
@@ -132,7 +132,10 @@ impl Arena {
     pub fn take_list(&mut self, id: ObjId, line: usize) -> Result<Vec<Value>, KError> {
         match self.get_mut(id) {
             Some(Obj::List(v)) => Ok(std::mem::take(v)),
-            _ => Err(KError::runtime("Internal error: expected list object", line)),
+            _ => Err(KError::runtime(
+                "Internal error: expected list object",
+                line,
+            )),
         }
     }
 
@@ -205,7 +208,12 @@ impl Arena {
         intern.get(def.name)
     }
 
-    pub fn clone_default(&mut self, val: Value, depth: usize, line: usize) -> Result<Value, KError> {
+    pub fn clone_default(
+        &mut self,
+        val: Value,
+        depth: usize,
+        line: usize,
+    ) -> Result<Value, KError> {
         if depth > MAX_CLONE_DEPTH {
             return Err(KError::runtime(
                 "Default value nesting exceeds limit (64)",
@@ -256,10 +264,12 @@ impl Arena {
                 (Value::Builtin(i), Value::Builtin(j)) if i == j => {}
                 (Value::Module(i), Value::Module(j)) if i == j => {}
                 (Value::Obj(i), Value::Obj(j)) if i == j => {}
-                (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => match self.get(o) {
-                    Some(Obj::Text(t)) if t.as_str() == intern.get(s) => {}
-                    _ => return false,
-                },
+                (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => {
+                    match self.get(o) {
+                        Some(Obj::Text(t)) if t.as_str() == intern.get(s) => {}
+                        _ => return false,
+                    }
+                }
                 (Value::Obj(i), Value::Obj(j)) => match (self.get(i), self.get(j)) {
                     (Some(Obj::Text(s1)), Some(Obj::Text(s2))) if s1 == s2 => {}
                     (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
@@ -338,7 +348,9 @@ impl Arena {
                         Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
                         Value::None => out.push_str("none"),
                         Value::Fn(id) => out.push_str(&format!("<fn#{}>", id.0)),
-                        Value::Builtin(id) => out.push_str(&format!("<builtin {}>", builtin_name(id))),
+                        Value::Builtin(id) => {
+                            out.push_str(&format!("<builtin {}>", builtin_name(id)))
+                        }
                         Value::Module(id) => out.push_str(&format!("<module {}>", module_name(id))),
                         Value::Obj(id) => match self.get(id) {
                             Some(Obj::Text(s)) => {
