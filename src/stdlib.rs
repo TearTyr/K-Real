@@ -583,11 +583,16 @@ fn sort_values(items: &mut [Value], line: usize) -> Result<(), KError> {
     if items.len() <= 1 {
         return Ok(());
     }
-    let all_num = items.iter().all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
+    let all_num = items
+        .iter()
+        .all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
     let all_text = items.iter().all(|v| matches!(v, Value::Text(_)));
 
     if all_num {
-        if items.iter().any(|v| matches!(v, Value::Float(f) if f.is_nan())) {
+        if items
+            .iter()
+            .any(|v| matches!(v, Value::Float(f) if f.is_nan()))
+        {
             return Err(KError::runtime("Cannot sort list containing NaN", line));
         }
         items.sort_by(cmp_numbers_exact);

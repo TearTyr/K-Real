@@ -73,9 +73,8 @@ fn parse_run_args(rest: &[String]) -> Result<(&str, bool), KError> {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let path = path.ok_or_else(|| {
-        KError::io("Missing file path for 'kreal run [--allow-fs] <file.kr>'")
-    })?;
+    let path =
+        path.ok_or_else(|| KError::io("Missing file path for 'kreal run [--allow-fs] <file.kr>'"))?;
     Ok((path, allow_fs))
 }
 
