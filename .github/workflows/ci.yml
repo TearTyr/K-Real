@@ -63,16 +63,29 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
+        id: fmt
+        continue-on-error: true
         run: |
           set -euo pipefail
-          # No local Rust needed: non-main branches auto-format here and log the diff.
-          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+          ok=0
+          cargo fmt --all -- --check || ok=1
+          cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check || ok=1
+          if [[ "$ok" -ne 0 ]]; then
             cargo fmt --all
             cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all
-            git diff
+            git diff > "$RUNNER_TEMP/rustfmt.patch"
+            git checkout -- .
+            exit 1
           fi
-          cargo fmt --all -- --check
-          cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check
+
+      - name: Upload rustfmt patch
+        if: steps.fmt.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustfmt-patch
+          path: ${{ runner.temp }}/rustfmt.patch
+          retention-days: 3
+          if-no-files-found: warn
 
       - name: Strict lint and rustdoc check
         env:
@@ -185,6 +198,12 @@ jobs:
             t1=$(date +%s%N)
             awk -v a="$t0" -v b="$t1" 'BEGIN { printf "- `gec_b.gec` self-build (`compiler/build.kr`): %.1f ms\n", (b - a) / 1e6 }'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce formatting gate
+        if: steps.fmt.outcome == 'failure'
+        run: |
+          echo "Formatting failed — download the 'rustfmt-patch' artifact and run: git apply rustfmt.patch" >&2
+          exit 1
 
   cross-platform:
     strategy:
