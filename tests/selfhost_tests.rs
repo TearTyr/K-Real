@@ -733,3 +733,125 @@ print compiled.error
         assert!(host.output.contains("outside a loop"), "{}", host.output);
     }
 }
+
+#[test]
+fn codegen_slice3_matches_rust_byte_for_byte() {
+    let cases = [
+        concat!(
+            "when greet(name, prefix = \"hi\"):\n",
+            "    const MSG = prefix\n",
+            "    return MSG\n",
+            "end\n",
+            "when bare():\n",
+            "    return\n",
+            "end\n",
+            "print greet(\"Kai\")\n",
+            "print greet(prefix: \"yo\", name: \"Mira\")\n",
+            "print \"abc\".upper()\n",
+        ),
+        concat!(
+            "when nest(a):\n",
+            "    count = 0\n",
+            "    return when(b):\n",
+            "        return when(c):\n",
+            "            count += c\n",
+            "            return a + b + count\n",
+            "        end\n",
+            "    end\n",
+            "end\n",
+            "print nest(1)(2)(3)\n",
+        ),
+        concat!(
+            "g = 10\n",
+            "when f(x):\n",
+            "    g = 20\n",
+            "    x = false or x\n",
+            "    return x + g\n",
+            "end\n",
+            "print f(5)\n",
+        ),
+        concat!(
+            "when outer():\n",
+            "    when inner(n):\n",
+            "        return n + 1\n",
+            "    end\n",
+            "    lam = when(z): return z end\n",
+            "    return inner(lam(4))\n",
+            "end\n",
+            "print outer()\n",
+        ),
+        concat!(
+            "when counter(start):\n",
+            "    n = start\n",
+            "    for each i in range(3):\n",
+            "        n += i\n",
+            "    end\n",
+            "    try:\n",
+            "        x = n / 1\n",
+            "    catch e:\n",
+            "        print e\n",
+            "    end\n",
+            "    return when(step = 1):\n",
+            "        n += step\n",
+            "        return n\n",
+            "    end\n",
+            "end\n",
+            "c = counter(10)\n",
+            "print c()\n",
+            "print c(5)\n",
+        ),
+    ];
+
+    for src in cases {
+        let rust_prog = kreal::compile_source(src).expect("rust compile");
+        let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
+        let kreal_bytes = kreal_compile_slice1(src);
+        assert_eq!(kreal_bytes, rust_bytes, "source:\n{src}");
+        assert!(decode_gec(&kreal_bytes).is_ok());
+    }
+}
+
+#[test]
+fn codegen_slice3_rejects_const_reassignment() {
+    let driver = r#"
+use sys
+use sys.fs
+use "./lexer.kr"
+use "./parser.kr"
+use "./codegen.kr"
+
+lexed = lexer.tokenize(fs.read(sys.args()[0]))
+assert lexed.error is none
+parsed = parser.parse(lexed.tokens)
+assert parsed.error is none
+compiled = codegen.compile_program(parsed.stmts)
+assert compiled.error is not none
+print compiled.error
+"#;
+
+    let bad_cases = [
+        ("when f():\n    const K = 1\n    K = 2\nend\n", "Cannot reassign"),
+        ("when f():\n    const K = 1\n    const K = 2\nend\n", "already defined"),
+        (
+            "when f():\n    const K = 1\n    return when():\n        K = 2\n    end\nend\n",
+            "Cannot reassign",
+        ),
+    ];
+    for (src, needle) in bad_cases {
+        assert!(kreal::compile_source(src).is_err());
+        let mut host = BufferHost::new();
+        host.allow_fs = true;
+        host.args = vec!["input.kr".to_string()];
+        host.files.insert("input.kr".to_string(), src.to_string());
+        host.modules
+            .insert("lexer.kr".to_string(), LEXER.to_string());
+        host.modules
+            .insert("parser.kr".to_string(), PARSER.to_string());
+        host.modules
+            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        host.modules
+            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        run_source(driver, &mut host).expect("negative Slice 3 check should run");
+        assert!(host.output.contains(needle), "{}", host.output);
+    }
+}

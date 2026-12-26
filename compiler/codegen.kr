@@ -1,4 +1,4 @@
-# K-Real bytecode compiler (Slices 1-2), written in K-Real.
+# K-Real bytecode compiler (Slices 1-3), written in K-Real.
 # Must match src/kir.rs byte for byte when serialized by compiler/gec.kr.
 #
 # Slice 1 scope (top-level expressions & statements):
@@ -15,6 +15,10 @@
 # Slice 2 scope (control flow):
 #   - If / ElseIf / Else, Match (with/without default), ForEach (+ EnterRange),
 #     Repeat, While, Break, Continue, Try / Catch (PopHandler + ExitLoop)
+# Slice 3 scope (functions, closures & calls):
+#   - collect_fn_locals / scan_block_locals / resolve_upvalue_at
+#   - Function, Lambda (LoadK Fn vs Closure), Return, local Const
+#   - Default params (JmpIfSet), CallPos, CallNamed (CallMeta), CallMethod
 
 use bit
 use "./gec.kr"
@@ -23,6 +27,9 @@ const MAX_REGS = 250
 const MAX_CONSTS = 65535
 const MAX_GLOBALS = 65535
 const MAX_IC = 65535
+const MAX_CALL_ARGS = 255
+const MAX_CALL_METAS = 65535
+const MAX_UPVALUES = 255
 
 const F64_EXP_MASK = 9218868437227405312
 const F64_MAN_MASK = 4503599627370495
@@ -78,11 +85,15 @@ const OP_STORE_UPVAL = 47
 const OP_JMP = 50
 const OP_JMP_IF_FALSE = 51
 const OP_JMP_IF_TRUE = 52
+const OP_JMP_IF_SET = 53
 const OP_STEP_ITER = 54
 const OP_STEP_REPEAT = 55
 const OP_PUSH_HANDLER = 56
 const OP_GET_FIELD = 57
 const OP_SET_FIELD = 58
+const OP_CALL_NAMED = 59
+const OP_CALL_METHOD = 60
+const OP_CLOSURE = 63
 const OP_ENTER_RANGE = 65
 
 BUILTIN_NAMES = ["len", "type_of", "text", "num", "range", "input"]
@@ -398,13 +409,230 @@ when is_range_call(expr):
     return true
 end
 
+when copy_map(src):
+    out = {}
+    keys = src.keys()
+    i = 0
+    n = len(keys)
+    while i < n:
+        k = keys[i]
+        out[k] = src[k]
+        i += 1
+    end
+    return out
+end
+
+when in_enclosing(enclosing, name):
+    i = 0
+    n = len(enclosing)
+    while i < n:
+        if enclosing[i].locals.has(name):
+            return true
+        end
+        i += 1
+    end
+    return false
+end
+
+when has_scoped_global(prog, scope_id, name):
+    if scope_id == 0:
+        return prog.global_index.has(name)
+    end
+    return prog.global_index.has("mod#{scope_id}.{name}")
+end
+
+when add_local_slot(state, name, line):
+    if state.locals.has(name):
+        return none
+    end
+    if state.next_reg >= MAX_REGS:
+        return compile_err("Function exceeds register limit ({MAX_REGS})", line)
+    end
+    state.locals[name] = state.next_reg
+    state.next_reg += 1
+    return none
+end
+
+when scan_block_locals(stmts, prog, scope_id, enclosing, state, line):
+    i = 0
+    n = len(stmts)
+    while i < n:
+        s = stmts[i]
+        k = s.kind
+        if k == "Assign":
+            if s.b.kind == "ToVar":
+                name = s.b.a
+                if not in_enclosing(enclosing, name) and not has_scoped_global(prog, scope_id, name):
+                    err = add_local_slot(state, name, line)
+                    if err is not none:
+                        return err
+                    end
+                end
+            end
+        elseif k == "Const":
+            state.consts[s.a] = true
+            err = add_local_slot(state, s.a, line)
+            if err is not none:
+                return err
+            end
+        elseif k == "Model" or k == "Function":
+            err = add_local_slot(state, s.a, line)
+            if err is not none:
+                return err
+            end
+        elseif k == "Use" or k == "UseFile":
+            ur = use_binding_name(s)
+            if ur.error is not none:
+                return ur.error
+            end
+            err = add_local_slot(state, ur.name, line)
+            if err is not none:
+                return err
+            end
+        elseif k == "If":
+            bi = 0
+            bn = len(s.a)
+            while bi < bn:
+                err = scan_block_locals(s.a[bi][1], prog, scope_id, enclosing, state, line)
+                if err is not none:
+                    return err
+                end
+                bi += 1
+            end
+            if s.b is not none:
+                err = scan_block_locals(s.b, prog, scope_id, enclosing, state, line)
+                if err is not none:
+                    return err
+                end
+            end
+        elseif k == "Match":
+            ai = 0
+            an = len(s.b)
+            while ai < an:
+                err = scan_block_locals([s.b[ai][1]], prog, scope_id, enclosing, state, line)
+                if err is not none:
+                    return err
+                end
+                ai += 1
+            end
+            if s.c is not none:
+                err = scan_block_locals([s.c], prog, scope_id, enclosing, state, line)
+                if err is not none:
+                    return err
+                end
+            end
+        elseif k == "ForEach":
+            err = add_local_slot(state, s.a, line)
+            if err is not none:
+                return err
+            end
+            err = scan_block_locals(s.c, prog, scope_id, enclosing, state, line)
+            if err is not none:
+                return err
+            end
+        elseif k == "Repeat" or k == "While":
+            err = scan_block_locals(s.b, prog, scope_id, enclosing, state, line)
+            if err is not none:
+                return err
+            end
+        elseif k == "Try":
+            err = scan_block_locals(s.a, prog, scope_id, enclosing, state, line)
+            if err is not none:
+                return err
+            end
+            err = add_local_slot(state, s.b, line)
+            if err is not none:
+                return err
+            end
+            err = scan_block_locals(s.c, prog, scope_id, enclosing, state, line)
+            if err is not none:
+                return err
+            end
+        end
+        i += 1
+    end
+    return none
+end
+
+when collect_fn_locals(params, body, prog, scope_id, enclosing, line):
+    state = {locals: {}, consts: {}, next_reg: 0}
+    i = 0
+    n = len(params)
+    while i < n:
+        err = add_local_slot(state, params[i][0], line)
+        if err is not none:
+            return {state: none, error: err}
+        end
+        i += 1
+    end
+    err = scan_block_locals(body, prog, scope_id, enclosing, state, line)
+    if err is not none:
+        return {state: none, error: err}
+    end
+    return {state: state, error: none}
+end
+
+when resolve_upvalue_at(scopes, depth_idx, upvalues, upval_map, name, writing, line):
+    if depth_idx < 0:
+        return {found: false, idx: 0, error: none}
+    end
+    if upval_map.has(name):
+        if writing:
+            si = depth_idx
+            while si >= 0:
+                sc = scopes[si]
+                if sc.locals.has(name):
+                    if sc.defined_consts.has(name):
+                        msg = "Cannot reassign constant '{name}'"
+                        return {found: false, idx: 0, error: compile_err(msg, line)}
+                    end
+                    break
+                end
+                si -= 1
+            end
+        end
+        return {found: true, idx: upval_map[name], error: none}
+    end
+    cur = scopes[depth_idx]
+    if cur.locals.has(name):
+        if writing and cur.defined_consts.has(name):
+            msg = "Cannot reassign constant '{name}'"
+            return {found: false, idx: 0, error: compile_err(msg, line)}
+        end
+        idx = len(upvalues)
+        if idx > MAX_UPVALUES:
+            msg = "Too many captured upvalues (max 255)"
+            return {found: false, idx: 0, error: compile_err(msg, line)}
+        end
+        upvalues.add({is_local: true, index: cur.locals[name]})
+        upval_map[name] = idx
+        return {found: true, idx: idx, error: none}
+    end
+    pr = resolve_upvalue_at(scopes, depth_idx - 1, cur.upvalues, cur.upval_map, name, writing, line)
+    if pr.error is not none or not pr.found:
+        return pr
+    end
+    idx = len(upvalues)
+    if idx > MAX_UPVALUES:
+        msg = "Too many captured upvalues (max 255)"
+        return {found: false, idx: 0, error: compile_err(msg, line)}
+    end
+    upvalues.add({is_local: false, index: pr.idx})
+    upval_map[name] = idx
+    return {found: true, idx: idx, error: none}
+end
+
 model FnCompiler:
     prog
     scope_id
     func_id
     is_top_level
     exports
+    enclosing
     locals
+    defined_local_consts
+    upvalues
+    upval_map
     code
     spans
     call_metas
@@ -486,8 +714,31 @@ model FnCompiler:
     end
 
     when resolve_var(name, writing, line):
-        if not self.is_top_level and self.locals.has(name):
-            return {kind: "Local", slot: self.locals[name]}
+        if not self.is_top_level:
+            if self.locals.has(name):
+                if writing and self.defined_local_consts.has(name):
+                    self.fail("Cannot reassign constant '{name}'", line)
+                    return none
+                end
+                return {kind: "Local", slot: self.locals[name]}
+            end
+            depth_idx = len(self.enclosing) - 1
+            uvr = resolve_upvalue_at(
+                self.enclosing,
+                depth_idx,
+                self.upvalues,
+                self.upval_map,
+                name,
+                writing,
+                line
+            )
+            if uvr.error is not none:
+                self.error = uvr.error
+                return none
+            end
+            if uvr.found:
+                return {kind: "Upval", slot: uvr.idx}
+            end
         end
         scope = self.scope_id
         if self.scope_id != 0 and not writing and is_builtin_name(name):
@@ -961,6 +1212,273 @@ model FnCompiler:
         self.patch_aux(end_jmp, len(self.code))
     end
 
+    when emit_callable_load(dst, child_id, has_uvs, line):
+        if has_uvs:
+            self.emit_pair(gec.abc(OP_CLOSURE, dst, 0, 0), child_id, line)
+        else:
+            ck = self.add_const("Fn", child_id)
+            if ck is none:
+                return
+            end
+            self.emit_single(gec.abx(OP_LOAD_K, dst, ck), line)
+        end
+    end
+
+    when compile_child_function(name, params, body, line):
+        pushed = false
+        if not self.is_top_level:
+            saved = {
+                locals: self.locals,
+                defined_consts: copy_map(self.defined_local_consts),
+                upvalues: self.upvalues,
+                upval_map: self.upval_map
+            }
+            self.enclosing.add(saved)
+            self.upvalues = []
+            self.upval_map = {}
+            pushed = true
+        end
+        lr = collect_fn_locals(params, body, self.prog, self.scope_id, self.enclosing, line)
+        if lr.error is not none:
+            if pushed:
+                popped = self.enclosing.pop()
+                self.upvalues = popped.upvalues
+                self.upval_map = popped.upval_map
+            end
+            self.error = lr.error
+            return none
+        end
+        func_id = len(self.prog.funcs)
+        param_metas = []
+        pi = 0
+        pn = len(params)
+        while pi < pn:
+            p = params[pi]
+            param_metas.add({name: p[0], has_default: p[1] is not none})
+            pi += 1
+        end
+        self.prog.funcs.add({
+            name: name,
+            params: param_metas,
+            max_regs: 1,
+            ic_count: 0,
+            upvalues: [],
+            code: [],
+            spans: [],
+            call_metas: [],
+            model_metas: []
+        })
+        st = lr.state
+        child = FnCompiler(
+            self.prog,
+            self.scope_id,
+            func_id,
+            false,
+            self.exports,
+            self.enclosing,
+            st.locals,
+            {},
+            [],
+            {},
+            [],
+            [],
+            [],
+            [],
+            [],
+            st.next_reg,
+            st.next_reg
+        )
+        pi = 0
+        while pi < pn and child.error is none:
+            p = params[pi]
+            if p[1] is not none:
+                reg = child.locals[p[0]]
+                skip = child.emit_pair(gec.abc(OP_JMP_IF_SET, reg, 0, 0), 0, line)
+                child.compile_expr_into(p[1], reg)
+                if child.error is none:
+                    child.patch_aux(skip, len(child.code))
+                end
+            end
+            pi += 1
+        end
+        if child.error is none:
+            child.compile_block(body)
+        end
+        if child.error is none:
+            r = child.alloc_temp(line)
+            if r is not none:
+                child.emit_single(gec.abc(OP_LOAD_NONE, r, 0, 0), line)
+                child.emit_single(gec.abc(OP_RETURN, r, 0, 0), line)
+                child.free_temp(r)
+            end
+        end
+        if pushed:
+            popped = self.enclosing.pop()
+            self.upvalues = popped.upvalues
+            self.upval_map = popped.upval_map
+        end
+        if child.error is not none:
+            self.error = child.error
+            return none
+        end
+        slot = self.prog.funcs[func_id]
+        final_regs = child.max_regs
+        if final_regs < 1:
+            final_regs = 1
+        end
+        slot.max_regs = final_regs
+        slot.ic_count = child.ic_count
+        slot.upvalues = child.upvalues
+        slot.code = child.code
+        slot.spans = child.spans
+        slot.call_metas = child.call_metas
+        slot.model_metas = child.model_metas
+        return {func_id: func_id, has_uvs: len(child.upvalues) > 0}
+    end
+
+    when compile_return(val, line):
+        if val is not none:
+            lr = self.local_reg(val)
+            if lr is not none:
+                self.emit_single(gec.abc(OP_RETURN, lr, 0, 0), line)
+                return
+            end
+        end
+        r = self.alloc_temp(line)
+        if r is none:
+            return
+        end
+        if val is not none:
+            self.compile_expr_into(val, r)
+            if self.error is not none:
+                return
+            end
+        else:
+            self.emit_single(gec.abc(OP_LOAD_NONE, r, 0, 0), line)
+        end
+        self.emit_single(gec.abc(OP_RETURN, r, 0, 0), line)
+        self.free_temp(r)
+    end
+
+    when compile_function(name, params, body, line):
+        cres = self.compile_child_function(name, params, body, line)
+        if cres is none:
+            return
+        end
+        target = self.resolve_var(name, true, line)
+        if target is none:
+            return
+        end
+        if target.kind == "Global":
+            tmp = self.alloc_temp(line)
+            if tmp is none:
+                return
+            end
+            self.emit_callable_load(tmp, cres.func_id, cres.has_uvs, line)
+            if self.error is not none:
+                return
+            end
+            self.emit_single(gec.abx(OP_STORE_G, tmp, target.slot), line)
+            self.free_temp(tmp)
+        elseif target.kind == "Local":
+            self.emit_callable_load(target.slot, cres.func_id, cres.has_uvs, line)
+        else:
+            tmp = self.alloc_temp(line)
+            if tmp is none:
+                return
+            end
+            self.emit_callable_load(tmp, cres.func_id, cres.has_uvs, line)
+            if self.error is not none:
+                return
+            end
+            self.emit_single(gec.abc(OP_STORE_UPVAL, tmp, target.slot, 0), line)
+            self.free_temp(tmp)
+        end
+    end
+
+    when compile_call_into(callee, args, dst, line):
+        base = self.temp_top
+        callee_r = self.alloc_temp(line)
+        if callee_r is none:
+            return
+        end
+        self.compile_expr_into(callee, callee_r)
+        if self.error is not none:
+            return
+        end
+        argc = len(args)
+        if argc > MAX_CALL_ARGS:
+            self.fail("Too many call arguments (max 255)", line)
+            return
+        end
+        has_named = false
+        arg_names = []
+        i = 0
+        while i < argc:
+            arg = args[i]
+            if arg[0] is not none:
+                has_named = true
+            end
+            arg_names.add(arg[0])
+            ar = self.alloc_temp(line)
+            if ar is none:
+                return
+            end
+            self.compile_expr_into(arg[1], ar)
+            if self.error is not none:
+                return
+            end
+            i += 1
+        end
+        if not has_named:
+            self.emit_single(gec.abc(OP_CALL_POS, callee_r, argc, dst), line)
+        else:
+            meta_idx = len(self.call_metas)
+            if meta_idx > MAX_CALL_METAS:
+                self.fail("Too many named calls in function", line)
+                return
+            end
+            self.call_metas.add({arg_names: arg_names})
+            self.emit_pair(gec.abx(OP_CALL_NAMED, callee_r, meta_idx), dst, line)
+        end
+        self.temp_top = base
+    end
+
+    when compile_method_call_into(obj_expr, method, args, dst, line):
+        ck = self.add_const("Text", method)
+        if ck is none:
+            return
+        end
+        base = self.temp_top
+        obj_r = self.alloc_temp(line)
+        if obj_r is none:
+            return
+        end
+        self.compile_expr_into(obj_expr, obj_r)
+        if self.error is not none:
+            return
+        end
+        argc = len(args)
+        if argc > MAX_CALL_ARGS:
+            self.fail("Too many method arguments (max 255)", line)
+            return
+        end
+        i = 0
+        while i < argc:
+            ar = self.alloc_temp(line)
+            if ar is none:
+                return
+            end
+            self.compile_expr_into(args[i], ar)
+            if self.error is not none:
+                return
+            end
+            i += 1
+        end
+        self.emit_pair(gec.abc(OP_CALL_METHOD, obj_r, argc, dst), ck, line)
+        self.temp_top = base
+    end
+
     when compile_stmt(stmt):
         line = stmt.line
         k = stmt.kind
@@ -991,7 +1509,16 @@ model FnCompiler:
                 self.emit_single(gec.abx(OP_STORE_CONST_G, tmp, res.slot), line)
                 self.free_temp(tmp)
             else:
-                self.fail("Local const not yet implemented in codegen Slice 1", line)
+                if self.defined_local_consts.has(stmt.a):
+                    self.fail("Constant '{stmt.a}' is already defined", line)
+                    return
+                end
+                dst = self.locals[stmt.a]
+                self.compile_expr_into(stmt.b, dst)
+                if self.error is not none:
+                    return
+                end
+                self.defined_local_consts[stmt.a] = true
             end
         elseif k == "Print":
             r = self.alloc_temp(line)
@@ -1054,6 +1581,10 @@ model FnCompiler:
             self.compile_while(stmt.a, stmt.b, line)
         elseif k == "Try":
             self.compile_try(stmt.a, stmt.b, stmt.c, line)
+        elseif k == "Return":
+            self.compile_return(stmt.a, line)
+        elseif k == "Function":
+            self.compile_function(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Expr":
             r = self.alloc_temp(line)
             if r is none:
@@ -1065,7 +1596,7 @@ model FnCompiler:
             end
             self.free_temp(r)
         else:
-            self.fail("Statement '{k}' not yet implemented in codegen Slice 2", line)
+            self.fail("Statement '{k}' not yet implemented in codegen Slice 3", line)
         end
     end
 
@@ -1344,8 +1875,18 @@ model FnCompiler:
             end
             self.emit_single(gec.abc(OP_GET_INDEX, dst, obj_r, idx_r), line)
             self.free_temp(obj_r)
+        elseif k == "Lambda":
+            cres = self.compile_child_function("<lambda>", expr.a, expr.b, line)
+            if cres is none:
+                return
+            end
+            self.emit_callable_load(dst, cres.func_id, cres.has_uvs, line)
+        elseif k == "Call":
+            self.compile_call_into(expr.a, expr.b, dst, line)
+        elseif k == "MethodCall":
+            self.compile_method_call_into(expr.a, expr.b, expr.c, dst, line)
         else:
-            self.fail("Expression '{k}' not yet implemented in codegen Slice 2", line)
+            self.fail("Expression '{k}' not yet implemented in codegen Slice 3", line)
         end
     end
 end
@@ -1377,6 +1918,10 @@ when compile_entry(stmts, prog, scope_id, return_last_expr, exports):
         func_id,
         true,
         exports,
+        [],
+        {},
+        {},
+        [],
         {},
         [],
         [],
