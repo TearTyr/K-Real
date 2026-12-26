@@ -1,0 +1,14 @@
+use json
+
+when run():
+    total = 0
+    for each i in range(12000):
+        record = { id: i, name: "user{i}", score: i % 100, tags: ["a", "b"] }
+        copy = json.parse(json.stringify(record))
+        if copy.score >= 50:
+            total += copy.score + len(copy.tags) + len(copy.name)
+        end
+    end
+    return total
+end
+print run()

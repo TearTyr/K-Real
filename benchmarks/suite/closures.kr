@@ -1,0 +1,19 @@
+when make_adder(amount):
+    return when(x):
+        return x + amount
+    end
+end
+
+when run():
+    nums = range(2000)
+    add3 = make_adder(3)
+    total = 0
+    repeat 150 times:
+        picked = nums.filter(when(x): return x % 2 == 0 end).map(add3)
+        for each v in picked:
+            total += v
+        end
+    end
+    return total
+end
+print run()

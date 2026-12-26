@@ -1,0 +1,13 @@
+when run():
+    total = 0
+    for each i in range(40000):
+        line = "user-{i},active,north"
+        parts = line.split(",")
+        name = parts[0].upper()
+        if name.starts_with("USER") and line.contains("active"):
+            total += len(name.replace("-", "_")) + len(parts.join(";"))
+        end
+    end
+    return total
+end
+print run()

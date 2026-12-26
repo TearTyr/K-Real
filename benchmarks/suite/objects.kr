@@ -1,0 +1,31 @@
+model Particle:
+    x
+    speed
+    hits = 0
+
+    when step(limit):
+        self.x += self.speed
+        if self.x > limit:
+            self.x -= limit
+            self.hits += 1
+        end
+    end
+end
+
+when run():
+    group = []
+    for each i in range(500):
+        group.add(Particle(x: i, speed: i % 13 + 1))
+    end
+    repeat 400 times:
+        for each p in group:
+            p.step(1000)
+        end
+    end
+    total = 0
+    for each p in group:
+        total += p.x + p.hits
+    end
+    return total
+end
+print run()

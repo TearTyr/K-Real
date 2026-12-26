@@ -65,12 +65,7 @@ jobs:
           cargo check --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
-      - name: Run benchmarks (median of 7)
-        run: |
-          bash benchmarks/run_bench.sh | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Benchmark the PGO build
+      - name: Benchmark suite (plain and PGO)
         run: |
           bash benchmarks/build_pgo.sh
-          echo "| PGO build below |" | tee -a "$GITHUB_STEP_SUMMARY"
-          bash benchmarks/run_bench.sh ./target/pgo/release/kreal | tee -a "$GITHUB_STEP_SUMMARY"
+          bash benchmarks/run_suite.sh | tee -a "$GITHUB_STEP_SUMMARY"

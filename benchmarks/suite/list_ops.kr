@@ -1,0 +1,21 @@
+when run():
+    items = []
+    seed = 7
+    repeat 100000 times:
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        items.add(seed % 100000)
+    end
+    for each i in range(len(items)):
+        items[i] = items[i] + 1
+    end
+    items.sort()
+    total = 0
+    for each v in items:
+        total += v
+    end
+    while len(items) > 0:
+        total += items.pop() % 3
+    end
+    return total
+end
+print run()
