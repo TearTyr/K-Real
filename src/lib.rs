@@ -1,23 +1,33 @@
 #![forbid(unsafe_code)]
 
+pub mod arena;
 pub mod ast;
-pub mod bytecode;
 pub mod error;
+pub mod fasthash;
+pub mod intern;
 pub mod json;
+pub mod kir;
+pub mod krc;
 pub mod lexer;
 pub mod parser;
+pub mod regcode;
+pub mod shape;
 pub mod stdlib;
 pub mod token;
 pub mod value;
+pub mod verify;
 pub mod vm;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
-use crate::bytecode::CompiledProgram;
+pub use crate::arena::GcStats;
 use crate::error::KError;
 use crate::lexer::Lexer;
+use crate::regcode::Program;
 use crate::value::Value;
+use crate::verify::verify_program;
+pub use crate::vm::TestReport;
 use crate::vm::Vm;
 
 /// Hard cap for single-file reads/writes, JSON, and text expansions (16 MiB).
@@ -68,18 +78,32 @@ pub trait Host {
         Err(KError::runtime("sys.fs is not supported on this host", 0))
     }
 
+    fn read_module(
+        &mut self,
+        _from_path: Option<&str>,
+        _spec: &str,
+    ) -> Result<(String, String), KError> {
+        Err(KError::runtime(
+            "Multi-file imports are not supported on this host",
+            0,
+        ))
+    }
+
     fn dom_call(&mut self, _op: &str, _args: &[String]) -> Result<Option<String>, KError> {
         Err(KError::runtime("web.dom is not supported on this host", 0))
     }
 }
 
-/// Native stdout host with gated filesystem and environment access.
+/// Native stdout host with gated filesystem, env access, and safe relative `.kr` imports.
 pub struct NativeHost {
     #[cfg(not(target_arch = "wasm32"))]
     start: std::time::Instant,
     allow_fs: bool,
     allow_env: bool,
     args: Vec<String>,
+    buffered: Option<std::io::BufWriter<std::io::Stdout>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    base_dir: std::path::PathBuf,
 }
 
 impl Default for NativeHost {
@@ -98,12 +122,43 @@ impl NativeHost {
     }
 
     pub fn configured(allow_fs: bool, allow_env: bool, args: Vec<String>) -> Self {
+        Self::with_entry(allow_fs, allow_env, args, None)
+    }
+
+    pub fn with_entry(
+        allow_fs: bool,
+        allow_env: bool,
+        args: Vec<String>,
+        entry_path: Option<&str>,
+    ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let base_dir = entry_path
+            .and_then(|p| std::path::Path::new(p).parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+        #[cfg(target_arch = "wasm32")]
+        let _ = entry_path;
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             start: std::time::Instant::now(),
             allow_fs,
             allow_env,
             args,
+            buffered: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            base_dir,
+        }
+    }
+
+    /// Batch output when stdout is a pipe or file. Terminals stay line by line.
+    /// Buffered text is flushed before `input()` and when the host is dropped.
+    pub fn buffer_if_piped(&mut self) {
+        use std::io::IsTerminal;
+        if !std::io::stdout().is_terminal() {
+            self.buffered = Some(std::io::BufWriter::with_capacity(
+                64 * 1024,
+                std::io::stdout(),
+            ));
         }
     }
 
@@ -127,6 +182,10 @@ impl NativeHost {
 
 impl Host for NativeHost {
     fn write_out(&mut self, text: &str) {
+        if let Some(buf) = &mut self.buffered {
+            let _ = buf.write_all(text.as_bytes());
+            return;
+        }
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(text.as_bytes());
     }
@@ -190,6 +249,9 @@ impl Host for NativeHost {
     #[cfg(not(target_arch = "wasm32"))]
     fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
         use std::io::{BufRead, Read};
+        if let Some(buf) = &mut self.buffered {
+            let _ = buf.flush();
+        }
         if !prompt.is_empty() {
             self.write_out(prompt);
             let _ = std::io::stdout().flush();
@@ -295,6 +357,53 @@ impl Host for NativeHost {
         Ok(names)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_module(
+        &mut self,
+        from_path: Option<&str>,
+        spec: &str,
+    ) -> Result<(String, String), KError> {
+        use std::io::Read;
+        if spec.is_empty() {
+            return Err(KError::runtime("Import path cannot be empty", 0));
+        }
+        let rel = if spec.ends_with(".kr") {
+            spec.to_string()
+        } else {
+            format!("{spec}.kr")
+        };
+        let parent = from_path
+            .and_then(|p| std::path::Path::new(p).parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(&self.base_dir);
+        let target = parent
+            .join(&rel)
+            .canonicalize()
+            .map_err(|e| KError::runtime(format!("Cannot import '{spec}': {e}"), 0))?;
+        let root = self
+            .base_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.base_dir.clone());
+        if !self.allow_fs && !target.starts_with(&root) {
+            return Err(KError::runtime(
+                format!("Import '{spec}' escapes project directory (pass --allow-fs)"),
+                0,
+            ));
+        }
+        let file = std::fs::File::open(&target)
+            .map_err(|e| KError::runtime(format!("Cannot open module '{spec}': {e}"), 0))?;
+        let mut bytes = Vec::new();
+        file.take((MAX_FS_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| KError::runtime(format!("Cannot read module '{spec}': {e}"), 0))?;
+        if bytes.len() > MAX_FS_BYTES {
+            return Err(KError::runtime("Imported module exceeds 16 MiB limit", 0));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| KError::runtime(format!("Module '{spec}' is not valid UTF-8"), 0))?;
+        Ok((target.to_string_lossy().into_owned(), text))
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn fs_read(&mut self, _path: &str) -> Result<String, KError> {
         self.require_fs()?;
@@ -312,6 +421,7 @@ pub struct BufferHost {
     pub allow_env: bool,
     pub inputs: VecDeque<String>,
     pub files: HashMap<String, String>,
+    pub modules: HashMap<String, String>,
     pub allow_fs: bool,
     pub dom_text: HashMap<String, String>,
     pub dom_log: Vec<(String, Vec<String>)>,
@@ -334,6 +444,7 @@ impl BufferHost {
             allow_env: true,
             inputs: VecDeque::new(),
             files: HashMap::new(),
+            modules: HashMap::new(),
             allow_fs: true,
             dom_text: HashMap::new(),
             dom_log: Vec::new(),
@@ -439,12 +550,31 @@ impl Host for BufferHost {
         Ok(names)
     }
 
+    fn read_module(
+        &mut self,
+        from_path: Option<&str>,
+        spec: &str,
+    ) -> Result<(String, String), KError> {
+        let key = resolve_virtual_module_path(from_path, spec);
+        let src =
+            self.modules.get(&key).cloned().ok_or_else(|| {
+                KError::runtime(format!("Cannot open module '{spec}' ({key})"), 0)
+            })?;
+        Ok((key, src))
+    }
+
     fn dom_call(&mut self, op: &str, args: &[String]) -> Result<Option<String>, KError> {
         self.dom_log.push((op.to_string(), args.to_vec()));
         match op {
             "set_text" => {
                 if args.len() == 2 {
                     self.dom_text.insert(args[0].clone(), args[1].clone());
+                }
+                Ok(None)
+            }
+            "create" => {
+                if args.len() == 4 && !args[2].is_empty() {
+                    self.dom_text.insert(args[2].clone(), args[3].clone());
                 }
                 Ok(None)
             }
@@ -465,7 +595,34 @@ impl Host for BufferHost {
     }
 }
 
-/// Persistent interactive session used by `kreal repl` and embedders.
+fn resolve_virtual_module_path(from_path: Option<&str>, spec: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(base) = from_path
+        && let Some((dir, _)) = base.rsplit_once('/')
+    {
+        for seg in dir.split('/') {
+            if !seg.is_empty() && seg != "." {
+                parts.push(seg);
+            }
+        }
+    }
+    for seg in spec.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut joined = parts.join("/");
+    if !joined.ends_with(".kr") {
+        joined.push_str(".kr");
+    }
+    joined
+}
+
+/// Persistent interactive session used by `kreal repl`, web playground, and embedders.
 pub struct Session {
     vm: Vm,
 }
@@ -479,19 +636,36 @@ impl Default for Session {
 impl Session {
     pub fn new() -> Self {
         Self {
-            vm: Vm::new(CompiledProgram::new()),
+            vm: Vm::new(Program::new()),
         }
     }
 
     pub fn eval_source(&mut self, source: &str, host: &mut dyn Host) -> Result<Value, KError> {
         let tokens = Lexer::new(source).tokenize()?;
         let stmts = parser::parse(tokens)?;
-        let chunk_id = bytecode::compile_into(&stmts, self.vm.program_mut(), true)?;
-        self.vm.run_chunk(chunk_id, host)
+        let func_id = kir::compile_into(&stmts, self.vm.program_mut(), true)?;
+        verify_program(self.vm.program_mut())?;
+        self.vm.run_func(func_id, host)
+    }
+
+    pub fn trigger_dom_event(&mut self, id: &str, host: &mut dyn Host) -> Result<bool, KError> {
+        self.vm.trigger_dom_event(id, host)
+    }
+
+    pub fn format_value(&self, val: Value) -> String {
+        self.vm.format_value(val)
+    }
+
+    pub fn format_diagnostic(&self, err: &KError, source: Option<&str>) -> String {
+        self.vm.format_diagnostic(err, source)
+    }
+
+    pub fn gc_stats(&self) -> GcStats {
+        self.vm.gc_stats()
     }
 
     pub fn reset(&mut self) {
-        self.vm = Vm::new(CompiledProgram::new());
+        self.vm = Vm::new(Program::new());
     }
 
     pub fn user_vars(&self) -> Vec<(String, String)> {
@@ -499,11 +673,12 @@ impl Session {
     }
 }
 
-pub fn compile_source(source: &str) -> Result<CompiledProgram, KError> {
-    let mut lex = Lexer::new(source);
-    let tokens = lex.tokenize()?;
+pub fn compile_source(source: &str) -> Result<Program, KError> {
+    let tokens = Lexer::new(source).tokenize()?;
     let stmts = parser::parse(tokens)?;
-    bytecode::compile(&stmts)
+    let program = kir::compile_program(&stmts)?;
+    verify_program(&program)?;
+    Ok(program)
 }
 
 pub fn check_source(source: &str) -> Result<(), KError> {
@@ -516,8 +691,71 @@ pub fn disassemble_source(source: &str) -> Result<String, KError> {
 }
 
 pub fn run_source(source: &str, host: &mut dyn Host) -> Result<Value, KError> {
+    let (val, _) = run_source_with_stats(source, host)?;
+    Ok(val)
+}
+
+pub fn run_source_with_stats(
+    source: &str,
+    host: &mut dyn Host,
+) -> Result<(Value, GcStats), KError> {
     let program = compile_source(source)?;
-    let entry = program.entry_chunk;
+    let entry = program.entry_func;
     let mut vm = Vm::new(program);
-    vm.run_chunk(entry, host)
+    let val = vm.run_func(entry, host)?;
+    Ok((val, vm.gc_stats()))
+}
+
+pub fn run_source_with_fuel(
+    source: &str,
+    host: &mut dyn Host,
+    fuel: Option<u64>,
+) -> Result<Value, String> {
+    let program = compile_source(source).map_err(|e| e.to_string())?;
+    let entry = program.entry_func;
+    let mut vm = Vm::new(program);
+    vm.set_fuel(fuel);
+    vm.run_func(entry, host)
+        .map_err(|e| vm.format_diagnostic(&e, Some(source)))
+}
+
+pub fn run_file_source(
+    source: &str,
+    host: &mut dyn Host,
+    fuel: Option<u64>,
+    entry_path: Option<&str>,
+) -> Result<Value, String> {
+    let program = compile_source(source).map_err(|e| e.to_string())?;
+    let entry = program.entry_func;
+    let mut vm = Vm::new(program);
+    vm.set_fuel(fuel);
+    vm.set_entry_path(entry_path.map(ToString::to_string));
+    vm.run_func(entry, host)
+        .map_err(|e| vm.format_diagnostic(&e, Some(source)))
+}
+
+pub fn run_program_with_fuel(
+    program: Program,
+    host: &mut dyn Host,
+    fuel: Option<u64>,
+    source: Option<&str>,
+) -> Result<Value, String> {
+    verify_program(&program).map_err(|e| e.to_string())?;
+    let entry = program.entry_func;
+    let mut vm = Vm::new(program);
+    vm.set_fuel(fuel);
+    vm.run_func(entry, host)
+        .map_err(|e| vm.format_diagnostic(&e, source))
+}
+
+pub fn run_tests_source(
+    source: &str,
+    host: &mut dyn Host,
+    entry_path: Option<&str>,
+) -> Result<TestReport, String> {
+    let program = compile_source(source).map_err(|e| e.to_string())?;
+    let mut vm = Vm::new(program);
+    vm.set_entry_path(entry_path.map(ToString::to_string));
+    vm.run_tests(host)
+        .map_err(|e| vm.format_diagnostic(&e, Some(source)))
 }

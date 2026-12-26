@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use kreal::error::KError;
 use kreal::json::push_json_string;
-use kreal::{Host, run_source};
+use kreal::{Host, Session};
 
 const MAX_SRC_BYTES: usize = 1024 * 1024;
 const MAX_OUT_BYTES: usize = 1024 * 1024;
@@ -11,6 +11,8 @@ const MAX_DOM_OPS: usize = 4_096;
 
 thread_local! {
     static LAST_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static WEB_HOST: RefCell<WebHost> = RefCell::new(WebHost::new(0.0));
 }
 
 struct WebHost {
@@ -30,6 +32,13 @@ impl WebHost {
             dom_text: HashMap::new(),
             dom_ops: Vec::new(),
         }
+    }
+
+    fn reset_turn(&mut self, now_ms: f64) {
+        self.output.clear();
+        self.truncated = false;
+        self.dom_ops.clear();
+        self.now_ms = now_ms;
     }
 }
 
@@ -62,6 +71,12 @@ impl Host for WebHost {
             "set_text" => {
                 if args.len() == 2 {
                     self.dom_text.insert(args[0].clone(), args[1].clone());
+                }
+                Ok(None)
+            }
+            "create" => {
+                if args.len() == 4 && !args[2].is_empty() {
+                    self.dom_text.insert(args[2].clone(), args[3].clone());
                 }
                 Ok(None)
             }
@@ -159,18 +174,58 @@ pub extern "C" fn kr_eval(ptr: *const u8, len: usize, now_ms: f64) -> i32 {
         store_json(false, "", Some("Source is not valid UTF-8"), &[]);
         return 0;
     };
+    let mut session = Session::new();
     let mut host = WebHost::new(now_ms);
-    match run_source(src, &mut host) {
+    let status = match session.eval_source(src, &mut host) {
         Ok(_) => {
             store_json(true, &host.output, None, &host.dom_ops);
             1
         }
         Err(err) => {
-            let msg = err.to_string();
+            let msg = session.format_diagnostic(&err, Some(src));
             store_json(false, &host.output, Some(&msg), &host.dom_ops);
             0
         }
+    };
+    SESSION.with(|slot| *slot.borrow_mut() = Some(session));
+    WEB_HOST.with(|slot| *slot.borrow_mut() = host);
+    status
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[unsafe(no_mangle)]
+pub extern "C" fn kr_trigger(ptr: *const u8, len: usize, now_ms: f64) -> i32 {
+    if ptr.is_null() || len == 0 || len > 4096 {
+        store_json(false, "", Some("Invalid event target id"), &[]);
+        return 0;
     }
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid UTF-8 id slice.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let Ok(id) = std::str::from_utf8(bytes) else {
+        store_json(false, "", Some("Event target id is not valid UTF-8"), &[]);
+        return 0;
+    };
+    let Some(mut session) = SESSION.with(|slot| slot.borrow_mut().take()) else {
+        store_json(false, "", Some("No active K-Real session"), &[]);
+        return 0;
+    };
+    let status = WEB_HOST.with(|hslot| {
+        let mut host = hslot.borrow_mut();
+        host.reset_turn(now_ms);
+        match session.trigger_dom_event(id, &mut *host) {
+            Ok(_) => {
+                store_json(true, &host.output, None, &host.dom_ops);
+                1
+            }
+            Err(err) => {
+                let msg = session.format_diagnostic(&err, None);
+                store_json(false, &host.output, Some(&msg), &host.dom_ops);
+                0
+            }
+        }
+    });
+    SESSION.with(|slot| *slot.borrow_mut() = Some(session));
+    status
 }
 
 #[unsafe(no_mangle)]

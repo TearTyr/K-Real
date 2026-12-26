@@ -1,0 +1,33 @@
+when walk(d):
+    if d <= 1:
+        return 1
+    end
+    return walk(d - 1) + walk(d - 2)
+end
+
+when spin(limit):
+    k = 0
+    acc = 0
+    while k < limit:
+        acc += k
+        k += 1
+    end
+    return acc
+end
+
+rows = []
+n = 0
+repeat 3000 times:
+    row = { id: n, tag: "open" }
+    rows.add(row)
+    if row.tag == "open":
+        n += 1
+    end
+end
+total = 0
+while total < 100000:
+    total += 1
+end
+print walk(24)
+print spin(100000)
+print "rows {len(rows)} {total}"

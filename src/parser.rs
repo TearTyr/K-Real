@@ -1,6 +1,6 @@
 use crate::ast::{
-    AssignTarget, BinOp, CallArg, Expr, ExprKind, MatchArm, ModelField, Param, Stmt, StmtKind,
-    TemplateExpr, UnaryOp,
+    AssignTarget, BinOp, CallArg, Expr, ExprKind, MatchArm, ModelField, ModelMethod, Param, Stmt,
+    StmtKind, TemplateExpr, UnaryOp, UseTarget,
 };
 use crate::error::KError;
 use crate::lexer::Lexer;
@@ -198,6 +198,7 @@ impl Parser {
             }
             TokenKind::Assert => self.parse_assert(line),
             TokenKind::Use => self.parse_use(line),
+            TokenKind::Test => self.parse_test(line),
             TokenKind::Return => self.parse_return(line),
             TokenKind::Break => {
                 self.advance();
@@ -220,6 +221,9 @@ impl Parser {
             TokenKind::For => self.parse_for_each(line),
             TokenKind::Repeat => self.parse_repeat(line),
             TokenKind::While => self.parse_while(line),
+            TokenKind::When if self.peek(1).kind == TokenKind::LParen => {
+                self.parse_expr_or_assign(line)
+            }
             TokenKind::When => self.parse_function(line),
             TokenKind::Model => self.parse_model(line),
             TokenKind::Try => self.parse_try(line),
@@ -257,6 +261,21 @@ impl Parser {
 
     fn parse_use(&mut self, line: usize) -> Result<Stmt, KError> {
         self.advance();
+        if let TokenKind::Text(path) = self.current().kind.clone() {
+            self.advance();
+            let alias = if matches!(&self.current().kind, TokenKind::Ident(s) if s == "as") {
+                self.advance();
+                let (name, _, _) = self.expect_ident("module alias")?;
+                Some(name)
+            } else {
+                None
+            };
+            self.consume_stmt_end()?;
+            return Ok(Stmt {
+                kind: StmtKind::Use(UseTarget::File { path, alias }),
+                line,
+            });
+        }
         let (first, _, _) = self.expect_ident("module name")?;
         let mut path = vec![first];
         while self.current().kind == TokenKind::Dot {
@@ -266,7 +285,33 @@ impl Parser {
         }
         self.consume_stmt_end()?;
         Ok(Stmt {
-            kind: StmtKind::Use(path),
+            kind: StmtKind::Use(UseTarget::Module(path)),
+            line,
+        })
+    }
+
+    fn parse_test(&mut self, line: usize) -> Result<Stmt, KError> {
+        self.advance();
+        let name = match self.current().kind.clone() {
+            TokenKind::Text(s) => {
+                self.advance();
+                s
+            }
+            _ => {
+                let tok = self.current();
+                return Err(KError::parse(
+                    "Expected test description string",
+                    tok.line,
+                    tok.col,
+                ));
+            }
+        };
+        self.expect(TokenKind::Colon, "':'")?;
+        let body = self.parse_block_until(&[TokenKind::End])?;
+        self.expect(TokenKind::End, "'end'")?;
+        self.consume_stmt_end()?;
+        Ok(Stmt {
+            kind: StmtKind::Test { name, body },
             line,
         })
     }
@@ -369,7 +414,7 @@ impl Parser {
     }
 
     fn parse_for_each(&mut self, line: usize) -> Result<Stmt, KError> {
-        self.advance(); // 'for'
+        self.advance();
         self.expect(TokenKind::Each, "'each'")?;
         let (var_name, _, _) = self.expect_ident("loop variable name")?;
         self.expect(TokenKind::In, "'in'")?;
@@ -389,7 +434,7 @@ impl Parser {
     }
 
     fn parse_repeat(&mut self, line: usize) -> Result<Stmt, KError> {
-        self.advance(); // 'repeat'
+        self.advance();
         let count = self.parse_expr()?;
         self.expect(TokenKind::Times, "'times'")?;
         self.expect(TokenKind::Colon, "':'")?;
@@ -403,7 +448,7 @@ impl Parser {
     }
 
     fn parse_while(&mut self, line: usize) -> Result<Stmt, KError> {
-        self.advance(); // 'while'
+        self.advance();
         let condition = self.parse_expr()?;
         self.expect(TokenKind::Colon, "':'")?;
         let body = self.parse_block_until(&[TokenKind::End])?;
@@ -415,12 +460,9 @@ impl Parser {
         })
     }
 
-    fn parse_function(&mut self, line: usize) -> Result<Stmt, KError> {
-        self.advance(); // 'when'
-        let (name, _, _) = self.expect_ident("function name")?;
+    fn parse_params(&mut self) -> Result<Vec<Param>, KError> {
         self.expect(TokenKind::LParen, "'('")?;
         self.skip_newlines();
-
         let mut params = Vec::new();
         while self.current().kind != TokenKind::RParen {
             let (param_name, _, _) = self.expect_ident("parameter name")?;
@@ -443,8 +485,14 @@ impl Parser {
                 break;
             }
         }
-
         self.expect(TokenKind::RParen, "')'")?;
+        Ok(params)
+    }
+
+    fn parse_function(&mut self, line: usize) -> Result<Stmt, KError> {
+        self.advance();
+        let (name, _, _) = self.expect_ident("function name")?;
+        let params = self.parse_params()?;
         self.expect(TokenKind::Colon, "':'")?;
         let body = self.parse_block_until(&[TokenKind::End])?;
         self.expect(TokenKind::End, "'end'")?;
@@ -456,38 +504,58 @@ impl Parser {
     }
 
     fn parse_model(&mut self, line: usize) -> Result<Stmt, KError> {
-        self.advance(); // 'model'
+        self.advance();
         let (name, _, _) = self.expect_ident("model name")?;
         self.expect(TokenKind::Colon, "':'")?;
         self.skip_separators();
 
         let mut fields = Vec::new();
+        let mut methods = Vec::new();
         while !self.is_eof() && self.current().kind != TokenKind::End {
-            let (field_name, _, _) = self.expect_ident("field name")?;
-            let default = if self.current().kind == TokenKind::Eq {
-                self.advance();
-                self.ops = 0;
-                Some(self.parse_expr()?)
+            if self.current().kind == TokenKind::When {
+                let mline = self.advance().line;
+                let (mname, _, _) = self.expect_ident("method name")?;
+                let params = self.parse_params()?;
+                self.expect(TokenKind::Colon, "':'")?;
+                let body = self.parse_block_until(&[TokenKind::End])?;
+                self.expect(TokenKind::End, "'end'")?;
+                methods.push(ModelMethod {
+                    name: mname,
+                    params,
+                    body,
+                    line: mline,
+                });
             } else {
-                None
-            };
-            fields.push(ModelField {
-                name: field_name,
-                default,
-            });
+                let (field_name, _, _) = self.expect_ident("field name")?;
+                let default = if self.current().kind == TokenKind::Eq {
+                    self.advance();
+                    self.ops = 0;
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
+                fields.push(ModelField {
+                    name: field_name,
+                    default,
+                });
+            }
             self.skip_separators();
         }
 
         self.expect(TokenKind::End, "'end'")?;
         self.consume_stmt_end()?;
         Ok(Stmt {
-            kind: StmtKind::Model { name, fields },
+            kind: StmtKind::Model {
+                name,
+                fields,
+                methods,
+            },
             line,
         })
     }
 
     fn parse_try(&mut self, line: usize) -> Result<Stmt, KError> {
-        self.advance(); // 'try'
+        self.advance();
         self.expect(TokenKind::Colon, "':'")?;
         let try_body = self.parse_block_until(&[TokenKind::Catch])?;
         self.expect(TokenKind::Catch, "'catch'")?;
@@ -775,7 +843,7 @@ impl Parser {
                 && self.peek(1).kind == TokenKind::Colon
             {
                 let (name, _, _) = self.expect_ident("argument name")?;
-                self.advance(); // ':'
+                self.advance();
                 Some(name)
             } else {
                 None
@@ -800,7 +868,6 @@ impl Parser {
             match part {
                 TemplatePart::Literal(s) => out.push(TemplateExpr::Literal(s)),
                 TemplatePart::Expr { source, line, col } => {
-                    // The embedded parser inherits this one's limits.
                     let tokens = Lexer::new_at(&source, line, col).tokenize()?;
                     let mut inner = Parser::new(tokens);
                     inner.depth = self.depth;
@@ -824,6 +891,18 @@ impl Parser {
         Ok(out)
     }
 
+    fn parse_lambda(&mut self, line: usize) -> Result<Expr, KError> {
+        self.advance();
+        let params = self.parse_params()?;
+        self.expect(TokenKind::Colon, "':'")?;
+        let body = self.parse_block_until(&[TokenKind::End])?;
+        self.expect(TokenKind::End, "'end'")?;
+        Ok(Expr {
+            kind: ExprKind::Lambda { params, body },
+            line,
+        })
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, KError> {
         let tok = self.current().clone();
         let line = tok.line;
@@ -835,6 +914,7 @@ impl Parser {
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::None => ExprKind::None,
             TokenKind::Ident(name) => ExprKind::Var(name),
+            TokenKind::When => return self.parse_lambda(line),
             TokenKind::Template(parts) => {
                 self.advance();
                 let kind = ExprKind::Template(self.parse_template(parts)?);
@@ -863,7 +943,7 @@ impl Parser {
     }
 
     fn parse_list(&mut self, line: usize) -> Result<Expr, KError> {
-        self.advance(); // '['
+        self.advance();
         self.skip_newlines();
         let mut items = Vec::new();
         while self.current().kind != TokenKind::RBracket {
@@ -884,7 +964,7 @@ impl Parser {
     }
 
     fn parse_map(&mut self, line: usize) -> Result<Expr, KError> {
-        self.advance(); // '{'
+        self.advance();
         self.skip_newlines();
         let mut entries = Vec::new();
         while self.current().kind != TokenKind::RBrace {

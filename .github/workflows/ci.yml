@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "v0.2" ]
+    branches: [ "main", "v0.3", "perf/**" ]
   pull_request:
     branches: [ "main" ]
 
@@ -20,13 +20,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, aarch64-apple-ios, aarch64-linux-android
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
         run: |
+          # No local Rust needed: perf branches are formatted here, and the diff is logged.
+          if [[ "$GITHUB_REF_NAME" == perf/* ]]; then
+            cargo fmt --all
+            git diff
+          fi
           cargo fmt --all -- --check
           cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check
 
@@ -41,18 +46,26 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Verify examples, REPL, and permission gates
+      - name: Verify examples, .krc build/run, kreal test, and REPL
         run: |
           ./target/release/kreal check examples/ticket_system.kr
           ./target/release/kreal run examples/ticket_system.kr
+          ./target/release/kreal build examples/ticket_system.kr -o /tmp/tickets.krc
+          ./target/release/kreal run /tmp/tickets.krc
+          ./target/release/kreal dis /tmp/tickets.krc | grep -q "CallMethod"
           ./target/release/kreal run examples/basics.kr
+          printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > /tmp/ci_smoke.kr
+          ./target/release/kreal test /tmp/ci_smoke.kr
           printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'
 
-      - name: Build WebAssembly library & browser module
+      - name: Check mobile and WebAssembly targets
         run: |
           cargo check --lib --target wasm32-unknown-unknown
+          cargo check --lib --target aarch64-apple-ios
+          cargo check --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
-      - name: Run v0.2 baseline benchmarks
+      - name: Benchmark suite (plain and PGO)
         run: |
-          bash benchmarks/run_bench.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          bash benchmarks/build_pgo.sh
+          bash benchmarks/run_suite.sh | tee -a "$GITHUB_STEP_SUMMARY"

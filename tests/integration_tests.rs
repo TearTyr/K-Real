@@ -370,12 +370,12 @@ fn v02_repl_session_persists_state_and_recovers_from_errors() {
     let v1 = session
         .eval_source("x = 10", &mut host)
         .expect("assign should work");
-    assert_eq!(v1.display_debug(), "none");
+    assert_eq!(session.format_value(v1), "none");
 
     let v2 = session
         .eval_source("when add_x(n): return x + n end", &mut host)
         .expect("fn def should work");
-    assert_eq!(v2.display_debug(), "none");
+    assert_eq!(session.format_value(v2), "none");
 
     assert!(session.eval_source("1 / 0", &mut host).is_err());
     assert!(session.eval_source("break", &mut host).is_err());
@@ -383,7 +383,7 @@ fn v02_repl_session_persists_state_and_recovers_from_errors() {
     let v3 = session
         .eval_source("add_x(5)", &mut host)
         .expect("state must survive runtime and compile errors");
-    assert_eq!(v3.display_debug(), "15");
+    assert_eq!(session.format_value(v3), "15");
     assert!(session.user_vars().iter().any(|(k, _)| k == "x"));
 }
 
@@ -467,4 +467,591 @@ print math.clamp(12, 0, 10)
 "#;
     let out = exec(src).expect("random and math extras should succeed");
     assert_eq!(out, "true\ntrue\ntrue\n0.0\n1.0\n10\n");
+}
+
+#[test]
+fn v03_value_is_16_bytes_copy() {
+    assert_eq!(std::mem::size_of::<kreal::value::Value>(), 16);
+}
+
+#[test]
+fn v03_interner_deduplicates_and_caches_hash() {
+    let mut intern = kreal::intern::Interner::new();
+    let a = intern.intern("ticket", 1).expect("intern should work");
+    let b = intern.intern("ticket", 1).expect("intern should work");
+    let c = intern.intern("owner", 1).expect("intern should work");
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert_eq!(intern.hash_of(a), intern.hash_of(b));
+    assert_eq!(intern.get(a), "ticket");
+    assert_eq!(intern.lookup("missing"), None);
+}
+
+#[test]
+fn v03_gc_collects_cyclic_lists_and_maps() {
+    let src = r#"
+repeat 25000 times:
+    a = []
+    a.add(a)
+    m = { link: a }
+    a.add(m)
+end
+print "done"
+"#;
+    let mut host = BufferHost::new();
+    let (_, stats) = kreal::run_source_with_stats(src, &mut host).expect("gc loop should work");
+    assert_eq!(host.output, "done\n");
+    assert!(stats.collections > 0, "GC should have triggered: {stats:?}");
+    assert!(
+        stats.live_objects < 4096,
+        "cyclic garbage leaked: {stats:?}"
+    );
+}
+
+#[test]
+fn v03_deep_runtime_nesting_and_cyclic_print_safe() {
+    let src = r#"
+a = []
+repeat 50000 times:
+    a = [a]
+end
+print a
+c = []
+c.add(c)
+c.add(c)
+print c
+"#;
+    let out = exec(src).expect("deep nesting and cyclic print must not crash");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].contains("..."));
+    assert_eq!(lines[1], "[[...], [...]]");
+}
+
+#[test]
+fn v03_cyclic_equality_terminates_cleanly() {
+    let src = r#"
+a = []
+a.add(a)
+b = []
+b.add(b)
+print a == a
+print a == b
+"#;
+    let out = exec(src).expect("cyclic equality must terminate safely");
+    assert_eq!(out, "true\nfalse\n");
+}
+
+#[test]
+fn v032_regcode_instruction_is_4_bytes() {
+    use kreal::regcode::{Op, a_of, abc, abx, b_of, bx_of, c_of, op_of};
+    let w = abc(Op::Add, 1, 2, 3);
+    assert_eq!(std::mem::size_of_val(&w), 4);
+    assert_eq!(op_of(w), Op::Add as u8);
+    assert_eq!((a_of(w), b_of(w), c_of(w)), (1, 2, 3));
+    let k = abx(Op::LoadK, 7, 513);
+    assert_eq!(op_of(k), Op::LoadK as u8);
+    assert_eq!((a_of(k), bx_of(k)), (7, 513));
+}
+
+#[test]
+fn v032_krc_roundtrip_and_corruption_rejected() {
+    let src = "x = 10\ny = 32\nprint x + y\n";
+    let expected = exec(src).expect("source should run");
+    let program = kreal::compile_source(src).expect("compile should succeed");
+    let mut bytes = kreal::krc::encode_krc(&program).expect("krc encode should succeed");
+    assert!(kreal::krc::is_krc_bytes(&bytes));
+
+    let decoded = kreal::krc::decode_krc(&bytes).expect("krc decode should succeed");
+    let mut host = BufferHost::new();
+    kreal::run_program_with_fuel(decoded, &mut host, None, None).expect("krc run ok");
+    assert_eq!(host.output, expected);
+
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    assert!(kreal::krc::decode_krc(&bytes).is_err());
+
+    bytes[0] = b'X';
+    assert!(kreal::krc::decode_krc(&bytes).is_err());
+}
+
+#[test]
+fn v032_verifier_rejects_bad_jumps_and_regs() {
+    use kreal::regcode::{FuncCode, Op, Program, abc, abx};
+    use kreal::verify::verify_program;
+
+    let mut bad_op = Program::new();
+    bad_op.funcs.push(FuncCode {
+        name: "bad".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![0xff].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_op).is_err());
+
+    let mut bad_jmp = Program::new();
+    bad_jmp.funcs.push(FuncCode {
+        name: "aux_jmp".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::Jmp, 0, 0, 0), 1].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_jmp).is_err());
+
+    let mut bad_reg = Program::new();
+    bad_reg.funcs.push(FuncCode {
+        name: "oob_reg".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 9, 0, 0)].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_reg).is_err());
+
+    let mut bad_const = Program::new();
+    bad_const.funcs.push(FuncCode {
+        name: "oob_const".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abx(Op::LoadK, 0, 99)].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_const).is_err());
+}
+
+#[test]
+fn v032_fuel_budget_stops_infinite_loop() {
+    let mut host = BufferHost::new();
+    let err = kreal::run_source_with_fuel("while true:\nend\n", &mut host, Some(500))
+        .expect_err("infinite loop must stop when fuel runs out");
+    assert!(err.contains("Fuel budget exhausted"), "{err}");
+}
+
+#[test]
+fn v032_rich_diagnostics_caret_backtrace_and_typo_hint() {
+    let src = "when inner():\n    x = 1 / 0\nend\nwhen outer():\n    inner()\nend\nouter()\n";
+    let mut host = BufferHost::new();
+    let diag = kreal::run_source_with_fuel(src, &mut host, None)
+        .expect_err("divide by zero must produce diagnostic");
+    assert!(diag.contains("^"), "{diag}");
+    assert!(diag.contains("in inner"), "{diag}");
+    assert!(diag.contains("in outer"), "{diag}");
+    assert!(diag.contains("in <script>"), "{diag}");
+
+    let typo_src = "next_ticket = 1\nprint next_tiket\n";
+    let mut host2 = BufferHost::new();
+    let typo_err = kreal::run_source_with_fuel(typo_src, &mut host2, None)
+        .expect_err("undefined typo must error");
+    assert!(typo_err.contains("next_ticket"), "{typo_err}");
+}
+
+#[test]
+fn v032_seeded_fuzzer_1000_programs_never_panic() {
+    fn next(s: &mut u64) -> usize {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s as usize
+    }
+
+    let frags = [
+        "x = 1\n",
+        "y = 2.5\n",
+        "z = x + y\n",
+        "s = \"hi {x}\"\n",
+        "a = [1, 2, 3]\n",
+        "a.add(x)\n",
+        "m = { k: 1 }\n",
+        "if x > 0:\n print x\nend\n",
+        "while true:\n break\nend\n",
+        "try:\n v = 1 / 0\ncatch e:\n print e\nend\n",
+        "repeat 3 times:\n x += 1\nend\n",
+        "when f(n):\n return n\nend\n",
+        "f(1)\n",
+        "1 % 0\n",
+        "a[9]\n",
+        "bad syntax (\n",
+        "model M:\n id\nend\n",
+    ];
+    let mut seed = 0x1234_5678_9abc_def0_u64;
+    for _ in 0..1000 {
+        let len = 1 + (next(&mut seed) % 6);
+        let mut src = String::new();
+        for _ in 0..len {
+            src.push_str(frags[next(&mut seed) % frags.len()]);
+        }
+        let mut host = BufferHost::new();
+        let _ = kreal::run_source_with_fuel(&src, &mut host, Some(200));
+    }
+}
+
+#[test]
+fn v033_shapes_and_inline_caches_work_with_dict_fallback() {
+    let src = r#"
+tickets = []
+i = 0
+while i < 50:
+    t = { id: i, owner: "Kai", status: "open" }
+    t.status = "done"
+    tickets.add(t)
+    i += 1
+end
+print tickets[49].id
+print tickets[49].status
+
+big = {}
+big.k0 = 0; big.k1 = 1; big.k2 = 2; big.k3 = 3
+big.k4 = 4; big.k5 = 5; big.k6 = 6; big.k7 = 7
+big.k8 = 8; big.k9 = 9; big.k10 = 10; big.k11 = 11
+big.k12 = 12; big.k13 = 13; big.k14 = 14; big.k15 = 15
+big.k16 = 16; big.k17 = 17
+print len(big)
+print big.k17
+
+s = { a: 1, b: 2 }
+s.remove("a")
+print s == { b: 2 }
+"#;
+    let out = exec(src).expect("shapes, ICs, and dict fallback should work");
+    assert_eq!(out, "49\ndone\n18\n17\ntrue\n");
+}
+
+#[test]
+fn v033_model_methods_and_self() {
+    let src = r##"
+model Ticket:
+    id
+    owner
+    status = "open"
+
+    when close():
+        self.status = "done"
+    end
+
+    when label(prefix = "#"):
+        return "{prefix}{self.id}:{self.owner}:{self.status}"
+    end
+end
+
+t = Ticket(id: 7, owner: "Kai")
+t.close()
+print t.label()
+print t.label("@")
+"##;
+    let out = exec(src).expect("model methods should work");
+    assert_eq!(out, "#7:Kai:done\n@7:Kai:done\n");
+
+    let bad = "when outer():\n x = 1\n model M:\n when f(): return x end\n end\nend\n";
+    let err = exec(bad).expect_err("model method capturing local must fail cleanly");
+    assert!(err.contains("cannot capture"), "{err}");
+}
+
+#[test]
+fn v033_closures_upvalues_and_list_higher_order() {
+    let src = r#"
+when make_counter(start):
+    n = start
+    return when():
+        n += 1
+        return n
+    end
+end
+
+c1 = make_counter(10)
+c2 = make_counter(100)
+print c1()
+print c1()
+print c2()
+
+when pair(init):
+    v = init
+    inc = when(d): v += d end
+    get = when(): return v end
+    return [inc, get]
+end
+p = pair(5)
+p[0](3)
+print p[1]()
+
+when nest(a):
+    return when(b):
+        return when(c):
+            return a + b + c
+        end
+    end
+end
+print nest(1)(2)(3)
+
+nums = [1, 2, 3, 4]
+res = nums.filter(when(x): return x % 2 == 0 end).map(when(x): return x * 10 end)
+print res
+"#;
+    let out = exec(src).expect("closures and higher-order list methods should work");
+    assert_eq!(out, "11\n12\n101\n8\n6\n[20, 40]\n");
+}
+
+#[test]
+fn v033_multi_file_imports_cache_and_cycle_detection() {
+    let mut host = BufferHost::new();
+    host.modules.insert(
+        "sub/math_extra.kr".to_string(),
+        "const FACTOR = 3\nwhen triple(x): return x * FACTOR end\n".to_string(),
+    );
+    host.modules.insert(
+        "helpers.kr".to_string(),
+        concat!(
+            "use \"./sub/math_extra.kr\"\n",
+            "init_count = 0\n",
+            "init_count += 1\n",
+            "when run(v): return math_extra.triple(v) end\n",
+        )
+        .to_string(),
+    );
+    let src = r#"
+use "./helpers.kr" as h1
+use "./helpers.kr" as h2
+print h1.run(4)
+print h1.init_count == h2.init_count
+"#;
+    run_source(src, &mut host).expect("multi-file imports should work");
+    assert_eq!(host.output, "12\ntrue\n");
+
+    let mut cyc = BufferHost::new();
+    cyc.modules
+        .insert("a.kr".to_string(), "use \"./b.kr\"\n".to_string());
+    cyc.modules
+        .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
+    let err = run_source("use \"./a.kr\"\n", &mut cyc).expect_err("cycle must fail");
+    assert!(
+        err.to_string().contains("Circular import detected"),
+        "{err}"
+    );
+}
+
+#[test]
+fn v033_builtin_test_runner_and_dom_on_click() {
+    let src = r#"
+when add(a, b):
+    return a + b
+end
+test "adds ints":
+    assert add(2, 3) == 5
+end
+test "fails cleanly":
+    assert false, "boom"
+end
+print "main ok"
+"#;
+    let run_out = exec(src).expect("run mode should skip test blocks");
+    assert_eq!(run_out, "main ok\n");
+
+    let mut thost = BufferHost::new();
+    let report = kreal::run_tests_source(src, &mut thost, None).expect("test runner ok");
+    assert_eq!(report.passed, 1);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, "fails cleanly");
+
+    let mut session = kreal::Session::new();
+    let mut whost = BufferHost::new();
+    let click_src = r#"
+use web.dom
+clicks = 0
+dom.on_click("btn", when():
+    clicks += 1
+    dom.set_text("lbl", "clicks={clicks}")
+end)
+"#;
+    session
+        .eval_source(click_src, &mut whost)
+        .expect("dom.on_click setup ok");
+    assert!(
+        session
+            .trigger_dom_event("btn", &mut whost)
+            .expect("click 1")
+    );
+    assert!(
+        session
+            .trigger_dom_event("btn", &mut whost)
+            .expect("click 2")
+    );
+    assert_eq!(
+        whost.dom_text.get("lbl").map(String::as_str),
+        Some("clicks=2")
+    );
+}
+
+#[test]
+fn v033_immediate_ops_preserve_overflow_and_float_semantics() {
+    let out = exec("print 1.5 + 2\nprint 10 - 3\n").expect("mixed immediate math ok");
+    assert_eq!(out, "3.5\n7\n");
+    let err = exec("print 9223372036854775807 + 1\n").expect_err("overflow must error");
+    assert!(err.contains("Integer overflow"), "{err}");
+    let cmp_err = exec("print \"a\" < 5\n").expect_err("cmp mismatch must error");
+    assert!(cmp_err.contains("Cannot compare"), "{cmp_err}");
+}
+
+#[test]
+fn local_operands_and_logic_keep_evaluation_order() {
+    let src = r#"
+when run():
+    x = true
+    x = false or x
+    print x
+    n = 1
+    when bump():
+        n = 100
+        return 0
+    end
+    print n + bump()
+    a = 7
+    b = 2
+    a = b - a
+    print a
+end
+run()
+"#;
+    assert_eq!(exec(src).expect("runs"), "true\n1\n-5\n");
+}
+
+#[test]
+fn list_add_repeat_and_text_equality_fast_paths() {
+    let src = r#"
+items = []
+repeat 3 times:
+    items.add("a")
+end
+print len(items)
+print items[0] == "a"
+print items[0] == "b"
+"#;
+    assert_eq!(exec(src).expect("runs"), "3\ntrue\nfalse\n");
+}
+
+#[test]
+fn method_fast_paths_loops_and_modulo() {
+    let src = r#"
+use math
+
+model Counter:
+    n = 0
+    when bump(by):
+        self.n += by
+        return self.n
+    end
+end
+
+when run():
+    c = Counter()
+    m = { a: 1 }
+    total = 0
+    for each i in range(10):
+        total += i % 3
+    end
+    print total
+    print c.bump(2)
+    print c.bump(3)
+    print m.get("a")
+    print m.get("zz", 9)
+    print m.has("a")
+    print m.has("zz")
+    print math.floor(2.5)
+    print -7 % 3
+end
+run()
+"#;
+    assert_eq!(
+        exec(src).expect("runs"),
+        "9\n2\n5\n1\n9\ntrue\nfalse\n2\n-1\n"
+    );
+}
+
+#[test]
+fn lazy_range_loops_and_replaced_range() {
+    let src = r#"
+when run():
+    total = 0
+    for each i in range(2, 6):
+        for each j in range(i):
+            if j == 3:
+                break
+            end
+            total += 1
+        end
+    end
+    print total
+    for each i in range(0):
+        print "never"
+    end
+    n = -12
+    print "n={n}"
+    print "abc".contains("b")
+end
+run()
+
+when range(n):
+    return [n, n]
+end
+for each v in range(7):
+    print v
+end
+"#;
+    assert_eq!(exec(src).expect("runs"), "11\nn=-12\ntrue\n7\n7\n");
+}
+
+#[test]
+fn fused_compare_and_branch_keeps_both_paths_and_the_bool() {
+    let src = r#"
+when pick(n):
+    small = n < 3
+    if n < 3:
+        return "low {small}"
+    end
+    if n >= 10:
+        return "high {small}"
+    end
+    return "mid {small}"
+end
+print pick(1)
+print pick(5)
+print pick(12)
+print pick(2.5)
+i = 0
+while i < 3:
+    i += 1
+end
+print i
+"#;
+    let mut host = kreal::BufferHost::new();
+    kreal::run_source(src, &mut host).expect("should run");
+    assert_eq!(
+        host.output,
+        "low true\nmid false\nhigh false\nlow true\n3\n"
+    );
+}
+
+#[test]
+fn inline_float_arithmetic_matches_mixed_int_rules() {
+    let src = "a = 7\nb = 2.0\nprint a + b\nprint a - b\nprint a * b\nprint a / b\nprint a < b\nprint b < a\nprint a / 2\n";
+    let mut host = kreal::BufferHost::new();
+    kreal::run_source(src, &mut host).expect("should run");
+    assert_eq!(host.output, "9.0\n5.0\n14.0\n3.5\nfalse\ntrue\n3.5\n");
+    let mut host = kreal::BufferHost::new();
+    assert!(kreal::run_source("print 1.0 / 0.0\n", &mut host).is_err());
 }

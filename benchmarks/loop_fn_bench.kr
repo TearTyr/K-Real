@@ -1,0 +1,11 @@
+when total(limit):
+    k = 0
+    acc = 0
+    while k < limit:
+        acc += k
+        k += 1
+    end
+    return acc
+end
+
+print total(200000)

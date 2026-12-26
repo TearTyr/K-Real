@@ -1,0 +1,15 @@
+when run():
+    counts = {}
+    for each i in range(200000):
+        key = "k{i % 500}"
+        counts[key] = counts.get(key, 0) + 1
+    end
+    total = 0
+    for each k in counts:
+        if counts.has(k):
+            total += counts[k]
+        end
+    end
+    return total + len(counts)
+end
+print run()

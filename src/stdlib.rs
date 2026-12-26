@@ -1,73 +1,96 @@
-use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::rc::Rc;
 
+use crate::arena::Arena;
 use crate::error::KError;
+use crate::intern::Interner;
 use crate::json::{parse_json, stringify_json};
-use crate::value::{OrderedMap, Value};
+use crate::shape::ShapeTable;
+use crate::value::{Obj, ObjId, Value, builtin_name};
 use crate::{Host, MAX_FS_BYTES};
 
-const I64_UPPER_EXCL: f64 = 9_223_372_036_854_775_808.0; // 2^63
-const I64_LOWER_INCL: f64 = -9_223_372_036_854_775_808.0; // -2^63
+const I64_UPPER_EXCL: f64 = 9_223_372_036_854_775_808.0;
+const I64_LOWER_INCL: f64 = -9_223_372_036_854_775_808.0;
 const DEFAULT_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
+pub struct RtCtx<'a> {
+    pub arena: &'a mut Arena,
+    pub intern: &'a mut Interner,
+    pub shapes: &'a mut ShapeTable,
+    pub host: &'a mut dyn Host,
+    pub rng_state: &'a mut u64,
+}
+
 pub fn call_builtin(
-    name: &str,
+    id: u16,
     args: &[Value],
-    host: &mut dyn Host,
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
-    match name {
+    match builtin_name(id) {
         "len" => {
             expect_argc("len", 1, args.len(), line)?;
-            match &args[0] {
-                Value::List(l) => Ok(Value::Int(l.borrow().len() as i64)),
-                Value::Text(s) => Ok(Value::Int(s.chars().count() as i64)),
-                Value::Map(m) => Ok(Value::Int(m.borrow().len() as i64)),
+            let val = args[0];
+            if let Some(s) = ctx.arena.str_of(val, ctx.intern) {
+                return Ok(Value::Int(s.chars().count() as i64));
+            }
+            match val {
+                Value::Obj(obj) => match ctx.arena.get(obj) {
+                    Some(Obj::List(l)) => Ok(Value::Int(l.len() as i64)),
+                    Some(Obj::Map(m)) => Ok(Value::Int(m.len() as i64)),
+                    _ => Err(KError::runtime(
+                        format!("len() unsupported for {}", ctx.arena.type_name(val)),
+                        line,
+                    )),
+                },
                 other => Err(KError::runtime(
-                    format!("len() unsupported for {}", other.type_name()),
+                    format!("len() unsupported for {}", ctx.arena.type_name(other)),
                     line,
                 )),
             }
         }
         "type_of" => {
             expect_argc("type_of", 1, args.len(), line)?;
-            Ok(Value::Text(args[0].type_name().to_string()))
+            let name = ctx.arena.type_name(args[0]).to_string();
+            ctx.arena.alloc_text(name, line)
         }
         "text" => {
             expect_argc("text", 1, args.len(), line)?;
-            Ok(Value::Text(args[0].display_raw()))
+            let out = ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes);
+            ctx.arena.alloc_text(out, line)
         }
         "num" => {
             expect_argc("num", 1, args.len(), line)?;
-            match &args[0] {
-                Value::Int(n) => Ok(Value::Int(*n)),
-                Value::Float(f) => Ok(Value::Float(*f)),
-                Value::Text(s) => {
-                    let trimmed = s.trim();
-                    if let Ok(n) = trimmed.parse::<i64>() {
-                        Ok(Value::Int(n))
-                    } else if let Ok(f) = trimmed.parse::<f64>() {
-                        Ok(Value::Float(f))
+            let val = args[0];
+            match val {
+                Value::Int(_) | Value::Float(_) => Ok(val),
+                _ => {
+                    if let Some(s) = ctx.arena.str_of(val, ctx.intern) {
+                        let trimmed = s.trim();
+                        if let Ok(n) = trimmed.parse::<i64>() {
+                            Ok(Value::Int(n))
+                        } else if let Ok(f) = trimmed.parse::<f64>() {
+                            Ok(Value::Float(f))
+                        } else {
+                            Err(KError::runtime(
+                                format!("Cannot convert '{s}' to number"),
+                                line,
+                            ))
+                        }
                     } else {
                         Err(KError::runtime(
-                            format!("Cannot convert '{s}' to number"),
+                            format!("Cannot convert {} to number", ctx.arena.type_name(val)),
                             line,
                         ))
                     }
                 }
-                other => Err(KError::runtime(
-                    format!("Cannot convert {} to number", other.type_name()),
-                    line,
-                )),
             }
         }
         "range" => {
             let (start, end) = match args.len() {
-                1 => (0, as_int(&args[0], "range", line)?),
+                1 => (0, as_int(args[0], ctx.arena, "range", line)?),
                 2 => (
-                    as_int(&args[0], "range", line)?,
-                    as_int(&args[1], "range", line)?,
+                    as_int(args[0], ctx.arena, "range", line)?,
+                    as_int(args[1], ctx.arena, "range", line)?,
                 ),
                 got => {
                     return Err(KError::runtime(
@@ -83,12 +106,12 @@ pub fn call_builtin(
                 ));
             }
             let items: Vec<Value> = (start..end).map(Value::Int).collect();
-            Ok(Value::List(Rc::new(RefCell::new(items))))
+            ctx.arena.alloc_list(items, line)
         }
         "input" => {
             let prompt = match args.len() {
                 0 => String::new(),
-                1 => args[0].display_raw(),
+                1 => ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes),
                 got => {
                     return Err(KError::runtime(
                         format!("input() expected 0 or 1 argument(s), got {got}"),
@@ -96,92 +119,116 @@ pub fn call_builtin(
                     ));
                 }
             };
-            let line_text = host
+            let line_text = ctx
+                .host
                 .read_line(&prompt)
                 .map_err(|e| KError::runtime(e.message, line))?;
-            Ok(Value::Text(line_text))
+            ctx.arena.alloc_text(line_text, line)
         }
-        _ => Err(KError::runtime(format!("Unknown built-in '{name}'"), line)),
+        other => Err(KError::runtime(format!("Unknown built-in '{other}'"), line)),
     }
 }
 
 pub fn call_list_method(
-    list: Rc<RefCell<Vec<Value>>>,
+    list_id: ObjId,
     method: &str,
-    args: Vec<Value>,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     match method {
         "add" => {
             expect_argc(method, 1, args.len(), line)?;
-            list.borrow_mut().push(args[0].clone());
+            if let Some(Obj::List(list)) = ctx.arena.get_mut(list_id) {
+                list.push(args[0]);
+            }
             Ok(Value::None)
         }
         "pop" => {
             expect_argc(method, 0, args.len(), line)?;
-            list.borrow_mut()
-                .pop()
-                .ok_or_else(|| KError::runtime("Cannot pop from empty list", line))
+            match ctx.arena.get_mut(list_id) {
+                Some(Obj::List(list)) => list
+                    .pop()
+                    .ok_or_else(|| KError::runtime("Cannot pop from empty list", line)),
+                _ => Err(KError::runtime("Internal error: expected list", line)),
+            }
         }
         "remove" => {
             expect_argc(method, 1, args.len(), line)?;
-            let i = as_int(&args[0], method, line)?;
-            let mut b = list.borrow_mut();
-            let pos = resolve_index(i, b.len(), line)?;
-            Ok(b.remove(pos))
+            let i = as_int(args[0], ctx.arena, method, line)?;
+            let len = list_len(ctx.arena, list_id);
+            let pos = resolve_index(i, len, line)?;
+            match ctx.arena.get_mut(list_id) {
+                Some(Obj::List(list)) => Ok(list.remove(pos)),
+                _ => Err(KError::runtime("Internal error: expected list", line)),
+            }
         }
         "clear" => {
             expect_argc(method, 0, args.len(), line)?;
-            list.borrow_mut().clear();
+            if let Some(Obj::List(list)) = ctx.arena.get_mut(list_id) {
+                list.clear();
+            }
             Ok(Value::None)
         }
         "len" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::Int(list.borrow().len() as i64))
+            Ok(Value::Int(list_len(ctx.arena, list_id) as i64))
         }
         "get" => {
             expect_argc(method, 1, args.len(), line)?;
-            let i = as_int(&args[0], method, line)?;
-            let b = list.borrow();
-            let pos = resolve_index(i, b.len(), line)?;
-            Ok(b[pos].clone())
+            let i = as_int(args[0], ctx.arena, method, line)?;
+            let len = list_len(ctx.arena, list_id);
+            let pos = resolve_index(i, len, line)?;
+            match ctx.arena.get(list_id) {
+                Some(Obj::List(list)) => Ok(list[pos]),
+                _ => Err(KError::runtime("Internal error: expected list", line)),
+            }
         }
         "reverse" => {
             expect_argc(method, 0, args.len(), line)?;
-            list.borrow_mut().reverse();
+            if let Some(Obj::List(list)) = ctx.arena.get_mut(list_id) {
+                list.reverse();
+            }
             Ok(Value::None)
         }
         "join" => {
             expect_argc(method, 1, args.len(), line)?;
-            let sep = as_text(&args[0], "join", line)?;
-            let b = list.borrow();
+            let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?.to_string();
+            let Some(Obj::List(items)) = ctx.arena.get(list_id) else {
+                return Err(KError::runtime("Internal error: expected list", line));
+            };
             let mut out = String::new();
-            for (idx, item) in b.iter().enumerate() {
+            for (idx, &item) in items.iter().enumerate() {
                 if idx > 0 {
                     if out.len().saturating_add(sep.len()) > MAX_FS_BYTES {
                         return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
                     }
-                    out.push_str(sep);
+                    out.push_str(&sep);
                 }
-                let piece = item.display_raw();
+                let piece = ctx.arena.display_raw(item, ctx.intern, ctx.shapes);
                 if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
                     return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
                 }
                 out.push_str(&piece);
             }
-            Ok(Value::Text(out))
+            ctx.arena.alloc_text(out, line)
         }
         "sort" => {
             expect_argc(method, 0, args.len(), line)?;
-            let mut b = list.borrow_mut();
-            sort_values(&mut b, line)?;
+            let mut items = ctx.arena.take_list(list_id, line)?;
+            let res = sort_values(&mut items, ctx.arena, ctx.intern, line);
+            ctx.arena.put_list(list_id, items);
+            res?;
             Ok(Value::None)
         }
         "slice" => {
-            let b = list.borrow();
-            let (start, end) = resolve_slice_bounds(&args, b.len(), "slice", line)?;
-            let sliced = b[start..end].to_vec();
-            Ok(Value::List(Rc::new(RefCell::new(sliced))))
+            let len = list_len(ctx.arena, list_id);
+            let (start, end) = resolve_slice_bounds(args, len, ctx.arena, "slice", line)?;
+            let sliced = match ctx.arena.get(list_id) {
+                Some(Obj::List(items)) => items[start..end].to_vec(),
+                _ => return Err(KError::runtime("Internal error: expected list", line)),
+            };
+            ctx.arena.alloc_list(sliced, line)
         }
         _ => Err(KError::runtime(
             format!("list has no method '{method}'"),
@@ -191,9 +238,10 @@ pub fn call_list_method(
 }
 
 pub fn call_text_method(
-    s: String,
+    s: &str,
     method: &str,
-    args: Vec<Value>,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     match method {
@@ -203,45 +251,49 @@ pub fn call_text_method(
         }
         "upper" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::Text(s.to_uppercase()))
+            ctx.arena.alloc_text(s.to_uppercase(), line)
         }
         "lower" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::Text(s.to_lowercase()))
+            ctx.arena.alloc_text(s.to_lowercase(), line)
         }
         "trim" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::Text(s.trim().to_string()))
+            ctx.arena.alloc_text(s.trim().to_string(), line)
         }
         "contains" => {
             expect_argc(method, 1, args.len(), line)?;
-            let sub = as_text(&args[0], method, line)?;
+            let sub = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
             Ok(Value::Bool(s.contains(sub)))
         }
         "starts_with" => {
             expect_argc(method, 1, args.len(), line)?;
-            let prefix = as_text(&args[0], method, line)?;
+            let prefix = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
             Ok(Value::Bool(s.starts_with(prefix)))
         }
         "ends_with" => {
             expect_argc(method, 1, args.len(), line)?;
-            let suffix = as_text(&args[0], method, line)?;
+            let suffix = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
             Ok(Value::Bool(s.ends_with(suffix)))
         }
         "split" => {
             expect_argc(method, 1, args.len(), line)?;
-            let sep = as_text(&args[0], method, line)?;
-            let parts: Vec<Value> = if sep.is_empty() {
-                s.chars().map(|c| Value::Text(c.to_string())).collect()
+            let sep = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+            let raw_parts: Vec<String> = if sep.is_empty() {
+                s.chars().map(|c| c.to_string()).collect()
             } else {
-                s.split(sep).map(|p| Value::Text(p.to_string())).collect()
+                s.split(sep).map(ToString::to_string).collect()
             };
-            Ok(Value::List(Rc::new(RefCell::new(parts))))
+            let mut parts = Vec::with_capacity(raw_parts.len());
+            for part in raw_parts {
+                parts.push(ctx.arena.alloc_text(part, line)?);
+            }
+            ctx.arena.alloc_list(parts, line)
         }
         "replace" => {
             expect_argc(method, 2, args.len(), line)?;
-            let from = as_text(&args[0], method, line)?;
-            let to = as_text(&args[1], method, line)?;
+            let from = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+            let to = as_text(args[1], ctx.arena, ctx.intern, method, line)?;
             if from.is_empty() {
                 return Err(KError::runtime("replace() pattern cannot be empty", line));
             }
@@ -253,13 +305,14 @@ pub fn call_text_method(
                     line,
                 ));
             }
-            Ok(Value::Text(s.replace(from, to)))
+            let replaced = s.replace(from, to);
+            ctx.arena.alloc_text(replaced, line)
         }
         "slice" => {
             let chars: Vec<char> = s.chars().collect();
-            let (start, end) = resolve_slice_bounds(&args, chars.len(), "slice", line)?;
+            let (start, end) = resolve_slice_bounds(args, chars.len(), ctx.arena, "slice", line)?;
             let sliced: String = chars[start..end].iter().collect();
-            Ok(Value::Text(sliced))
+            ctx.arena.alloc_text(sliced, line)
         }
         _ => Err(KError::runtime(
             format!("text has no method '{method}'"),
@@ -269,28 +322,44 @@ pub fn call_text_method(
 }
 
 pub fn call_map_method(
-    map: Rc<RefCell<OrderedMap>>,
+    map_id: ObjId,
     method: &str,
-    args: Vec<Value>,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     match method {
         "len" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::Int(map.borrow().len() as i64))
+            let n = match ctx.arena.get(map_id) {
+                Some(Obj::Map(m)) => m.len(),
+                _ => 0,
+            };
+            Ok(Value::Int(n as i64))
         }
         "keys" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::List(Rc::new(RefCell::new(map.borrow().keys()))))
+            let keys = match ctx.arena.get(map_id) {
+                Some(Obj::Map(m)) => m.keys(ctx.shapes),
+                _ => Vec::new(),
+            };
+            ctx.arena.alloc_list(keys, line)
         }
         "values" => {
             expect_argc(method, 0, args.len(), line)?;
-            Ok(Value::List(Rc::new(RefCell::new(map.borrow().values()))))
+            let vals = match ctx.arena.get(map_id) {
+                Some(Obj::Map(m)) => m.values(),
+                _ => Vec::new(),
+            };
+            ctx.arena.alloc_list(vals, line)
         }
         "has" => {
             expect_argc(method, 1, args.len(), line)?;
-            let k = as_text(&args[0], method, line)?;
-            Ok(Value::Bool(map.borrow().contains_key(k)))
+            let key = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+            let found = ctx.intern.lookup(key).is_some_and(
+                |sym| matches!(ctx.arena.get(map_id), Some(Obj::Map(m)) if m.contains_key(sym, ctx.shapes)),
+            );
+            Ok(Value::Bool(found))
         }
         "get" => {
             if args.is_empty() || args.len() > 2 {
@@ -299,14 +368,28 @@ pub fn call_map_method(
                     line,
                 ));
             }
-            let k = as_text(&args[0], method, line)?;
-            let fallback = args.get(1).cloned().unwrap_or(Value::None);
-            Ok(map.borrow().get(k).cloned().unwrap_or(fallback))
+            let key = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+            let fallback = args.get(1).copied().unwrap_or(Value::None);
+            let found = ctx
+                .intern
+                .lookup(key)
+                .and_then(|sym| match ctx.arena.get(map_id) {
+                    Some(Obj::Map(m)) => m.get(sym, ctx.shapes),
+                    _ => None,
+                });
+            Ok(found.unwrap_or(fallback))
         }
         "remove" => {
             expect_argc(method, 1, args.len(), line)?;
-            let k = as_text(&args[0], method, line)?;
-            Ok(map.borrow_mut().remove(k).unwrap_or(Value::None))
+            let key = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+            let Some(sym) = ctx.intern.lookup(key) else {
+                return Ok(Value::None);
+            };
+            let removed = match ctx.arena.get_mut(map_id) {
+                Some(Obj::Map(m)) => m.remove(sym, ctx.shapes),
+                _ => None,
+            };
+            Ok(removed.unwrap_or(Value::None))
         }
         _ => Err(KError::runtime(
             format!("map has no method '{method}'"),
@@ -315,7 +398,12 @@ pub fn call_map_method(
     }
 }
 
-pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KError> {
+pub fn call_math(
+    method: &str,
+    args: &[Value],
+    arena: &Arena,
+    line: usize,
+) -> Result<Value, KError> {
     match method {
         "abs" => {
             expect_argc("math.abs", 1, args.len(), line)?;
@@ -326,15 +414,15 @@ pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
                     })?))
                 }
                 Value::Float(f) => Ok(Value::Float(f.abs())),
-                ref other => Err(KError::runtime(
-                    format!("math.abs expects number, got {}", other.type_name()),
+                other => Err(KError::runtime(
+                    format!("math.abs expects number, got {}", arena.type_name(other)),
                     line,
                 )),
             }
         }
         "sqrt" => {
             expect_argc("math.sqrt", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.sqrt", line)?;
+            let x = as_float(args[0], arena, "math.sqrt", line)?;
             if x < 0.0 {
                 return Err(KError::runtime(
                     "math.sqrt domain error: negative input",
@@ -345,19 +433,25 @@ pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
         }
         "sin" => {
             expect_argc("math.sin", 1, args.len(), line)?;
-            Ok(Value::Float(as_float(&args[0], "math.sin", line)?.sin()))
+            Ok(Value::Float(
+                as_float(args[0], arena, "math.sin", line)?.sin(),
+            ))
         }
         "cos" => {
             expect_argc("math.cos", 1, args.len(), line)?;
-            Ok(Value::Float(as_float(&args[0], "math.cos", line)?.cos()))
+            Ok(Value::Float(
+                as_float(args[0], arena, "math.cos", line)?.cos(),
+            ))
         }
         "tan" => {
             expect_argc("math.tan", 1, args.len(), line)?;
-            Ok(Value::Float(as_float(&args[0], "math.tan", line)?.tan()))
+            Ok(Value::Float(
+                as_float(args[0], arena, "math.tan", line)?.tan(),
+            ))
         }
         "log" => {
             expect_argc("math.log", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.log", line)?;
+            let x = as_float(args[0], arena, "math.log", line)?;
             if x <= 0.0 {
                 return Err(KError::runtime(
                     "math.log domain error: input must be positive",
@@ -368,63 +462,57 @@ pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
         }
         "exp" => {
             expect_argc("math.exp", 1, args.len(), line)?;
-            Ok(Value::Float(as_float(&args[0], "math.exp", line)?.exp()))
+            Ok(Value::Float(
+                as_float(args[0], arena, "math.exp", line)?.exp(),
+            ))
         }
         "clamp" => {
             expect_argc("math.clamp", 3, args.len(), line)?;
-            let x = as_float(&args[0], "math.clamp", line)?;
-            let lo = as_float(&args[1], "math.clamp", line)?;
-            let hi = as_float(&args[2], "math.clamp", line)?;
+            let x = as_float(args[0], arena, "math.clamp", line)?;
+            let lo = as_float(args[1], arena, "math.clamp", line)?;
+            let hi = as_float(args[2], arena, "math.clamp", line)?;
             if lo > hi {
                 return Err(KError::runtime("math.clamp requires min <= max", line));
             }
             if x < lo {
-                Ok(args[1].clone())
+                Ok(args[1])
             } else if x > hi {
-                Ok(args[2].clone())
+                Ok(args[2])
             } else {
-                Ok(args[0].clone())
+                Ok(args[0])
             }
         }
         "floor" => {
             expect_argc("math.floor", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.floor", line)?;
+            let x = as_float(args[0], arena, "math.floor", line)?;
             checked_float_to_i64(x.floor(), "math.floor", line)
         }
         "ceil" => {
             expect_argc("math.ceil", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.ceil", line)?;
+            let x = as_float(args[0], arena, "math.ceil", line)?;
             checked_float_to_i64(x.ceil(), "math.ceil", line)
         }
         "round" => {
             expect_argc("math.round", 1, args.len(), line)?;
-            let x = as_float(&args[0], "math.round", line)?;
+            let x = as_float(args[0], arena, "math.round", line)?;
             checked_float_to_i64(x.round(), "math.round", line)
         }
         "min" => {
             expect_argc("math.min", 2, args.len(), line)?;
-            let a = as_float(&args[0], "math.min", line)?;
-            let b = as_float(&args[1], "math.min", line)?;
-            Ok(if a <= b {
-                args[0].clone()
-            } else {
-                args[1].clone()
-            })
+            let a = as_float(args[0], arena, "math.min", line)?;
+            let b = as_float(args[1], arena, "math.min", line)?;
+            Ok(if a <= b { args[0] } else { args[1] })
         }
         "max" => {
             expect_argc("math.max", 2, args.len(), line)?;
-            let a = as_float(&args[0], "math.max", line)?;
-            let b = as_float(&args[1], "math.max", line)?;
-            Ok(if a >= b {
-                args[0].clone()
-            } else {
-                args[1].clone()
-            })
+            let a = as_float(args[0], arena, "math.max", line)?;
+            let b = as_float(args[1], arena, "math.max", line)?;
+            Ok(if a >= b { args[0] } else { args[1] })
         }
         "pow" => {
             expect_argc("math.pow", 2, args.len(), line)?;
-            let a = as_float(&args[0], "math.pow", line)?;
-            let b = as_float(&args[1], "math.pow", line)?;
+            let a = as_float(args[0], arena, "math.pow", line)?;
+            let b = as_float(args[1], arena, "math.pow", line)?;
             Ok(Value::Float(a.powf(b)))
         }
         _ => Err(KError::runtime(
@@ -434,16 +522,22 @@ pub fn call_math(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
     }
 }
 
-pub fn call_json(method: &str, args: &[Value], line: usize) -> Result<Value, KError> {
+pub fn call_json(
+    method: &str,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
+    line: usize,
+) -> Result<Value, KError> {
     match method {
         "parse" => {
             expect_argc("json.parse", 1, args.len(), line)?;
-            let raw = as_text(&args[0], "json.parse", line)?;
-            parse_json(raw, line)
+            let raw = as_text(args[0], ctx.arena, ctx.intern, "json.parse", line)?.to_string();
+            parse_json(&raw, ctx.arena, ctx.intern, ctx.shapes, line)
         }
         "stringify" => {
             expect_argc("json.stringify", 1, args.len(), line)?;
-            Ok(Value::Text(stringify_json(&args[0], line)?))
+            let encoded = stringify_json(args[0], ctx.arena, ctx.intern, ctx.shapes, line)?;
+            ctx.arena.alloc_text(encoded, line)
         }
         _ => Err(KError::runtime(
             format!("json has no function '{method}'"),
@@ -455,29 +549,37 @@ pub fn call_json(method: &str, args: &[Value], line: usize) -> Result<Value, KEr
 pub fn call_sys(
     method: &str,
     args: &[Value],
-    host: &mut dyn Host,
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     match method {
         "args" => {
             expect_argc("sys.args", 0, args.len(), line)?;
-            let list = host.cli_args().into_iter().map(Value::Text).collect();
-            Ok(Value::List(Rc::new(RefCell::new(list))))
+            let raw_args = ctx.host.cli_args();
+            let mut list = Vec::with_capacity(raw_args.len());
+            for a in raw_args {
+                list.push(ctx.arena.alloc_text(a, line)?);
+            }
+            ctx.arena.alloc_list(list, line)
         }
         "env" => {
             expect_argc("sys.env", 1, args.len(), line)?;
-            let key = as_text(&args[0], "sys.env", line)?;
+            let key = as_text(args[0], ctx.arena, ctx.intern, "sys.env", line)?;
             if key.is_empty() {
                 return Err(KError::runtime("sys.env key cannot be empty", line));
             }
-            let val = host
+            let val = ctx
+                .host
                 .env_get(key)
                 .map_err(|e| KError::runtime(e.message, line))?;
-            Ok(val.map_or(Value::None, Value::Text))
+            match val {
+                Some(s) => ctx.arena.alloc_text(s, line),
+                None => Ok(Value::None),
+            }
         }
         "time_ms" => {
             expect_argc("sys.time_ms", 0, args.len(), line)?;
-            Ok(Value::Float(host.time_ms()))
+            Ok(Value::Float(ctx.host.time_ms()))
         }
         _ => Err(KError::runtime(
             format!("sys has no function '{method}'"),
@@ -489,30 +591,30 @@ pub fn call_sys(
 pub fn call_random(
     method: &str,
     args: &[Value],
-    rng_state: &mut u64,
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     match method {
         "seed" => {
             expect_argc("random.seed", 1, args.len(), line)?;
-            let n = as_int(&args[0], "random.seed", line)?;
-            *rng_state = if n == 0 { DEFAULT_SEED } else { n as u64 };
+            let n = as_int(args[0], ctx.arena, "random.seed", line)?;
+            *ctx.rng_state = if n == 0 { DEFAULT_SEED } else { n as u64 };
             Ok(Value::None)
         }
         "float" => {
             expect_argc("random.float", 0, args.len(), line)?;
-            let bits = next_u64(rng_state) >> 11;
+            let bits = next_u64(ctx.rng_state) >> 11;
             Ok(Value::Float((bits as f64) * (1.0 / ((1u64 << 53) as f64))))
         }
         "int" => {
             expect_argc("random.int", 2, args.len(), line)?;
-            let lo = as_int(&args[0], "random.int", line)?;
-            let hi = as_int(&args[1], "random.int", line)?;
+            let lo = as_int(args[0], ctx.arena, "random.int", line)?;
+            let hi = as_int(args[1], ctx.arena, "random.int", line)?;
             if lo > hi {
                 return Err(KError::runtime("random.int requires min <= max", line));
             }
             let span = (i128::from(hi) - i128::from(lo)) as u128 + 1;
-            let raw = u128::from(next_u64(rng_state)) % span;
+            let raw = u128::from(next_u64(ctx.rng_state)) % span;
             let val = i128::from(lo) + raw as i128;
             Ok(Value::Int(val as i64))
         }
@@ -538,50 +640,58 @@ fn next_u64(state: &mut u64) -> u64 {
 pub fn call_fs(
     method: &str,
     args: &[Value],
-    host: &mut dyn Host,
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     match method {
         "read" => {
             expect_argc("fs.read", 1, args.len(), line)?;
-            let path = non_empty_path(&args[0], "fs.read", line)?;
-            let data = host
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.read", line)?;
+            let data = ctx
+                .host
                 .fs_read(path)
                 .map_err(|e| KError::runtime(e.message, line))?;
-            Ok(Value::Text(data))
+            ctx.arena.alloc_text(data, line)
         }
         "write" => {
             expect_argc("fs.write", 2, args.len(), line)?;
-            let path = non_empty_path(&args[0], "fs.write", line)?;
-            let content = as_text(&args[1], "fs.write", line)?;
-            host.fs_write(path, content)
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.write", line)?;
+            let content = as_text(args[1], ctx.arena, ctx.intern, "fs.write", line)?;
+            ctx.host
+                .fs_write(path, content)
                 .map_err(|e| KError::runtime(e.message, line))?;
             Ok(Value::None)
         }
         "append" => {
             expect_argc("fs.append", 2, args.len(), line)?;
-            let path = non_empty_path(&args[0], "fs.append", line)?;
-            let content = as_text(&args[1], "fs.append", line)?;
-            host.fs_append(path, content)
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.append", line)?;
+            let content = as_text(args[1], ctx.arena, ctx.intern, "fs.append", line)?;
+            ctx.host
+                .fs_append(path, content)
                 .map_err(|e| KError::runtime(e.message, line))?;
             Ok(Value::None)
         }
         "exists" => {
             expect_argc("fs.exists", 1, args.len(), line)?;
-            let path = non_empty_path(&args[0], "fs.exists", line)?;
-            let exists = host
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.exists", line)?;
+            let exists = ctx
+                .host
                 .fs_exists(path)
                 .map_err(|e| KError::runtime(e.message, line))?;
             Ok(Value::Bool(exists))
         }
         "list_dir" => {
             expect_argc("fs.list_dir", 1, args.len(), line)?;
-            let path = non_empty_path(&args[0], "fs.list_dir", line)?;
-            let entries = host
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.list_dir", line)?;
+            let entries = ctx
+                .host
                 .fs_list_dir(path)
                 .map_err(|e| KError::runtime(e.message, line))?;
-            let list = entries.into_iter().map(Value::Text).collect();
-            Ok(Value::List(Rc::new(RefCell::new(list))))
+            let mut list = Vec::with_capacity(entries.len());
+            for entry in entries {
+                list.push(ctx.arena.alloc_text(entry, line)?);
+            }
+            ctx.arena.alloc_list(list, line)
         }
         _ => Err(KError::runtime(
             format!("fs has no function '{method}'"),
@@ -593,7 +703,7 @@ pub fn call_fs(
 pub fn call_dom(
     method: &str,
     args: &[Value],
-    host: &mut dyn Host,
+    ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
     let expected = match method {
@@ -611,11 +721,18 @@ pub fn call_dom(
         }
     };
     expect_argc(&format!("dom.{method}"), expected, args.len(), line)?;
-    let str_args: Vec<String> = args.iter().map(Value::display_raw).collect();
-    let result = host
+    let str_args: Vec<String> = args
+        .iter()
+        .map(|&v| ctx.arena.display_raw(v, ctx.intern, ctx.shapes))
+        .collect();
+    let result = ctx
+        .host
         .dom_call(method, &str_args)
         .map_err(|e| KError::runtime(e.message, line))?;
-    Ok(result.map_or(Value::None, Value::Text))
+    match result {
+        Some(s) => ctx.arena.alloc_text(s, line),
+        None => Ok(Value::None),
+    }
 }
 
 pub fn resolve_index(i: i64, len: usize, line: usize) -> Result<usize, KError> {
@@ -633,39 +750,50 @@ pub fn resolve_index(i: i64, len: usize, line: usize) -> Result<usize, KError> {
     }
 }
 
-pub fn as_int(val: &Value, ctx: &str, line: usize) -> Result<i64, KError> {
+pub fn as_int(val: Value, arena: &Arena, ctx: &str, line: usize) -> Result<i64, KError> {
     match val {
-        Value::Int(n) => Ok(*n),
+        Value::Int(n) => Ok(n),
         other => Err(KError::runtime(
-            format!("'{ctx}' expected int, got {}", other.type_name()),
+            format!("'{ctx}' expected int, got {}", arena.type_name(other)),
             line,
         )),
     }
 }
 
-pub fn as_float(val: &Value, ctx: &str, line: usize) -> Result<f64, KError> {
+pub fn as_float(val: Value, arena: &Arena, ctx: &str, line: usize) -> Result<f64, KError> {
     match val {
-        Value::Int(n) => Ok(*n as f64),
-        Value::Float(f) => Ok(*f),
+        Value::Int(n) => Ok(n as f64),
+        Value::Float(f) => Ok(f),
         other => Err(KError::runtime(
-            format!("'{ctx}' expected number, got {}", other.type_name()),
+            format!("'{ctx}' expected number, got {}", arena.type_name(other)),
             line,
         )),
     }
 }
 
-fn as_text<'a>(val: &'a Value, ctx: &str, line: usize) -> Result<&'a str, KError> {
-    match val {
-        Value::Text(s) => Ok(s.as_str()),
-        other => Err(KError::runtime(
-            format!("'{ctx}' expected text, got {}", other.type_name()),
+fn as_text<'a>(
+    val: Value,
+    arena: &'a Arena,
+    intern: &'a Interner,
+    ctx: &str,
+    line: usize,
+) -> Result<&'a str, KError> {
+    arena.str_of(val, intern).ok_or_else(|| {
+        KError::runtime(
+            format!("'{ctx}' expected text, got {}", arena.type_name(val)),
             line,
-        )),
-    }
+        )
+    })
 }
 
-fn non_empty_path<'a>(val: &'a Value, ctx: &str, line: usize) -> Result<&'a str, KError> {
-    let path = as_text(val, ctx, line)?;
+fn non_empty_path<'a>(
+    val: Value,
+    arena: &'a Arena,
+    intern: &'a Interner,
+    ctx: &str,
+    line: usize,
+) -> Result<&'a str, KError> {
+    let path = as_text(val, arena, intern, ctx, line)?;
     if path.is_empty() {
         return Err(KError::runtime(
             format!("'{ctx}' path cannot be empty"),
@@ -675,7 +803,14 @@ fn non_empty_path<'a>(val: &'a Value, ctx: &str, line: usize) -> Result<&'a str,
     Ok(path)
 }
 
-fn expect_argc(name: &str, expected: usize, got: usize, line: usize) -> Result<(), KError> {
+fn list_len(arena: &Arena, id: ObjId) -> usize {
+    match arena.get(id) {
+        Some(Obj::List(items)) => items.len(),
+        _ => 0,
+    }
+}
+
+pub fn expect_argc(name: &str, expected: usize, got: usize, line: usize) -> Result<(), KError> {
     if expected != got {
         return Err(KError::runtime(
             format!("'{name}' expected {expected} argument(s), got {got}"),
@@ -698,6 +833,7 @@ fn checked_float_to_i64(val: f64, ctx: &str, line: usize) -> Result<Value, KErro
 fn resolve_slice_bounds(
     args: &[Value],
     len: usize,
+    arena: &Arena,
     ctx: &str,
     line: usize,
 ) -> Result<(usize, usize), KError> {
@@ -716,23 +852,28 @@ fn resolve_slice_bounds(
         };
         shifted.clamp(0, len_i) as usize
     };
-    let start = clamp(as_int(&args[0], ctx, line)?);
+    let start = clamp(as_int(args[0], arena, ctx, line)?);
     let end = if args.len() == 2 {
-        clamp(as_int(&args[1], ctx, line)?)
+        clamp(as_int(args[1], arena, ctx, line)?)
     } else {
         len
     };
     Ok((start, end.max(start)))
 }
 
-fn sort_values(items: &mut [Value], line: usize) -> Result<(), KError> {
+fn sort_values(
+    items: &mut [Value],
+    arena: &Arena,
+    intern: &Interner,
+    line: usize,
+) -> Result<(), KError> {
     if items.len() <= 1 {
         return Ok(());
     }
     let all_num = items
         .iter()
         .all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
-    let all_text = items.iter().all(|v| matches!(v, Value::Text(_)));
+    let all_text = items.iter().all(|v| arena.str_of(*v, intern).is_some());
 
     if all_num {
         if items
@@ -741,12 +882,13 @@ fn sort_values(items: &mut [Value], line: usize) -> Result<(), KError> {
         {
             return Err(KError::runtime("Cannot sort list containing NaN", line));
         }
-        items.sort_by(cmp_numbers_exact);
+        items.sort_by(|&a, &b| cmp_numbers_exact(a, b));
         Ok(())
     } else if all_text {
-        items.sort_by(|a, b| match (a, b) {
-            (Value::Text(x), Value::Text(y)) => x.cmp(y),
-            _ => Ordering::Equal,
+        items.sort_by(|&a, &b| {
+            let sa = arena.str_of(a, intern).unwrap_or("");
+            let sb = arena.str_of(b, intern).unwrap_or("");
+            sa.cmp(sb)
         });
         Ok(())
     } else {
@@ -757,18 +899,18 @@ fn sort_values(items: &mut [Value], line: usize) -> Result<(), KError> {
     }
 }
 
-fn cmp_numbers_exact(a: &Value, b: &Value) -> Ordering {
+fn cmp_numbers_exact(a: Value, b: Value) -> Ordering {
     match (a, b) {
-        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Int(x), Value::Int(y)) => x.cmp(&y),
         (Value::Float(x), Value::Float(y)) => {
-            if *x == 0.0 && *y == 0.0 {
+            if x == 0.0 && y == 0.0 {
                 Ordering::Equal
             } else {
-                x.total_cmp(y)
+                x.total_cmp(&y)
             }
         }
-        (Value::Int(x), Value::Float(y)) => cmp_int_float(*x, *y),
-        (Value::Float(x), Value::Int(y)) => cmp_int_float(*y, *x).reverse(),
+        (Value::Int(x), Value::Float(y)) => cmp_int_float(x, y),
+        (Value::Float(x), Value::Int(y)) => cmp_int_float(y, x).reverse(),
         _ => Ordering::Equal,
     }
 }
