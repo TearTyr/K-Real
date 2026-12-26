@@ -9,6 +9,7 @@ const LEXER: &str = include_str!("../compiler/lexer.kr");
 const PARSER: &str = include_str!("../compiler/parser.kr");
 const DRIVER: &str = include_str!("../compiler/dump_tokens.kr");
 const AST_DRIVER: &str = include_str!("../compiler/dump_ast.kr");
+const GEC_WRITER: &str = include_str!("../compiler/gec.kr");
 
 fn rust_tokens(src: &str) -> String {
     match Lexer::new(src).tokenize() {
@@ -180,4 +181,216 @@ fn parsers_agree_on_edge_cases_and_errors() {
     for src in cases {
         assert_eq!(kreal_ast(src), rust_ast(src), "source: {src:?}");
     }
+}
+
+#[test]
+fn gec_writer_matches_rust_byte_for_byte() {
+    use kreal::regcode::{
+        BundledModule, CallMeta, ConstVal, DebugSpan, FuncCode, ModelMeta, Op, ParamMeta, Program,
+        UpvalueDesc, abc, abx,
+    };
+
+    let mut program = Program::new();
+    let x_slot = program.ensure_global("x").expect("global x");
+    let mod_hi = program.ensure_scoped_global(1, "hi").expect("mod global");
+    program.consts = vec![
+        ConstVal::None,
+        ConstVal::Bool(true),
+        ConstVal::Bool(false),
+        ConstVal::Int(i64::MIN),
+        ConstVal::Float(-0.0),
+        ConstVal::Float(3.25),
+        ConstVal::Text(String::new()),
+        ConstVal::Text("é✓".to_string()),
+        ConstVal::Fn(1),
+    ];
+    program.entry_func = 0;
+    program.tests = vec![("t1".to_string(), 1)];
+    program.modules = vec![BundledModule {
+        entry: 2,
+        exports: vec![("hi".to_string(), mod_hi)],
+    }];
+    program.funcs = vec![
+        FuncCode {
+            name: "<script>".to_string(),
+            params: Vec::new(),
+            max_regs: 4,
+            ic_count: 1,
+            upvalues: Vec::new(),
+            code: vec![
+                abx(Op::LoadK, 0, 3),
+                abx(Op::StoreG, 0, x_slot),
+                abx(Op::CallNamed, 0, 0),
+                3,
+                abx(Op::DefineModel, 1, x_slot),
+                0,
+                abc(Op::LoadNone, 0, 0, 0),
+                abc(Op::Return, 0, 0, 0),
+            ]
+            .into(),
+            spans: vec![
+                DebugSpan { line: 1, col: 1 },
+                DebugSpan { line: 1, col: 1 },
+                DebugSpan { line: 2, col: 1 },
+                DebugSpan { line: 2, col: 1 },
+                DebugSpan { line: 3, col: 1 },
+                DebugSpan { line: 3, col: 1 },
+                DebugSpan { line: 0, col: 1 },
+                DebugSpan { line: 0, col: 1 },
+            ],
+            call_metas: vec![CallMeta {
+                arg_names: vec![None, Some("owner".to_string())],
+            }],
+            model_metas: vec![ModelMeta {
+                name: "T".to_string(),
+                fields: vec![("a".to_string(), Some(0)), ("b".to_string(), None)],
+                methods: vec![("m".to_string(), 1)],
+            }],
+        },
+        FuncCode {
+            name: "m".to_string(),
+            params: vec![
+                ParamMeta {
+                    name: "self".to_string(),
+                    has_default: false,
+                },
+                ParamMeta {
+                    name: "owner".to_string(),
+                    has_default: true,
+                },
+            ],
+            max_regs: 2,
+            ic_count: 0,
+            upvalues: vec![UpvalueDesc {
+                is_local: true,
+                index: 0,
+            }],
+            code: vec![
+                abc(Op::LoadUpval, 1, 0, 0),
+                abc(Op::LoadNone, 0, 0, 0),
+                abc(Op::Return, 0, 0, 0),
+            ]
+            .into(),
+            spans: vec![
+                DebugSpan { line: 4, col: 1 },
+                DebugSpan { line: 4, col: 1 },
+                DebugSpan { line: 4, col: 1 },
+            ],
+            call_metas: Vec::new(),
+            model_metas: Vec::new(),
+        },
+        FuncCode {
+            name: "<module#1>".to_string(),
+            params: Vec::new(),
+            max_regs: 1,
+            ic_count: 0,
+            upvalues: Vec::new(),
+            code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+            spans: vec![DebugSpan { line: 0, col: 1 }, DebugSpan { line: 0, col: 1 }],
+            call_metas: Vec::new(),
+            model_metas: Vec::new(),
+        },
+    ];
+
+    let rust_bytes = encode_gec(&program).expect("rust encode");
+    let driver = r#"
+use bit
+use sys.fs
+use "./gec.kr"
+
+program = {
+    global_names: ["len", "type_of", "text", "num", "range", "input", "x", "mod#1.hi"],
+    consts: [
+        { kind: "None", value: none },
+        { kind: "Bool", value: true },
+        { kind: "Bool", value: false },
+        { kind: "Int", value: -9223372036854775808 },
+        { kind: "Float", value: bit.float_bits(-0.0) },
+        { kind: "Float", value: bit.float_bits(3.25) },
+        { kind: "Text", value: "" },
+        { kind: "Text", value: "é✓" },
+        { kind: "Fn", value: 1 }
+    ],
+    entry_func: 0,
+    tests: [{ name: "t1", func_id: 1 }],
+    modules: [{ entry: 2, exports: [{ name: "hi", slot: 7 }] }],
+    funcs: [
+        {
+            name: "<script>",
+            params: [],
+            max_regs: 4,
+            ic_count: 1,
+            upvalues: [],
+            code: [
+                gec.abx(1, 0, 3),
+                gec.abx(3, 0, 6),
+                gec.abx(59, 0, 0),
+                3,
+                gec.abx(61, 1, 6),
+                0,
+                gec.abc(6, 0, 0, 0),
+                gec.abc(39, 0, 0, 0)
+            ],
+            spans: [
+                { line: 1, col: 1 }, { line: 1, col: 1 },
+                { line: 2, col: 1 }, { line: 2, col: 1 },
+                { line: 3, col: 1 }, { line: 3, col: 1 },
+                { line: 0, col: 1 }, { line: 0, col: 1 }
+            ],
+            call_metas: [{ arg_names: [none, "owner"] }],
+            model_metas: [{
+                name: "T",
+                fields: [{ name: "a", default_reg: 0 }, { name: "b", default_reg: none }],
+                methods: [{ name: "m", func_id: 1 }]
+            }]
+        },
+        {
+            name: "m",
+            params: [
+                { name: "self", has_default: false },
+                { name: "owner", has_default: true }
+            ],
+            max_regs: 2,
+            ic_count: 0,
+            upvalues: [{ is_local: true, index: 0 }],
+            code: [
+                gec.abc(46, 1, 0, 0),
+                gec.abc(6, 0, 0, 0),
+                gec.abc(39, 0, 0, 0)
+            ],
+            spans: [
+                { line: 4, col: 1 },
+                { line: 4, col: 1 },
+                { line: 4, col: 1 }
+            ],
+            call_metas: [],
+            model_metas: []
+        },
+        {
+            name: "<module#1>",
+            params: [],
+            max_regs: 1,
+            ic_count: 0,
+            upvalues: [],
+            code: [gec.abc(6, 0, 0, 0), gec.abc(39, 0, 0, 0)],
+            spans: [{ line: 0, col: 1 }, { line: 0, col: 1 }],
+            call_metas: [],
+            model_metas: []
+        }
+    ]
+}
+
+res = gec.encode(program)
+assert res.error is none
+fs.write_bytes("out.gec", res.bytes)
+"#;
+
+    let mut host = BufferHost::new();
+    host.allow_fs = true;
+    host.modules
+        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+    run_source(driver, &mut host).expect("K-Real gec writer should run");
+    let kreal_bytes = host.byte_files.get("out.gec").expect("out.gec written");
+    assert_eq!(kreal_bytes, &rust_bytes);
+    assert!(decode_gec(kreal_bytes).is_ok());
 }

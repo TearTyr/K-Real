@@ -1,0 +1,398 @@
+# GEC (Get Compiled) .gec v3 binary writer, written in K-Real.
+# Must match src/gec.rs byte for byte. All integers are little-endian.
+#
+# Expected program shape (map or model matching src/regcode.rs):
+#   global_names: [text]
+#   consts: [{kind, value}]
+#     kind in "None", "Bool", "Int", "Float" (i64 IEEE-754 bits), "Text", "Fn" (func_id)
+#   entry_func: int
+#   tests: [{name, func_id}]
+#   modules: [{entry, exports: [{name, slot}]}]
+#   funcs: [{
+#     name, params: [{name, has_default}], max_regs, ic_count,
+#     upvalues: [{is_local, index}], code: [u32], spans: [{line, col}],
+#     call_metas: [{arg_names: [text or none]}],
+#     model_metas: [{name, fields: [{name, default_reg}], methods: [{name, func_id}]}]
+#   }]
+
+use bit
+
+const GEC_VERSION = 3
+const MAX_GEC_BYTES = 16777216
+const MAX_TABLE_LEN = 65535
+const MAX_CODE_LEN = 1000000
+const MAX_REGS = 250
+const MAX_ARGS = 255
+const CRC_POLY = 3988292384
+const U32_MASK = 4294967295
+
+when build_crc_table():
+    table = []
+    n = 0
+    while n < 256:
+        c = n
+        k = 0
+        while k < 8:
+            if bit.band(c, 1) == 1:
+                c = bit.bxor(bit.shr(c, 1), CRC_POLY)
+            else:
+                c = bit.shr(c, 1)
+            end
+            k += 1
+        end
+        table.add(c)
+        n += 1
+    end
+    return table
+end
+
+CRC_TABLE = build_crc_table()
+
+when crc32(bytes):
+    c = U32_MASK
+    i = 0
+    n = len(bytes)
+    while i < n:
+        idx = bit.band(bit.bxor(c, bytes[i]), 255)
+        c = bit.bxor(CRC_TABLE[idx], bit.shr(c, 8))
+        i += 1
+    end
+    return bit.band(bit.bnot(c), U32_MASK)
+end
+
+when abc(op, a, b, c):
+    lo = bit.bor(op, bit.shl(a, 8))
+    hi = bit.bor(bit.shl(b, 16), bit.shl(c, 24))
+    return bit.bor(lo, hi)
+end
+
+when abx(op, a, bx):
+    return bit.bor(op, bit.bor(bit.shl(a, 8), bit.shl(bx, 16)))
+end
+
+when bool_byte(flag):
+    if flag:
+        return 1
+    end
+    return 0
+end
+
+when write_u16(buf, val):
+    buf.add(bit.band(val, 255))
+    buf.add(bit.band(bit.shr(val, 8), 255))
+end
+
+when write_u32(buf, val):
+    buf.add(bit.band(val, 255))
+    buf.add(bit.band(bit.shr(val, 8), 255))
+    buf.add(bit.band(bit.shr(val, 16), 255))
+    buf.add(bit.band(bit.shr(val, 24), 255))
+end
+
+when write_u64(buf, val):
+    i = 0
+    while i < 8:
+        buf.add(bit.band(bit.shr(val, i * 8), 255))
+        i += 1
+    end
+end
+
+when write_str(buf, s):
+    raw = s.bytes()
+    n = len(raw)
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        buf.add(raw[i])
+        i += 1
+    end
+end
+
+when write_globals(buf, names):
+    n = len(names)
+    if n > MAX_TABLE_LEN:
+        return "Global table exceeds 65535 entries"
+    end
+    write_u16(buf, n)
+    i = 0
+    while i < n:
+        write_str(buf, names[i])
+        i += 1
+    end
+    return none
+end
+
+when write_consts(buf, consts):
+    n = len(consts)
+    if n > MAX_TABLE_LEN:
+        return "Constant pool exceeds 65535 entries"
+    end
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        c = consts[i]
+        k = c.kind
+        if k == "None":
+            buf.add(0)
+        elseif k == "Bool":
+            buf.add(1)
+            buf.add(bool_byte(c.value))
+        elseif k == "Int":
+            buf.add(2)
+            write_u64(buf, c.value)
+        elseif k == "Float":
+            buf.add(3)
+            write_u64(buf, c.value)
+        elseif k == "Text":
+            buf.add(4)
+            write_str(buf, c.value)
+        elseif k == "Fn":
+            buf.add(5)
+            write_u32(buf, c.value)
+        else:
+            return "Unknown constant kind '{k}'"
+        end
+        i += 1
+    end
+    return none
+end
+
+when write_tests(buf, tests):
+    n = len(tests)
+    if n > MAX_TABLE_LEN:
+        return "Test table exceeds 65535 entries"
+    end
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        t = tests[i]
+        write_str(buf, t.name)
+        write_u32(buf, t.func_id)
+        i += 1
+    end
+    return none
+end
+
+when write_modules(buf, modules):
+    n = len(modules)
+    if n > MAX_TABLE_LEN:
+        return "Module table exceeds 65535 entries"
+    end
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        m = modules[i]
+        en = len(m.exports)
+        if en > MAX_TABLE_LEN:
+            return "Module export table exceeds 65535 entries"
+        end
+        write_u32(buf, m.entry)
+        write_u16(buf, en)
+        j = 0
+        while j < en:
+            ex = m.exports[j]
+            write_str(buf, ex.name)
+            write_u16(buf, ex.slot)
+            j += 1
+        end
+        i += 1
+    end
+    return none
+end
+
+when write_call_metas(buf, call_metas):
+    n = len(call_metas)
+    if n > MAX_TABLE_LEN:
+        return "Call metadata table exceeds 65535 entries"
+    end
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        args = call_metas[i].arg_names
+        an = len(args)
+        if an > MAX_ARGS:
+            return "Call metadata exceeds 255 arguments"
+        end
+        write_u16(buf, an)
+        j = 0
+        while j < an:
+            arg = args[j]
+            if arg is not none:
+                buf.add(1)
+                write_str(buf, arg)
+            else:
+                buf.add(0)
+            end
+            j += 1
+        end
+        i += 1
+    end
+    return none
+end
+
+when write_model_metas(buf, model_metas):
+    n = len(model_metas)
+    if n > MAX_TABLE_LEN:
+        return "Model metadata table exceeds 65535 entries"
+    end
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        mm = model_metas[i]
+        write_str(buf, mm.name)
+        fn_len = len(mm.fields)
+        if fn_len > MAX_TABLE_LEN:
+            return "Model field table exceeds 65535 entries"
+        end
+        write_u16(buf, fn_len)
+        j = 0
+        while j < fn_len:
+            fld = mm.fields[j]
+            write_str(buf, fld.name)
+            if fld.default_reg is not none:
+                buf.add(1)
+                buf.add(bit.band(fld.default_reg, 255))
+            else:
+                buf.add(0)
+            end
+            j += 1
+        end
+        mn_len = len(mm.methods)
+        if mn_len > MAX_TABLE_LEN:
+            return "Model method table exceeds 65535 entries"
+        end
+        write_u16(buf, mn_len)
+        k = 0
+        while k < mn_len:
+            mtd = mm.methods[k]
+            write_str(buf, mtd.name)
+            write_u32(buf, mtd.func_id)
+            k += 1
+        end
+        i += 1
+    end
+    return none
+end
+
+when write_func(buf, f):
+    if f.max_regs < 1 or f.max_regs > MAX_REGS:
+        return "Invalid max_regs {f.max_regs} in '{f.name}'"
+    end
+    write_str(buf, f.name)
+    pn = len(f.params)
+    if pn > MAX_TABLE_LEN or pn > f.max_regs:
+        return "Invalid parameter count {pn} in '{f.name}'"
+    end
+    write_u16(buf, pn)
+    i = 0
+    while i < pn:
+        p = f.params[i]
+        write_str(buf, p.name)
+        buf.add(bool_byte(p.has_default))
+        i += 1
+    end
+    buf.add(bit.band(f.max_regs, 255))
+    write_u16(buf, f.ic_count)
+    un = len(f.upvalues)
+    if un > MAX_TABLE_LEN:
+        return "Upvalue table exceeds 65535 entries"
+    end
+    write_u16(buf, un)
+    i = 0
+    while i < un:
+        uv = f.upvalues[i]
+        buf.add(bool_byte(uv.is_local))
+        buf.add(bit.band(uv.index, 255))
+        i += 1
+    end
+    cn = len(f.code)
+    if cn > MAX_CODE_LEN:
+        return "Code length exceeds 1000000 words"
+    end
+    write_u32(buf, cn)
+    i = 0
+    while i < cn:
+        write_u32(buf, f.code[i])
+        i += 1
+    end
+    sn = len(f.spans)
+    if sn > MAX_CODE_LEN:
+        return "Debug span table exceeds 1000000 entries"
+    end
+    write_u32(buf, sn)
+    i = 0
+    while i < sn:
+        sp = f.spans[i]
+        write_u32(buf, sp.line)
+        write_u16(buf, sp.col)
+        i += 1
+    end
+    err = write_call_metas(buf, f.call_metas)
+    if err is not none:
+        return err
+    end
+    return write_model_metas(buf, f.model_metas)
+end
+
+when write_funcs(buf, funcs):
+    n = len(funcs)
+    if n == 0 or n > MAX_TABLE_LEN:
+        return "Invalid function table size {n}"
+    end
+    write_u32(buf, n)
+    i = 0
+    while i < n:
+        err = write_func(buf, funcs[i])
+        if err is not none:
+            return err
+        end
+        i += 1
+    end
+    return none
+end
+
+# Returns {bytes, error}. `error` is none on success.
+when encode(program):
+    if len(program.funcs) == 0:
+        return {bytes: none, error: "Program has no functions"}
+    end
+    if program.entry_func < 0 or program.entry_func >= len(program.funcs):
+        return {bytes: none, error: "Invalid entry function index"}
+    end
+    payload = []
+    err = write_globals(payload, program.global_names)
+    if err is not none:
+        return {bytes: none, error: err}
+    end
+    err = write_consts(payload, program.consts)
+    if err is not none:
+        return {bytes: none, error: err}
+    end
+    write_u32(payload, program.entry_func)
+    err = write_tests(payload, program.tests)
+    if err is not none:
+        return {bytes: none, error: err}
+    end
+    err = write_modules(payload, program.modules)
+    if err is not none:
+        return {bytes: none, error: err}
+    end
+    err = write_funcs(payload, program.funcs)
+    if err is not none:
+        return {bytes: none, error: err}
+    end
+    plen = len(payload)
+    if plen > MAX_GEC_BYTES:
+        return {bytes: none, error: "Encoded .gec exceeds 16 MiB limit"}
+    end
+    out = [75, 82, 76, 3]
+    write_u16(out, GEC_VERSION)
+    write_u32(out, plen)
+    write_u32(out, crc32(payload))
+    i = 0
+    while i < plen:
+        out.add(payload[i])
+        i += 1
+    end
+    return {bytes: out, error: none}
+end
