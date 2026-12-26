@@ -29,7 +29,7 @@ direct `.wasm` backend, and profile-guided native JIT).
 - 0.4.0: bundling, the smallest int literal, `kreal dump`, and full `docs/GEC.md` opcode/allocation spec are done.
 - 0.4.1: `compiler/lexer.kr` matches the Rust lexer (`tests/selfhost_tests.rs`).
 - 0.4.2: `compiler/parser.kr` matches the Rust parser (`tests/selfhost_tests.rs`).
-- 0.4.3 (in progress): `compiler/gec.kr` writer (with negative parity checks) and `compiler/codegen.kr` Slice 1 added and byte-tested against Rust; Slice 2+ and `compiler/build.kr` next.
+- 0.4.3 (in progress): `compiler/gec.kr` writer (with negative parity checks) and `compiler/codegen.kr` Slices 1-2 (expressions + control flow) added and byte-tested against Rust; Slice 3+ and `compiler/build.kr` next.
 - Found on the way and fixed: imported files could not call built-ins such as `len`.
 
 ## Phases and gates

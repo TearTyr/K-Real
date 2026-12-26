@@ -609,3 +609,127 @@ fn codegen_slice1_matches_rust_byte_for_byte() {
         assert!(decode_gec(&kreal_bytes).is_ok());
     }
 }
+
+#[test]
+fn codegen_slice2_matches_rust_byte_for_byte() {
+    let cases = [
+        concat!(
+            "x = 2\n",
+            "if x == 1:\n",
+            "    print 1\n",
+            "elseif x == 2:\n",
+            "    if true:\n",
+            "        print 2\n",
+            "    end\n",
+            "else:\n",
+            "    print 3\n",
+            "end\n",
+        ),
+        concat!(
+            "match 2:\n",
+            "    1 -> print \"a\"\n",
+            "    2 -> print \"b\"\n",
+            "    default -> print \"d\"\n",
+            "end\n",
+            "match 9:\n",
+            "    1 -> print 1\n",
+            "end\n",
+        ),
+        concat!(
+            "s = 0\n",
+            "for each i in range(5):\n",
+            "    s += i\n",
+            "end\n",
+            "for each j in range(1, 5):\n",
+            "    if j == 2:\n",
+            "        continue\n",
+            "    end\n",
+            "    s += j\n",
+            "end\n",
+            "for each v in [10, 20]:\n",
+            "    print v\n",
+            "end\n",
+            "print s\n",
+        ),
+        concat!(
+            "n = 0\n",
+            "for each i in range(10):\n",
+            "    try:\n",
+            "        try:\n",
+            "            if i == 2:\n",
+            "                continue\n",
+            "            end\n",
+            "            if i == 5:\n",
+            "                break\n",
+            "            end\n",
+            "            n += i\n",
+            "        catch e2:\n",
+            "            print e2\n",
+            "        end\n",
+            "    catch e1:\n",
+            "        print e1\n",
+            "    end\n",
+            "end\n",
+            "repeat 4 times:\n",
+            "    n += 1\n",
+            "    if n == 9:\n",
+            "        continue\n",
+            "    end\n",
+            "    break\n",
+            "end\n",
+            "while n < 15:\n",
+            "    n += 1\n",
+            "    if n == 11:\n",
+            "        continue\n",
+            "    end\n",
+            "    break\n",
+            "end\n",
+            "print n\n",
+        ),
+    ];
+
+    for src in cases {
+        let rust_prog = kreal::compile_source(src).expect("rust compile");
+        let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
+        let kreal_bytes = kreal_compile_slice1(src);
+        assert_eq!(kreal_bytes, rust_bytes, "source:\n{src}");
+        assert!(decode_gec(&kreal_bytes).is_ok());
+    }
+}
+
+#[test]
+fn codegen_slice2_rejects_misplaced_loop_controls() {
+    let driver = r#"
+use sys
+use sys.fs
+use "./lexer.kr"
+use "./parser.kr"
+use "./codegen.kr"
+
+lexed = lexer.tokenize(fs.read(sys.args()[0]))
+assert lexed.error is none
+parsed = parser.parse(lexed.tokens)
+assert parsed.error is none
+compiled = codegen.compile_program(parsed.stmts)
+assert compiled.error is not none
+print compiled.error
+"#;
+
+    for src in ["break\n", "continue\n"] {
+        assert!(kreal::compile_source(src).is_err());
+        let mut host = BufferHost::new();
+        host.allow_fs = true;
+        host.args = vec!["input.kr".to_string()];
+        host.files.insert("input.kr".to_string(), src.to_string());
+        host.modules
+            .insert("lexer.kr".to_string(), LEXER.to_string());
+        host.modules
+            .insert("parser.kr".to_string(), PARSER.to_string());
+        host.modules
+            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        host.modules
+            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        run_source(driver, &mut host).expect("negative Slice 2 check should run");
+        assert!(host.output.contains("outside a loop"), "{}", host.output);
+    }
+}

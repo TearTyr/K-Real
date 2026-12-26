@@ -1,4 +1,4 @@
-# K-Real bytecode compiler (Slice 1), written in K-Real.
+# K-Real bytecode compiler (Slices 1-2), written in K-Real.
 # Must match src/kir.rs byte for byte when serialized by compiler/gec.kr.
 #
 # Slice 1 scope (top-level expressions & statements):
@@ -12,6 +12,9 @@
 #   - Stmts: Assign (Var/Field/Index, plain & compound +=/-=/*=//=),
 #     Const (top-level), Print, Show, Assert, Expr
 #   - Trailing entry epilogue: LoadNone + Return at line 0, col 1
+# Slice 2 scope (control flow):
+#   - If / ElseIf / Else, Match (with/without default), ForEach (+ EnterRange),
+#     Repeat, While, Break, Continue, Try / Catch (PopHandler + ExitLoop)
 
 use bit
 use "./gec.kr"
@@ -55,6 +58,11 @@ const OP_GT = 27
 const OP_LT_EQ = 28
 const OP_GT_EQ = 29
 const OP_IN = 30
+const OP_CALL_POS = 31
+const OP_ENTER_ITER = 32
+const OP_ENTER_REPEAT = 33
+const OP_EXIT_LOOP = 34
+const OP_POP_HANDLER = 35
 const OP_PRINT = 36
 const OP_SHOW = 37
 const OP_ASSERT = 38
@@ -67,10 +75,15 @@ const OP_GT_IK = 44
 const OP_GE_IK = 45
 const OP_LOAD_UPVAL = 46
 const OP_STORE_UPVAL = 47
+const OP_JMP = 50
 const OP_JMP_IF_FALSE = 51
 const OP_JMP_IF_TRUE = 52
+const OP_STEP_ITER = 54
+const OP_STEP_REPEAT = 55
+const OP_PUSH_HANDLER = 56
 const OP_GET_FIELD = 57
 const OP_SET_FIELD = 58
+const OP_ENTER_RANGE = 65
 
 BUILTIN_NAMES = ["len", "type_of", "text", "num", "range", "input"]
 
@@ -363,6 +376,28 @@ when is_builtin_name(name):
     return false
 end
 
+when is_range_call(expr):
+    if expr.kind != "Call":
+        return false
+    end
+    if expr.a.kind != "Var" or expr.a.a != "range":
+        return false
+    end
+    args = expr.b
+    an = len(args)
+    if an < 1 or an > 2:
+        return false
+    end
+    i = 0
+    while i < an:
+        if args[i][0] is not none:
+            return false
+        end
+        i += 1
+    end
+    return true
+end
+
 model FnCompiler:
     prog
     scope_id
@@ -374,9 +409,11 @@ model FnCompiler:
     spans
     call_metas
     model_metas
+    loop_stack
     temp_top = 0
     max_regs = 0
     ic_count = 0
+    try_depth = 0
     error = none
 
     when fail(msg, line = 0):
@@ -645,6 +682,285 @@ model FnCompiler:
         self.free_temp(obj_r)
     end
 
+    when compile_block(stmts):
+        i = 0
+        n = len(stmts)
+        while i < n:
+            self.compile_stmt(stmts[i])
+            if self.error is not none:
+                return
+            end
+            i += 1
+        end
+    end
+
+    when compile_loop(kind, continue_ip, exit_jmp, body, line):
+        ctx = {
+            kind: kind,
+            continue_ip: continue_ip,
+            try_depth: self.try_depth,
+            break_patches: []
+        }
+        self.loop_stack.add(ctx)
+        self.compile_block(body)
+        if self.error is not none:
+            self.loop_stack.pop()
+            return
+        end
+        self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), continue_ip, line)
+        end_ip = len(self.code)
+        self.patch_aux(exit_jmp, end_ip)
+        popped = self.loop_stack.pop()
+        bi = 0
+        bn = len(popped.break_patches)
+        while bi < bn:
+            self.patch_aux(popped.break_patches[bi], end_ip)
+            bi += 1
+        end
+    end
+
+    when compile_break(line):
+        if len(self.loop_stack) == 0:
+            self.fail("'break' used outside a loop", line)
+            return
+        end
+        ctx = self.loop_stack[-1]
+        try_delta = self.try_depth - ctx.try_depth
+        i = 0
+        while i < try_delta:
+            self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
+            i += 1
+        end
+        if ctx.kind == "Managed":
+            self.emit_single(gec.abc(OP_EXIT_LOOP, 0, 0, 0), line)
+        end
+        patch = self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), 0, line)
+        ctx.break_patches.add(patch)
+    end
+
+    when compile_continue(line):
+        if len(self.loop_stack) == 0:
+            self.fail("'continue' used outside a loop", line)
+            return
+        end
+        ctx = self.loop_stack[-1]
+        try_delta = self.try_depth - ctx.try_depth
+        i = 0
+        while i < try_delta:
+            self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
+            i += 1
+        end
+        self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), ctx.continue_ip, line)
+    end
+
+    when compile_if(branches, else_body, line):
+        end_jumps = []
+        bi = 0
+        bn = len(branches)
+        while bi < bn:
+            br = branches[bi]
+            cond_r = self.alloc_temp(line)
+            if cond_r is none:
+                return
+            end
+            self.compile_expr_into(br[0], cond_r)
+            if self.error is not none:
+                return
+            end
+            false_jmp = self.emit_pair(gec.abc(OP_JMP_IF_FALSE, cond_r, 0, 0), 0, line)
+            self.free_temp(cond_r)
+            self.compile_block(br[1])
+            if self.error is not none:
+                return
+            end
+            end_jumps.add(self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), 0, line))
+            self.patch_aux(false_jmp, len(self.code))
+            bi += 1
+        end
+        if else_body is not none:
+            self.compile_block(else_body)
+            if self.error is not none:
+                return
+            end
+        end
+        end_ip = len(self.code)
+        ji = 0
+        jn = len(end_jumps)
+        while ji < jn:
+            self.patch_aux(end_jumps[ji], end_ip)
+            ji += 1
+        end
+    end
+
+    when compile_match(subject, arms, default_body, line):
+        subj_r = self.alloc_temp(line)
+        if subj_r is none:
+            return
+        end
+        self.compile_expr_into(subject, subj_r)
+        if self.error is not none:
+            return
+        end
+        end_jumps = []
+        ai = 0
+        an = len(arms)
+        while ai < an:
+            arm = arms[ai]
+            pat = arm[0]
+            arm_body = arm[1]
+            pat_r = self.alloc_temp(pat.line)
+            if pat_r is none:
+                return
+            end
+            self.compile_expr_into(pat, pat_r)
+            if self.error is not none:
+                return
+            end
+            self.emit_single(gec.abc(OP_EQ, pat_r, subj_r, pat_r), pat.line)
+            next_arm = self.emit_pair(gec.abc(OP_JMP_IF_FALSE, pat_r, 0, 0), 0, pat.line)
+            self.free_temp(pat_r)
+            self.compile_stmt(arm_body)
+            if self.error is not none:
+                return
+            end
+            end_jumps.add(self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), 0, arm_body.line))
+            self.patch_aux(next_arm, len(self.code))
+            ai += 1
+        end
+        self.free_temp(subj_r)
+        if default_body is not none:
+            self.compile_stmt(default_body)
+            if self.error is not none:
+                return
+            end
+        end
+        end_ip = len(self.code)
+        ji = 0
+        jn = len(end_jumps)
+        while ji < jn:
+            self.patch_aux(end_jumps[ji], end_ip)
+            ji += 1
+        end
+    end
+
+    when compile_for_each(var_name, iterable, body, line):
+        range_ok = is_range_call(iterable)
+        mark = self.temp_top
+        iter_r = self.alloc_temp(line)
+        if iter_r is none:
+            return
+        end
+        range_jump = none
+        if range_ok:
+            self.compile_expr_into(iterable.a, iter_r)
+            if self.error is not none:
+                return
+            end
+            args = iterable.b
+            argc = len(args)
+            ai = 0
+            while ai < argc:
+                ar = self.alloc_temp(line)
+                if ar is none:
+                    return
+                end
+                self.compile_expr_into(args[ai][1], ar)
+                if self.error is not none:
+                    return
+                end
+                ai += 1
+            end
+            range_jump = self.emit_pair(gec.abc(OP_ENTER_RANGE, iter_r, argc, 0), 0, line)
+            self.emit_single(gec.abc(OP_CALL_POS, iter_r, argc, iter_r), line)
+        else:
+            self.compile_expr_into(iterable, iter_r)
+            if self.error is not none:
+                return
+            end
+        end
+        self.emit_single(gec.abc(OP_ENTER_ITER, iter_r, 0, 0), line)
+        self.temp_top = mark
+        target = self.resolve_var(var_name, true, line)
+        if target is none:
+            return
+        end
+        if target.kind == "Upval":
+            self.fail("Loop variable cannot be an upvalue", line)
+            return
+        end
+        is_global = 0
+        if target.kind == "Global":
+            is_global = 1
+        end
+        cond_ip = len(self.code)
+        if range_jump is not none:
+            self.patch_aux(range_jump, cond_ip)
+        end
+        exit_jmp = self.emit_pair(gec.abx(OP_STEP_ITER, is_global, target.slot), 0, line)
+        self.compile_loop("Managed", cond_ip, exit_jmp, body, line)
+    end
+
+    when compile_repeat(count, body, line):
+        count_r = self.alloc_temp(line)
+        if count_r is none:
+            return
+        end
+        self.compile_expr_into(count, count_r)
+        if self.error is not none:
+            return
+        end
+        self.emit_single(gec.abc(OP_ENTER_REPEAT, count_r, 0, 0), line)
+        self.free_temp(count_r)
+        cond_ip = len(self.code)
+        exit_jmp = self.emit_pair(gec.abc(OP_STEP_REPEAT, 0, 0, 0), 0, line)
+        self.compile_loop("Managed", cond_ip, exit_jmp, body, line)
+    end
+
+    when compile_while(condition, body, line):
+        cond_ip = len(self.code)
+        cond_r = self.alloc_temp(line)
+        if cond_r is none:
+            return
+        end
+        self.compile_expr_into(condition, cond_r)
+        if self.error is not none:
+            return
+        end
+        exit_jmp = self.emit_pair(gec.abc(OP_JMP_IF_FALSE, cond_r, 0, 0), 0, line)
+        self.free_temp(cond_r)
+        self.compile_loop("While", cond_ip, exit_jmp, body, line)
+    end
+
+    when compile_try(try_body, err_name, catch_body, line):
+        target = self.resolve_var(err_name, true, line)
+        if target is none:
+            return
+        end
+        if target.kind == "Upval":
+            self.fail("Catch variable cannot be an upvalue", line)
+            return
+        end
+        is_global = 0
+        if target.kind == "Global":
+            is_global = 1
+        end
+        push_ip = self.emit_pair(gec.abx(OP_PUSH_HANDLER, is_global, target.slot), 0, line)
+        self.try_depth += 1
+        self.compile_block(try_body)
+        self.try_depth -= 1
+        if self.error is not none:
+            return
+        end
+        self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
+        end_jmp = self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), 0, line)
+        self.patch_aux(push_ip, len(self.code))
+        self.compile_block(catch_body)
+        if self.error is not none:
+            return
+        end
+        self.patch_aux(end_jmp, len(self.code))
+    end
+
     when compile_stmt(stmt):
         line = stmt.line
         k = stmt.kind
@@ -722,6 +1038,22 @@ model FnCompiler:
                 self.emit_single(gec.abc(OP_ASSERT, cond_r, 0, 0), line)
             end
             self.free_temp(cond_r)
+        elseif k == "Break":
+            self.compile_break(line)
+        elseif k == "Continue":
+            self.compile_continue(line)
+        elseif k == "If":
+            self.compile_if(stmt.a, stmt.b, line)
+        elseif k == "Match":
+            self.compile_match(stmt.a, stmt.b, stmt.c, line)
+        elseif k == "ForEach":
+            self.compile_for_each(stmt.a, stmt.b, stmt.c, line)
+        elseif k == "Repeat":
+            self.compile_repeat(stmt.a, stmt.b, line)
+        elseif k == "While":
+            self.compile_while(stmt.a, stmt.b, line)
+        elseif k == "Try":
+            self.compile_try(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Expr":
             r = self.alloc_temp(line)
             if r is none:
@@ -733,7 +1065,7 @@ model FnCompiler:
             end
             self.free_temp(r)
         else:
-            self.fail("Statement '{k}' not yet implemented in codegen Slice 1", line)
+            self.fail("Statement '{k}' not yet implemented in codegen Slice 2", line)
         end
     end
 
@@ -1013,7 +1345,7 @@ model FnCompiler:
             self.emit_single(gec.abc(OP_GET_INDEX, dst, obj_r, idx_r), line)
             self.free_temp(obj_r)
         else:
-            self.fail("Expression '{k}' not yet implemented in codegen Slice 1", line)
+            self.fail("Expression '{k}' not yet implemented in codegen Slice 2", line)
         end
     end
 end
@@ -1046,6 +1378,7 @@ when compile_entry(stmts, prog, scope_id, return_last_expr, exports):
         true,
         exports,
         {},
+        [],
         [],
         [],
         [],
