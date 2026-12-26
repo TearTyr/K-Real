@@ -71,3 +71,10 @@ Notes:
 - File I/O, `text.replace`, and `list.join` capped at 16 MiB; `fs.list_dir` capped at 10,000 entries; `input()` capped at 64 KiB.
 - No closures over enclosing function locals yet.
 - Self-referential lists/maps are not garbage-collected, and deep runtime nesting (`a = [a]` in a long loop) can overflow the native stack.
+
+## Text access, limits and binary data (0.3.x)
+- `text[i]`, `len(text)` and `text.slice(a, b)` count characters. Long strings build an index once, so later access takes constant time.
+- Calls can nest 10,000 deep. Callbacks inside `map`/`filter` can nest 40 deep.
+- `"A".code()` gives the code point; `"é".bytes()` gives the UTF-8 bytes.
+- `use bit`: `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` (fills with zeros), `chr`, `float_bits`, `float_from_bits`.
+- `sys.fs`: `read_bytes(path)` returns a list of ints; `write_bytes(path, list)` needs values from 0 to 255.

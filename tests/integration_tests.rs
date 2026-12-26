@@ -1055,3 +1055,91 @@ fn inline_float_arithmetic_matches_mixed_int_rules() {
     let mut host = kreal::BufferHost::new();
     assert!(kreal::run_source("print 1.0 / 0.0\n", &mut host).is_err());
 }
+
+fn run_out(src: &str) -> Result<String, String> {
+    let mut host = kreal::BufferHost::new();
+    host.allow_fs = true;
+    kreal::run_source(src, &mut host).map_err(|e| e.to_string())?;
+    Ok(host.output)
+}
+
+#[test]
+fn text_indexing_handles_long_ascii_and_unicode() {
+    let src = r#"
+a = "abcdefghij"
+while len(a) < 200:
+    a = a + a
+end
+u = "héllo✓" + a
+print a[0] + a[-1] + a.slice(1, 4)
+print u[1] + u[5] + u[6] + u[-1]
+print "{len(u)} {u.len()}"
+print u.slice(4, 8)
+"#;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "ajbcd\né✓aj\n326 326\no✓ab\n"
+    );
+}
+
+#[test]
+fn text_index_cache_survives_garbage_collection() {
+    let src = r#"
+base = "é"
+while len(base) < 100:
+    base = base + base
+end
+i = 0
+while i < 3000:
+    t = base + text(i)
+    assert t[len(base)] == text(i)[0], "stale index"
+    i += 1
+end
+print "ok"
+"#;
+    assert_eq!(run_out(src).expect("should run"), "ok\n");
+}
+
+#[test]
+fn recursion_is_deep_but_still_bounded() {
+    let down =
+        "when d(n):\n    if n == 0:\n        return 0\n    end\n    return d(n - 1) + 1\nend\n";
+    assert_eq!(
+        run_out(&format!("{down}print d(9000)\n")).expect("ok"),
+        "9000\n"
+    );
+    let err = run_out(&format!("{down}print d(20000)\n")).expect_err("limit");
+    assert!(err.contains("Maximum call depth"), "{err}");
+}
+
+#[test]
+fn nested_callbacks_stop_with_an_error_not_a_crash() {
+    let src = "when f(x):\n    return [x].map(f)\nend\nprint f(1)\n";
+    let err = run_out(src).expect_err("limit");
+    assert!(err.contains("Maximum callback depth"), "{err}");
+}
+
+#[test]
+fn bit_operations_and_byte_files() {
+    let src = r#"
+use bit
+use sys.fs
+print bit.band(12, 10)
+print bit.bor(12, 10)
+print bit.bxor(12, 10)
+print bit.shl(1, 8)
+print bit.shr(-1, 60)
+print bit.float_from_bits(bit.float_bits(2.5))
+print "A".code()
+print bit.chr(10003)
+print "é".bytes()
+fs.write_bytes("o.bin", [75, 82, 76, 3, 0, 255])
+print fs.read_bytes("o.bin")
+"#;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "8\n14\n6\n256\n15\n2.5\n65\n✓\n[195, 169]\n[75, 82, 76, 3, 0, 255]\n"
+    );
+    assert!(run_out("use sys.fs\nfs.write_bytes(\"o\", [256])\n").is_err());
+    assert!(run_out("use bit\nprint bit.shl(1, 64)\n").is_err());
+}

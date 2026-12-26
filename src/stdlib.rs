@@ -30,8 +30,8 @@ pub fn call_builtin(
         "len" => {
             expect_argc("len", 1, args.len(), line)?;
             let val = args[0];
-            if let Some(s) = ctx.arena.str_of(val, ctx.intern) {
-                return Ok(Value::Int(s.chars().count() as i64));
+            if let Some(n) = ctx.arena.char_len(val, ctx.intern) {
+                return Ok(Value::Int(n as i64));
             }
             match val {
                 Value::Obj(obj) => match ctx.arena.get(obj) {
@@ -314,6 +314,19 @@ pub fn call_text_method(
             let sliced: String = chars[start..end].iter().collect();
             ctx.arena.alloc_text(sliced, line)
         }
+        "code" => {
+            expect_argc(method, 0, args.len(), line)?;
+            let mut chars = s.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(Value::Int(i64::from(u32::from(c)))),
+                _ => Err(KError::runtime("code() needs exactly one character", line)),
+            }
+        }
+        "bytes" => {
+            expect_argc(method, 0, args.len(), line)?;
+            let bytes = s.bytes().map(|b| Value::Int(i64::from(b))).collect();
+            ctx.arena.alloc_list(bytes, line)
+        }
         _ => Err(KError::runtime(
             format!("text has no method '{method}'"),
             line,
@@ -588,6 +601,59 @@ pub fn call_sys(
     }
 }
 
+/// `use bit`: integer bit operations plus the conversions a binary writer needs.
+pub fn call_bit(
+    method: &str,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
+    line: usize,
+) -> Result<Value, KError> {
+    let want = match method {
+        "band" | "bor" | "bxor" | "shl" | "shr" => 2,
+        "bnot" | "chr" | "float_bits" | "float_from_bits" => 1,
+        _ => {
+            return Err(KError::runtime(
+                format!("bit has no function '{method}'"),
+                line,
+            ));
+        }
+    };
+    expect_argc(method, want, args.len(), line)?;
+    if method == "float_bits" {
+        let f = as_float(args[0], ctx.arena, method, line)?;
+        return Ok(Value::Int(f.to_bits() as i64));
+    }
+    let a = as_int(args[0], ctx.arena, method, line)?;
+    if method == "bnot" {
+        return Ok(Value::Int(!a));
+    }
+    if method == "float_from_bits" {
+        return Ok(Value::Float(f64::from_bits(a as u64)));
+    }
+    if method == "chr" {
+        let c = u32::try_from(a)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| KError::runtime(format!("chr(): {a} is not a character"), line))?;
+        return ctx.arena.alloc_text(c.to_string(), line);
+    }
+    let b = as_int(args[1], ctx.arena, method, line)?;
+    let shift = || {
+        u32::try_from(b)
+            .ok()
+            .filter(|&n| n < 64)
+            .ok_or_else(|| KError::runtime("Shift amount must be 0 to 63", line))
+    };
+    Ok(Value::Int(match method {
+        "band" => a & b,
+        "bor" => a | b,
+        "bxor" => a ^ b,
+        // Bits shifted past the top are dropped; `shr` fills with zeros.
+        "shl" => ((a as u64) << shift()?) as i64,
+        _ => ((a as u64) >> shift()?) as i64,
+    }))
+}
+
 pub fn call_random(
     method: &str,
     args: &[Value],
@@ -652,6 +718,43 @@ pub fn call_fs(
                 .fs_read(path)
                 .map_err(|e| KError::runtime(e.message, line))?;
             ctx.arena.alloc_text(data, line)
+        }
+        "read_bytes" => {
+            expect_argc("fs.read_bytes", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.read_bytes", line)?;
+            let data = ctx
+                .host
+                .fs_read_bytes(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            let list = data.iter().map(|&b| Value::Int(i64::from(b))).collect();
+            ctx.arena.alloc_list(list, line)
+        }
+        "write_bytes" => {
+            expect_argc("fs.write_bytes", 2, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.write_bytes", line)?;
+            let items = match args[1] {
+                Value::Obj(id) => match ctx.arena.get(id) {
+                    Some(Obj::List(items)) => Some(items),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let data: Option<Vec<u8>> = items.and_then(|items| {
+                items
+                    .iter()
+                    .map(|v| match v {
+                        Value::Int(n) => u8::try_from(*n).ok(),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let data = data.ok_or_else(|| {
+                KError::runtime("fs.write_bytes needs a list of ints from 0 to 255", line)
+            })?;
+            ctx.host
+                .fs_write_bytes(path, &data)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            Ok(Value::None)
         }
         "write" => {
             expect_argc("fs.write", 2, args.len(), line)?;
@@ -830,7 +933,7 @@ fn checked_float_to_i64(val: f64, ctx: &str, line: usize) -> Result<Value, KErro
     Ok(Value::Int(val as i64))
 }
 
-fn resolve_slice_bounds(
+pub(crate) fn resolve_slice_bounds(
     args: &[Value],
     len: usize,
     arena: &Arena,

@@ -66,6 +66,14 @@ pub trait Host {
         Err(KError::runtime("sys.fs is not supported on this host", 0))
     }
 
+    fn fs_read_bytes(&mut self, _path: &str) -> Result<Vec<u8>, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_write_bytes(&mut self, _path: &str, _content: &[u8]) -> Result<(), KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
     fn fs_append(&mut self, _path: &str, _content: &str) -> Result<(), KError> {
         Err(KError::runtime("sys.fs is not supported on this host", 0))
     }
@@ -271,6 +279,22 @@ impl Host for NativeHost {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn fs_read(&mut self, path: &str) -> Result<String, KError> {
+        String::from_utf8(self.fs_read_bytes(path)?)
+            .map_err(|_| KError::runtime(format!("File '{path}' is not valid UTF-8 text"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_write_bytes(&mut self, path: &str, content: &[u8]) -> Result<(), KError> {
+        self.require_fs()?;
+        if content.len() > MAX_FS_BYTES {
+            return Err(KError::runtime("Write payload exceeds 16 MiB limit", 0));
+        }
+        std::fs::write(path, content)
+            .map_err(|e| KError::runtime(format!("Cannot write '{path}': {e}"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_read_bytes(&mut self, path: &str) -> Result<Vec<u8>, KError> {
         use std::io::Read;
         self.require_fs()?;
         let file = std::fs::File::open(path)
@@ -294,8 +318,7 @@ impl Host for NativeHost {
                 0,
             ));
         }
-        String::from_utf8(bytes)
-            .map_err(|_| KError::runtime(format!("File '{path}' is not valid UTF-8 text"), 0))
+        Ok(bytes)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -421,6 +444,7 @@ pub struct BufferHost {
     pub allow_env: bool,
     pub inputs: VecDeque<String>,
     pub files: HashMap<String, String>,
+    pub byte_files: HashMap<String, Vec<u8>>,
     pub modules: HashMap<String, String>,
     pub allow_fs: bool,
     pub dom_text: HashMap<String, String>,
@@ -444,6 +468,7 @@ impl BufferHost {
             allow_env: true,
             inputs: VecDeque::new(),
             files: HashMap::new(),
+            byte_files: HashMap::new(),
             modules: HashMap::new(),
             allow_fs: true,
             dom_text: HashMap::new(),
@@ -510,6 +535,23 @@ impl Host for BufferHost {
             return Err(KError::runtime("Write payload exceeds 16 MiB limit", 0));
         }
         self.files.insert(path.to_string(), content.to_string());
+        Ok(())
+    }
+
+    fn fs_read_bytes(&mut self, path: &str) -> Result<Vec<u8>, KError> {
+        self.require_fs()?;
+        self.byte_files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| KError::runtime(format!("Cannot open '{path}': not found"), 0))
+    }
+
+    fn fs_write_bytes(&mut self, path: &str, content: &[u8]) -> Result<(), KError> {
+        self.require_fs()?;
+        if content.len() > MAX_FS_BYTES {
+            return Err(KError::runtime("Write payload exceeds 16 MiB limit", 0));
+        }
+        self.byte_files.insert(path.to_string(), content.to_vec());
         Ok(())
     }
 

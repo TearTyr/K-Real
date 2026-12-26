@@ -12,17 +12,24 @@ use crate::parser;
 use crate::regcode::{ConstVal, Op, Program, a_of, b_of, bx_of, c_of, op_of};
 use crate::shape::ShapeTable;
 use crate::stdlib::{
-    RtCtx, as_float, call_builtin, call_dom, call_fs, call_json, call_list_method, call_map_method,
-    call_math, call_random, call_sys, call_text_method, expect_argc, resolve_index,
+    RtCtx, as_float, call_bit, call_builtin, call_dom, call_fs, call_json, call_list_method,
+    call_map_method, call_math, call_random, call_sys, call_text_method, expect_argc,
+    resolve_index, resolve_slice_bounds,
 };
 use crate::value::{
-    BUILTIN_NAMES, FuncId, Instance, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH, MOD_RANDOM, MOD_SYS,
-    MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
+    BUILTIN_NAMES, FuncId, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH, MOD_RANDOM,
+    MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
 };
 use crate::verify::verify_program;
 
-const MAX_CALL_DEPTH: usize = 256;
-const MAX_STACK_REGS: usize = 32_768;
+const MAX_CALL_DEPTH: usize = 10_000;
+/// Calls made from inside `map`/`filter` and similar recurse on the Rust stack,
+/// so they need a much lower limit than ordinary calls.
+const MAX_SYNC_DEPTH: usize = 40;
+/// Room for deep recursion; the register file grows only as it is used.
+const MAX_STACK_REGS: usize = 1 << 20;
+/// Longest call trace printed with an error, split between both ends.
+const MAX_TRACE_LINES: usize = 20;
 const DEFAULT_RNG_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const MODEL_TAG_BIT: u32 = 0x8000_0000;
 
@@ -120,6 +127,7 @@ pub struct Vm {
     global_consts: Vec<bool>,
     regs: Vec<Value>,
     reg_top: usize,
+    sync_depth: usize,
     frames: Vec<CallFrame>,
     loops: Vec<LoopState>,
     handlers: Vec<ExceptionHandler>,
@@ -148,6 +156,7 @@ impl Vm {
             global_consts: Vec::new(),
             regs: vec![Value::None; 1024],
             reg_top: 0,
+            sync_depth: 0,
             frames: Vec::with_capacity(64),
             loops: Vec::with_capacity(32),
             handlers: Vec::with_capacity(16),
@@ -204,8 +213,20 @@ impl Vm {
             let pad = err.col.saturating_sub(1);
             out.push_str(&format!("       | {}^\n", " ".repeat(pad)));
         }
-        for (name, line) in self.last_trace.iter().rev() {
-            out.push_str(&format!("  in {name} (line {line})\n"));
+        let total = self.last_trace.len();
+        for (i, (name, line)) in self.last_trace.iter().rev().enumerate() {
+            if total > MAX_TRACE_LINES && i == MAX_TRACE_LINES / 2 {
+                out.push_str(&format!(
+                    "  ... {} more calls ...\n",
+                    total - MAX_TRACE_LINES
+                ));
+            }
+            if total <= MAX_TRACE_LINES
+                || i < MAX_TRACE_LINES / 2
+                || i >= total - MAX_TRACE_LINES / 2
+            {
+                out.push_str(&format!("  in {name} (line {line})\n"));
+            }
         }
         out
     }
@@ -353,7 +374,28 @@ impl Vm {
         }
     }
 
+    /// Runs a callback for `map`, `filter` and similar, limiting how deeply
+    /// these can nest because each level uses the Rust stack.
     fn call_callable_sync(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        if self.sync_depth >= MAX_SYNC_DEPTH {
+            return Err(KError::runtime(
+                format!("Maximum callback depth ({MAX_SYNC_DEPTH}) exceeded"),
+                line,
+            ));
+        }
+        self.sync_depth += 1;
+        let result = self.call_callable_inner(callee, args, host, line);
+        self.sync_depth -= 1;
+        result
+    }
+
+    fn call_callable_inner(
         &mut self,
         callee: Value,
         args: &[Value],
@@ -1483,6 +1525,7 @@ impl Vm {
                 let joined = self.const_str(aux as usize).to_string();
                 let module = match joined.as_str() {
                     "math" => Value::Module(MOD_MATH),
+                    "bit" => Value::Module(MOD_BIT),
                     "json" => Value::Module(MOD_JSON),
                     "sys" => Value::Module(MOD_SYS),
                     "sys.fs" => Value::Module(MOD_FS),
@@ -2261,6 +2304,10 @@ impl Vm {
         host: &mut dyn Host,
     ) -> Result<MethodOutcome, KError> {
         let line = self.line_of(caller_func_id, ip);
+        if matches!(method, "len" | "slice") && self.arena.str_of(obj, &self.intern).is_some() {
+            let val = self.text_len_or_slice(obj, method, args, line)?;
+            return Ok(MethodOutcome::Value(val));
+        }
         if let Some(s) = self.arena.str_of(obj, &self.intern) {
             let owned = s.to_string();
             let mut ctx = RtCtx {
@@ -2438,6 +2485,7 @@ impl Vm {
         };
         let val = match obj {
             Value::Module(MOD_MATH) => call_math(method, args, ctx.arena, line)?,
+            Value::Module(MOD_BIT) => call_bit(method, args, &mut ctx, line)?,
             Value::Module(MOD_JSON) => call_json(method, args, &mut ctx, line)?,
             Value::Module(MOD_SYS) => call_sys(method, args, &mut ctx, line)?,
             Value::Module(MOD_FS) => call_fs(method, args, &mut ctx, line)?,
@@ -2627,12 +2675,55 @@ impl Vm {
         }
     }
 
+    /// The character at `pos` (already bounds checked) as a text value.
+    /// ASCII characters are interned, so reading them does not allocate.
+    fn char_value(&mut self, text: Value, pos: usize, line: usize) -> Result<Value, KError> {
+        let start = self.arena.byte_of_char(text, &self.intern, pos);
+        let end = self.arena.byte_of_char(text, &self.intern, pos + 1);
+        let piece = match (start, end, self.arena.str_of(text, &self.intern)) {
+            (Some(a), Some(b), Some(s)) => &s[a..b],
+            _ => return Err(KError::runtime("Internal error: expected text", line)),
+        };
+        if piece.len() == 1 {
+            let mut buf = [0u8; 4];
+            let ch = char::from(piece.as_bytes()[0]).encode_utf8(&mut buf);
+            return Ok(Value::Sym(self.intern.intern(ch, line)?));
+        }
+        let owned = piece.to_string();
+        self.arena.alloc_text(owned, line)
+    }
+
+    /// `len` and `slice` on text, without copying the whole string first.
+    fn text_len_or_slice(
+        &mut self,
+        obj: Value,
+        method: &str,
+        args: &[Value],
+        line: usize,
+    ) -> Result<Value, KError> {
+        let len = self
+            .arena
+            .char_len(obj, &self.intern)
+            .ok_or_else(|| KError::runtime("Internal error: expected text", line))?;
+        if method == "len" {
+            expect_argc(method, 0, args.len(), line)?;
+            return Ok(Value::Int(len as i64));
+        }
+        let (start, end) = resolve_slice_bounds(args, len, &self.arena, "slice", line)?;
+        let from = self.arena.byte_of_char(obj, &self.intern, start);
+        let to = self.arena.byte_of_char(obj, &self.intern, end);
+        let piece = match (from, to, self.arena.str_of(obj, &self.intern)) {
+            (Some(a), Some(b), Some(s)) => s[a..b].to_string(),
+            _ => return Err(KError::runtime("Internal error: expected text", line)),
+        };
+        self.arena.alloc_text(piece, line)
+    }
+
     fn get_index(&mut self, obj: Value, idx: Value, line: usize) -> Result<Value, KError> {
-        if let Some(s) = self.arena.str_of(obj, &self.intern) {
+        if let Some(len) = self.arena.char_len(obj, &self.intern) {
             if let Value::Int(i) = idx {
-                let chars: Vec<char> = s.chars().collect();
-                let pos = resolve_index(i, chars.len(), line)?;
-                return self.arena.alloc_text(chars[pos].to_string(), line);
+                let pos = resolve_index(i, len, line)?;
+                return self.char_value(obj, pos, line);
             }
             return Err(KError::runtime(
                 format!("Cannot index text with {}", self.arena.type_name(idx)),

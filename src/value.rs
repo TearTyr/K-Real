@@ -3,7 +3,7 @@ use crate::intern::SymId;
 use crate::shape::{ShapeId, ShapeTable};
 
 pub const BUILTIN_NAMES: [&str; 6] = ["len", "type_of", "text", "num", "range", "input"];
-pub const MODULE_NAMES: [&str; 6] = ["math", "json", "sys", "fs", "random", "dom"];
+pub const MODULE_NAMES: [&str; 7] = ["math", "json", "sys", "fs", "random", "dom", "bit"];
 
 pub const MOD_MATH: u16 = 0;
 pub const MOD_JSON: u16 = 1;
@@ -11,6 +11,7 @@ pub const MOD_SYS: u16 = 2;
 pub const MOD_FS: u16 = 3;
 pub const MOD_RANDOM: u16 = 4;
 pub const MOD_DOM: u16 = 5;
+pub const MOD_BIT: u16 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjId(pub u32);

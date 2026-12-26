@@ -77,8 +77,8 @@ cargo build --release
 - [x] **v0.1.0 (Foundation):** Spec, zero-dep Rust bytecode compiler & VM, `print`/`show`, `when`, `model`, `match`, `try/catch`, loops, `use math`, CI + WASM lib check.
 - [x] **v0.2.0 (Stdlib, REPL, Web & Tooling):** `kreal repl`, expanded `text`/`list`/`map`, `input()`, `json`/`sys`/`random`, math extras, gated `sys.fs` & `sys.env`, `crates/kreal-wasm` + browser playground, benchmark harness, and multi-platform GitHub Releases.
 - [ ] **v0.3 (Performance Engine):** Compact `Copy` bytecode + constant pool, flat indexed slots & contiguous stack frames, typed fast-path opcodes, `model` inline caches, bytecode verifier, closures/upvalues, multi-file `.kr` imports, methods in `model`, and Arena GC.
-- [ ] **v0.4 (Pro Layer):** Optional static type hints, `async when` / `await`, built-in `kreal test`, HTTP server, `.krc` bytecode cache, fuel budgeting & richer stack traces.
-- [ ] **v1.0 (Self-Hosting):** Rewrite lexer, parser, and compiler in K-Real itself.
+- [ ] **v0.4 (Self-hosted front end):** compiler written in K-Real, matching the Rust compiler byte for byte. See [`docs/PLAN-v0.4.md`](docs/PLAN-v0.4.md).
+- [ ] **v0.5+ (Native):** JIT/AOT back end. **Later:** type hints, `async`, HTTP server.
 
 ## Docs
 - [`docs/SPEC.md`](docs/SPEC.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`AGENTS.md`](AGENTS.md)

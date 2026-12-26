@@ -1,4 +1,5 @@
 use crate::error::KError;
+use crate::fasthash::FastMap;
 use crate::intern::{Interner, SymId};
 use crate::shape::ShapeTable;
 use crate::value::{
@@ -10,6 +11,33 @@ const MAX_FORMAT_DEPTH: usize = 16;
 const MAX_FORMAT_BYTES: usize = 1024 * 1024;
 const MAX_CLONE_DEPTH: usize = 64;
 const INITIAL_GC_THRESHOLD: usize = 1024;
+
+/// Strings longer than this get a cached character index.
+const SHORT_TEXT: usize = 64;
+
+/// Where each character of a long string starts. Built once, on first use.
+enum TextIndex {
+    Ascii,
+    Offsets(Box<[u32]>),
+}
+
+impl TextIndex {
+    fn build(s: &str) -> Self {
+        if s.is_ascii() {
+            Self::Ascii
+        } else {
+            Self::Offsets(s.char_indices().map(|(at, _)| at as u32).collect())
+        }
+    }
+}
+
+fn text_key(val: Value) -> u64 {
+    match val {
+        Value::Obj(id) => u64::from(id.0) | (1 << 32),
+        Value::Sym(sym) => u64::from(sym.0),
+        _ => u64::MAX,
+    }
+}
 
 const COLOR_WHITE: u8 = 0;
 const COLOR_BLACK: u8 = 2;
@@ -36,6 +64,7 @@ pub struct Arena {
     gc_threshold: usize,
     collections: u64,
     remembered: Vec<ObjId>,
+    text_index: FastMap<u64, TextIndex>,
 }
 
 impl Default for Arena {
@@ -53,6 +82,7 @@ impl Arena {
             gc_threshold: INITIAL_GC_THRESHOLD,
             collections: 0,
             remembered: Vec::new(),
+            text_index: FastMap::default(),
         }
     }
 
@@ -133,6 +163,42 @@ impl Arena {
         self.slots
             .get_mut(id.0 as usize)
             .and_then(|s| s.obj.as_mut())
+    }
+
+    fn text_index(&mut self, val: Value, intern: &Interner) -> Option<&TextIndex> {
+        let key = text_key(val);
+        if !self.text_index.contains_key(&key) {
+            let built = TextIndex::build(self.str_of(val, intern)?);
+            self.text_index.insert(key, built);
+        }
+        self.text_index.get(&key)
+    }
+
+    /// Number of characters, or `None` if `val` is not text.
+    pub fn char_len(&mut self, val: Value, intern: &Interner) -> Option<usize> {
+        let s = self.str_of(val, intern)?;
+        let bytes = s.len();
+        if bytes <= SHORT_TEXT {
+            return Some(s.chars().count());
+        }
+        Some(match self.text_index(val, intern)? {
+            TextIndex::Ascii => bytes,
+            TextIndex::Offsets(offsets) => offsets.len(),
+        })
+    }
+
+    /// Byte position where character `i` starts. `i` may equal the length,
+    /// which gives the end of the string.
+    pub fn byte_of_char(&mut self, val: Value, intern: &Interner, i: usize) -> Option<usize> {
+        let s = self.str_of(val, intern)?;
+        let bytes = s.len();
+        if bytes <= SHORT_TEXT {
+            return Some(s.char_indices().nth(i).map_or(bytes, |(at, _)| at));
+        }
+        Some(match self.text_index(val, intern)? {
+            TextIndex::Ascii => i.min(bytes),
+            TextIndex::Offsets(offsets) => offsets.get(i).map_or(bytes, |&at| at as usize),
+        })
     }
 
     pub fn str_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a str> {
@@ -557,6 +623,10 @@ impl Arena {
                 if slot.color == COLOR_WHITE {
                     slot.obj = None;
                     self.free_list.push(idx as u32);
+                    // The slot can be reused, so drop any index for the old text.
+                    if !self.text_index.is_empty() {
+                        self.text_index.remove(&(idx as u64 | (1 << 32)));
+                    }
                 } else {
                     slot.color = COLOR_WHITE;
                     live += 1;
