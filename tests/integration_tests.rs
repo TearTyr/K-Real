@@ -1143,3 +1143,13 @@ print fs.read_bytes("o.bin")
     assert!(run_out("use sys.fs\nfs.write_bytes(\"o\", [256])\n").is_err());
     assert!(run_out("use bit\nprint bit.shl(1, 64)\n").is_err());
 }
+
+#[test]
+fn text_method_with_aliased_self_argument() {
+    let src = r#"
+s = "abc" + "def"
+print s.replace(s, "ok")
+print s.split(s)
+"#;
+    assert_eq!(run_out(src).expect("should run"), "ok\n[\"\", \"\"]\n");
+}

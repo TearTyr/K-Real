@@ -2557,7 +2557,7 @@ impl Vm {
         if let Value::Obj(id) = obj
             && matches!(self.arena.get(id), Some(Obj::Text(_)))
         {
-            let aliased = args.contains(&obj);
+            let aliased = args.iter().any(|v| matches!(v, Value::Obj(other) if *other == id));
             let owned = if aliased {
                 self.arena
                     .str_of(obj, &self.intern)
