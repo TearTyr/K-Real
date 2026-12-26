@@ -3619,7 +3619,7 @@ impl Vm {
                         };
                         let sym = match self.intern.lookup(k) {
                             Some(sym) => sym,
-                            None => self.intern.intern(&k.to_string(), line)?,
+                            None => { let key = k.to_string(); self.intern.intern(&key, line)? },
                         };
                         if let Value::Obj(kid) = idx {
                             self.last_key_obj = kid.0;
