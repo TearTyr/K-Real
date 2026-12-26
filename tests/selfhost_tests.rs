@@ -1131,8 +1131,10 @@ print built.error
         .insert("gec.kr".to_string(), GEC_WRITER.to_string());
     host.modules
         .insert("codegen.kr".to_string(), CODEGEN.to_string());
-    host.modules
-        .insert("bundler.kr".to_string(), include_str!("../compiler/bundler.kr").to_string());
+    host.modules.insert(
+        "bundler.kr".to_string(),
+        include_str!("../compiler/bundler.kr").to_string(),
+    );
     run_source(driver, &mut host).expect("cycle check should run");
     assert!(host.output.contains("Circular import"), "{}", host.output);
 }
