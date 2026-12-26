@@ -2,48 +2,80 @@
 set -euo pipefail
 
 BIN="${1:-./target/release/kreal}"
+RUNS="${RUNS:-7}"
 
-time_ms() {
-  local start end
-  start=$(date +%s%N)
-  "$@" > /dev/null
-  end=$(date +%s%N)
-  awk -v s="$start" -v e="$end" 'BEGIN { printf "%.1f", (e - s) / 1000000.0 }'
+# Median wall-clock time of RUNS executions, in ms (includes process startup).
+median_ms() {
+  local i start end
+  for ((i = 0; i < RUNS; i++)); do
+    start=$(date +%s%N)
+    "$@" > /dev/null
+    end=$(date +%s%N)
+    echo $((end - start))
+  done | sort -n | awk '{ v[NR] = $1 } END { printf "%.1f", v[int((NR + 1) / 2)] / 1000000 }'
 }
 
-echo "| Benchmark | K-Real (ms) | Python3 (ms) | Node (ms) | Lua (ms) |"
+# row NAME KR_FILE PYTHON_CODE LUA_CODE
+row() {
+  local kr py="-" lua_ms="-" ratio="-"
+  kr=$(median_ms "$BIN" run "$2")
+  if command -v python3 > /dev/null 2>&1; then
+    py=$(median_ms python3 -c "$3")
+    ratio=$(awk -v p="$py" -v k="$kr" 'BEGIN { printf "%.2fx", p / k }')
+  fi
+  if command -v lua > /dev/null 2>&1; then
+    lua_ms=$(median_ms lua -e "$4")
+  fi
+  echo "| $1 | $kr | $py | $lua_ms | $ratio |"
+}
+
+echo "Median of $RUNS runs. Above 1.00x means K-Real is faster than Python."
+echo
+echo "| Benchmark | K-Real ms | Python ms | Lua ms | Py / KR |"
 echo "|---|---:|---:|---:|---:|"
 
-kr_fib=$(time_ms "$BIN" run benchmarks/fib_bench.kr)
-py_fib="-"; nd_fib="-"; lu_fib="-"
-if command -v python3 >/dev/null 2>&1; then
-  py_fib=$(time_ms python3 -c "def f(n): return n if n<2 else f(n-1)+f(n-2)
-print(f(28))")
-fi
-if command -v node >/dev/null 2>&1; then
-  nd_fib=$(time_ms node -e "function f(n){return n<2?n:f(n-1)+f(n-2);} console.log(f(28));")
-fi
-if command -v lua >/dev/null 2>&1; then
-  lu_fib=$(time_ms lua -e "local function f(n) if n<2 then return n else return f(n-1)+f(n-2) end end print(f(28))")
-fi
-echo "| fib(28) | $kr_fib | $py_fib | $nd_fib | $lu_fib |"
+row "startup" benchmarks/hello_bench.kr 'print("hi")' 'print("hi")'
 
-kr_loop=$(time_ms "$BIN" run benchmarks/loop_bench.kr)
-py_loop="-"; nd_loop="-"; lu_loop="-"
-if command -v python3 >/dev/null 2>&1; then
-  py_loop=$(time_ms python3 -c "i=0;s=0
-while i<200000: s+=i; i+=1
-print(s)")
-fi
-if command -v node >/dev/null 2>&1; then
-  nd_loop=$(time_ms node -e "let i=0,s=0; while(i<200000){s+=i;i++;} console.log(s);")
-fi
-if command -v lua >/dev/null 2>&1; then
-  lu_loop=$(time_ms lua -e "local i,s=0,0 while i<200000 do s=s+i i=i+1 end print(s)")
-fi
-echo "| loop(200k) | $kr_loop | $py_loop | $nd_loop | $lu_loop |"
+row "fib(28)" benchmarks/fib_bench.kr \
+'def f(n):
+    if n < 2: return n
+    return f(n-1) + f(n-2)
+print(f(28))' \
+'local function f(n) if n < 2 then return n end return f(n-1) + f(n-2) end print(f(28))'
 
-kr_tickets=$(time_ms "$BIN" run benchmarks/tickets_bench.kr)
-echo "| tickets(5k) | $kr_tickets | - | - | - |"
+row "loop 200k top-level" benchmarks/loop_bench.kr \
+'i = 0
+s = 0
+while i < 200000:
+    s += i
+    i += 1
+print(s)' \
+'i, s = 0, 0 while i < 200000 do s = s + i i = i + 1 end print(s)'
 
+row "loop 200k in function" benchmarks/loop_fn_bench.kr \
+'def total(limit):
+    k = 0
+    acc = 0
+    while k < limit:
+        acc += k
+        k += 1
+    return acc
+print(total(200000))' \
+'local function total(n) local k, a = 0, 0 while k < n do a = a + k k = k + 1 end return a end print(total(200000))'
+
+row "tickets 5k" benchmarks/tickets_bench.kr \
+'customers = []
+next_ticket = 1
+def issue(c):
+    global next_ticket
+    t = {"id": next_ticket, "owner": c, "status": "open"}
+    customers.append(t)
+    next_ticket += 1
+    return t
+for _ in range(5000):
+    issue("Kai")
+print(len(customers))' \
+'local c, n = {}, 1 local function issue(o) local t = {id = n, owner = o, status = "open"} c[#c+1] = t n = n + 1 return t end for _ = 1, 5000 do issue("Kai") end print(#c)'
+
+echo
 "$BIN" run benchmarks/print_vs_show_bench.kr | tail -n 1

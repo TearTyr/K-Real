@@ -100,6 +100,7 @@ pub struct NativeHost {
     allow_fs: bool,
     allow_env: bool,
     args: Vec<String>,
+    buffered: Option<std::io::BufWriter<std::io::Stdout>>,
     #[cfg(not(target_arch = "wasm32"))]
     base_dir: std::path::PathBuf,
 }
@@ -142,8 +143,21 @@ impl NativeHost {
             allow_fs,
             allow_env,
             args,
+            buffered: None,
             #[cfg(not(target_arch = "wasm32"))]
             base_dir,
+        }
+    }
+
+    /// Batch output when stdout is a pipe or file. Terminals stay line by line.
+    /// Buffered text is flushed before `input()` and when the host is dropped.
+    pub fn buffer_if_piped(&mut self) {
+        use std::io::IsTerminal;
+        if !std::io::stdout().is_terminal() {
+            self.buffered = Some(std::io::BufWriter::with_capacity(
+                64 * 1024,
+                std::io::stdout(),
+            ));
         }
     }
 
@@ -167,6 +181,10 @@ impl NativeHost {
 
 impl Host for NativeHost {
     fn write_out(&mut self, text: &str) {
+        if let Some(buf) = &mut self.buffered {
+            let _ = buf.write_all(text.as_bytes());
+            return;
+        }
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(text.as_bytes());
     }
@@ -230,6 +248,9 @@ impl Host for NativeHost {
     #[cfg(not(target_arch = "wasm32"))]
     fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
         use std::io::{BufRead, Read};
+        if let Some(buf) = &mut self.buffered {
+            let _ = buf.flush();
+        }
         if !prompt.is_empty() {
             self.write_out(prompt);
             let _ = std::io::stdout().flush();

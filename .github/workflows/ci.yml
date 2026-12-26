@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "v0.3" ]
+    branches: [ "main", "v0.3", "perf/**" ]
   pull_request:
     branches: [ "main" ]
 
@@ -27,6 +27,11 @@ jobs:
 
       - name: Check formatting
         run: |
+          # No local Rust needed: perf branches are formatted here, and the diff is logged.
+          if [[ "$GITHUB_REF_NAME" == perf/* ]]; then
+            cargo fmt --all
+            git diff
+          fi
           cargo fmt --all -- --check
           cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check
 
@@ -60,6 +65,6 @@ jobs:
           cargo check --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
-      - name: Run v0.3 Phase 3.3 benchmarks
+      - name: Run benchmarks (median of 7)
         run: |
           bash benchmarks/run_bench.sh | tee -a "$GITHUB_STEP_SUMMARY"

@@ -653,6 +653,28 @@ impl FnCompiler<'_> {
         Ok(VarTarget::Global(slot))
     }
 
+    /// Register of a function local, so operands can be read in place.
+    fn local_reg(&self, expr: &Expr) -> Option<u8> {
+        if self.is_top_level {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Var(name) => self.locals.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    /// Returns the local's own register, or evaluates into a new temporary.
+    /// Callers restore `temp_top`; never `free_temp` the returned register.
+    fn operand(&mut self, expr: &Expr, direct: bool) -> Result<u8, KError> {
+        if direct && let Some(r) = self.local_reg(expr) {
+            return Ok(r);
+        }
+        let t = self.alloc_temp(expr.line)?;
+        self.compile_expr_into(expr, t)?;
+        Ok(t)
+    }
+
     fn compile_block(&mut self, body: &[Stmt]) -> Result<(), KError> {
         for s in body {
             self.compile_stmt(s)?;
@@ -840,6 +862,12 @@ impl FnCompiler<'_> {
                 self.program.tests.push((name.clone(), fid));
             }
             StmtKind::Return(expr) => {
+                if let Some(val) = expr
+                    && let Some(local) = self.local_reg(val)
+                {
+                    self.emit_single(abc(Op::Return, local, 0, 0), line);
+                    return Ok(());
+                }
                 let r = self.alloc_temp(line)?;
                 if let Some(val) = expr {
                     self.compile_expr_into(val, r)?;
@@ -1368,16 +1396,29 @@ impl FnCompiler<'_> {
             }
             ExprKind::Binary { op, left, right } => match op {
                 BinOp::And | BinOp::Or => {
-                    self.compile_expr_into(left, dst)?;
+                    // Writing straight into a local would clobber it before
+                    // the right side reads it (`x = check() or x`).
+                    let is_local = !self.is_top_level && self.locals.values().any(|&r| r == dst);
+                    let mark = self.temp_top;
+                    let out = if is_local {
+                        self.alloc_temp(line)?
+                    } else {
+                        dst
+                    };
+                    self.compile_expr_into(left, out)?;
                     let jmp_op = if *op == BinOp::And {
                         Op::JmpIfFalse
                     } else {
                         Op::JmpIfTrue
                     };
-                    let end = self.emit_pair(abc(jmp_op, dst, 0, 0), 0, line);
-                    self.compile_expr_into(right, dst)?;
+                    let end = self.emit_pair(abc(jmp_op, out, 0, 0), 0, line);
+                    self.compile_expr_into(right, out)?;
                     let end_ip = self.code.len();
                     self.patch_aux(end, end_ip)?;
+                    if out != dst {
+                        self.emit_single(abc(Op::Move, dst, out, 0), line);
+                    }
+                    self.temp_top = mark;
                 }
                 other => {
                     if let ExprKind::Int(imm) = right.kind
@@ -1392,18 +1433,27 @@ impl FnCompiler<'_> {
                             _ => None,
                         }
                     {
-                        let lhs = self.alloc_temp(line)?;
-                        self.compile_expr_into(left, lhs)?;
+                        let mark = self.temp_top;
+                        let lhs = self.operand(left, true)?;
                         self.emit_single(abc(imm_op, dst, lhs, imm_u8), line);
-                        self.free_temp(lhs);
+                        self.temp_top = mark;
                         return Ok(());
                     }
-                    let lhs = self.alloc_temp(line)?;
-                    self.compile_expr_into(left, lhs)?;
-                    let rhs = self.alloc_temp(line)?;
-                    self.compile_expr_into(right, rhs)?;
+                    // The left local may only be read late if the right side
+                    // cannot run code that changes it through a closure.
+                    let right_is_simple = matches!(
+                        right.kind,
+                        ExprKind::Int(_)
+                            | ExprKind::Float(_)
+                            | ExprKind::Text(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Var(_)
+                    );
+                    let mark = self.temp_top;
+                    let lhs = self.operand(left, right_is_simple)?;
+                    let rhs = self.operand(right, true)?;
                     self.emit_bin_op(*other, dst, lhs, rhs, line);
-                    self.free_temp(lhs);
+                    self.temp_top = mark;
                 }
             },
             ExprKind::Call { callee, args } => {

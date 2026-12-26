@@ -946,6 +946,32 @@ impl Vm {
                     self.close_upvalues(cur_base + a);
                     Ok(())
                 }
+                Op::StepRepeat => {
+                    let mut r = Ok(());
+                    if self.fuel.is_some() {
+                        let line = self.line_of(cur_func, inst_ip);
+                        r = self.consume_fuel(line);
+                    }
+                    if r.is_ok() {
+                        match self.loops.last_mut() {
+                            Some(LoopState::Repeat { remaining }) => {
+                                if *remaining > 0 {
+                                    *remaining -= 1;
+                                } else {
+                                    self.loops.pop();
+                                    ip = aux as usize;
+                                }
+                            }
+                            _ => {
+                                r = Err(KError::runtime(
+                                    "Internal repeat state error",
+                                    self.line_of(cur_func, inst_ip),
+                                ));
+                            }
+                        }
+                    }
+                    r
+                }
                 _ => {
                     self.frames[frame_idx].ip = ip;
                     let res = self.exec_cold_op(
@@ -1109,7 +1135,6 @@ impl Vm {
         Ok(())
     }
 
-    #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn exec_cold_op(
@@ -1264,24 +1289,6 @@ impl Vm {
                 };
                 self.loops.push(LoopState::Repeat { remaining: n });
             }
-            Op::StepRepeat => {
-                self.consume_fuel(line)?;
-                let keep_going = match self.loops.last_mut() {
-                    Some(LoopState::Repeat { remaining }) if *remaining > 0 => {
-                        *remaining -= 1;
-                        true
-                    }
-                    Some(LoopState::Repeat { .. }) => false,
-                    _ => return Err(KError::runtime("Internal repeat state error", line)),
-                };
-                if !keep_going {
-                    self.loops.pop();
-                    *ip_ref = aux as usize;
-                    if let Some(top) = self.frames.last_mut() {
-                        top.ip = *ip_ref;
-                    }
-                }
-            }
             Op::ExitLoop => {
                 self.loops.pop();
             }
@@ -1310,6 +1317,18 @@ impl Vm {
             Op::CallMethod => {
                 let obj = self.regs[base + a];
                 let arg_start = base + a + 1;
+                // Fast path: `list.add(x)` needs no argument Vec or method String.
+                if b == 1
+                    && let Value::Obj(id) = obj
+                    && self.const_str(aux as usize) == "add"
+                {
+                    let item = self.regs[arg_start];
+                    if let Some(Obj::List(list)) = self.arena.get_mut(id) {
+                        list.push(item);
+                        self.regs[base + c] = Value::None;
+                        return Ok(());
+                    }
+                }
                 let args = self.regs[arg_start..arg_start + b].to_vec();
                 let method = self.const_str(aux as usize).to_string();
                 match self.dispatch_method(obj, &method, &args, c as u8, func_id, inst_ip, host)? {
@@ -1386,10 +1405,11 @@ impl Vm {
                 self.regs[base + a] = self.arena.alloc_closure(child_id, uvs, line)?;
             }
             Op::Print => {
-                let text = self
-                    .arena
-                    .display_raw(self.regs[base + a], &self.intern, &self.shapes);
-                host.write_out(&format!("{text}\n"));
+                let mut text =
+                    self.arena
+                        .display_raw(self.regs[base + a], &self.intern, &self.shapes);
+                text.push('\n');
+                host.write_out(&text);
             }
             Op::Show => {
                 let val = self.regs[base + a];
@@ -2015,7 +2035,6 @@ impl Vm {
         }
     }
 
-    #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn dispatch_method(

@@ -906,3 +906,40 @@ fn v033_immediate_ops_preserve_overflow_and_float_semantics() {
     let cmp_err = exec("print \"a\" < 5\n").expect_err("cmp mismatch must error");
     assert!(cmp_err.contains("Cannot compare"), "{cmp_err}");
 }
+
+#[test]
+fn local_operands_and_logic_keep_evaluation_order() {
+    let src = r#"
+when run():
+    x = true
+    x = false or x
+    print x
+    n = 1
+    when bump():
+        n = 100
+        return 0
+    end
+    print n + bump()
+    a = 7
+    b = 2
+    a = b - a
+    print a
+end
+run()
+"#;
+    assert_eq!(exec(src).expect("runs"), "true\n1\n-5\n");
+}
+
+#[test]
+fn list_add_repeat_and_text_equality_fast_paths() {
+    let src = r#"
+items = []
+repeat 3 times:
+    items.add("a")
+end
+print len(items)
+print items[0] == "a"
+print items[0] == "b"
+"#;
+    assert_eq!(exec(src).expect("runs"), "3\ntrue\nfalse\n");
+}

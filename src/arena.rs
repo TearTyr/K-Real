@@ -266,6 +266,13 @@ impl Arena {
 
     /// Iterative structural equality (never recurses on the native stack).
     pub fn values_equal(&self, a: Value, b: Value, intern: &Interner, shapes: &ShapeTable) -> bool {
+        // Scalars first, so comparing them never allocates the work stack.
+        match (a, b) {
+            (Value::Sym(i), Value::Sym(j)) => return i == j,
+            (Value::Bool(i), Value::Bool(j)) => return i == j,
+            (Value::None, Value::None) => return true,
+            _ => {}
+        }
         let mut stack = vec![(a, b, 0usize)];
         while let Some((x, y, depth)) = stack.pop() {
             if depth > MAX_EQ_DEPTH {
@@ -478,6 +485,8 @@ impl Arena {
             }
         }
 
+        // One scratch buffer for the whole collection, not one Vec per object.
+        let mut children = Vec::new();
         while let Some(id) = mark_stack.pop() {
             let Some(slot) = self.slots.get_mut(id.0 as usize) else {
                 continue;
@@ -486,7 +495,6 @@ impl Arena {
             let Some(obj) = slot.obj.as_ref() else {
                 continue;
             };
-            let mut children = Vec::new();
             match obj {
                 Obj::Text(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
                 Obj::Upvalue(UpvalueState::Closed(v)) => {
@@ -534,7 +542,7 @@ impl Arena {
                     }
                 }
             }
-            for child in children {
+            for child in children.drain(..) {
                 self.mark_gray(child, &mut mark_stack);
             }
         }

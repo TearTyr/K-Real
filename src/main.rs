@@ -48,6 +48,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 cfg.script_args,
                 Some(cfg.path),
             );
+            host.buffer_if_piped();
             if is_krc_bytes(&bytes) || cfg.path.ends_with(".krc") {
                 let program = decode_krc(&bytes).map_err(|e| e.to_string())?;
                 run_program_with_fuel(program, &mut host, cfg.fuel, None)?;
