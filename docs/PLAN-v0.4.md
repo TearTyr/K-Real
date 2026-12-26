@@ -29,7 +29,8 @@ direct `.wasm` backend, and profile-guided native JIT).
 - 0.4.0: bundling, the smallest int literal, `kreal dump`, and full `docs/GEC.md` opcode/allocation spec are done.
 - 0.4.1: `compiler/lexer.kr` matches the Rust lexer (`tests/selfhost_tests.rs`).
 - 0.4.2: `compiler/parser.kr` matches the Rust parser (`tests/selfhost_tests.rs`).
-- 0.4.3 (in progress): `compiler/gec.kr` writer (with negative parity checks) and `compiler/codegen.kr` Slices 1-4 (full `src/kir.rs` parity) added and byte-tested against Rust; `compiler/build.kr` bundler next.
+- 0.4.3: `compiler/gec.kr`, `compiler/codegen.kr` (Slices 1-4), `compiler/bundler.kr`, and `compiler/build.kr` complete and byte-tested against Rust (`tests/selfhost_tests.rs`).
+- 0.4.4: 3-stage bootstrap (`A == B == C`) and `tickets.gec` parity gated in `.github/workflows/ci.yml`.
 - Found on the way and fixed: imported files could not call built-ins such as `len`.
 
 ## Phases and gates

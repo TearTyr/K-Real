@@ -1,0 +1,55 @@
+# Self-hosted K-Real compiler CLI (matches `kreal build`):
+#   kreal run --allow-fs compiler/build.kr -- input.kr [-o out.gec]
+use sys
+use sys.fs
+use "./bundler.kr"
+
+when read_source(path):
+    try:
+        return {source: fs.read(path), error: none}
+    catch err:
+        return {source: "", error: "Cannot open module '{path}': {err}"}
+    end
+end
+
+when parse_args(argv):
+    input_path = none
+    out_path = none
+    i = 0
+    n = len(argv)
+    while i < n:
+        arg = argv[i]
+        if arg == "-o":
+            if i + 1 >= n:
+                return {input_path: none, out_path: none, error: "Missing output path after '-o'"}
+            end
+            out_path = argv[i + 1]
+            i += 2
+        elseif input_path is none:
+            input_path = arg
+            i += 1
+        else:
+            return {input_path: none, out_path: none, error: "Unexpected argument '{arg}'"}
+        end
+    end
+    if input_path is none:
+        return {input_path: none, out_path: none, error: "Missing input file path"}
+    end
+    if out_path is none:
+        if input_path.ends_with(".kr"):
+            out_path = input_path.slice(0, len(input_path) - 3) + ".gec"
+        else:
+            out_path = input_path + ".gec"
+        end
+    end
+    return {input_path: input_path, out_path: out_path, error: none}
+end
+
+cfg = parse_args(sys.args())
+assert cfg.error is none, cfg.error
+entry_src = read_source(cfg.input_path)
+assert entry_src.error is none, entry_src.error
+built = bundler.build_bytes(entry_src.source, cfg.input_path, read_source)
+assert built.error is none, built.error
+fs.write_bytes(cfg.out_path, built.bytes)
+print "Built {cfg.out_path}"

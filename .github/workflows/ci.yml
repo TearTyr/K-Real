@@ -60,6 +60,13 @@ jobs:
             diff -u <(./target/release/kreal dump --tokens "$f") <(./target/release/kreal run --allow-fs compiler/dump_tokens.kr -- "$f")
             diff -u <(./target/release/kreal dump --ast "$f") <(./target/release/kreal run --allow-fs compiler/dump_ast.kr -- "$f")
           done
+          ./target/release/kreal build compiler/build.kr -o /tmp/gec_a.gec
+          ./target/release/kreal run --allow-fs /tmp/gec_a.gec -- compiler/build.kr -o /tmp/gec_b.gec
+          ./target/release/kreal run --allow-fs /tmp/gec_b.gec -- compiler/build.kr -o /tmp/gec_c.gec
+          cmp /tmp/gec_a.gec /tmp/gec_b.gec
+          cmp /tmp/gec_b.gec /tmp/gec_c.gec
+          ./target/release/kreal run --allow-fs /tmp/gec_b.gec -- examples/ticket_system.kr -o /tmp/tickets_b.gec
+          cmp /tmp/tickets.gec /tmp/tickets_b.gec
           printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > /tmp/ci_smoke.kr
           ./target/release/kreal test /tmp/ci_smoke.kr
           printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'

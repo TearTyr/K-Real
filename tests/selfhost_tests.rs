@@ -1020,3 +1020,119 @@ print compiled.error
         assert!(host.output.contains(needle), "{}", host.output);
     }
 }
+
+#[test]
+fn bundler_matches_rust_and_runs_without_sources() {
+    let main_src = concat!(
+        "use \"./a.kr\"\n",
+        "use \"./b.kr\"\n",
+        "print a.total([1, 2, 3]) + b.extra()\n",
+    );
+    let a_src = concat!(
+        "use \"./sub/c.kr\"\n",
+        "when total(xs):\n",
+        "    return c.double(len(xs))\n",
+        "end\n",
+    );
+    let b_src = concat!(
+        "use \"./sub/c\"\n",
+        "when extra():\n",
+        "    return c.double(1)\n",
+        "end\n",
+    );
+    let c_src = "when double(n):\n    return n * 2\nend\n";
+
+    let mut rhost = BufferHost::new();
+    rhost.modules.insert("a.kr".to_string(), a_src.to_string());
+    rhost.modules.insert("b.kr".to_string(), b_src.to_string());
+    rhost
+        .modules
+        .insert("sub/c.kr".to_string(), c_src.to_string());
+    let rust_prog = compile_bundle(main_src, "main.kr", &mut rhost).expect("rust bundle");
+    let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
+
+    let driver = r#"
+use sys.fs
+use "./bundler.kr"
+
+when read_src(path):
+    try:
+        return { source: fs.read(path), error: none }
+    catch err:
+        return { source: "", error: err }
+    end
+end
+
+built = bundler.build_bytes(fs.read("main.kr"), "main.kr", read_src)
+assert built.error is none
+fs.write_bytes("bundle.gec", built.bytes)
+"#;
+    let mut khost = BufferHost::new();
+    khost.allow_fs = true;
+    khost.files.insert("main.kr".to_string(), main_src.to_string());
+    khost.files.insert("a.kr".to_string(), a_src.to_string());
+    khost.files.insert("b.kr".to_string(), b_src.to_string());
+    khost.files.insert("sub/c.kr".to_string(), c_src.to_string());
+    khost
+        .modules
+        .insert("lexer.kr".to_string(), LEXER.to_string());
+    khost
+        .modules
+        .insert("parser.kr".to_string(), PARSER.to_string());
+    khost
+        .modules
+        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+    khost
+        .modules
+        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+    khost
+        .modules
+        .insert("bundler.kr".to_string(), include_str!("../compiler/bundler.kr").to_string());
+    run_source(driver, &mut khost).expect("K-Real bundler should run");
+
+    let kreal_bytes = khost.byte_files.get("bundle.gec").expect("bundle written");
+    assert_eq!(kreal_bytes, &rust_bytes);
+
+    let mut clean = BufferHost::new();
+    run_program_with_fuel(decode_gec(kreal_bytes).expect("decode"), &mut clean, None, None)
+        .expect("run bundled .gec without sources");
+    assert_eq!(clean.output, "8\n");
+}
+
+#[test]
+fn bundler_rejects_import_cycles() {
+    let driver = r#"
+use sys.fs
+use "./bundler.kr"
+
+when read_src(path):
+    try:
+        return { source: fs.read(path), error: none }
+    catch err:
+        return { source: "", error: err }
+    end
+end
+
+built = bundler.build_bytes(fs.read("a.kr"), "a.kr", read_src)
+assert built.error is not none
+print built.error
+"#;
+    let mut host = BufferHost::new();
+    host.allow_fs = true;
+    host.files
+        .insert("a.kr".to_string(), "use \"./b.kr\"\n".to_string());
+    host.files
+        .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
+    host.modules
+        .insert("lexer.kr".to_string(), LEXER.to_string());
+    host.modules
+        .insert("parser.kr".to_string(), PARSER.to_string());
+    host.modules
+        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+    host.modules
+        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+    host.modules
+        .insert("bundler.kr".to_string(), include_str!("../compiler/bundler.kr").to_string());
+    run_source(driver, &mut host).expect("cycle check should run");
+    assert!(host.output.contains("Circular import"), "{}", host.output);
+}

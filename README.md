@@ -100,7 +100,7 @@ Thin isolated FFI shim in `crates/kreal-wasm/` keeps core `kreal` `#![forbid(uns
 - [x] **v0.1.0 (Foundation):** Spec, zero-dep Rust bytecode compiler & VM, `print`/`show`, `when`, `model`, `match`, `try/catch`, loops, `use math`, CI + WASM lib check.
 - [x] **v0.2.0 (Stdlib, REPL, Web & Tooling):** `kreal repl`, expanded `text`/`list`/`map`, `input()`, `json`/`sys`/`random`, math extras, gated `sys.fs` & `sys.env`, `crates/kreal-wasm` + browser playground, benchmark harness, and multi-platform GitHub Releases.
 - [x] **v0.3.0 (Performance Engine):** Register bytecode VM + `.gec` bundling/verifier, hidden shapes & field/map/method inline caches, `InlineText`, pure `map`/`filter` kernels, closures/upvalues, multi-file `.kr` imports, methods in `model`, `use bit`, and iterative cycle-collecting Arena GC (13/13 vs Python in CI).
-- [ ] **v0.4 (Self-hosted front end):** K-Real compiler matching Rust byte for byte (`lexer.kr` and `parser.kr` done; codegen/writer next). See [`docs/PLAN-v0.4.md`](docs/PLAN-v0.4.md).
+- [x] **v0.4 (Self-hosted front end):** K-Real compiler matching Rust byte for byte (`lexer.kr`, `parser.kr`, `codegen.kr`, `gec.kr`, `bundler.kr`, `build.kr`) with 3-stage CI bootstrap (`A == B == C`). See [`docs/PLAN-v0.4.md`](docs/PLAN-v0.4.md).
 - [ ] **v0.5+ (Native):** JIT/AOT back end. **Later:** type hints, `async`, HTTP server.
 
 ## Docs
