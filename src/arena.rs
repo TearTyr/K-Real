@@ -479,7 +479,10 @@ impl Arena {
     /// Iterative tri-color mark-sweep collector. Reclaims cycles without native recursion.
     pub fn collect(&mut self, roots: impl IntoIterator<Item = Value>) {
         let mut mark_stack = Vec::new();
+        // Values this collection has to look at. It sets how soon the next one runs.
+        let mut scanned = 0usize;
         for root in roots {
+            scanned += 1;
             if let Value::Obj(id) = root {
                 self.mark_gray(id, &mut mark_stack);
             }
@@ -506,6 +509,7 @@ impl Arena {
                     children.extend_from_slice(upvalues);
                 }
                 Obj::List(items) => {
+                    scanned += items.len();
                     for &item in items {
                         if let Value::Obj(child) = item {
                             children.push(child);
@@ -562,7 +566,12 @@ impl Arena {
         self.live_count = live;
         self.collections += 1;
         self.remembered.clear();
-        self.gc_threshold = (live.saturating_mul(2)).max(INITIAL_GC_THRESHOLD);
+        // Without the `scanned` term, a long list of numbers would be rescanned
+        // every few hundred allocations.
+        self.gc_threshold = live
+            .saturating_mul(2)
+            .max(live.saturating_add(scanned / 4))
+            .max(INITIAL_GC_THRESHOLD);
     }
 
     fn mark_gray(&mut self, id: ObjId, mark_stack: &mut Vec<ObjId>) {

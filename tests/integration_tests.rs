@@ -943,3 +943,41 @@ print items[0] == "b"
 "#;
     assert_eq!(exec(src).expect("runs"), "3\ntrue\nfalse\n");
 }
+
+#[test]
+fn method_fast_paths_loops_and_modulo() {
+    let src = r#"
+use math
+
+model Counter:
+    n = 0
+    when bump(by):
+        self.n += by
+        return self.n
+    end
+end
+
+when run():
+    c = Counter()
+    m = { a: 1 }
+    total = 0
+    for each i in range(10):
+        total += i % 3
+    end
+    print total
+    print c.bump(2)
+    print c.bump(3)
+    print m.get("a")
+    print m.get("zz", 9)
+    print m.has("a")
+    print m.has("zz")
+    print math.floor(2.5)
+    print -7 % 3
+end
+run()
+"#;
+    assert_eq!(
+        exec(src).expect("runs"),
+        "9\n2\n5\n1\n9\ntrue\nfalse\n2\n-1\n"
+    );
+}

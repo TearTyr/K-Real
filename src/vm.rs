@@ -946,6 +946,53 @@ impl Vm {
                     self.close_upvalues(cur_base + a);
                     Ok(())
                 }
+                Op::Mod => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    // A positive divisor can neither divide by zero nor overflow.
+                    if let (Value::Int(i), Value::Int(j)) = (x, y)
+                        && j > 0
+                    {
+                        self.regs[cur_base + a] = Value::Int(i % j);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_mod(x, y, line).map(|v| {
+                            self.regs[cur_base + a] = v;
+                        })
+                    }
+                }
+                Op::StepIter => {
+                    let mut r = Ok(());
+                    if self.fuel.is_some() {
+                        let line = self.line_of(cur_func, inst_ip);
+                        r = self.consume_fuel(line);
+                    }
+                    let mut next = None;
+                    if r.is_ok() {
+                        match self.loops.last_mut() {
+                            Some(LoopState::Iter { items, index }) => {
+                                next = items.get(*index).copied();
+                                *index += 1;
+                                if next.is_none() {
+                                    self.loops.pop();
+                                    ip = aux as usize;
+                                }
+                            }
+                            _ => {
+                                r = Err(KError::runtime(
+                                    "Internal iterator state error",
+                                    self.line_of(cur_func, inst_ip),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(val) = next {
+                        let line = self.line_of(cur_func, inst_ip);
+                        r = self.store_slot(a == 1, bx_of(word), cur_base, val, line);
+                    }
+                    r
+                }
                 Op::StepRepeat => {
                     let mut r = Ok(());
                     if self.fuel.is_some() {
@@ -982,7 +1029,6 @@ impl Vm {
                         cur_base,
                         inst_ip,
                         cur_closure,
-                        &mut ip,
                         host,
                     );
                     if res.is_ok() {
@@ -1146,7 +1192,6 @@ impl Vm {
         base: usize,
         inst_ip: usize,
         cur_closure: Option<ObjId>,
-        ip_ref: &mut usize,
         host: &mut dyn Host,
     ) -> Result<(), KError> {
         let a = usize::from(a_of(word));
@@ -1235,10 +1280,6 @@ impl Vm {
                 self.regs[base + a] =
                     self.exec_div(self.regs[base + b], self.regs[base + c], line)?;
             }
-            Op::Mod => {
-                self.regs[base + a] =
-                    self.exec_mod(self.regs[base + b], self.regs[base + c], line)?;
-            }
             Op::Pow => {
                 self.regs[base + a] =
                     self.exec_pow(self.regs[base + b], self.regs[base + c], line)?;
@@ -1250,26 +1291,6 @@ impl Vm {
             Op::EnterIter => {
                 let items = self.collect_iter_items(self.regs[base + a], line)?;
                 self.loops.push(LoopState::Iter { items, index: 0 });
-            }
-            Op::StepIter => {
-                self.consume_fuel(line)?;
-                let next_val = match self.loops.last_mut() {
-                    Some(LoopState::Iter { items, index }) => {
-                        let val = items.get(*index).copied();
-                        *index += 1;
-                        val
-                    }
-                    _ => return Err(KError::runtime("Internal iterator state error", line)),
-                };
-                if let Some(val) = next_val {
-                    self.store_slot(a == 1, bx_of(word), base, val, line)?;
-                } else {
-                    self.loops.pop();
-                    *ip_ref = aux as usize;
-                    if let Some(top) = self.frames.last_mut() {
-                        top.ip = *ip_ref;
-                    }
-                }
             }
             Op::EnterRepeat => {
                 let n = match self.regs[base + a] {
@@ -1317,17 +1338,16 @@ impl Vm {
             Op::CallMethod => {
                 let obj = self.regs[base + a];
                 let arg_start = base + a + 1;
-                // Fast path: `list.add(x)` needs no argument Vec or method String.
-                if b == 1
-                    && let Value::Obj(id) = obj
-                    && self.const_str(aux as usize) == "add"
-                {
-                    let item = self.regs[arg_start];
-                    if let Some(Obj::List(list)) = self.arena.get_mut(id) {
-                        list.push(item);
-                        self.regs[base + c] = Value::None;
-                        return Ok(());
-                    }
+                if self.call_method_fast(
+                    base + a,
+                    b,
+                    c as u8,
+                    base + c,
+                    aux as usize,
+                    func_id,
+                    inst_ip,
+                )? {
+                    return Ok(());
                 }
                 let args = self.regs[arg_start..arg_start + b].to_vec();
                 let method = self.const_str(aux as usize).to_string();
@@ -2032,6 +2052,80 @@ impl Vm {
                 format!("Cannot iterate over {}", self.arena.type_name(other)),
                 line,
             )),
+        }
+    }
+
+    /// Common method calls that need no argument `Vec` or method `String`.
+    /// Returns `false` to fall back to `dispatch_method`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn call_method_fast(
+        &mut self,
+        obj_reg: usize,
+        argc: usize,
+        dst_reg: u8,
+        dst: usize,
+        name_idx: usize,
+        func_id: u32,
+        ip: usize,
+    ) -> Result<bool, KError> {
+        let Some(ConstVal::Text(name)) = self.program.consts.get(name_idx) else {
+            return Ok(false);
+        };
+        let first = obj_reg + 1;
+        match self.regs[obj_reg] {
+            Value::Module(MOD_MATH) => {
+                let line = self.line_of(func_id, ip);
+                let val = call_math(name, &self.regs[first..first + argc], &self.arena, line)?;
+                self.regs[dst] = val;
+                Ok(true)
+            }
+            Value::Obj(id) => match self.arena.get(id) {
+                Some(Obj::List(_)) if name == "add" && argc == 1 => {
+                    let item = self.regs[first];
+                    if let Some(Obj::List(list)) = self.arena.get_mut(id) {
+                        list.push(item);
+                    }
+                    self.regs[dst] = Value::None;
+                    Ok(true)
+                }
+                Some(Obj::Map(map))
+                    if (name == "get" && (1..=2).contains(&argc))
+                        || (name == "has" && argc == 1) =>
+                {
+                    let Some(key) = self.arena.str_of(self.regs[first], &self.intern) else {
+                        return Ok(false);
+                    };
+                    let found = self
+                        .intern
+                        .lookup(key)
+                        .and_then(|sym| map.get(sym, &self.shapes));
+                    let val = if name == "has" {
+                        Value::Bool(found.is_some())
+                    } else if argc == 2 {
+                        found.unwrap_or(self.regs[first + 1])
+                    } else {
+                        found.unwrap_or(Value::None)
+                    };
+                    self.regs[dst] = val;
+                    Ok(true)
+                }
+                Some(Obj::Instance(inst)) => {
+                    let model_id = inst.model_id;
+                    let method = self
+                        .intern
+                        .lookup(name)
+                        .and_then(|sym| self.arena.model_def(model_id)?.methods.get(&sym).copied());
+                    let Some(fid) = method else {
+                        return Ok(false);
+                    };
+                    // `self` and the arguments already sit in consecutive registers.
+                    self.push_fn_frame(fid, None, obj_reg, argc + 1, dst_reg, func_id, ip)?;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            },
+            _ => Ok(false),
         }
     }
 
