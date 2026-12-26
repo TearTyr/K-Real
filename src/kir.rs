@@ -757,8 +757,19 @@ impl FnCompiler<'_> {
                     let k = self.add_const(ConstVal::Text(name.clone()))?;
                     let ic = self.alloc_ic(line)?;
                     let aux = (u32::from(ic) << 16) | u32::from(k);
-                    let obj_r = self.alloc_temp(line)?;
-                    self.compile_expr_into(object, obj_r)?;
+                    let mark = self.temp_top;
+                    let rhs_simple = matches!(
+                        &value.kind,
+                        ExprKind::Int(_)
+                            | ExprKind::Float(_)
+                            | ExprKind::Text(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Var(_)
+                    ) || matches!(
+                        &value.kind,
+                        ExprKind::Field { object: sub, .. } if matches!(sub.kind, ExprKind::Var(_))
+                    );
+                    let obj_r = self.operand(object, rhs_simple)?;
                     let val_r = self.alloc_temp(line)?;
                     if let Some(bin_op) = op {
                         self.emit_pair(abc(Op::GetField, val_r, obj_r, 0), aux, line);
@@ -767,7 +778,7 @@ impl FnCompiler<'_> {
                         self.compile_expr_into(value, val_r)?;
                     }
                     self.emit_pair(abc(Op::SetField, obj_r, val_r, 0), aux, line);
-                    self.free_temp(obj_r);
+                    self.temp_top = mark;
                 }
                 AssignTarget::Index { object, index } => {
                     let obj_r = self.alloc_temp(line)?;
@@ -1522,10 +1533,10 @@ impl FnCompiler<'_> {
                 let k = self.add_const(ConstVal::Text(name.clone()))?;
                 let ic = self.alloc_ic(line)?;
                 let aux = (u32::from(ic) << 16) | u32::from(k);
-                let obj_r = self.alloc_temp(line)?;
-                self.compile_expr_into(object, obj_r)?;
+                let mark = self.temp_top;
+                let obj_r = self.operand(object, true)?;
                 self.emit_pair(abc(Op::GetField, dst, obj_r, 0), aux, line);
-                self.free_temp(obj_r);
+                self.temp_top = mark;
             }
             ExprKind::MethodCall {
                 object,

@@ -5,7 +5,7 @@ use crate::error::KError;
 use crate::intern::Interner;
 use crate::json::{parse_json, stringify_json};
 use crate::shape::ShapeTable;
-use crate::value::{Obj, ObjId, Value, builtin_name};
+use crate::value::{INLINE_TEXT_MAX, Obj, ObjId, Value, builtin_name};
 use crate::{Host, MAX_FS_BYTES};
 
 const I64_UPPER_EXCL: f64 = 9_223_372_036_854_775_808.0;
@@ -198,7 +198,43 @@ pub fn call_list_method(
                 let Some(Obj::List(items)) = ctx.arena.get(list_id) else {
                     return Err(KError::runtime("Internal error: expected list", line));
                 };
-                let mut out = String::new();
+                let mut cap = 0usize;
+                let mut all_text = true;
+                for (idx, &item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        cap = cap.saturating_add(sep.len());
+                    }
+                    if let Some(piece) = ctx.arena.str_of(item, ctx.intern) {
+                        cap = cap.saturating_add(piece.len());
+                    } else {
+                        all_text = false;
+                        cap = cap.saturating_add(8);
+                    }
+                }
+                if all_text && cap > MAX_FS_BYTES {
+                    return Err(KError::runtime(
+                        "join() result exceeds 16 MiB limit",
+                        line,
+                    ));
+                }
+                if all_text && cap <= INLINE_TEXT_MAX {
+                    let mut buf = [0u8; INLINE_TEXT_MAX];
+                    let mut pos = 0usize;
+                    let sb = sep.as_bytes();
+                    for (idx, &item) in items.iter().enumerate() {
+                        if idx > 0 {
+                            buf[pos..pos + sb.len()].copy_from_slice(sb);
+                            pos += sb.len();
+                        }
+                        if let Some(piece) = ctx.arena.str_of(item, ctx.intern) {
+                            let pb = piece.as_bytes();
+                            buf[pos..pos + pb.len()].copy_from_slice(pb);
+                            pos += pb.len();
+                        }
+                    }
+                    return ctx.arena.alloc_inline_bytes(&buf[..pos], line);
+                }
+                let mut out = String::with_capacity(cap.min(MAX_FS_BYTES));
                 for (idx, &item) in items.iter().enumerate() {
                     if idx > 0 {
                         if out.len().saturating_add(sep.len()) > MAX_FS_BYTES {
@@ -270,10 +306,30 @@ pub fn call_text_method(
         }
         "upper" => {
             expect_argc(method, 0, args.len(), line)?;
+            if s.is_ascii() {
+                if s.len() <= INLINE_TEXT_MAX {
+                    let mut buf = [0u8; INLINE_TEXT_MAX];
+                    for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
+                        *dst = b.to_ascii_uppercase();
+                    }
+                    return ctx.arena.alloc_inline_bytes(&buf[..s.len()], line);
+                }
+                return ctx.arena.alloc_text(s.to_ascii_uppercase(), line);
+            }
             ctx.arena.alloc_text(s.to_uppercase(), line)
         }
         "lower" => {
             expect_argc(method, 0, args.len(), line)?;
+            if s.is_ascii() {
+                if s.len() <= INLINE_TEXT_MAX {
+                    let mut buf = [0u8; INLINE_TEXT_MAX];
+                    for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
+                        *dst = b.to_ascii_lowercase();
+                    }
+                    return ctx.arena.alloc_inline_bytes(&buf[..s.len()], line);
+                }
+                return ctx.arena.alloc_text(s.to_ascii_lowercase(), line);
+            }
             ctx.arena.alloc_text(s.to_lowercase(), line)
         }
         "trim" => {
@@ -297,6 +353,31 @@ pub fn call_text_method(
         }
         "split" => {
             expect_argc(method, 1, args.len(), line)?;
+            if let Value::Sym(sym) = args[0] {
+                let sep = ctx.intern.get(sym);
+                let mut parts = Vec::with_capacity(4);
+                if sep.is_empty() {
+                    for (i, c) in s.char_indices() {
+                        parts.push(ctx.arena.alloc_text_str(&s[i..i + c.len_utf8()], line)?);
+                    }
+                } else {
+                    for piece in s.split(sep) {
+                        parts.push(ctx.arena.alloc_text_str(piece, line)?);
+                    }
+                }
+                return ctx.arena.alloc_list(parts, line);
+            }
+            let sep_ascii = as_text(args[0], ctx.arena, ctx.intern, method, line).map(|sep| {
+                let b = sep.as_bytes();
+                (b.len() == 1 && b[0].is_ascii()).then_some(b[0])
+            })?;
+            if let Some(byte) = sep_ascii {
+                let mut parts = Vec::with_capacity(4);
+                for piece in s.split(char::from(byte)) {
+                    parts.push(ctx.arena.alloc_text_str(piece, line)?);
+                }
+                return ctx.arena.alloc_list(parts, line);
+            }
             let ranges: Vec<(usize, usize)> = {
                 let sep = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
                 if sep.is_empty() {
@@ -327,6 +408,29 @@ pub fn call_text_method(
             let to = as_text(args[1], ctx.arena, ctx.intern, method, line)?;
             if from.is_empty() {
                 return Err(KError::runtime("replace() pattern cannot be empty", line));
+            }
+            if from.len() == 1 && to.len() == 1 && from.is_ascii() && to.is_ascii() {
+                let fb = from.as_bytes()[0];
+                let tb = to.as_bytes()[0];
+                if s.len() <= INLINE_TEXT_MAX {
+                    let mut buf = [0u8; INLINE_TEXT_MAX];
+                    for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
+                        *dst = if b == fb { tb } else { b };
+                    }
+                    return ctx.arena.alloc_inline_bytes(&buf[..s.len()], line);
+                }
+                let tch = char::from(tb);
+                let mut out = String::with_capacity(s.len());
+                let mut start = 0usize;
+                for (idx, &b) in s.as_bytes().iter().enumerate() {
+                    if b == fb {
+                        out.push_str(&s[start..idx]);
+                        out.push(tch);
+                        start = idx + 1;
+                    }
+                }
+                out.push_str(&s[start..]);
+                return ctx.arena.alloc_text(out, line);
             }
             let grows = to.len() > from.len();
             let mut out = String::with_capacity(s.len());

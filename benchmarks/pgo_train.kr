@@ -1,33 +1,100 @@
+use math
+use json
+
 when walk(d):
-    if d <= 1:
-        return 1
-    end
+    if d <= 1: return 1 end
     return walk(d - 1) + walk(d - 2)
 end
 
-when spin(limit):
-    k = 0
-    acc = 0
-    while k < limit:
-        acc += k
-        k += 1
+when make_adder(amount):
+    return when(x): return x + amount end
+end
+
+model Particle:
+    x
+    speed
+    hits = 0
+    when step(limit):
+        self.x += self.speed
+        if self.x > limit:
+            self.x -= limit
+            self.hits += 1
+        end
     end
+end
+
+when build(depth):
+    if depth == 0: return { left: none, right: none } end
+    return { left: build(depth - 1), right: build(depth - 1) }
+end
+
+when count_tree(node):
+    if node.left is none: return 1 end
+    return 1 + count_tree(node.left) + count_tree(node.right)
+end
+
+when train_all():
+    acc = 0
+    for each i in range(50000):
+        if i % 3 == 0: acc += i else: acc -= 1 end
+    end
+    total_f = 0.0
+    for each i in range(1, 20000):
+        x = i * 0.001
+        total_f += math.sqrt(x * x + 1.0) - x
+    end
+    acc += math.floor(total_f * 1000.0)
+    nums = range(1000)
+    add3 = make_adder(3)
+    repeat 15 times:
+        picked = nums.filter(when(x): return x % 2 == 0 end).map(add3)
+        for each v in picked: acc += v end
+    end
+    group = []
+    for each i in range(200): group.add(Particle(x: i, speed: i % 13 + 1)) end
+    repeat 100 times:
+        for each p in group: p.step(1000) end
+    end
+    for each p in group: acc += p.x + p.hits end
+    for each i in range(6000):
+        line = "user-{i},active,north"
+        parts = line.split(",")
+        name = parts[0].upper()
+        if name.starts_with("USER") and line.contains("active"):
+            acc += len(name.replace("-", "_")) + len(parts.join(";"))
+        end
+    end
+    counts = {}
+    for each i in range(20000):
+        key = "k{i % 200}"
+        counts[key] = counts.get(key, 0) + 1
+    end
+    for each k in counts:
+        if counts.has(k): acc += counts[k] end
+    end
+    items = []
+    seed = 7
+    repeat 5000 times:
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        items.add(seed % 10000)
+    end
+    for each i in range(len(items)): items[i] = items[i] + 1 end
+    items.sort()
+    while len(items) > 0: acc += items.pop() % 3 end
+    for each i in range(1500):
+        rec = { id: i, name: "user{i}", score: i % 100, tags: ["a", "b"] }
+        cp = json.parse(json.stringify(rec))
+        if cp.score >= 50: acc += cp.score + len(cp.tags) + len(cp.name) end
+    end
+    repeat 8 times: acc += count_tree(build(9)) end
     return acc
 end
 
-rows = []
-n = 0
-repeat 3000 times:
-    row = { id: n, tag: "open" }
-    rows.add(row)
-    if row.tag == "open":
-        n += 1
-    end
+ti = 0
+tacc = 0
+while ti < 20000:
+    tacc += ti % 7
+    ti += 1
 end
-total = 0
-while total < 100000:
-    total += 1
-end
-print walk(24)
-print spin(100000)
-print "rows {len(rows)} {total}"
+print walk(22)
+print train_all() + tacc

@@ -3,14 +3,15 @@ use crate::fasthash::FastMap;
 use crate::intern::{Interner, SymId};
 use crate::shape::ShapeTable;
 use crate::value::{
-    Instance, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name, module_name,
+    InlineText, Instance, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
+    module_name,
 };
 
 const MAX_EQ_DEPTH: usize = 64;
 const MAX_FORMAT_DEPTH: usize = 16;
 const MAX_FORMAT_BYTES: usize = 1024 * 1024;
 const MAX_CLONE_DEPTH: usize = 64;
-const INITIAL_GC_THRESHOLD: usize = 2048;
+const INITIAL_GC_THRESHOLD: usize = 24_576;
 
 /// Strings longer than this get a cached character index.
 const SHORT_TEXT: usize = 64;
@@ -64,6 +65,8 @@ pub struct Arena {
     gc_threshold: usize,
     collections: u64,
     remembered: Vec<ObjId>,
+    mark_stack: Vec<ObjId>,
+    children: Vec<ObjId>,
     text_index: FastMap<u64, TextIndex>,
 }
 
@@ -82,6 +85,8 @@ impl Arena {
             gc_threshold: INITIAL_GC_THRESHOLD,
             collections: 0,
             remembered: Vec::new(),
+            mark_stack: Vec::new(),
+            children: Vec::new(),
             text_index: FastMap::default(),
         }
     }
@@ -124,6 +129,30 @@ impl Arena {
         Ok(Value::Obj(self.alloc(Obj::Text(text), line)?))
     }
 
+    #[inline]
+    pub fn alloc_text_str(&mut self, s: &str, line: usize) -> Result<Value, KError> {
+        if s.is_empty() {
+            return Ok(Value::Sym(SymId(0)));
+        }
+        if let Some(it) = InlineText::from_str_fit(s) {
+            return Ok(Value::Obj(self.alloc(Obj::InlineText(it), line)?));
+        }
+        Ok(Value::Obj(self.alloc(Obj::Text(s.to_string()), line)?))
+    }
+
+    #[inline]
+    pub fn alloc_inline_bytes(&mut self, bytes: &[u8], line: usize) -> Result<Value, KError> {
+        if bytes.is_empty() {
+            return Ok(Value::Sym(SymId(0)));
+        }
+        if let Some(it) = InlineText::from_utf8_bytes(bytes) {
+            return Ok(Value::Obj(self.alloc(Obj::InlineText(it), line)?));
+        }
+        let s = std::str::from_utf8(bytes)
+            .map_err(|_| KError::runtime("Invalid UTF-8 text", line))?;
+        Ok(Value::Obj(self.alloc(Obj::Text(s.to_string()), line)?))
+    }
+
     pub fn alloc_list(&mut self, items: Vec<Value>, line: usize) -> Result<Value, KError> {
         Ok(Value::Obj(self.alloc(Obj::List(items), line)?))
     }
@@ -133,7 +162,7 @@ impl Arena {
     }
 
     pub fn alloc_model(&mut self, def: ModelDef, line: usize) -> Result<Value, KError> {
-        Ok(Value::Obj(self.alloc(Obj::Model(def), line)?))
+        Ok(Value::Obj(self.alloc(Obj::Model(Box::new(def)), line)?))
     }
 
     pub fn alloc_instance(&mut self, inst: Instance, line: usize) -> Result<Value, KError> {
@@ -229,6 +258,7 @@ impl Arena {
             Value::Sym(sym) => Some(intern.get(sym)),
             Value::Obj(id) => match self.get(id) {
                 Some(Obj::Text(s)) => Some(s.as_str()),
+                Some(Obj::InlineText(it)) => Some(it.as_str()),
                 _ => None,
             },
             _ => None,
@@ -274,7 +304,7 @@ impl Arena {
             Value::Fn(_) | Value::Builtin(_) => "function",
             Value::Module(_) => "module",
             Value::Obj(id) => match self.get(id) {
-                Some(Obj::Text(_)) => "text",
+                Some(Obj::Text(_) | Obj::InlineText(_)) => "text",
                 Some(Obj::List(_)) => "list",
                 Some(Obj::Map(_)) => "map",
                 Some(Obj::Model(_)) => "model",
@@ -295,6 +325,7 @@ impl Arena {
             Value::Fn(_) | Value::Builtin(_) | Value::Module(_) => true,
             Value::Obj(id) => match self.get(id) {
                 Some(Obj::Text(s)) => !s.is_empty(),
+                Some(Obj::InlineText(it)) => !it.is_empty(),
                 Some(Obj::List(l)) => !l.is_empty(),
                 Some(Obj::Map(m)) => !m.is_empty(),
                 Some(Obj::Model(_)) | Some(Obj::Instance(_)) | Some(Obj::Closure { .. }) => true,
@@ -395,11 +426,15 @@ impl Arena {
                 (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => {
                     match self.get(o) {
                         Some(Obj::Text(t)) if t.as_str() == intern.get(s) => {}
+                        Some(Obj::InlineText(t)) if t.as_str() == intern.get(s) => {}
                         _ => return false,
                     }
                 }
                 (Value::Obj(i), Value::Obj(j)) => match (self.get(i), self.get(j)) {
                     (Some(Obj::Text(s1)), Some(Obj::Text(s2))) if s1 == s2 => {}
+                    (Some(Obj::InlineText(s1)), Some(Obj::InlineText(s2))) if s1.as_str() == s2.as_str() => {}
+                    (Some(Obj::Text(s1)), Some(Obj::InlineText(s2))) if s1.as_str() == s2.as_str() => {}
+                    (Some(Obj::InlineText(s1)), Some(Obj::Text(s2))) if s1.as_str() == s2.as_str() => {}
                     (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
                         for (&v1, &v2) in l1.iter().zip(l2.iter()) {
                             stack.push((v1, v2, depth + 1));
@@ -503,6 +538,11 @@ impl Arena {
                                 out.push_str(s);
                                 out.push('"');
                             }
+                            Some(Obj::InlineText(it)) => {
+                                out.push('"');
+                                out.push_str(it.as_str());
+                                out.push('"');
+                            }
                             Some(Obj::Model(def)) => {
                                 out.push_str(&format!("<model {}>", intern.get(def.name)));
                             }
@@ -579,8 +619,9 @@ impl Arena {
     }
 
     /// Iterative tri-color mark-sweep collector. Reclaims cycles without native recursion.
-    pub fn collect(&mut self, roots: impl IntoIterator<Item = Value>) {
-        let mut mark_stack = Vec::new();
+    pub fn collect(&mut self, roots: impl IntoIterator<Item = Value>) -> bool {
+        let mut mark_stack = std::mem::take(&mut self.mark_stack);
+        mark_stack.clear();
         // Values this collection has to look at. It sets how soon the next one runs.
         let mut scanned = 0usize;
         for root in roots {
@@ -591,7 +632,8 @@ impl Arena {
         }
 
         // One scratch buffer for the whole collection, not one Vec per object.
-        let mut children = Vec::new();
+        let mut children = std::mem::take(&mut self.children);
+        children.clear();
         while let Some(id) = mark_stack.pop() {
             let Some(slot) = self.slots.get_mut(id.0 as usize) else {
                 continue;
@@ -601,7 +643,7 @@ impl Arena {
                 continue;
             };
             match obj {
-                Obj::Text(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
+                Obj::Text(_) | Obj::InlineText(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
                 Obj::Upvalue(UpvalueState::Closed(v)) => {
                     if let Value::Obj(child) = *v {
                         children.push(child);
@@ -654,9 +696,13 @@ impl Arena {
         }
 
         let mut live = 0usize;
+        let mut freed_model = false;
         for (idx, slot) in self.slots.iter_mut().enumerate() {
             if slot.obj.is_some() {
                 if slot.color == COLOR_WHITE {
+                    if matches!(slot.obj, Some(Obj::Model(_))) {
+                        freed_model = true;
+                    }
                     slot.obj = None;
                     self.free_list.push(idx as u32);
                     // The slot can be reused, so drop any index for the old text.
@@ -669,6 +715,8 @@ impl Arena {
                 }
             }
         }
+        self.mark_stack = mark_stack;
+        self.children = children;
         self.live_count = live;
         self.collections += 1;
         self.remembered.clear();
@@ -678,6 +726,7 @@ impl Arena {
             .saturating_mul(2)
             .max(live.saturating_add(scanned / 4))
             .max(INITIAL_GC_THRESHOLD);
+        freed_model
     }
 
     fn mark_gray(&mut self, id: ObjId, mark_stack: &mut Vec<ObjId>) {

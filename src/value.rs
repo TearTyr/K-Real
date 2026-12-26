@@ -110,7 +110,7 @@ impl OrderedMap {
 #[derive(Debug, Clone)]
 pub enum MapRepr {
     Shaped { shape: ShapeId, slots: Vec<Value> },
-    Dict(OrderedMap),
+    Dict(Box<OrderedMap>),
 }
 
 impl Default for MapRepr {
@@ -223,7 +223,7 @@ impl MapRepr {
         for (&k, &v) in shapes.keys_of(*shape).iter().zip(slots.iter()) {
             dict.insert(k, v);
         }
-        *self = Self::Dict(dict);
+        *self = Self::Dict(Box::new(dict));
     }
 }
 
@@ -247,12 +247,55 @@ pub enum UpvalueState {
     Closed(Value),
 }
 
+pub const INLINE_TEXT_MAX: usize = 31;
+
+/// Small UTF-8 string stored inline inside an arena `Obj` slot (zero heap alloc).
+#[derive(Debug, Clone, Copy)]
+pub struct InlineText {
+    len: u8,
+    buf: [u8; INLINE_TEXT_MAX],
+}
+
+impl InlineText {
+    #[inline]
+    pub fn from_str_fit(s: &str) -> Option<Self> {
+        let bytes = s.as_bytes();
+        if bytes.len() > INLINE_TEXT_MAX {
+            return None;
+        }
+        let mut buf = [0u8; INLINE_TEXT_MAX];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Some(Self { len: bytes.len() as u8, buf })
+    }
+
+    #[inline]
+    pub fn from_utf8_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > INLINE_TEXT_MAX || std::str::from_utf8(bytes).is_err() {
+            return None;
+        }
+        let mut buf = [0u8; INLINE_TEXT_MAX];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Some(Self { len: bytes.len() as u8, buf })
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 #[derive(Debug)]
 pub enum Obj {
     Text(String),
+    InlineText(InlineText),
     List(Vec<Value>),
     Map(MapRepr),
-    Model(ModelDef),
+    Model(Box<ModelDef>),
     Instance(Instance),
     Upvalue(UpvalueState),
     Closure { func_id: u32, upvalues: Vec<ObjId> },
