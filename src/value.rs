@@ -265,7 +265,10 @@ impl InlineText {
         }
         let mut buf = [0u8; INLINE_TEXT_MAX];
         buf[..bytes.len()].copy_from_slice(bytes);
-        Some(Self { len: bytes.len() as u8, buf })
+        Some(Self {
+            len: bytes.len() as u8,
+            buf,
+        })
     }
 
     #[inline]
@@ -275,7 +278,10 @@ impl InlineText {
         }
         let mut buf = [0u8; INLINE_TEXT_MAX];
         buf[..bytes.len()].copy_from_slice(bytes);
-        Some(Self { len: bytes.len() as u8, buf })
+        Some(Self {
+            len: bytes.len() as u8,
+            buf,
+        })
     }
 
     #[inline]

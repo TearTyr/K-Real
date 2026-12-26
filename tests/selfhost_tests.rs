@@ -830,8 +830,14 @@ print compiled.error
 "#;
 
     let bad_cases = [
-        ("when f():\n    const K = 1\n    K = 2\nend\n", "Cannot reassign"),
-        ("when f():\n    const K = 1\n    const K = 2\nend\n", "already defined"),
+        (
+            "when f():\n    const K = 1\n    K = 2\nend\n",
+            "Cannot reassign",
+        ),
+        (
+            "when f():\n    const K = 1\n    const K = 2\nend\n",
+            "already defined",
+        ),
         (
             "when f():\n    const K = 1\n    return when():\n        K = 2\n    end\nend\n",
             "Cannot reassign",
@@ -997,10 +1003,7 @@ print compiled.error
             "when o():\n    x = 1\n    model M:\n        when f(): return x end\n    end\nend\n",
             "cannot capture",
         ),
-        (
-            "when o():\n    test \"bad\":\n    end\nend\n",
-            "top level",
-        ),
+        ("when o():\n    test \"bad\":\n    end\nend\n", "top level"),
     ];
     for (src, needle) in bad_cases {
         assert!(kreal::compile_source(src).is_err());
@@ -1069,10 +1072,14 @@ fs.write_bytes("bundle.gec", built.bytes)
 "#;
     let mut khost = BufferHost::new();
     khost.allow_fs = true;
-    khost.files.insert("main.kr".to_string(), main_src.to_string());
+    khost
+        .files
+        .insert("main.kr".to_string(), main_src.to_string());
     khost.files.insert("a.kr".to_string(), a_src.to_string());
     khost.files.insert("b.kr".to_string(), b_src.to_string());
-    khost.files.insert("sub/c.kr".to_string(), c_src.to_string());
+    khost
+        .files
+        .insert("sub/c.kr".to_string(), c_src.to_string());
     khost
         .modules
         .insert("lexer.kr".to_string(), LEXER.to_string());
@@ -1085,17 +1092,23 @@ fs.write_bytes("bundle.gec", built.bytes)
     khost
         .modules
         .insert("codegen.kr".to_string(), CODEGEN.to_string());
-    khost
-        .modules
-        .insert("bundler.kr".to_string(), include_str!("../compiler/bundler.kr").to_string());
+    khost.modules.insert(
+        "bundler.kr".to_string(),
+        include_str!("../compiler/bundler.kr").to_string(),
+    );
     run_source(driver, &mut khost).expect("K-Real bundler should run");
 
     let kreal_bytes = khost.byte_files.get("bundle.gec").expect("bundle written");
     assert_eq!(kreal_bytes, &rust_bytes);
 
     let mut clean = BufferHost::new();
-    run_program_with_fuel(decode_gec(kreal_bytes).expect("decode"), &mut clean, None, None)
-        .expect("run bundled .gec without sources");
+    run_program_with_fuel(
+        decode_gec(kreal_bytes).expect("decode"),
+        &mut clean,
+        None,
+        None,
+    )
+    .expect("run bundled .gec without sources");
     assert_eq!(clean.output, "8\n");
 }
 

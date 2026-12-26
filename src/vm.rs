@@ -17,8 +17,8 @@ use crate::stdlib::{
     resolve_index, resolve_slice_bounds,
 };
 use crate::value::{
-    BUILTIN_NAMES, FuncId, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH, MOD_RANDOM,
-    INLINE_TEXT_MAX, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
+    BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
+    MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
 };
 use crate::verify::verify_program;
 
@@ -36,22 +36,54 @@ const METHOD_IC_SIZE: usize = 256;
 const MAP_IC_SIZE: usize = 128;
 
 #[derive(Clone, Copy)]
-struct MapIcEntry { func_id: u32, ip: u32, count: u8, keys: [SymId; 8], shape: ShapeId }
-const EMPTY_MAP_IC: MapIcEntry = MapIcEntry { func_id: u32::MAX, ip: 0, count: 0, keys: [SymId(0); 8], shape: ShapeId(0) };
+struct MapIcEntry {
+    func_id: u32,
+    ip: u32,
+    count: u8,
+    keys: [SymId; 8],
+    shape: ShapeId,
+}
+const EMPTY_MAP_IC: MapIcEntry = MapIcEntry {
+    func_id: u32::MAX,
+    ip: 0,
+    count: 0,
+    keys: [SymId(0); 8],
+    shape: ShapeId(0),
+};
 
 #[derive(Clone, Copy)]
-struct FuncMeta { max_regs: u8, has_defaults: bool, param_len: u16 }
+struct FuncMeta {
+    max_regs: u8,
+    has_defaults: bool,
+    param_len: u16,
+}
 
 #[derive(Clone, Copy)]
 struct MethodSyms {
-    add: SymId, get: SymId, has: SymId, contains: SymId, starts_with: SymId, ends_with: SymId,
-    sqrt: SymId, floor: SymId, split: SymId, upper: SymId, lower: SymId, replace: SymId,
-    join: SymId, filter: SymId, map: SymId,
+    add: SymId,
+    get: SymId,
+    has: SymId,
+    contains: SymId,
+    starts_with: SymId,
+    ends_with: SymId,
+    sqrt: SymId,
+    floor: SymId,
+    split: SymId,
+    upper: SymId,
+    lower: SymId,
+    replace: SymId,
+    join: SymId,
+    filter: SymId,
+    map: SymId,
 }
 
 #[derive(Clone, Copy)]
 enum PureKernel {
-    FilterModEq { divisor: i64, rem: i64, negate: bool },
+    FilterModEq {
+        divisor: i64,
+        rem: i64,
+        negate: bool,
+    },
     MapAddInt(i64),
     MapSubInt(i64),
     MapMulInt(i64),
@@ -1034,7 +1066,9 @@ impl Vm {
                         let new_base = cur_base + caller_max;
                         let meta = self.func_metas[target_id as usize];
                         let callee_max = usize::from(meta.max_regs);
-                        if b == usize::from(meta.param_len) && new_base + callee_max <= self.regs.len() {
+                        if b == usize::from(meta.param_len)
+                            && new_base + callee_max <= self.regs.len()
+                        {
                             let arg_start = cur_base + a + 1;
                             for idx in 0..b {
                                 self.regs[new_base + idx] = self.regs[arg_start + idx];
@@ -1061,9 +1095,26 @@ impl Vm {
                         }
                     }
                     let r = if let Some((target_id, closure)) = direct {
-                        self.push_fn_frame(target_id, closure, cur_base + a + 1, b, c as u8, cur_func, cur_base, inst_ip)
+                        self.push_fn_frame(
+                            target_id,
+                            closure,
+                            cur_base + a + 1,
+                            b,
+                            c as u8,
+                            cur_func,
+                            cur_base,
+                            inst_ip,
+                        )
                     } else {
-                        self.call_pos_slow(callee, cur_base + a + 1, b, c as u8, cur_func, inst_ip, host)
+                        self.call_pos_slow(
+                            callee,
+                            cur_base + a + 1,
+                            b,
+                            c as u8,
+                            cur_func,
+                            inst_ip,
+                            host,
+                        )
                     };
                     if r.is_ok() {
                         frame_idx = self.frames.len() - 1;
@@ -1138,7 +1189,10 @@ impl Vm {
                 Op::BuildList => {
                     let line = self.line_of(cur_func, inst_ip);
                     let items = self.regs[cur_base + b..cur_base + b + c].to_vec();
-                    let r = self.arena.alloc_list(items, line).map(|v| self.regs[cur_base + a] = v);
+                    let r = self
+                        .arena
+                        .alloc_list(items, line)
+                        .map(|v| self.regs[cur_base + a] = v);
                     if r.is_ok() && self.arena.should_collect() {
                         self.frames[frame_idx].ip = ip;
                         self.collect_garbage();
@@ -1187,7 +1241,9 @@ impl Vm {
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
-                        let r = self.get_index(obj, idx, line).map(|v| self.regs[cur_base + a] = v);
+                        let r = self
+                            .get_index(obj, idx, line)
+                            .map(|v| self.regs[cur_base + a] = v);
                         if r.is_ok() && self.arena.should_collect() {
                             self.frames[frame_idx].ip = ip;
                             self.collect_garbage();
@@ -1220,7 +1276,10 @@ impl Vm {
                     {
                         let arg = self.regs[obj_reg + 1];
                         let syms = self.method_syms;
-                        if name_sym == syms.contains || name_sym == syms.starts_with || name_sym == syms.ends_with {
+                        if name_sym == syms.contains
+                            || name_sym == syms.starts_with
+                            || name_sym == syms.ends_with
+                        {
                             if let Some(hay) = self.arena.str_of(recv, &self.intern)
                                 && let Some(needle) = self.arena.str_of(arg, &self.intern)
                             {
@@ -1247,7 +1306,8 @@ impl Vm {
                             {
                                 let f = x.floor();
                                 if f.is_finite()
-                                    && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f)
+                                    && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                                        .contains(&f)
                                 {
                                     self.regs[cur_base + c] = Value::Int(f as i64);
                                     continue;
@@ -1281,7 +1341,9 @@ impl Vm {
                         let meta = self.func_metas[target_fid as usize];
                         let callee_max = usize::from(meta.max_regs);
                         let argc = b + 1;
-                        if argc == usize::from(meta.param_len) && new_base + callee_max <= self.regs.len() {
+                        if argc == usize::from(meta.param_len)
+                            && new_base + callee_max <= self.regs.len()
+                        {
                             for idx in 0..argc {
                                 self.regs[new_base + idx] = self.regs[obj_reg + idx];
                             }
@@ -1307,7 +1369,16 @@ impl Vm {
                         }
                     }
                     let r = if let Some(target_fid) = cached {
-                        self.push_fn_frame(target_fid, None, obj_reg, b + 1, c as u8, cur_func, cur_base, inst_ip)
+                        self.push_fn_frame(
+                            target_fid,
+                            None,
+                            obj_reg,
+                            b + 1,
+                            c as u8,
+                            cur_func,
+                            cur_base,
+                            inst_ip,
+                        )
                     } else {
                         self.exec_call_method(word, aux, cur_func, cur_base, inst_ip, host)
                     };
@@ -1611,14 +1682,23 @@ impl Vm {
             if !meta.has_defaults {
                 let line = self.line_of(caller_func_id, ip);
                 let fname = &self.program.funcs[target_id as usize].name;
-                return Err(KError::runtime(format!("Missing required argument '{}' for '{fname}'", params[argc].name), line));
+                return Err(KError::runtime(
+                    format!(
+                        "Missing required argument '{}' for '{fname}'",
+                        params[argc].name
+                    ),
+                    line,
+                ));
             }
             for idx in argc..param_len {
                 let param = &params[idx];
                 if !param.has_default {
                     let line = self.line_of(caller_func_id, ip);
                     let fname = &self.program.funcs[target_id as usize].name;
-                    return Err(KError::runtime(format!("Missing required argument '{}' for '{fname}'", param.name), line));
+                    return Err(KError::runtime(
+                        format!("Missing required argument '{}' for '{fname}'", param.name),
+                        line,
+                    ));
                 }
                 self.regs[new_base + idx] = Value::Uninit;
             }
@@ -1637,14 +1717,27 @@ impl Vm {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn exec_build_map(&mut self, func_id: u32, inst_ip: usize, base: usize, dst: usize, start: usize, count: usize, line: usize) -> Result<(), KError> {
+    fn exec_build_map(
+        &mut self,
+        func_id: u32,
+        inst_ip: usize,
+        base: usize,
+        dst: usize,
+        start: usize,
+        count: usize,
+        line: usize,
+    ) -> Result<(), KError> {
         if count <= 8 {
             let ic_slot = ((func_id as usize).wrapping_mul(31) ^ inst_ip) & (MAP_IC_SIZE - 1);
             let entry = self.map_ics[ic_slot];
-            if entry.func_id == func_id && entry.ip == inst_ip as u32 && usize::from(entry.count) == count {
+            if entry.func_id == func_id
+                && entry.ip == inst_ip as u32
+                && usize::from(entry.count) == count
+            {
                 let mut matched = true;
                 for pair_idx in 0..count {
-                    if !matches!(self.regs[base + start + pair_idx * 2], Value::Sym(sym) if sym == entry.keys[pair_idx]) {
+                    if !matches!(self.regs[base + start + pair_idx * 2], Value::Sym(sym) if sym == entry.keys[pair_idx])
+                    {
                         matched = false;
                         break;
                     }
@@ -1654,27 +1747,53 @@ impl Vm {
                     for pair_idx in 0..count {
                         slots.push(self.regs[base + start + pair_idx * 2 + 1]);
                     }
-                    self.regs[base + dst] = self.arena.alloc_map(MapRepr::Shaped { shape: entry.shape, slots }, line)?;
+                    self.regs[base + dst] = self.arena.alloc_map(
+                        MapRepr::Shaped {
+                            shape: entry.shape,
+                            slots,
+                        },
+                        line,
+                    )?;
                     return Ok(());
                 }
             }
-            let mut map = MapRepr::Shaped { shape: ShapeId(0), slots: Vec::with_capacity(count) };
+            let mut map = MapRepr::Shaped {
+                shape: ShapeId(0),
+                slots: Vec::with_capacity(count),
+            };
             let mut keys = [SymId(0); 8];
             let mut all_syms = true;
             for pair_idx in 0..count {
                 let k = self.regs[base + start + pair_idx * 2];
                 let v = self.regs[base + start + pair_idx * 2 + 1];
-                let sym = if let Value::Sym(s) = k { s } else { all_syms = false; self.intern_key(k, line)? };
+                let sym = if let Value::Sym(s) = k {
+                    s
+                } else {
+                    all_syms = false;
+                    self.intern_key(k, line)?
+                };
                 keys[pair_idx] = sym;
                 map.insert(sym, v, &mut self.shapes);
             }
-            if all_syms && let MapRepr::Shaped { shape, slots } = &map && slots.len() == count {
-                self.map_ics[ic_slot] = MapIcEntry { func_id, ip: inst_ip as u32, count: count as u8, keys, shape: *shape };
+            if all_syms
+                && let MapRepr::Shaped { shape, slots } = &map
+                && slots.len() == count
+            {
+                self.map_ics[ic_slot] = MapIcEntry {
+                    func_id,
+                    ip: inst_ip as u32,
+                    count: count as u8,
+                    keys,
+                    shape: *shape,
+                };
             }
             self.regs[base + dst] = self.arena.alloc_map(map, line)?;
             return Ok(());
         }
-        let mut map = MapRepr::Shaped { shape: ShapeId(0), slots: Vec::with_capacity(count.min(crate::shape::MAX_SHAPE_FIELDS)) };
+        let mut map = MapRepr::Shaped {
+            shape: ShapeId(0),
+            slots: Vec::with_capacity(count.min(crate::shape::MAX_SHAPE_FIELDS)),
+        };
         for pair_idx in 0..count {
             let k = self.regs[base + start + pair_idx * 2];
             let v = self.regs[base + start + pair_idx * 2 + 1];
@@ -1686,7 +1805,14 @@ impl Vm {
     }
 
     #[inline]
-    fn exec_concat(&mut self, base: usize, dst: usize, start: usize, count: usize, line: usize) -> Result<(), KError> {
+    fn exec_concat(
+        &mut self,
+        base: usize,
+        dst: usize,
+        start: usize,
+        count: usize,
+        line: usize,
+    ) -> Result<(), KError> {
         let mut buf = [0u8; INLINE_TEXT_MAX];
         let mut pos = 0usize;
         let mut overflow_at = count;
@@ -2326,7 +2452,16 @@ impl Vm {
                 if let Some(Obj::Closure { func_id, .. }) = self.arena.get(obj_id) {
                     let fid = *func_id;
                     let caller_base = self.frames.last().map_or(0, |f| f.base);
-                    return self.push_fn_frame(fid, Some(obj_id), arg_start, argc, dst_reg, caller_func_id, caller_base, ip);
+                    return self.push_fn_frame(
+                        fid,
+                        Some(obj_id),
+                        arg_start,
+                        argc,
+                        dst_reg,
+                        caller_func_id,
+                        caller_base,
+                        ip,
+                    );
                 }
                 if matches!(self.arena.get(obj_id), Some(Obj::Model(_))) {
                     let line = self.line_of(caller_func_id, ip);
@@ -2756,14 +2891,25 @@ impl Vm {
             };
             let caller_base = self.frames.last().map_or(0, |f| f.base);
             // `self` and the arguments already sit in consecutive registers.
-            self.push_fn_frame(fid, None, obj_reg, argc + 1, dst_reg, func_id, caller_base, ip)?;
+            self.push_fn_frame(
+                fid,
+                None,
+                obj_reg,
+                argc + 1,
+                dst_reg,
+                func_id,
+                caller_base,
+                ip,
+            )?;
             return Ok(true);
         }
         let syms = self.method_syms;
         let first = obj_reg + 1;
         // Text tests return a bool, so the receiver never needs copying.
         if argc == 1
-            && (name_sym == syms.contains || name_sym == syms.starts_with || name_sym == syms.ends_with)
+            && (name_sym == syms.contains
+                || name_sym == syms.starts_with
+                || name_sym == syms.ends_with)
             && let Some(hay) = self.arena.str_of(self.regs[obj_reg], &self.intern)
             && let Some(needle) = self.arena.str_of(self.regs[first], &self.intern)
         {
@@ -2794,10 +2940,13 @@ impl Vm {
                     self.regs[dst] = Value::None;
                     Ok(true)
                 }
-                Some(Obj::List(_)) if (name_sym == syms.filter || name_sym == syms.map) && argc == 1 => {
+                Some(Obj::List(_))
+                    if (name_sym == syms.filter || name_sym == syms.map) && argc == 1 =>
+                {
                     let line = self.line_of(func_id, ip);
                     let cb = self.regs[first];
-                    let res = self.list_higher_order(id, cb, name_sym == syms.filter, host, line)?;
+                    let res =
+                        self.list_higher_order(id, cb, name_sym == syms.filter, host, line)?;
                     self.regs[dst] = res;
                     Ok(true)
                 }
@@ -2839,7 +2988,8 @@ impl Vm {
                         host,
                         rng_state: &mut self.rng_state,
                     };
-                    self.regs[dst] = call_text_method(copy.as_str(), mname, &few[..argc], &mut ctx, line)?;
+                    self.regs[dst] =
+                        call_text_method(copy.as_str(), mname, &few[..argc], &mut ctx, line)?;
                     Ok(true)
                 }
                 Some(Obj::Map(map))
@@ -3051,7 +3201,16 @@ impl Vm {
                             self.regs[scratch_start + 1 + idx] = a;
                         }
                         self.reg_top = scratch_start + 1 + args.len();
-                        let res = self.push_fn_frame(fid, None, scratch_start, 1 + args.len(), dst_reg, caller_func_id, caller_base, ip);
+                        let res = self.push_fn_frame(
+                            fid,
+                            None,
+                            scratch_start,
+                            1 + args.len(),
+                            dst_reg,
+                            caller_func_id,
+                            caller_base,
+                            ip,
+                        );
                         if res.is_err() {
                             self.reg_top = orig_top;
                         }
@@ -3128,13 +3287,21 @@ impl Vm {
 
     fn compile_pure_callback(&self, func_id: u32, closure: Option<ObjId>) -> Option<PureKernel> {
         let func = &self.program.funcs[func_id as usize];
-        if func.params.len() != 1 || func.params[0].has_default || usize::from(func.max_regs) > 16 || func.code.is_empty() {
+        if func.params.len() != 1
+            || func.params[0].has_default
+            || usize::from(func.max_regs) > 16
+            || func.code.is_empty()
+        {
             return None;
         }
         let mut uvs = [Value::None; 4];
         if let Some(cid) = closure {
-            let Some(Obj::Closure { upvalues, .. }) = self.arena.get(cid) else { return None; };
-            if upvalues.len() > uvs.len() { return None; }
+            let Some(Obj::Closure { upvalues, .. }) = self.arena.get(cid) else {
+                return None;
+            };
+            if upvalues.len() > uvs.len() {
+                return None;
+            }
             for (i, &uv_id) in upvalues.iter().enumerate() {
                 uvs[i] = match self.arena.get(uv_id) {
                     Some(Obj::Upvalue(UpvalueState::Open(reg_idx))) => self.regs[*reg_idx],
@@ -3146,8 +3313,37 @@ impl Vm {
         let code = &func.code;
         for &word in code.iter() {
             let op = Op::from_u8(op_of(word))?;
-            if op.has_aux() { return None; }
-            if !matches!(op, Op::LoadK | Op::LoadNone | Op::Move | Op::LoadUpval | Op::Add | Op::Sub | Op::Mul | Op::Mod | Op::AddIK | Op::SubIK | Op::Eq | Op::NotEq | Op::Lt | Op::Gt | Op::LtEq | Op::GtEq | Op::LtIK | Op::LeIK | Op::GtIK | Op::GeIK | Op::Not | Op::Neg | Op::IsNone | Op::IsNotNone | Op::Return) {
+            if op.has_aux() {
+                return None;
+            }
+            if !matches!(
+                op,
+                Op::LoadK
+                    | Op::LoadNone
+                    | Op::Move
+                    | Op::LoadUpval
+                    | Op::Add
+                    | Op::Sub
+                    | Op::Mul
+                    | Op::Mod
+                    | Op::AddIK
+                    | Op::SubIK
+                    | Op::Eq
+                    | Op::NotEq
+                    | Op::Lt
+                    | Op::Gt
+                    | Op::LtEq
+                    | Op::GtEq
+                    | Op::LtIK
+                    | Op::LeIK
+                    | Op::GtIK
+                    | Op::GeIK
+                    | Op::Not
+                    | Op::Neg
+                    | Op::IsNone
+                    | Op::IsNotNone
+                    | Op::Return
+            ) {
                 return None;
             }
         }
@@ -3236,49 +3432,86 @@ impl Vm {
             {
                 let mut fast_out = None;
                 match (is_filter, kernel) {
-                    (true, PureKernel::FilterModEq { divisor, rem, negate }) => {
+                    (
+                        true,
+                        PureKernel::FilterModEq {
+                            divisor,
+                            rem,
+                            negate,
+                        },
+                    ) => {
                         let mask = divisor - 1;
                         let pow2 = divisor.unsigned_abs().is_power_of_two();
                         let mut out = Vec::with_capacity(src.len());
                         let mut ok = true;
                         for &item in src {
-                            let Value::Int(i) = item else { ok = false; break; };
-                            let m = if pow2 && i >= 0 { i & mask } else { i % divisor };
+                            let Value::Int(i) = item else {
+                                ok = false;
+                                break;
+                            };
+                            let m = if pow2 && i >= 0 {
+                                i & mask
+                            } else {
+                                i % divisor
+                            };
                             if (m == rem) != negate {
                                 out.push(item);
                             }
                         }
-                        if ok { fast_out = Some(out); }
+                        if ok {
+                            fast_out = Some(out);
+                        }
                     }
                     (false, PureKernel::MapAddInt(k)) => {
                         let mut out = Vec::with_capacity(src.len());
                         let mut ok = true;
                         for &item in src {
-                            if let Value::Int(i) = item && let Some(v) = i.checked_add(k) {
+                            if let Value::Int(i) = item
+                                && let Some(v) = i.checked_add(k)
+                            {
                                 out.push(Value::Int(v));
-                            } else { ok = false; break; }
+                            } else {
+                                ok = false;
+                                break;
+                            }
                         }
-                        if ok { fast_out = Some(out); }
+                        if ok {
+                            fast_out = Some(out);
+                        }
                     }
                     (false, PureKernel::MapSubInt(k)) => {
                         let mut out = Vec::with_capacity(src.len());
                         let mut ok = true;
                         for &item in src {
-                            if let Value::Int(i) = item && let Some(v) = i.checked_sub(k) {
+                            if let Value::Int(i) = item
+                                && let Some(v) = i.checked_sub(k)
+                            {
                                 out.push(Value::Int(v));
-                            } else { ok = false; break; }
+                            } else {
+                                ok = false;
+                                break;
+                            }
                         }
-                        if ok { fast_out = Some(out); }
+                        if ok {
+                            fast_out = Some(out);
+                        }
                     }
                     (false, PureKernel::MapMulInt(k)) => {
                         let mut out = Vec::with_capacity(src.len());
                         let mut ok = true;
                         for &item in src {
-                            if let Value::Int(i) = item && let Some(v) = i.checked_mul(k) {
+                            if let Value::Int(i) = item
+                                && let Some(v) = i.checked_mul(k)
+                            {
                                 out.push(Value::Int(v));
-                            } else { ok = false; break; }
+                            } else {
+                                ok = false;
+                                break;
+                            }
                         }
-                        if ok { fast_out = Some(out); }
+                        if ok {
+                            fast_out = Some(out);
+                        }
                     }
                     (_, PureKernel::Bytecode(uvs)) => {
                         cached_kernel = Some((fid, uvs));
@@ -3303,7 +3536,10 @@ impl Vm {
         };
         let out_val = match self.arena.alloc_list(Vec::with_capacity(len), line) {
             Ok(v) => v,
-            Err(err) => { self.pinned_roots.truncate(pin_base); return Err(err); }
+            Err(err) => {
+                self.pinned_roots.truncate(pin_base);
+                return Err(err);
+            }
         };
         self.pinned_roots.push(out_val);
         let Value::Obj(out_id) = out_val else {
@@ -3314,13 +3550,18 @@ impl Vm {
         if let Some((fid, uvs)) = cached_kernel {
             let mut out = match self.arena.take_list(out_id, line) {
                 Ok(v) => v,
-                Err(err) => { self.pinned_roots.truncate(pin_base); return Err(err); }
+                Err(err) => {
+                    self.pinned_roots.truncate(pin_base);
+                    return Err(err);
+                }
             };
             let code: &[u32] = &self.program.funcs[fid as usize].code;
             let items = &self.pinned_roots[items_start..items_start + len];
             while start_idx < len {
                 let item = items[start_idx];
-                let Some(produced) = run_pure_callback(code, &self.consts, &uvs, item) else { break; };
+                let Some(produced) = run_pure_callback(code, &self.consts, &uvs, item) else {
+                    break;
+                };
                 if is_filter {
                     match produced {
                         Value::Bool(true) => out.push(item),
@@ -3615,11 +3856,17 @@ impl Vm {
                     Value::Obj(kid) if kid.0 == self.last_key_obj => self.last_key_sym,
                     _ => {
                         let Some(k) = self.arena.str_of(idx, &self.intern) else {
-                            return Err(KError::runtime(format!("Cannot assign index {} on map", self.arena.type_name(idx)), line));
+                            return Err(KError::runtime(
+                                format!("Cannot assign index {} on map", self.arena.type_name(idx)),
+                                line,
+                            ));
                         };
                         let sym = match self.intern.lookup(k) {
                             Some(sym) => sym,
-                            None => { let key = k.to_string(); self.intern.intern(&key, line)? },
+                            None => {
+                                let key = k.to_string();
+                                self.intern.intern(&key, line)?
+                            }
                         };
                         if let Value::Obj(kid) = idx {
                             self.last_key_obj = kid.0;
@@ -3852,35 +4099,152 @@ impl Vm {
 }
 
 #[inline]
-fn run_pure_callback(code: &[u32], consts: &[Value], uvs: &[Value; 4], arg: Value) -> Option<Value> {
+fn run_pure_callback(
+    code: &[u32],
+    consts: &[Value],
+    uvs: &[Value; 4],
+    arg: Value,
+) -> Option<Value> {
     let mut r = [Value::None; 16];
     r[0] = arg;
     for &word in code {
         let op = Op::from_u8(op_of(word))?;
-        let (a, b, c) = (usize::from(a_of(word)), usize::from(b_of(word)), usize::from(c_of(word)));
+        let (a, b, c) = (
+            usize::from(a_of(word)),
+            usize::from(b_of(word)),
+            usize::from(c_of(word)),
+        );
         match op {
             Op::LoadK => r[a] = consts[usize::from(bx_of(word))],
             Op::LoadNone => r[a] = Value::None,
             Op::Move => r[a] = r[b],
             Op::LoadUpval => r[a] = uvs[b],
-            Op::Add => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Int(i.checked_add(j)?); } else { return None; },
-            Op::Sub => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Int(i.checked_sub(j)?); } else { return None; },
-            Op::Mul => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Int(i.checked_mul(j)?); } else { return None; },
-            Op::Mod => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) && j > 0 { r[a] = Value::Int(i % j); } else { return None; },
-            Op::AddIK => if let Value::Int(i) = r[b] { r[a] = Value::Int(i.checked_add(c as i64)?); } else { return None; },
-            Op::SubIK => if let Value::Int(i) = r[b] { r[a] = Value::Int(i.checked_sub(c as i64)?); } else { return None; },
-            Op::Eq => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Bool(i == j); } else { return None; },
-            Op::NotEq => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Bool(i != j); } else { return None; },
-            Op::Lt => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Bool(i < j); } else { return None; },
-            Op::Gt => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Bool(i > j); } else { return None; },
-            Op::LtEq => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Bool(i <= j); } else { return None; },
-            Op::GtEq => if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) { r[a] = Value::Bool(i >= j); } else { return None; },
-            Op::LtIK => if let Value::Int(i) = r[b] { r[a] = Value::Bool(i < c as i64); } else { return None; },
-            Op::LeIK => if let Value::Int(i) = r[b] { r[a] = Value::Bool(i <= c as i64); } else { return None; },
-            Op::GtIK => if let Value::Int(i) = r[b] { r[a] = Value::Bool(i > c as i64); } else { return None; },
-            Op::GeIK => if let Value::Int(i) = r[b] { r[a] = Value::Bool(i >= c as i64); } else { return None; },
-            Op::Not => match r[b] { Value::Bool(v) => r[a] = Value::Bool(!v), Value::Int(v) => r[a] = Value::Bool(v == 0), _ => return None },
-            Op::Neg => if let Value::Int(i) = r[b] { r[a] = Value::Int(i.checked_neg()?); } else { return None; },
+            Op::Add => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Int(i.checked_add(j)?);
+                } else {
+                    return None;
+                }
+            }
+            Op::Sub => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Int(i.checked_sub(j)?);
+                } else {
+                    return None;
+                }
+            }
+            Op::Mul => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Int(i.checked_mul(j)?);
+                } else {
+                    return None;
+                }
+            }
+            Op::Mod => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c])
+                    && j > 0
+                {
+                    r[a] = Value::Int(i % j);
+                } else {
+                    return None;
+                }
+            }
+            Op::AddIK => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Int(i.checked_add(c as i64)?);
+                } else {
+                    return None;
+                }
+            }
+            Op::SubIK => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Int(i.checked_sub(c as i64)?);
+                } else {
+                    return None;
+                }
+            }
+            Op::Eq => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Bool(i == j);
+                } else {
+                    return None;
+                }
+            }
+            Op::NotEq => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Bool(i != j);
+                } else {
+                    return None;
+                }
+            }
+            Op::Lt => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Bool(i < j);
+                } else {
+                    return None;
+                }
+            }
+            Op::Gt => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Bool(i > j);
+                } else {
+                    return None;
+                }
+            }
+            Op::LtEq => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Bool(i <= j);
+                } else {
+                    return None;
+                }
+            }
+            Op::GtEq => {
+                if let (Value::Int(i), Value::Int(j)) = (r[b], r[c]) {
+                    r[a] = Value::Bool(i >= j);
+                } else {
+                    return None;
+                }
+            }
+            Op::LtIK => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Bool(i < c as i64);
+                } else {
+                    return None;
+                }
+            }
+            Op::LeIK => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Bool(i <= c as i64);
+                } else {
+                    return None;
+                }
+            }
+            Op::GtIK => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Bool(i > c as i64);
+                } else {
+                    return None;
+                }
+            }
+            Op::GeIK => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Bool(i >= c as i64);
+                } else {
+                    return None;
+                }
+            }
+            Op::Not => match r[b] {
+                Value::Bool(v) => r[a] = Value::Bool(!v),
+                Value::Int(v) => r[a] = Value::Bool(v == 0),
+                _ => return None,
+            },
+            Op::Neg => {
+                if let Value::Int(i) = r[b] {
+                    r[a] = Value::Int(i.checked_neg()?);
+                } else {
+                    return None;
+                }
+            }
             Op::IsNone => r[a] = Value::Bool(matches!(r[b], Value::None)),
             Op::IsNotNone => r[a] = Value::Bool(!matches!(r[b], Value::None)),
             Op::Return => return Some(r[a]),

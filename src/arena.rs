@@ -148,8 +148,8 @@ impl Arena {
         if let Some(it) = InlineText::from_utf8_bytes(bytes) {
             return Ok(Value::Obj(self.alloc(Obj::InlineText(it), line)?));
         }
-        let s = std::str::from_utf8(bytes)
-            .map_err(|_| KError::runtime("Invalid UTF-8 text", line))?;
+        let s =
+            std::str::from_utf8(bytes).map_err(|_| KError::runtime("Invalid UTF-8 text", line))?;
         Ok(Value::Obj(self.alloc(Obj::Text(s.to_string()), line)?))
     }
 
@@ -432,9 +432,12 @@ impl Arena {
                 }
                 (Value::Obj(i), Value::Obj(j)) => match (self.get(i), self.get(j)) {
                     (Some(Obj::Text(s1)), Some(Obj::Text(s2))) if s1 == s2 => {}
-                    (Some(Obj::InlineText(s1)), Some(Obj::InlineText(s2))) if s1.as_str() == s2.as_str() => {}
-                    (Some(Obj::Text(s1)), Some(Obj::InlineText(s2))) if s1.as_str() == s2.as_str() => {}
-                    (Some(Obj::InlineText(s1)), Some(Obj::Text(s2))) if s1.as_str() == s2.as_str() => {}
+                    (Some(Obj::InlineText(s1)), Some(Obj::InlineText(s2)))
+                        if s1.as_str() == s2.as_str() => {}
+                    (Some(Obj::Text(s1)), Some(Obj::InlineText(s2)))
+                        if s1.as_str() == s2.as_str() => {}
+                    (Some(Obj::InlineText(s1)), Some(Obj::Text(s2)))
+                        if s1.as_str() == s2.as_str() => {}
                     (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
                         for (&v1, &v2) in l1.iter().zip(l2.iter()) {
                             stack.push((v1, v2, depth + 1));

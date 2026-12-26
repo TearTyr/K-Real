@@ -212,10 +212,7 @@ pub fn call_list_method(
                     }
                 }
                 if all_text && cap > MAX_FS_BYTES {
-                    return Err(KError::runtime(
-                        "join() result exceeds 16 MiB limit",
-                        line,
-                    ));
+                    return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
                 }
                 if all_text && cap <= INLINE_TEXT_MAX {
                     let mut buf = [0u8; INLINE_TEXT_MAX];
