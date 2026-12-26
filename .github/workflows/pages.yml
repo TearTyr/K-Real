@@ -17,12 +17,15 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
@@ -32,11 +35,17 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
       - name: Build WASM playground module
         run: |
+          set -euo pipefail
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
           cp crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm web/kreal_wasm.wasm
           touch web/.nojekyll
+          test -s web/kreal_wasm.wasm
+          test -s web/index.html
           ls -lh web/kreal_wasm.wasm
 
       - name: Upload Pages artifact

@@ -5,11 +5,17 @@ on:
     tags: [ "v*" ]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-native:
+    timeout-minutes: 25
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -25,64 +31,87 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
 
-      - name: Stage artifact
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - name: Stage and smoke-test artifact
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
           cp "${{ matrix.src }}" "dist/${{ matrix.artifact }}"
+          "./dist/${{ matrix.artifact }}" version
+          "./dist/${{ matrix.artifact }}" run examples/ticket_system.kr > /dev/null
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}
+          retention-days: 7
 
   build-wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Build WASM artifact
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and verify WASM artifact
         run: |
+          set -euo pipefail
           mkdir -p dist
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
           cp crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm dist/kreal_wasm.wasm
+          test -s dist/kreal_wasm.wasm
 
       - name: Upload WASM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kreal_wasm.wasm
           path: dist/kreal_wasm.wasm
+          retention-days: 7
 
   publish:
     needs: [ build-native, build-wasm ]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
       - name: Generate checksums
         run: |
+          set -euo pipefail
           cd dist
           sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes
+        run: gh release create "${{ github.ref_name }}" dist/* --verify-tag --generate-notes

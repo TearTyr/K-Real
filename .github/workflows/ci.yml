@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "v0.3", "perf/**", "gec/**", "phase2/**", "ai/**" ]
+    branches: [ "main", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -10,12 +10,48 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Policy and safety gates (zero-dep, forbid unsafe, no panic, LF)
+        run: |
+          set -euo pipefail
+          if grep -qE '^\[.*dependencies.*\]' Cargo.toml; then
+            echo "Core Cargo.toml must remain zero-dependency" >&2
+            exit 1
+          fi
+          for f in src/lib.rs src/main.rs; do
+            if ! grep -q '#!\[forbid(unsafe_code)\]' "$f"; then
+              echo "Missing #![forbid(unsafe_code)] in $f" >&2
+              exit 1
+            fi
+          done
+          if grep -rnE '\.(unwrap|expect)\(' src/ | grep -v 'self\.expect(' | grep -vE '^[^:]+:[0-9]+:\s*//'; then
+            echo "Forbidden .unwrap()/.expect() found in src/" >&2
+            exit 1
+          fi
+          if grep -rnE '\b(panic|todo|unimplemented|dbg)!\(' src/ | grep -vE '^[^:]+:[0-9]+:\s*//'; then
+            echo "Forbidden panic!/todo!/unimplemented!/dbg! found in src/" >&2
+            exit 1
+          fi
+          for kr in compiler/*.kr examples/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
+            if LC_ALL=C grep -q $'\r' "$kr"; then
+              echo "CRLF line ending found in $kr" >&2
+              exit 1
+            fi
+          done
+          bash -n benchmarks/*.sh
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -28,6 +64,7 @@ jobs:
 
       - name: Check formatting
         run: |
+          set -euo pipefail
           # No local Rust needed: non-main branches auto-format here and log the diff.
           if [[ "$GITHUB_REF_NAME" != "main" ]]; then
             cargo fmt --all
@@ -37,58 +74,148 @@ jobs:
           cargo fmt --all -- --check
           cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check
 
-      - name: Strict lint check
+      - name: Strict lint and rustdoc check
+        env:
+          RUSTDOCFLAGS: -D warnings
         run: |
-          cargo clippy --all-targets -- -D warnings
+          set -euo pipefail
+          cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+          cargo doc --locked --no-deps
 
-      - name: Run hardened test suite
-        run: cargo test --verbose
+      - name: Run hardened test suite (debug and release)
+        run: |
+          set -euo pipefail
+          cargo test --locked --verbose
+          cargo test --locked --release
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --locked --release
 
-      - name: Verify examples, GEC (.gec) build/run, Phase 2 parity, kreal test, and REPL
+      - name: Verify examples, parity, 3-stage bootstrap, sandbox, fuel, and REPL
         run: |
-          ./target/release/kreal check examples/ticket_system.kr
-          ./target/release/kreal run examples/ticket_system.kr
-          ./target/release/kreal build examples/ticket_system.kr -o /tmp/tickets.gec
-          ./target/release/kreal run /tmp/tickets.gec
-          ./target/release/kreal dis /tmp/tickets.gec | grep -q "CallMethod"
-          ./target/release/kreal run examples/basics.kr
-          for f in compiler/lexer.kr compiler/parser.kr examples/basics.kr examples/ticket_system.kr; do
-            diff -u <(./target/release/kreal dump --tokens "$f") <(./target/release/kreal run --allow-fs compiler/dump_tokens.kr -- "$f")
-            diff -u <(./target/release/kreal dump --ast "$f") <(./target/release/kreal run --allow-fs compiler/dump_ast.kr -- "$f")
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          for ex in examples/*.kr; do
+            "$BIN" check "$ex"
+            "$BIN" run "$ex" > /dev/null
           done
-          ./target/release/kreal build compiler/build.kr -o /tmp/gec_a.gec
-          ./target/release/kreal run --allow-fs /tmp/gec_a.gec -- compiler/build.kr -o /tmp/gec_b.gec
-          ./target/release/kreal run --allow-fs /tmp/gec_b.gec -- compiler/build.kr -o /tmp/gec_c.gec
-          cmp /tmp/gec_a.gec /tmp/gec_b.gec
-          cmp /tmp/gec_b.gec /tmp/gec_c.gec
-          ./target/release/kreal run --allow-fs /tmp/gec_b.gec -- examples/ticket_system.kr -o /tmp/tickets_b.gec
-          cmp /tmp/tickets.gec /tmp/tickets_b.gec
-          printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > /tmp/ci_smoke.kr
-          ./target/release/kreal test /tmp/ci_smoke.kr
-          printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'
+          "$BIN" build examples/ticket_system.kr -o "$RUNNER_TEMP/tickets.gec"
+          "$BIN" run "$RUNNER_TEMP/tickets.gec"
+          "$BIN" dis "$RUNNER_TEMP/tickets.gec" | grep -q "CallMethod"
+          "$BIN" build examples/basics.kr -o "$RUNNER_TEMP/basics.gec"
+          "$BIN" run "$RUNNER_TEMP/basics.gec" > /dev/null
+
+          # Full token & AST dump parity across every compiler and example script
+          for f in compiler/*.kr examples/*.kr; do
+            diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kr -- "$f")
+            diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kr -- "$f")
+          done
+
+          # 3-stage self-hosted bootstrap gate: A == B == C
+          "$BIN" build compiler/build.kr -o "$RUNNER_TEMP/gec_a.gec"
+          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_a.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_b.gec"
+          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_c.gec"
+          cmp "$RUNNER_TEMP/gec_a.gec" "$RUNNER_TEMP/gec_b.gec"
+          cmp "$RUNNER_TEMP/gec_b.gec" "$RUNNER_TEMP/gec_c.gec"
+
+          # Prove bundled Stage B runs from an empty directory with zero .kr compiler sources
+          iso="$(mktemp -d)"
+          cp "$RUNNER_TEMP/gec_b.gec" "$iso/gec_b.gec"
+          (
+            cd "$iso"
+            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/ticket_system.kr" -o "$RUNNER_TEMP/tickets_b.gec"
+            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/basics.kr" -o "$RUNNER_TEMP/basics_b.gec"
+          )
+          rm -rf "$iso"
+          cmp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_b.gec"
+          cmp "$RUNNER_TEMP/basics.gec" "$RUNNER_TEMP/basics_b.gec"
+
+          # Negative gates: corrupt .gec, sandbox permissions, fuel cap, invalid self-host builds
+          cp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_bad.gec"
+          python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-1]^=0xff; open(p,"wb").write(b)' "$RUNNER_TEMP/tickets_bad.gec"
+          ! "$BIN" run "$RUNNER_TEMP/tickets_bad.gec" > /dev/null 2>&1
+
+          printf 'use sys.fs\nprint fs.exists(".")\n' > "$RUNNER_TEMP/fs_deny.kr"
+          ! "$BIN" run "$RUNNER_TEMP/fs_deny.kr" > /dev/null 2>&1
+          printf 'use sys\nprint sys.env("PATH")\n' > "$RUNNER_TEMP/env_deny.kr"
+          ! "$BIN" run "$RUNNER_TEMP/env_deny.kr" > /dev/null 2>&1
+          printf 'while true:\nend\n' > "$RUNNER_TEMP/spin.kr"
+          ! "$BIN" run --fuel 500 "$RUNNER_TEMP/spin.kr" > /dev/null 2>&1
+
+          bad="$(mktemp -d)"
+          printf 'break\n' > "$bad/bad.kr"
+          printf 'use "./b.kr"\n' > "$bad/a.kr"
+          printf 'use "./a.kr"\n' > "$bad/b.kr"
+          for target in "$bad/bad.kr" "$bad/a.kr"; do
+            ! "$BIN" build "$target" -o "$bad/out.gec" > /dev/null 2>&1
+            ! "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- "$target" -o "$bad/out.gec" > /dev/null 2>&1
+          done
+          rm -rf "$bad"
+
+          printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
+          "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
+          printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'
 
       - name: Check mobile and WebAssembly targets
         run: |
-          cargo check --lib --target wasm32-unknown-unknown
-          cargo check --lib --target aarch64-apple-ios
-          cargo check --lib --target aarch64-linux-android
+          set -euo pipefail
+          cargo check --locked --lib --target wasm32-unknown-unknown
+          cargo check --locked --lib --target aarch64-apple-ios
+          cargo check --locked --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
+          test -s crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm
 
-      - name: Benchmark suite (plain and PGO)
+      - name: Benchmark suite (plain and PGO) and self-host timings
         run: |
+          set -euo pipefail
           bash benchmarks/build_pgo.sh
           bash benchmarks/run_suite.sh | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo ""
-            echo "### GEC Front-End Timings (lexer.kr)"
+            echo "### GEC Front-End & Self-Host Timings"
             for d in compiler/dump_tokens.kr compiler/dump_ast.kr; do
               t0=$(date +%s%N)
               ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kr > /dev/null
               t1=$(date +%s%N)
-              awk -v n="$d" -v a="$t0" -v b="$t1" 'BEGIN { printf "- `%s`: %.1f ms\n", n, (b - a) / 1e6 }'
+              awk -v n="$d" -v a="$t0" -v b="$t1" 'BEGIN { printf "- `%s` (lexer.kr): %.1f ms\n", n, (b - a) / 1e6 }'
             done
+            t0=$(date +%s%N)
+            ./target/release/kreal run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_bench.gec" > /dev/null
+            t1=$(date +%s%N)
+            awk -v a="$t0" -v b="$t1" 'BEGIN { printf "- `gec_b.gec` self-build (`compiler/build.kr`): %.1f ms\n", (b - a) / 1e6 }'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  cross-platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bin: target/release/kreal
+          - os: windows-latest
+            bin: target/release/kreal.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and smoke-test release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release
+          ./${{ matrix.bin }} version
+          ./${{ matrix.bin }} check examples/ticket_system.kr
+          ./${{ matrix.bin }} run examples/ticket_system.kr > /dev/null
+          ./${{ matrix.bin }} build examples/ticket_system.kr -o "$RUNNER_TEMP/tickets.gec"
+          ./${{ matrix.bin }} run "$RUNNER_TEMP/tickets.gec" > /dev/null
