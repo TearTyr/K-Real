@@ -68,3 +68,9 @@ jobs:
       - name: Run benchmarks (median of 7)
         run: |
           bash benchmarks/run_bench.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Benchmark the PGO build
+        run: |
+          bash benchmarks/build_pgo.sh
+          echo "| PGO build below |" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash benchmarks/run_bench.sh ./target/pgo/release/kreal | tee -a "$GITHUB_STEP_SUMMARY"
