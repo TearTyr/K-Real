@@ -14,6 +14,15 @@ pub fn verify_program(program: &Program) -> Result<(), KError> {
             return Err(KError::compile("Invalid test function index", 0, 0));
         }
     }
+    for module in &program.modules {
+        let bad_slot = module
+            .exports
+            .iter()
+            .any(|&(_, slot)| usize::from(slot) >= program.global_names.len());
+        if (module.entry as usize) >= program.funcs.len() || bad_slot {
+            return Err(KError::compile("Invalid bundled module", 0, 0));
+        }
+    }
     for func in &program.funcs {
         verify_func(func, program)?;
     }

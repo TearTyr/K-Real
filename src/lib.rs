@@ -2,6 +2,8 @@
 
 pub mod arena;
 pub mod ast;
+pub mod bundle;
+pub mod dump;
 pub mod error;
 pub mod fasthash;
 pub mod intern;

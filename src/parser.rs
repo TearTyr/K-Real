@@ -736,6 +736,15 @@ impl Parser {
     fn parse_unary(&mut self) -> Result<Expr, KError> {
         if self.current().kind == TokenKind::Minus {
             let line = self.advance().line;
+            // `-9223372036854775808` is a literal. With `^` after it, the
+            // minus would apply to the power, so that stays an overflow error.
+            if self.current().kind == TokenKind::IntMin && self.peek(1).kind != TokenKind::Caret {
+                self.advance();
+                return Ok(Expr {
+                    kind: ExprKind::Int(i64::MIN),
+                    line,
+                });
+            }
             self.enter()?;
             let inner = self.parse_unary();
             self.depth -= 1;
@@ -908,6 +917,13 @@ impl Parser {
         let line = tok.line;
         let kind = match tok.kind {
             TokenKind::Int(v) => ExprKind::Int(v),
+            TokenKind::IntMin => {
+                return Err(KError::lex(
+                    "Integer overflow in literal '9223372036854775808'",
+                    tok.line,
+                    tok.col,
+                ));
+            }
             TokenKind::Float(v) => ExprKind::Float(v),
             TokenKind::Text(s) => ExprKind::Text(s),
             TokenKind::True => ExprKind::Bool(true),

@@ -643,9 +643,19 @@ impl FnCompiler<'_> {
                 return Ok(VarTarget::Upval(uv));
             }
         }
+        // Inside an imported file, a built-in the file does not redefine is
+        // the shared one, not an empty slot of the module's own.
+        let builtin = self.scope_id != 0
+            && !writing
+            && crate::value::BUILTIN_NAMES.contains(&name)
+            && !self
+                .program
+                .global_index
+                .contains_key(&format!("mod#{}.{name}", self.scope_id));
+        let scope = if builtin { 0 } else { self.scope_id };
         let slot = self
             .program
-            .ensure_scoped_global(self.scope_id, name)
+            .ensure_scoped_global(scope, name)
             .map_err(|mut e| {
                 e.line = line;
                 e

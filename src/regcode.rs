@@ -292,6 +292,14 @@ pub struct Program {
     pub funcs: Vec<FuncCode>,
     pub tests: Vec<(String, u32)>,
     pub entry_func: u32,
+    /// Imported files compiled into this program (`kreal build` only).
+    pub modules: Vec<BundledModule>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BundledModule {
+    pub entry: u32,
+    pub exports: Vec<(String, u16)>,
 }
 
 impl Default for Program {
@@ -309,6 +317,7 @@ impl Program {
             funcs: Vec::new(),
             tests: Vec::new(),
             entry_func: 0,
+            modules: Vec::new(),
         };
         for name in crate::value::BUILTIN_NAMES {
             let _ = program.ensure_global(name);

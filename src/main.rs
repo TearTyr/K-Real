@@ -4,15 +4,17 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
+use kreal::bundle::compile_bundle;
 use kreal::error::KError;
 use kreal::krc::{decode_krc, encode_krc, is_krc_bytes};
 use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
 use kreal::{
-    NativeHost, Session, check_source, compile_source, disassemble_source, run_file_source,
-    run_program_with_fuel, run_tests_source,
+    NativeHost, Session, check_source, disassemble_source, run_file_source, run_program_with_fuel,
+    run_tests_source,
 };
+use kreal::{dump, parser};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -81,7 +83,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         Some("build") => {
             let (input, output) = parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
             let src = read_file(input).map_err(|e| e.to_string())?;
-            let program = compile_source(&src).map_err(|e| e.to_string())?;
+            let mut host = NativeHost::with_entry(false, false, Vec::new(), Some(input));
+            let program = compile_bundle(&src, input, &mut host).map_err(|e| e.to_string())?;
             let bytes = encode_krc(&program).map_err(|e| e.to_string())?;
             fs::write(&output, bytes)
                 .map_err(|e| format!("IoError — Could not write '{output}': {e}"))?;
@@ -97,6 +100,22 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let src = read_file(path).map_err(|e| e.to_string())?;
             check_source(&src).map_err(|e| e.to_string())?;
             println!("OK: {path}");
+            Ok(())
+        }
+        Some("dump") => {
+            let kind = args.get(2).map(String::as_str);
+            let path = require_path(&args[1..], "dump").map_err(|e| e.to_string())?;
+            let path = args.get(3).map_or(path, String::as_str);
+            let src = read_file(path).map_err(|e| e.to_string())?;
+            let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
+            match kind {
+                Some("--tokens") => print!("{}", dump::tokens(&tokens)),
+                Some("--ast") => {
+                    let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
+                    print!("{}", dump::ast(&stmts));
+                }
+                _ => return Err("Usage: kreal dump --tokens|--ast <file.kr>".to_string()),
+            }
             Ok(())
         }
         Some("dis") => {
@@ -320,6 +339,7 @@ fn print_help() {
     println!("  kreal test [--allow-fs] [--allow-env] <file.kr>");
     println!("  kreal build <file.kr> [-o out.krc]");
     println!("  kreal check <file.kr>");
+    println!("  kreal dump --tokens|--ast <file.kr>   Print tokens or syntax tree");
     println!("  kreal dis <file.kr|.krc>");
     println!("  kreal version");
     println!("  kreal help");

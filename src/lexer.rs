@@ -219,6 +219,12 @@ impl Lexer {
                 line,
                 col,
             })
+        } else if text == "9223372036854775808" {
+            Ok(Token {
+                kind: TokenKind::IntMin,
+                line,
+                col,
+            })
         } else {
             let val = text.parse::<i64>().map_err(|_| {
                 KError::lex(format!("Integer overflow in literal '{text}'"), line, col)

@@ -1598,12 +1598,65 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
+    /// Runs a module's top level and returns its exports as a map.
+    fn run_module(
+        &mut self,
+        entry_fid: u32,
+        exports: &[(String, u16)],
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let _ = self.run_func_keep_state(entry_fid, host)?;
+        let mut map = MapRepr::new();
+        for (name, slot) in exports {
+            if let Some(&val) = self.globals.get(usize::from(*slot))
+                && !matches!(val, Value::Uninit)
+            {
+                let sym = self.intern.intern(name, line)?;
+                map.insert(sym, val, &mut self.shapes);
+            }
+        }
+        self.arena.alloc_map(map, line)
+    }
+
+    /// An import that `kreal build` already compiled into the program.
+    fn import_bundled(
+        &mut self,
+        key: &str,
+        index: &str,
+        host: &mut dyn Host,
+        line: usize,
+    ) -> Result<Value, KError> {
+        if let Some(&cached) = self.module_cache.get(key) {
+            return Ok(cached);
+        }
+        let module = index
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| self.program.modules.get(i).cloned())
+            .ok_or_else(|| KError::runtime("Unknown bundled module", line))?;
+        if self.loading_modules.iter().any(|m| m == key) {
+            return Err(KError::runtime("Circular import detected", line));
+        }
+        self.loading_modules.push(key.to_string());
+        let result = self.run_module(module.entry, &module.exports, host, line);
+        self.loading_modules.pop();
+        let obj = result?;
+        self.module_cache.insert(key.to_string(), obj);
+        Ok(obj)
+    }
+
     fn import_file(
         &mut self,
         spec: &str,
         host: &mut dyn Host,
         line: usize,
     ) -> Result<Value, KError> {
+        if !self.program.modules.is_empty()
+            && let Some(index) = spec.strip_prefix("bundle:")
+        {
+            return self.import_bundled(spec, index, host, line);
+        }
         let from_path = self.module_paths.last().and_then(Clone::clone);
         let (canonical, source) = host
             .read_module(from_path.as_deref(), spec)
@@ -1634,18 +1687,7 @@ impl Vm {
             let (entry_fid, exports) = compile_module_into(&stmts, &mut self.program, scope_id)?;
             verify_program(&self.program)?;
             self.sync_tables(line)?;
-            let _ = self.run_func_keep_state(entry_fid, host)?;
-
-            let mut map = MapRepr::new();
-            for (name, slot) in exports {
-                if let Some(&val) = self.globals.get(usize::from(slot))
-                    && !matches!(val, Value::Uninit)
-                {
-                    let sym = self.intern.intern(&name, line)?;
-                    map.insert(sym, val, &mut self.shapes);
-                }
-            }
-            let obj = self.arena.alloc_map(map, line)?;
+            let obj = self.run_module(entry_fid, &exports, host, line)?;
             self.module_cache.insert(canonical.clone(), obj);
             Ok(obj)
         })();

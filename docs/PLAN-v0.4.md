@@ -24,6 +24,12 @@ The native back end that removes Rust from the build is 0.5 or later.
 | Smallest int literal | **Bug:** `-9223372036854775808` does not lex |
 | Errors | No `throw`; `assert` messages gain a `[line:N]` prefix from the compiler's own file |
 
+## Status
+- 0.4.0: bundling, the smallest int literal and `kreal dump` are done. `docs/KRC.md` covers
+  layout and ordering; per-opcode operands are still to be written.
+- 0.4.1: `compiler/lexer.kr` matches the Rust lexer (`tests/selfhost_tests.rs`).
+- Found on the way and fixed: imported files could not call built-ins such as `len`.
+
 ## Phases and gates
 **0.4.0 Ground work (Rust)**
 - Bundle static imports into the `.krc`. Gate: delete the sources and it still runs.

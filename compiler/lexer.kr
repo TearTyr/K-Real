@@ -1,0 +1,336 @@
+# K-Real lexer, written in K-Real. It must match src/lexer.rs exactly.
+# `value` holds: the name for Ident, the content for Text, the number for Int,
+# the bit pattern for Float, and a list of parts for Template.
+
+use bit
+
+model Tok:
+    line
+    col
+    kind
+    value = none
+end
+
+model Part:
+    text
+    line = 0
+    col = 0
+    is_expr = false
+end
+
+model Lexer:
+    src
+    size
+    pos = 0
+    line = 1
+    col = 1
+    error = none
+
+    when peek(ahead = 0):
+        at = self.pos + ahead
+        if at >= self.size:
+            return ""
+        end
+        return self.src[at]
+    end
+
+    when advance():
+        c = self.peek()
+        if c == "":
+            return c
+        end
+        self.pos += 1
+        if c == "\n":
+            self.line += 1
+            self.col = 1
+        else:
+            self.col += 1
+        end
+        return c
+    end
+
+    when take(expected):
+        if self.peek() == expected:
+            self.advance()
+            return true
+        end
+        return false
+    end
+
+    when fail(message, line, col):
+        self.error = "LexError at line {line}:{col} — {message}"
+        return none
+    end
+
+    # Digits and `_` separators; returns the digits only.
+    when digits():
+        out = ""
+        while true:
+            c = self.peek()
+            if is_digit(c):
+                out += c
+                self.advance()
+            elseif c == "_":
+                self.advance()
+            else:
+                return out
+            end
+        end
+    end
+
+    when number():
+        line = self.line
+        col = self.col
+        text = self.digits()
+        if self.peek() == "." and is_digit(self.peek(1)):
+            self.advance()
+            text = text + "." + self.digits()
+            return Tok(line, col, "Float", bit.float_bits(num(text)))
+        end
+        # Drop leading zeros so the range check can compare text.
+        start = 0
+        while start < len(text) - 1 and text[start] == "0":
+            start += 1
+        end
+        trimmed = text.slice(start, len(text))
+        if trimmed == "9223372036854775808" and text == trimmed:
+            return Tok(line, col, "IntMin")
+        end
+        if len(trimmed) > 19 or (len(trimmed) == 19 and trimmed > "9223372036854775807"):
+            return self.fail("Integer overflow in literal '{text}'", line, col)
+        end
+        return Tok(line, col, "Int", num(trimmed))
+    end
+
+    when word():
+        line = self.line
+        col = self.col
+        start = self.pos
+        while is_alpha(self.peek()) or is_digit(self.peek()):
+            self.advance()
+        end
+        text = self.src.slice(start, self.pos)
+        if KEYWORDS.has(text):
+            return Tok(line, col, KEYWORDS[text])
+        end
+        return Tok(line, col, "Ident", text)
+    end
+
+    # The source inside `{...}` of a string, up to the matching brace.
+    when interpolation():
+        line = self.line
+        col = self.col
+        out = ""
+        depth = 1
+        in_string = false
+        while true:
+            c = self.advance()
+            if c == "":
+                return self.fail("Unterminated '\{...}' string interpolation", line, col)
+            end
+            if in_string:
+                out += c
+                if c == "\\":
+                    out += self.advance()
+                elseif c == "\"":
+                    in_string = false
+                end
+                continue
+            end
+            if c == "\"":
+                in_string = true
+            elseif c == "\{":
+                depth += 1
+            elseif c == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+                end
+            end
+            out += c
+        end
+        if out.trim() == "":
+            return self.fail("Empty '\{}' interpolation", line, col)
+        end
+        return Part(out, line, col, true)
+    end
+
+    when text_literal():
+        line = self.line
+        col = self.col
+        self.advance()
+        parts = []
+        buf = ""
+        has_interp = false
+        while true:
+            c = self.advance()
+            if c == "":
+                return self.fail("Unterminated text literal", line, col)
+            end
+            if c == "\"":
+                if not has_interp:
+                    return Tok(line, col, "Text", buf)
+                end
+                if buf != "":
+                    parts.add(Part(buf))
+                end
+                return Tok(line, col, "Template", parts)
+            elseif c == "\\":
+                e = self.advance()
+                if e == "":
+                    return self.fail("Unterminated escape sequence", self.line, self.col)
+                end
+                if ESCAPES.has(e):
+                    buf += ESCAPES[e]
+                else:
+                    return self.fail("Unknown escape '\\{e}'", self.line, self.col)
+                end
+            elseif c == "\{":
+                has_interp = true
+                if buf != "":
+                    parts.add(Part(buf))
+                    buf = ""
+                end
+                part = self.interpolation()
+                if part is none:
+                    return none
+                end
+                parts.add(part)
+            else:
+                buf += c
+            end
+        end
+    end
+
+    when punct():
+        line = self.line
+        col = self.col
+        c = self.advance()
+        if c == "-":
+            if self.take("="):
+                return Tok(line, col, "MinusEq")
+            elseif self.take(">"):
+                return Tok(line, col, "Arrow")
+            end
+            return Tok(line, col, "Minus")
+        end
+        if c == "!":
+            if self.take("="):
+                return Tok(line, col, "NotEq")
+            end
+            return self.fail("Unexpected '!'; use 'not' or '!='", line, col)
+        end
+        if PAIRS.has(c):
+            if self.take("="):
+                return Tok(line, col, PAIRS[c][1])
+            end
+            return Tok(line, col, PAIRS[c][0])
+        end
+        if SINGLES.has(c):
+            return Tok(line, col, SINGLES[c])
+        end
+        return self.fail("Unexpected character '{c}'", line, col)
+    end
+end
+
+KEYWORDS = {
+    "const": "Const", "when": "When", "return": "Return", "if": "If", "elseif": "ElseIf",
+    "else": "Else", "end": "End", "match": "Match", "default": "Default", "for": "For",
+    "each": "Each", "in": "In", "repeat": "Repeat", "times": "Times", "while": "While",
+    "break": "Break", "continue": "Continue", "try": "Try", "catch": "Catch",
+    "print": "Print", "show": "Show", "model": "Model", "use": "Use", "assert": "Assert",
+    "test": "Test", "and": "And", "or": "Or", "not": "Not", "is": "Is", "true": "True",
+    "false": "False", "none": "None"
+}
+ESCAPES = {
+    "n": "\n", "r": "\r", "t": "\t", "\\": "\\", "\"": "\"", "\{": "\{", "}": "}"
+}
+PAIRS = {
+    "+": ["Plus", "PlusEq"], "*": ["Star", "StarEq"], "/": ["Slash", "SlashEq"],
+    "=": ["Eq", "EqEq"], "<": ["Lt", "LtEq"], ">": ["Gt", "GtEq"]
+}
+SINGLES = {
+    "%": "Percent", "^": "Caret", "(": "LParen", ")": "RParen", "[": "LBracket",
+    "]": "RBracket", "\{": "LBrace", "}": "RBrace", ",": "Comma", ":": "Colon",
+    ".": "Dot", ";": "Semicolon"
+}
+
+when is_alpha(c):
+    if c == "":
+        return false
+    end
+    k = c.code()
+    return (k >= 97 and k <= 122) or (k >= 65 and k <= 90) or k == 95
+end
+
+when is_digit(c):
+    return c != "" and c >= "0" and c <= "9"
+end
+
+# Returns \{tokens, error}. `error` is none on success.
+when tokenize(src, line = 1, col = 1):
+    lx = Lexer(src, len(src), 0, line, col)
+    out = []
+    while lx.pos < lx.size and lx.error is none:
+        c = lx.peek()
+        if c == " " or c == "\t" or c == "\r":
+            lx.advance()
+        elseif c == "#":
+            while lx.peek() != "" and lx.peek() != "\n":
+                lx.advance()
+            end
+        elseif c == "\n":
+            at_line = lx.line
+            at_col = lx.col
+            lx.advance()
+            if len(out) > 0 and out[-1].kind != "Newline":
+                out.add(Tok(at_line, at_col, "Newline"))
+            end
+        else:
+            tok = none
+            if c == "\"":
+                tok = lx.text_literal()
+            elseif is_digit(c):
+                tok = lx.number()
+            elseif is_alpha(c):
+                tok = lx.word()
+            else:
+                tok = lx.punct()
+            end
+            if tok is not none:
+                out.add(tok)
+            end
+        end
+    end
+    out.add(Tok(lx.line, lx.col, "Eof"))
+    return {tokens: out, error: lx.error}
+end
+
+# The same text as `kreal dump --tokens`.
+when quote(s):
+    escaped = s.replace("\\", "\\\\").replace("\"", "\\\"")
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return "\"" + escaped + "\""
+end
+
+when describe(t):
+    head = "{t.line}:{t.col} {t.kind}"
+    if t.kind == "Int" or t.kind == "Float":
+        return "{head} {t.value}"
+    end
+    if t.kind == "Text" or t.kind == "Ident":
+        return head + " " + quote(t.value)
+    end
+    if t.kind == "Template":
+        out = head
+        for each p in t.value:
+            if p.is_expr:
+                out += " E{p.line}:{p.col}" + quote(p.text)
+            else:
+                out += " L" + quote(p.text)
+            end
+        end
+        return out
+    end
+    return head
+end

@@ -1,0 +1,14 @@
+# Prints the tokens of a file:
+#   kreal run --allow-fs compiler/dump_tokens.kr -- file.kr
+use sys
+use sys.fs
+use "./lexer.kr"
+
+result = lexer.tokenize(fs.read(sys.args()[0]))
+if result.error is none:
+    for each t in result.tokens:
+        print lexer.describe(t)
+    end
+else:
+    print result.error
+end

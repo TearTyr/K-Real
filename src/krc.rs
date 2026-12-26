@@ -2,12 +2,15 @@ use std::collections::HashMap;
 
 use crate::error::KError;
 use crate::regcode::{
-    CallMeta, ConstVal, DebugSpan, FuncCode, ModelMeta, ParamMeta, Program, UpvalueDesc,
+    BundledModule, CallMeta, ConstVal, DebugSpan, FuncCode, ModelMeta, ParamMeta, Program,
+    UpvalueDesc,
 };
 use crate::verify::verify_program;
 
 pub const KRC_MAGIC: &[u8; 4] = b"KRL\x03";
-const KRC_VERSION: u16 = 2;
+const KRC_VERSION: u16 = 3;
+/// Version 2 files have no module table but are otherwise the same.
+const KRC_OLDEST_VERSION: u16 = 2;
 const MAX_KRC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TABLE_LEN: usize = 65_535;
 const MAX_CODE_LEN: usize = 1_000_000;
@@ -67,6 +70,15 @@ pub fn encode_krc(program: &Program) -> Result<Vec<u8>, KError> {
     for (name, fid) in &program.tests {
         write_str(&mut payload, name)?;
         write_u32(&mut payload, *fid);
+    }
+    write_u32(&mut payload, program.modules.len() as u32);
+    for module in &program.modules {
+        write_u32(&mut payload, module.entry);
+        write_u16(&mut payload, module.exports.len() as u16);
+        for (name, slot) in &module.exports {
+            write_str(&mut payload, name)?;
+            write_u16(&mut payload, *slot);
+        }
     }
     write_u32(&mut payload, program.funcs.len() as u32);
     for f in &program.funcs {
@@ -153,7 +165,7 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
         pos: 0,
     };
     let ver = r.u16()?;
-    if ver != KRC_VERSION {
+    if !(KRC_OLDEST_VERSION..=KRC_VERSION).contains(&ver) {
         return Err(KError::io(format!("Unsupported .krc version {ver}")));
     }
     let payload_len = r.u32()? as usize;
@@ -181,6 +193,7 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
         funcs: Vec::new(),
         tests: Vec::new(),
         entry_func: 0,
+        modules: Vec::new(),
     };
     for idx in 0..global_count {
         let name = pr.str()?;
@@ -215,6 +228,20 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
         let tname = pr.str()?;
         let tfid = pr.u32()?;
         program.tests.push((tname, tfid));
+    }
+
+    let module_count = if ver >= 3 { pr.u32()? as usize } else { 0 };
+    if module_count > MAX_TABLE_LEN {
+        return Err(KError::io("Invalid .krc module table size"));
+    }
+    for _ in 0..module_count {
+        let entry = pr.u32()?;
+        let count = pr.u16()? as usize;
+        let mut exports = Vec::new();
+        for _ in 0..count {
+            exports.push((pr.str()?, pr.u16()?));
+        }
+        program.modules.push(BundledModule { entry, exports });
     }
 
     let func_count = pr.u32()? as usize;

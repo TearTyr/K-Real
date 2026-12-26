@@ -12,6 +12,8 @@ pub enum TemplatePart {
 pub enum TokenKind {
     // Literals & Identifiers
     Int(i64),
+    /// `9223372036854775808`: only valid directly after a unary minus.
+    IntMin,
     Float(f64),
     Text(String),
     Template(Vec<TemplatePart>),
