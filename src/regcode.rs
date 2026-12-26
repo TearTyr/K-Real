@@ -79,6 +79,7 @@ pub enum Op {
 }
 
 impl Op {
+    #[inline(always)]
     pub fn from_u8(byte: u8) -> Option<Self> {
         let op = match byte {
             0 => Self::Nop,
@@ -238,7 +239,7 @@ pub struct FuncCode {
     pub max_regs: u8,
     pub ic_count: u16,
     pub upvalues: Vec<UpvalueDesc>,
-    pub code: Vec<u32>,
+    pub code: std::rc::Rc<[u32]>,
     /// Cold debug side table aligned with `code` (never read on hot dispatch path).
     pub spans: Vec<DebugSpan>,
     pub call_metas: Vec<CallMeta>,

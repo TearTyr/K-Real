@@ -84,7 +84,7 @@ pub fn encode_krc(program: &Program) -> Result<Vec<u8>, KError> {
             payload.push(uv.index);
         }
         write_u32(&mut payload, f.code.len() as u32);
-        for &word in &f.code {
+        for &word in f.code.iter() {
             write_u32(&mut payload, word);
         }
         write_u32(&mut payload, f.spans.len() as u32);
@@ -323,7 +323,7 @@ pub fn decode_krc(bytes: &[u8]) -> Result<Program, KError> {
             max_regs,
             ic_count,
             upvalues,
-            code,
+            code: code.into(),
             spans,
             call_metas,
             model_metas,

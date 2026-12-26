@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::error::KError;
+use crate::fasthash::FastMap;
 
 const MAX_SYMBOLS: usize = 1_000_000;
 
@@ -18,9 +19,9 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Global string interner storing deduplicated strings with memoized 64-bit hashes.
 pub struct Interner {
-    strings: Vec<Box<str>>,
+    strings: Vec<Rc<str>>,
     hashes: Vec<u64>,
-    buckets: HashMap<u64, Vec<SymId>>,
+    buckets: FastMap<u64, Vec<SymId>>,
 }
 
 impl Default for Interner {
@@ -34,7 +35,7 @@ impl Interner {
         let mut this = Self {
             strings: Vec::with_capacity(64),
             hashes: Vec::with_capacity(64),
-            buckets: HashMap::with_capacity(64),
+            buckets: FastMap::with_capacity_and_hasher(64, Default::default()),
         };
         let _ = this.intern_inner("");
         this
@@ -67,7 +68,12 @@ impl Interner {
     }
 
     pub fn get(&self, id: SymId) -> &str {
-        self.strings.get(id.0 as usize).map_or("", Box::as_ref)
+        self.strings.get(id.0 as usize).map_or("", |s| &**s)
+    }
+
+    /// A shared handle to a symbol's text: cloning it does not copy the string.
+    pub fn shared(&self, id: SymId) -> Option<Rc<str>> {
+        self.strings.get(id.0 as usize).cloned()
     }
 
     pub fn hash_of(&self, id: SymId) -> u64 {
@@ -89,7 +95,7 @@ impl Interner {
 
     fn push_new(&mut self, s: &str, hash: u64) -> SymId {
         let id = SymId(self.strings.len() as u32);
-        self.strings.push(Box::from(s));
+        self.strings.push(Rc::from(s));
         self.hashes.push(hash);
         self.buckets.entry(hash).or_default().push(id);
         id

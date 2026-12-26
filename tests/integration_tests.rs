@@ -586,7 +586,7 @@ fn v032_verifier_rejects_bad_jumps_and_regs() {
         max_regs: 2,
         ic_count: 0,
         upvalues: Vec::new(),
-        code: vec![0xff],
+        code: vec![0xff].into(),
         spans: Vec::new(),
         call_metas: Vec::new(),
         model_metas: Vec::new(),
@@ -600,7 +600,7 @@ fn v032_verifier_rejects_bad_jumps_and_regs() {
         max_regs: 2,
         ic_count: 0,
         upvalues: Vec::new(),
-        code: vec![abc(Op::Jmp, 0, 0, 0), 1],
+        code: vec![abc(Op::Jmp, 0, 0, 0), 1].into(),
         spans: Vec::new(),
         call_metas: Vec::new(),
         model_metas: Vec::new(),
@@ -614,7 +614,7 @@ fn v032_verifier_rejects_bad_jumps_and_regs() {
         max_regs: 2,
         ic_count: 0,
         upvalues: Vec::new(),
-        code: vec![abc(Op::LoadNone, 9, 0, 0)],
+        code: vec![abc(Op::LoadNone, 9, 0, 0)].into(),
         spans: Vec::new(),
         call_metas: Vec::new(),
         model_metas: Vec::new(),
@@ -628,7 +628,7 @@ fn v032_verifier_rejects_bad_jumps_and_regs() {
         max_regs: 2,
         ic_count: 0,
         upvalues: Vec::new(),
-        code: vec![abx(Op::LoadK, 0, 99)],
+        code: vec![abx(Op::LoadK, 0, 99)].into(),
         spans: Vec::new(),
         call_metas: Vec::new(),
         model_metas: Vec::new(),
@@ -1013,4 +1013,45 @@ for each v in range(7):
 end
 "#;
     assert_eq!(exec(src).expect("runs"), "11\nn=-12\ntrue\n7\n7\n");
+}
+
+#[test]
+fn fused_compare_and_branch_keeps_both_paths_and_the_bool() {
+    let src = r#"
+when pick(n):
+    small = n < 3
+    if n < 3:
+        return "low {small}"
+    end
+    if n >= 10:
+        return "high {small}"
+    end
+    return "mid {small}"
+end
+print pick(1)
+print pick(5)
+print pick(12)
+print pick(2.5)
+i = 0
+while i < 3:
+    i += 1
+end
+print i
+"#;
+    let mut host = kreal::BufferHost::new();
+    kreal::run_source(src, &mut host).expect("should run");
+    assert_eq!(
+        host.output,
+        "low true\nmid false\nhigh false\nlow true\n3\n"
+    );
+}
+
+#[test]
+fn inline_float_arithmetic_matches_mixed_int_rules() {
+    let src = "a = 7\nb = 2.0\nprint a + b\nprint a - b\nprint a * b\nprint a / b\nprint a < b\nprint b < a\nprint a / 2\n";
+    let mut host = kreal::BufferHost::new();
+    kreal::run_source(src, &mut host).expect("should run");
+    assert_eq!(host.output, "9.0\n5.0\n14.0\n3.5\nfalse\ntrue\n3.5\n");
+    let mut host = kreal::BufferHost::new();
+    assert!(kreal::run_source("print 1.0 / 0.0\n", &mut host).is_err());
 }

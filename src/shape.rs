@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use crate::fasthash::FastMap;
 use crate::intern::SymId;
 
 pub const MAX_SHAPE_FIELDS: usize = 16;
@@ -11,8 +10,8 @@ pub struct ShapeId(pub u32);
 #[derive(Debug, Clone)]
 pub struct Shape {
     pub keys: Vec<SymId>,
-    pub index: HashMap<SymId, u16>,
-    pub transitions: HashMap<SymId, ShapeId>,
+    pub index: FastMap<SymId, u16>,
+    pub transitions: FastMap<SymId, ShapeId>,
 }
 
 /// Hidden-class transition tree (V8 / QuickJS style) for compact dynamic maps.
@@ -31,8 +30,8 @@ impl ShapeTable {
         Self {
             shapes: vec![Shape {
                 keys: Vec::new(),
-                index: HashMap::new(),
-                transitions: HashMap::new(),
+                index: FastMap::default(),
+                transitions: FastMap::default(),
             }],
         }
     }
@@ -74,7 +73,7 @@ impl ShapeTable {
         self.shapes.push(Shape {
             keys,
             index,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
         });
         if let Some(parent) = self.shapes.get_mut(from.0 as usize) {
             parent.transitions.insert(key, new_id);

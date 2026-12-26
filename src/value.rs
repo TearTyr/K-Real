@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use crate::fasthash::FastMap;
 use crate::intern::SymId;
 use crate::shape::{ShapeId, ShapeTable};
 
@@ -39,7 +38,7 @@ const _: () = assert!(std::mem::size_of::<Value>() == 16);
 #[derive(Debug, Clone)]
 pub struct OrderedMap {
     entries: Vec<(SymId, Value)>,
-    index: HashMap<SymId, usize>,
+    index: FastMap<SymId, usize>,
 }
 
 impl Default for OrderedMap {
@@ -52,7 +51,7 @@ impl OrderedMap {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            index: HashMap::new(),
+            index: FastMap::default(),
         }
     }
 
@@ -231,7 +230,7 @@ impl MapRepr {
 pub struct ModelDef {
     pub name: SymId,
     pub fields: Vec<(SymId, Option<Value>)>,
-    pub methods: HashMap<SymId, u32>,
+    pub methods: FastMap<SymId, u32>,
 }
 
 /// Model instances store dense field slots in declaration order.

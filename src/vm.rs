@@ -1,8 +1,10 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::Host;
 use crate::arena::{Arena, GcStats};
 use crate::error::KError;
+use crate::fasthash::FastMap;
 use crate::intern::{Interner, SymId};
 use crate::kir::compile_module_into;
 use crate::lexer::Lexer;
@@ -458,6 +460,10 @@ impl Vm {
         let mut cur_base = self.frames[frame_idx].base;
         let mut ip = self.frames[frame_idx].ip;
         let mut cur_closure = self.frames[frame_idx].closure;
+        // Hold the running function's code directly instead of going through
+        // `program.funcs[..].code` on every instruction.
+        let mut code_func = cur_func;
+        let mut code = Rc::clone(&self.program.funcs[cur_func as usize].code);
 
         loop {
             if self.arena.should_collect() {
@@ -465,8 +471,11 @@ impl Vm {
                 self.collect_garbage();
             }
 
-            let code_len = self.program.funcs[cur_func as usize].code.len();
-            if ip >= code_len {
+            if cur_func != code_func {
+                code_func = cur_func;
+                code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+            }
+            if ip >= code.len() {
                 if !self.open_upvalues.is_empty() {
                     self.close_upvalues(cur_base);
                 }
@@ -492,7 +501,7 @@ impl Vm {
                 continue;
             }
 
-            let word = self.program.funcs[cur_func as usize].code[ip];
+            let word = code[ip];
             let op_byte = op_of(word);
             let Some(op) = Op::from_u8(op_byte) else {
                 self.frames[frame_idx].ip = ip + 1;
@@ -504,7 +513,7 @@ impl Vm {
             let inst_ip = ip;
             let aux = if op.has_aux() {
                 ip += 2;
-                self.program.funcs[cur_func as usize].code[inst_ip + 1]
+                code[inst_ip + 1]
             } else {
                 ip += 1;
                 0
@@ -570,6 +579,9 @@ impl Vm {
                             }
                             None => Err(self.overflow_err("addition", cur_func, inst_ip)),
                         }
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Float(p + q);
+                        Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_add_slow(x, y, line).map(|v| {
@@ -588,6 +600,9 @@ impl Vm {
                             }
                             None => Err(self.overflow_err("subtraction", cur_func, inst_ip)),
                         }
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Float(p - q);
+                        Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_num_slow(x, y, "subtraction", |p, q| p - q, line)
@@ -607,6 +622,9 @@ impl Vm {
                             }
                             None => Err(self.overflow_err("multiplication", cur_func, inst_ip)),
                         }
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Float(p * q);
+                        Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_num_slow(x, y, "multiplication", |p, q| p * q, line)
@@ -657,6 +675,10 @@ impl Vm {
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i < j);
+                        ip = branch_after(&code, ip, a, i < j);
+                        Ok(())
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Bool(p < q);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -671,6 +693,7 @@ impl Vm {
                     let imm = c as i64;
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i < imm);
+                        ip = branch_after(&code, ip, a, i < imm);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -685,6 +708,7 @@ impl Vm {
                     let imm = c as i64;
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i <= imm);
+                        ip = branch_after(&code, ip, a, i <= imm);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -699,6 +723,7 @@ impl Vm {
                     let imm = c as i64;
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i > imm);
+                        ip = branch_after(&code, ip, a, i > imm);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -713,6 +738,7 @@ impl Vm {
                     let imm = c as i64;
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i >= imm);
+                        ip = branch_after(&code, ip, a, i >= imm);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -772,6 +798,7 @@ impl Vm {
                         _ => self.arena.values_equal(x, y, &self.intern, &self.shapes),
                     };
                     self.regs[cur_base + a] = Value::Bool(eq);
+                    ip = branch_after(&code, ip, a, eq);
                     Ok(())
                 }
                 Op::NotEq => {
@@ -946,6 +973,21 @@ impl Vm {
                 Op::CloseUpvals => {
                     self.close_upvalues(cur_base + a);
                     Ok(())
+                }
+                Op::Div => {
+                    let x = self.regs[cur_base + b];
+                    let y = self.regs[cur_base + c];
+                    if let Some((p, q)) = floats(x, y)
+                        && q != 0.0
+                    {
+                        self.regs[cur_base + a] = Value::Float(p / q);
+                        Ok(())
+                    } else {
+                        let line = self.line_of(cur_func, inst_ip);
+                        self.exec_div(x, y, line).map(|v| {
+                            self.regs[cur_base + a] = v;
+                        })
+                    }
                 }
                 Op::Mod => {
                     let x = self.regs[cur_base + b];
@@ -1390,9 +1432,22 @@ impl Vm {
                 )? {
                     return Ok(());
                 }
-                let args = self.regs[arg_start..arg_start + b].to_vec();
-                let method = self.const_str(aux as usize).to_string();
-                match self.dispatch_method(obj, &method, &args, c as u8, func_id, inst_ip, host)? {
+                // Short argument lists stay on the stack; no allocation per call.
+                let mut few = [Value::None; 4];
+                let many;
+                let args: &[Value] = if b <= few.len() {
+                    few[..b].copy_from_slice(&self.regs[arg_start..arg_start + b]);
+                    &few[..b]
+                } else {
+                    many = self.regs[arg_start..arg_start + b].to_vec();
+                    &many
+                };
+                let method: Rc<str> = match self.consts.get(aux as usize) {
+                    Some(&Value::Sym(sym)) => self.intern.shared(sym),
+                    _ => None,
+                }
+                .unwrap_or_else(|| Rc::from(self.const_str(aux as usize)));
+                match self.dispatch_method(obj, &method, args, c as u8, func_id, inst_ip, host)? {
                     MethodOutcome::Value(v) => {
                         self.regs[base + c] = v;
                     }
@@ -1407,7 +1462,8 @@ impl Vm {
                     let def_val = def_reg.map(|r| self.regs[base + usize::from(r)]);
                     fields.push((fsym, def_val));
                 }
-                let mut methods = HashMap::with_capacity(meta.methods.len());
+                let mut methods =
+                    FastMap::with_capacity_and_hasher(meta.methods.len(), Default::default());
                 for (mname, fid) in meta.methods {
                     let msym = self.intern.intern(&mname, line)?;
                     methods.insert(msym, fid);
@@ -2110,17 +2166,22 @@ impl Vm {
         func_id: u32,
         ip: usize,
     ) -> Result<bool, KError> {
-        let Some(ConstVal::Text(name)) = self.program.consts.get(name_idx) else {
+        // Constants are interned at load time, so the name is already a symbol.
+        let Some(&Value::Sym(name_sym)) = self.consts.get(name_idx) else {
             return Ok(false);
         };
+        let Some(name) = self.intern.shared(name_sym) else {
+            return Ok(false);
+        };
+        let name: &str = &name;
         let first = obj_reg + 1;
         // Text tests return a bool, so the receiver never needs copying.
         if argc == 1
-            && matches!(name.as_str(), "contains" | "starts_with" | "ends_with")
+            && matches!(name, "contains" | "starts_with" | "ends_with")
             && let Some(hay) = self.arena.str_of(self.regs[obj_reg], &self.intern)
             && let Some(needle) = self.arena.str_of(self.regs[first], &self.intern)
         {
-            let hit = match name.as_str() {
+            let hit = match name {
                 "contains" => hay.contains(needle),
                 "starts_with" => hay.starts_with(needle),
                 _ => hay.ends_with(needle),
@@ -2148,13 +2209,16 @@ impl Vm {
                     if (name == "get" && (1..=2).contains(&argc))
                         || (name == "has" && argc == 1) =>
                 {
-                    let Some(key) = self.arena.str_of(self.regs[first], &self.intern) else {
-                        return Ok(false);
+                    let sym = match self.regs[first] {
+                        Value::Sym(sym) => Some(sym),
+                        other => {
+                            let Some(key) = self.arena.str_of(other, &self.intern) else {
+                                return Ok(false);
+                            };
+                            self.intern.lookup(key)
+                        }
                     };
-                    let found = self
-                        .intern
-                        .lookup(key)
-                        .and_then(|sym| map.get(sym, &self.shapes));
+                    let found = sym.and_then(|sym| map.get(sym, &self.shapes));
                     let val = if name == "has" {
                         Value::Bool(found.is_some())
                     } else if argc == 2 {
@@ -2168,9 +2232,9 @@ impl Vm {
                 Some(Obj::Instance(inst)) => {
                     let model_id = inst.model_id;
                     let method = self
-                        .intern
-                        .lookup(name)
-                        .and_then(|sym| self.arena.model_def(model_id)?.methods.get(&sym).copied());
+                        .arena
+                        .model_def(model_id)
+                        .and_then(|model| model.methods.get(&name_sym).copied());
                     let Some(fid) = method else {
                         return Ok(false);
                     };
@@ -2883,6 +2947,38 @@ impl Vm {
 }
 
 /// Formats an int into a stack buffer, so templates allocate no temporary text.
+/// Both operands as floats when at least one is a float and both are numbers.
+#[inline(always)]
+fn floats(x: Value, y: Value) -> Option<(f64, f64)> {
+    match (x, y) {
+        (Value::Float(p), Value::Float(q)) => Some((p, q)),
+        (Value::Int(p), Value::Float(q)) => Some((p as f64, q)),
+        (Value::Float(p), Value::Int(q)) => Some((p, q as f64)),
+        _ => None,
+    }
+}
+
+/// Called right after a comparison wrote `cond` to register `reg`. If the next
+/// instruction is a forward `JmpIfFalse` on that register, do its job now.
+/// Backward jumps are left alone so fuel accounting stays in one place.
+#[inline(always)]
+fn branch_after(code: &[u32], ip: usize, reg: usize, cond: bool) -> usize {
+    if let Some(&word) = code.get(ip)
+        && op_of(word) == Op::JmpIfFalse as u8
+        && usize::from(a_of(word)) == reg
+    {
+        if cond {
+            return ip + 2;
+        }
+        if let Some(&target) = code.get(ip + 1)
+            && target as usize > ip
+        {
+            return target as usize;
+        }
+    }
+    ip
+}
+
 fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
     let mut rest = n.unsigned_abs();
     let mut at = buf.len();

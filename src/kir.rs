@@ -133,7 +133,7 @@ fn compile_entry(
         max_regs: 1,
         ic_count: 0,
         upvalues: Vec::new(),
-        code: Vec::new(),
+        code: Vec::new().into(),
         spans: Vec::new(),
         call_metas: Vec::new(),
         model_metas: Vec::new(),
@@ -195,7 +195,7 @@ fn compile_entry(
     let slot = &mut program.funcs[func_id as usize];
     slot.max_regs = max_regs.max(1);
     slot.ic_count = ic_count;
-    slot.code = code;
+    slot.code = code.into();
     slot.spans = spans;
     slot.call_metas = call_metas;
     slot.model_metas = model_metas;
@@ -1224,7 +1224,7 @@ impl FnCompiler<'_> {
             max_regs: 1,
             ic_count: 0,
             upvalues: Vec::new(),
-            code: Vec::new(),
+            code: Vec::new().into(),
             spans: Vec::new(),
             call_metas: Vec::new(),
             model_metas: Vec::new(),
@@ -1285,7 +1285,7 @@ impl FnCompiler<'_> {
             slot.max_regs = max_regs.max(1);
             slot.ic_count = ic_count;
             slot.upvalues = upvalues;
-            slot.code = code;
+            slot.code = code.into();
             slot.spans = spans;
             slot.call_metas = call_metas;
             slot.model_metas = model_metas;
