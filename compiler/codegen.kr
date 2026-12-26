@@ -1,4 +1,4 @@
-# K-Real bytecode compiler (Slices 1-3), written in K-Real.
+# K-Real bytecode compiler (complete, Slices 1-4), written in K-Real.
 # Must match src/kir.rs byte for byte when serialized by compiler/gec.kr.
 #
 # Slice 1 scope (top-level expressions & statements):
@@ -19,6 +19,10 @@
 #   - collect_fn_locals / scan_block_locals / resolve_upvalue_at
 #   - Function, Lambda (LoadK Fn vs Closure), Return, local Const
 #   - Default params (JmpIfSet), CallPos, CallNamed (CallMeta), CallMethod
+# Slice 4 scope (models, imports, tests & module entry):
+#   - Model (fields, defaults kept live, methods prepending self), DefineModel
+#   - Use / UseFile (Import / ImportFile), Test (top-level only, no upvalues)
+#   - compile_module_into (with full rollback on compile error)
 
 use bit
 use "./gec.kr"
@@ -30,6 +34,7 @@ const MAX_IC = 65535
 const MAX_CALL_ARGS = 255
 const MAX_CALL_METAS = 65535
 const MAX_UPVALUES = 255
+const MAX_MODELS = 65535
 
 const F64_EXP_MASK = 9218868437227405312
 const F64_MAN_MASK = 4503599627370495
@@ -93,7 +98,10 @@ const OP_GET_FIELD = 57
 const OP_SET_FIELD = 58
 const OP_CALL_NAMED = 59
 const OP_CALL_METHOD = 60
+const OP_DEFINE_MODEL = 61
+const OP_IMPORT = 62
 const OP_CLOSURE = 63
+const OP_IMPORT_FILE = 64
 const OP_ENTER_RANGE = 65
 
 BUILTIN_NAMES = ["len", "type_of", "text", "num", "range", "input"]
@@ -407,6 +415,12 @@ when is_range_call(expr):
         i += 1
     end
     return true
+end
+
+when truncate_list(items, keep_len):
+    while len(items) > keep_len:
+        items.pop()
+    end
 end
 
 when copy_map(src):
@@ -1479,6 +1493,125 @@ model FnCompiler:
         self.temp_top = base
     end
 
+    when compile_use(stmt, line):
+        ur = use_binding_name(stmt)
+        if ur.error is not none:
+            self.error = ur.error
+            return
+        end
+        op = OP_IMPORT_FILE
+        spec = stmt.a
+        if stmt.kind == "Use":
+            op = OP_IMPORT
+            spec = stmt.a.join(".")
+        end
+        ck = self.add_const("Text", spec)
+        if ck is none:
+            return
+        end
+        target = self.resolve_var(ur.name, true, line)
+        if target is none:
+            return
+        end
+        if target.kind == "Upval":
+            self.fail("'use' target cannot be an upvalue", line)
+            return
+        end
+        is_global = 0
+        if target.kind == "Global":
+            is_global = 1
+        end
+        self.emit_pair(gec.abx(op, is_global, target.slot), ck, line)
+    end
+
+    when compile_test(name, body, line):
+        if not self.is_top_level:
+            self.fail("'test' blocks must be defined at top level", line)
+            return
+        end
+        cres = self.compile_child_function("test::{name}", [], body, line)
+        if cres is none:
+            return
+        end
+        if cres.has_uvs:
+            self.fail("Top-level test cannot capture upvalues", line)
+            return
+        end
+        self.prog.tests.add({name: name, func_id: cres.func_id})
+    end
+
+    when compile_model(name, fields, methods, line):
+        base_temp = self.temp_top
+        meta_fields = []
+        fi = 0
+        fn_len = len(fields)
+        while fi < fn_len:
+            fld = fields[fi]
+            def_reg = none
+            if fld[1] is not none:
+                r = self.alloc_temp(line)
+                if r is none:
+                    return
+                end
+                self.compile_expr_into(fld[1], r)
+                if self.error is not none:
+                    return
+                end
+                def_reg = r
+            end
+            meta_fields.add({name: fld[0], default_reg: def_reg})
+            fi += 1
+        end
+        meta_methods = []
+        mi = 0
+        mn_len = len(methods)
+        while mi < mn_len:
+            mtd = methods[mi]
+            mparams = []
+            raw_params = mtd.b
+            if len(raw_params) == 0 or raw_params[0][0] != "self":
+                mparams.add(["self", none])
+            end
+            pi = 0
+            pn = len(raw_params)
+            while pi < pn:
+                mparams.add(raw_params[pi])
+                pi += 1
+            end
+            m_label = "{name}.{mtd.a}"
+            cres = self.compile_child_function(m_label, mparams, mtd.c, mtd.line)
+            if cres is none:
+                return
+            end
+            if cres.has_uvs:
+                self.fail("Model methods cannot capture enclosing locals", mtd.line)
+                return
+            end
+            meta_methods.add({name: mtd.a, func_id: cres.func_id})
+            mi += 1
+        end
+        model_idx = len(self.model_metas)
+        if model_idx >= MAX_MODELS:
+            self.fail("Too many models in function", line)
+            return
+        end
+        self.model_metas.add({name: name, fields: meta_fields, methods: meta_methods})
+        target = self.resolve_var(name, true, line)
+        if target is none:
+            return
+        end
+        if target.kind == "Upval":
+            self.fail("Model name cannot be an upvalue", line)
+            return
+        end
+        is_global = 0
+        if target.kind == "Global":
+            is_global = 1
+        end
+        self.emit_pair(gec.abx(OP_DEFINE_MODEL, is_global, target.slot), model_idx, line)
+        self.temp_top = base_temp
+    end
+
     when compile_stmt(stmt):
         line = stmt.line
         k = stmt.kind
@@ -1583,8 +1716,14 @@ model FnCompiler:
             self.compile_try(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Return":
             self.compile_return(stmt.a, line)
+        elseif k == "Use" or k == "UseFile":
+            self.compile_use(stmt, line)
+        elseif k == "Test":
+            self.compile_test(stmt.a, stmt.b, line)
         elseif k == "Function":
             self.compile_function(stmt.a, stmt.b, stmt.c, line)
+        elseif k == "Model":
+            self.compile_model(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Expr":
             r = self.alloc_temp(line)
             if r is none:
@@ -1596,7 +1735,7 @@ model FnCompiler:
             end
             self.free_temp(r)
         else:
-            self.fail("Statement '{k}' not yet implemented in codegen Slice 3", line)
+            self.fail("Unknown statement '{k}'", line)
         end
     end
 
@@ -1886,7 +2025,7 @@ model FnCompiler:
         elseif k == "MethodCall":
             self.compile_method_call_into(expr.a, expr.b, expr.c, dst, line)
         else:
-            self.fail("Expression '{k}' not yet implemented in codegen Slice 3", line)
+            self.fail("Unknown expression '{k}'", line)
         end
     end
 end
@@ -1993,4 +2132,26 @@ when compile_program(stmts):
     end
     prog.entry_func = res.func_id
     return {program: prog, error: none}
+end
+
+# Returns {func_id, exports, error}. `error` is none on success.
+# Rolls back program tables if compiling the module fails.
+when compile_module_into(stmts, prog, scope_id):
+    orig_consts = len(prog.consts)
+    orig_globals = len(prog.global_names)
+    orig_funcs = len(prog.funcs)
+    orig_tests = len(prog.tests)
+    exports = []
+    res = compile_entry(stmts, prog, scope_id, false, exports)
+    if res.error is not none:
+        truncate_list(prog.consts, orig_consts)
+        while len(prog.global_names) > orig_globals:
+            removed = prog.global_names.pop()
+            prog.global_index.remove(removed)
+        end
+        truncate_list(prog.funcs, orig_funcs)
+        truncate_list(prog.tests, orig_tests)
+        return {func_id: 0, exports: [], error: res.error}
+    end
+    return {func_id: res.func_id, exports: exports, error: none}
 end

@@ -855,3 +855,168 @@ print compiled.error
         assert!(host.output.contains(needle), "{}", host.output);
     }
 }
+
+#[test]
+fn codegen_slice4_matches_rust_on_real_programs() {
+    for src in [
+        include_str!("../examples/basics.kr"),
+        include_str!("../examples/ticket_system.kr"),
+        LEXER,
+        PARSER,
+        GEC_WRITER,
+        CODEGEN,
+    ] {
+        let rust_prog = kreal::compile_source(src).expect("rust compile");
+        let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
+        let kreal_bytes = kreal_compile_slice1(src);
+        assert_eq!(kreal_bytes, rust_bytes);
+        assert!(decode_gec(&kreal_bytes).is_ok());
+    }
+}
+
+#[test]
+fn codegen_slice4_models_imports_tests_and_modules() {
+    use kreal::regcode::{BundledModule, Program};
+
+    let src = concat!(
+        "use sys.fs\n",
+        "use \"./helper.kr\"\n",
+        "use \"./bad-name.kr\" as bn\n",
+        "model Ticket:\n",
+        "    id\n",
+        "    status = \"open\"\n",
+        "    when get_id():\n",
+        "        return self.id\n",
+        "    end\n",
+        "    when raw(self):\n",
+        "        return true\n",
+        "    end\n",
+        "end\n",
+        "when local_model():\n",
+        "    model Boxed:\n",
+        "        v = 1\n",
+        "    end\n",
+        "    return Boxed()\n",
+        "end\n",
+        "test \"smoke\":\n",
+        "    assert true\n",
+        "end\n",
+    );
+    let rust_prog = kreal::compile_source(src).expect("rust compile");
+    let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
+    let kreal_bytes = kreal_compile_slice1(src);
+    assert_eq!(kreal_bytes, rust_bytes);
+    assert!(decode_gec(&kreal_bytes).is_ok());
+
+    let mod_src = concat!(
+        "x = 7\n",
+        "when count(xs):\n",
+        "    return len(xs)\n",
+        "end\n",
+    );
+    let tokens = Lexer::new(mod_src).tokenize().expect("lex mod");
+    let stmts = parser::parse(tokens).expect("parse mod");
+    let mut rprog = Program::new();
+    let (entry, exports) = kreal::kir::compile_module_into(&stmts, &mut rprog, 1).expect("mod");
+    rprog.modules.push(BundledModule { entry, exports });
+    let rust_mod_bytes = encode_gec(&rprog).expect("rust mod encode");
+
+    let mod_driver = r#"
+use sys
+use sys.fs
+use "./lexer.kr"
+use "./parser.kr"
+use "./codegen.kr"
+use "./gec.kr"
+
+lexed = lexer.tokenize(fs.read(sys.args()[0]))
+assert lexed.error is none
+parsed = parser.parse(lexed.tokens)
+assert parsed.error is none
+prog = codegen.new_program()
+res = codegen.compile_module_into(parsed.stmts, prog, 1)
+assert res.error is none
+prog.modules.add({ entry: res.func_id, exports: res.exports })
+encoded = gec.encode(prog)
+assert encoded.error is none
+fs.write_bytes("mod.gec", encoded.bytes)
+
+bad_lex = lexer.tokenize("tmp_var = 1\nbreak\n")
+assert bad_lex.error is none
+bad_parse = parser.parse(bad_lex.tokens)
+assert bad_parse.error is none
+g_before = len(prog.global_names)
+c_before = len(prog.consts)
+f_before = len(prog.funcs)
+t_before = len(prog.tests)
+bad_res = codegen.compile_module_into(bad_parse.stmts, prog, 2)
+assert bad_res.error is not none
+assert len(prog.global_names) == g_before
+assert len(prog.consts) == c_before
+assert len(prog.funcs) == f_before
+assert len(prog.tests) == t_before
+"#;
+    let mut host = BufferHost::new();
+    host.allow_fs = true;
+    host.args = vec!["mod.kr".to_string()];
+    host.files.insert("mod.kr".to_string(), mod_src.to_string());
+    host.modules
+        .insert("lexer.kr".to_string(), LEXER.to_string());
+    host.modules
+        .insert("parser.kr".to_string(), PARSER.to_string());
+    host.modules
+        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+    host.modules
+        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+    run_source(mod_driver, &mut host).expect("module compile should run");
+    let kreal_mod_bytes = host.byte_files.get("mod.gec").expect("mod.gec written");
+    assert_eq!(kreal_mod_bytes, &rust_mod_bytes);
+    assert!(decode_gec(kreal_mod_bytes).is_ok());
+}
+
+#[test]
+fn codegen_slice4_rejects_invalid_model_and_test() {
+    let driver = r#"
+use sys
+use sys.fs
+use "./lexer.kr"
+use "./parser.kr"
+use "./codegen.kr"
+
+lexed = lexer.tokenize(fs.read(sys.args()[0]))
+assert lexed.error is none
+parsed = parser.parse(lexed.tokens)
+assert parsed.error is none
+compiled = codegen.compile_program(parsed.stmts)
+assert compiled.error is not none
+print compiled.error
+"#;
+
+    let bad_cases = [
+        (
+            "when o():\n    x = 1\n    model M:\n        when f(): return x end\n    end\nend\n",
+            "cannot capture",
+        ),
+        (
+            "when o():\n    test \"bad\":\n    end\nend\n",
+            "top level",
+        ),
+    ];
+    for (src, needle) in bad_cases {
+        assert!(kreal::compile_source(src).is_err());
+        let mut host = BufferHost::new();
+        host.allow_fs = true;
+        host.args = vec!["input.kr".to_string()];
+        host.files.insert("input.kr".to_string(), src.to_string());
+        host.modules
+            .insert("lexer.kr".to_string(), LEXER.to_string());
+        host.modules
+            .insert("parser.kr".to_string(), PARSER.to_string());
+        host.modules
+            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        host.modules
+            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        run_source(driver, &mut host).expect("negative Slice 4 check should run");
+        assert!(host.output.contains(needle), "{}", host.output);
+    }
+}
