@@ -24,7 +24,8 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
    a `str` name and `u16` global slot.
 6. Functions: `u32` count, then for each:
    - `str` name; `u16` parameter count, each `str` name and `u8` has-default
-   - `u8` registers; `u16` inline cache count
+   - `u8` registers; `u16` inline cache count (emitted separately; decoders do **not** infer
+     it from `GetField`/`SetField`'s `aux >> 16`)
    - `u16` upvalue count, each `u8` is-local and `u8` index
    - `u32` code length, then `u32` words
    - `u32` span count, each `u32` line and `u16` column
@@ -48,7 +49,9 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
   - `scope_id != 0` checks `global_index.contains("mod#<scope>.name")`.
   - Plain assignments skip adding a local if `name` is in any enclosing function's locals or
     is a scoped global; `const`, `model`, `when`, `use`, `for each`, and `catch` always reserve
-    a local slot in the function.
+    a local slot in the function. *(Parity note: `src/kir.rs` leaves `child_consts` unused and
+    tracks `defined_local_consts` dynamically — treat this as v0.4.3 parity debt to clean up in
+    v0.5, not a permanent IR rule.)*
 - A constant is added on first use and reused if equal (`0.0` equals `-0.0` in Rust `f64`
   equality; `NaN` never equals itself). Preserve raw IEEE-754 bits for floats (from
   `bit.float_bits`) so `-0.0` and literal payloads stay exact.

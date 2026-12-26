@@ -10,6 +10,7 @@ const PARSER: &str = include_str!("../compiler/parser.kr");
 const DRIVER: &str = include_str!("../compiler/dump_tokens.kr");
 const AST_DRIVER: &str = include_str!("../compiler/dump_ast.kr");
 const GEC_WRITER: &str = include_str!("../compiler/gec.kr");
+const CODEGEN: &str = include_str!("../compiler/codegen.kr");
 
 fn rust_tokens(src: &str) -> String {
     match Lexer::new(src).tokenize() {
@@ -393,4 +394,218 @@ fs.write_bytes("out.gec", res.bytes)
     let kreal_bytes = host.byte_files.get("out.gec").expect("out.gec written");
     assert_eq!(kreal_bytes, &rust_bytes);
     assert!(decode_gec(kreal_bytes).is_ok());
+}
+
+#[test]
+fn gec_writer_rejects_invalid_programs() {
+    use kreal::regcode::{FuncCode, Op, Program, abc};
+
+    let mut empty = Program::new();
+    empty.entry_func = 0;
+    assert!(encode_gec(&empty).is_err());
+
+    let mut zero_regs = Program::new();
+    zero_regs.funcs.push(FuncCode {
+        name: "zero".to_string(),
+        params: Vec::new(),
+        max_regs: 0,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(encode_gec(&zero_regs).is_err());
+
+    let mut too_many = Program::new();
+    too_many.funcs.push(FuncCode {
+        name: "big".to_string(),
+        params: Vec::new(),
+        max_regs: 251,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(encode_gec(&too_many).is_err());
+
+    let driver = r#"
+use "./gec.kr"
+
+empty = {
+    global_names: [],
+    consts: [],
+    entry_func: 0,
+    tests: [],
+    modules: [],
+    funcs: []
+}
+assert gec.encode(empty).error is not none
+
+base_fn = {
+    name: "<script>",
+    params: [],
+    max_regs: 0,
+    ic_count: 0,
+    upvalues: [],
+    code: [gec.abc(6, 0, 0, 0), gec.abc(39, 0, 0, 0)],
+    spans: [{ line: 0, col: 1 }, { line: 0, col: 1 }],
+    call_metas: [],
+    model_metas: []
+}
+zero_regs = {
+    global_names: [],
+    consts: [],
+    entry_func: 0,
+    tests: [],
+    modules: [],
+    funcs: [base_fn]
+}
+assert gec.encode(zero_regs).error is not none
+
+base_fn.max_regs = 251
+assert gec.encode(zero_regs).error is not none
+
+base_fn.max_regs = 1
+bad_const = {
+    global_names: [],
+    consts: [{ kind: "Bogus", value: none }],
+    entry_func: 0,
+    tests: [],
+    modules: [],
+    funcs: [base_fn]
+}
+assert gec.encode(bad_const).error is not none
+print "rejected"
+"#;
+
+    let mut host = BufferHost::new();
+    host.modules
+        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+    run_source(driver, &mut host).expect("negative gec writer checks should run");
+    assert_eq!(host.output, "rejected\n");
+}
+
+fn kreal_compile_slice1(src: &str) -> Vec<u8> {
+    let driver = r#"
+use sys
+use sys.fs
+use "./lexer.kr"
+use "./parser.kr"
+use "./codegen.kr"
+use "./gec.kr"
+
+lexed = lexer.tokenize(fs.read(sys.args()[0]))
+assert lexed.error is none
+parsed = parser.parse(lexed.tokens)
+assert parsed.error is none
+compiled = codegen.compile_program(parsed.stmts)
+assert compiled.error is none
+encoded = gec.encode(compiled.program)
+assert encoded.error is none
+fs.write_bytes("out.gec", encoded.bytes)
+"#;
+
+    let mut host = BufferHost::new();
+    host.allow_fs = true;
+    host.args = vec!["input.kr".to_string()];
+    host.files.insert("input.kr".to_string(), src.to_string());
+    host.modules
+        .insert("lexer.kr".to_string(), LEXER.to_string());
+    host.modules
+        .insert("parser.kr".to_string(), PARSER.to_string());
+    host.modules
+        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+    host.modules
+        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+    run_source(driver, &mut host).expect("K-Real Slice 1 compiler should run");
+    host.byte_files
+        .get("out.gec")
+        .expect("out.gec written")
+        .clone()
+}
+
+#[test]
+fn codegen_slice1_matches_rust_byte_for_byte() {
+    let list_32 = (0..32)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let list_33 = (0..33)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let map_16 = (0..16)
+        .map(|i| format!("k{i}: {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let map_17 = (0..17)
+        .map(|i| format!("k{i}: {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let tmpl_35 = (0..35).map(|i| format!("p{i}{{x}}")).collect::<String>();
+
+    let cases = [
+        "".to_string(),
+        concat!(
+            "const A = none\n",
+            "const B = true\n",
+            "const C = false\n",
+            "const D = -9223372036854775808\n",
+            "const E = 0.0\n",
+            "const F = -0.0\n",
+            "const G = 3.25\n",
+            "const H = \"é✓\"\n",
+            "print H\n",
+            "show F\n",
+        )
+        .to_string(),
+        concat!(
+            "x = 10\n",
+            "x += 255\n",
+            "x -= 256\n",
+            "x *= 3\n",
+            "x /= 2\n",
+            "print x < 0\n",
+            "print x <= 5\n",
+            "print x > 5\n",
+            "print x >= 5\n",
+            "print x + 256\n",
+            "print x % 7\n",
+            "print x ^ 2\n",
+            "print x and false\n",
+            "print false or x\n",
+            "print -x\n",
+            "print not (x is none)\n",
+            "print x is not none\n",
+            "assert true\n",
+            "assert true, \"ok\"\n",
+        )
+        .to_string(),
+        format!("x = 1\nprint \"\"\nprint \"hello {{x}}!\"\nprint \"{tmpl_35}\"\n"),
+        format!("a = []\nb = [{list_32}]\nc = [{list_33}]\n"),
+        format!("m0 = {{}}\nm1 = {{{map_16}}}\nm2 = {{{map_17}}}\n"),
+        concat!(
+            "a = { b: { c: 1 } }\n",
+            "a.b.c = 3\n",
+            "a.b.c += 2\n",
+            "xs = [1, 2]\n",
+            "xs[0] = 9\n",
+            "xs[0] += 1\n",
+            "print a.b.c\n",
+            "print xs[0]\n",
+        )
+        .to_string(),
+    ];
+
+    for src in &cases {
+        let rust_prog = kreal::compile_source(src).expect("rust compile");
+        let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
+        let kreal_bytes = kreal_compile_slice1(src);
+        assert_eq!(kreal_bytes, rust_bytes, "source:\n{src}");
+        assert!(decode_gec(&kreal_bytes).is_ok());
+    }
 }
