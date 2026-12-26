@@ -962,10 +962,35 @@ impl FnCompiler<'_> {
                 iterable,
                 body,
             } => {
+                let range_call = match &iterable.kind {
+                    ExprKind::Call { callee, args }
+                        if matches!(&callee.kind, ExprKind::Var(n) if n == "range")
+                            && (1..=2).contains(&args.len())
+                            && args.iter().all(|arg| arg.name.is_none()) =>
+                    {
+                        Some((callee, args))
+                    }
+                    _ => None,
+                };
+                let mark = self.temp_top;
                 let iter_r = self.alloc_temp(line)?;
-                self.compile_expr_into(iterable, iter_r)?;
+                let mut range_jump = None;
+                if let Some((callee, args)) = range_call {
+                    self.compile_expr_into(callee, iter_r)?;
+                    for arg in args {
+                        let r = self.alloc_temp(line)?;
+                        self.compile_expr_into(&arg.value, r)?;
+                    }
+                    let argc = args.len() as u8;
+                    let word = abc(Op::EnterRange, iter_r, argc, 0);
+                    range_jump = Some(self.emit_pair(word, 0, line));
+                    // Reached only if the program replaced `range` with its own.
+                    self.emit_single(abc(Op::CallPos, iter_r, argc, iter_r), line);
+                } else {
+                    self.compile_expr_into(iterable, iter_r)?;
+                }
                 self.emit_single(abc(Op::EnterIter, iter_r, 0, 0), line);
-                self.free_temp(iter_r);
+                self.temp_top = mark;
                 let (is_global, slot) = match self.resolve_var(var_name, true, line)? {
                     VarTarget::Global(s) => (1u8, s),
                     VarTarget::Local(r) => (0u8, u16::from(r)),
@@ -978,6 +1003,9 @@ impl FnCompiler<'_> {
                     }
                 };
                 let cond_ip = self.code.len();
+                if let Some(at) = range_jump {
+                    self.patch_aux(at, cond_ip)?;
+                }
                 let exit_jmp = self.emit_pair(abx(Op::StepIter, is_global, slot), 0, line);
                 self.compile_loop(LoopKind::Managed, cond_ip, exit_jmp, body, line)?;
             }

@@ -981,3 +981,36 @@ run()
         "9\n2\n5\n1\n9\ntrue\nfalse\n2\n-1\n"
     );
 }
+
+#[test]
+fn lazy_range_loops_and_replaced_range() {
+    let src = r#"
+when run():
+    total = 0
+    for each i in range(2, 6):
+        for each j in range(i):
+            if j == 3:
+                break
+            end
+            total += 1
+        end
+    end
+    print total
+    for each i in range(0):
+        print "never"
+    end
+    n = -12
+    print "n={n}"
+    print "abc".contains("b")
+end
+run()
+
+when range(n):
+    return [n, n]
+end
+for each v in range(7):
+    print v
+end
+"#;
+    assert_eq!(exec(src).expect("runs"), "11\nn=-12\ntrue\n7\n7\n");
+}

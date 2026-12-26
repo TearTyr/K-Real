@@ -73,6 +73,9 @@ pub enum Op {
     Import = 62,
     Closure = 63,
     ImportFile = 64,
+    /// `for each x in range(..)`: count without building the list. Jumps to AUX
+    /// when the callee is the built-in `range`, else falls through to the call.
+    EnterRange = 65,
 }
 
 impl Op {
@@ -142,6 +145,7 @@ impl Op {
             62 => Self::Import,
             63 => Self::Closure,
             64 => Self::ImportFile,
+            65 => Self::EnterRange,
             _ => return None,
         };
         Some(op)

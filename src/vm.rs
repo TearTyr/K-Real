@@ -83,6 +83,7 @@ struct CallFrame {
 }
 
 enum LoopState {
+    Range { next: i64, end: i64 },
     Iter { items: Vec<Value>, index: usize },
     Repeat { remaining: i64 },
 }
@@ -979,6 +980,15 @@ impl Vm {
                                     ip = aux as usize;
                                 }
                             }
+                            Some(LoopState::Range { next: at, end }) => {
+                                if *at < *end {
+                                    next = Some(Value::Int(*at));
+                                    *at += 1;
+                                } else {
+                                    self.loops.pop();
+                                    ip = aux as usize;
+                                }
+                            }
                             _ => {
                                 r = Err(KError::runtime(
                                     "Internal iterator state error",
@@ -992,6 +1002,31 @@ impl Vm {
                         r = self.store_slot(a == 1, bx_of(word), cur_base, val, line);
                     }
                     r
+                }
+                Op::EnterRange => {
+                    let bounds = match (self.regs[cur_base + a], b) {
+                        (Value::Builtin(id), 1) if builtin_name(id) == "range" => {
+                            match self.regs[cur_base + a + 1] {
+                                Value::Int(end) => Some((0, end)),
+                                _ => None,
+                            }
+                        }
+                        (Value::Builtin(id), 2) if builtin_name(id) == "range" => {
+                            match (self.regs[cur_base + a + 1], self.regs[cur_base + a + 2]) {
+                                (Value::Int(start), Value::Int(end)) => Some((start, end)),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    // Bad arguments and oversize ranges go to `range` for its error.
+                    if let Some((next, end)) = bounds
+                        && end.saturating_sub(next) <= 1_000_000
+                    {
+                        self.loops.push(LoopState::Range { next, end });
+                        ip = aux as usize;
+                    }
+                    Ok(())
                 }
                 Op::StepRepeat => {
                     let mut r = Ok(());
@@ -1236,7 +1271,13 @@ impl Vm {
                 let mut out = String::new();
                 for idx in 0..c {
                     let v = self.regs[base + b + idx];
-                    out.push_str(&self.arena.display_raw(v, &self.intern, &self.shapes));
+                    if let Some(s) = self.arena.str_of(v, &self.intern) {
+                        out.push_str(s);
+                    } else if let Value::Int(n) = v {
+                        out.push_str(itoa(n, &mut [0; 20]));
+                    } else {
+                        out.push_str(&self.arena.display_raw(v, &self.intern, &self.shapes));
+                    }
                 }
                 self.regs[base + a] = self.arena.alloc_text(out, line)?;
             }
@@ -2073,6 +2114,20 @@ impl Vm {
             return Ok(false);
         };
         let first = obj_reg + 1;
+        // Text tests return a bool, so the receiver never needs copying.
+        if argc == 1
+            && matches!(name.as_str(), "contains" | "starts_with" | "ends_with")
+            && let Some(hay) = self.arena.str_of(self.regs[obj_reg], &self.intern)
+            && let Some(needle) = self.arena.str_of(self.regs[first], &self.intern)
+        {
+            let hit = match name.as_str() {
+                "contains" => hay.contains(needle),
+                "starts_with" => hay.starts_with(needle),
+                _ => hay.ends_with(needle),
+            };
+            self.regs[dst] = Value::Bool(hit);
+            return Ok(true);
+        }
         match self.regs[obj_reg] {
             Value::Module(MOD_MATH) => {
                 let line = self.line_of(func_id, ip);
@@ -2596,8 +2651,14 @@ impl Vm {
                         line,
                     ));
                 };
-                let key = k.to_string();
-                let sym = self.intern.intern(&key, line)?;
+                // Only a key never seen before needs an owned copy.
+                let sym = match self.intern.lookup(k) {
+                    Some(sym) => sym,
+                    None => {
+                        let key = k.to_string();
+                        self.intern.intern(&key, line)?
+                    }
+                };
                 if let Some(Obj::Map(map)) = self.arena.get_mut(id) {
                     map.insert(sym, val, &mut self.shapes);
                 }
@@ -2639,8 +2700,7 @@ impl Vm {
         }
     }
 
-    #[cold]
-    #[inline(never)]
+    #[inline]
     fn exec_num_slow(
         &self,
         a: Value,
@@ -2820,6 +2880,25 @@ impl Vm {
         };
         Ok(Value::Bool(found))
     }
+}
+
+/// Formats an int into a stack buffer, so templates allocate no temporary text.
+fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
+    let mut rest = n.unsigned_abs();
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    std::str::from_utf8(&buf[at..]).unwrap_or("")
 }
 
 fn obj_is_dom_on_click(obj: Value, method: &str) -> bool {

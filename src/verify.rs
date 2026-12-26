@@ -237,6 +237,13 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
                     return Err(KError::compile("Named call dst out of bounds", 0, 0));
                 }
             }
+            Op::EnterRange => {
+                check_reg(a, "callee")?;
+                if usize::from(a) + 1 + usize::from(b) > max_regs {
+                    return Err(KError::compile("Range argument window out of bounds", 0, 0));
+                }
+                check_target(aux, "range loop")?;
+            }
             Op::CallMethod => {
                 check_reg(a, "object")?;
                 check_reg(c, "dst")?;
