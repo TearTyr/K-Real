@@ -1,6 +1,6 @@
 //! Compiles a script and every file it imports into one program, so a built
-//! `.krc` runs without the sources. The order here is part of the `.krc`
-//! format: see `docs/KRC.md`.
+//! `.gec` runs without the sources. The order here is part of the `.gec`
+//! format: see `docs/GEC.md`.
 
 use crate::error::KError;
 use crate::kir::{compile_module_into, compile_program};

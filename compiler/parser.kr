@@ -1,0 +1,1484 @@
+# K-Real parser, written in K-Real (part of GEC — Get Compiled).
+# Must match src/parser.rs and src/dump.rs exactly.
+
+use bit
+use "./lexer.kr"
+
+const MAX_NESTING = 64
+const MAX_OPS = 500
+
+ASSIGN_OPS = {
+    "Eq": "=",
+    "PlusEq": "Add",
+    "MinusEq": "Sub",
+    "StarEq": "Mul",
+    "SlashEq": "Div"
+}
+
+CMP_OPS = {
+    "EqEq": "Eq",
+    "NotEq": "NotEq",
+    "Lt": "Lt",
+    "Gt": "Gt",
+    "LtEq": "LtEq",
+    "GtEq": "GtEq",
+    "In": "In"
+}
+
+STMT_ENDS = {
+    "Newline": true,
+    "Semicolon": true,
+    "Eof": true,
+    "End": true,
+    "Else": true,
+    "ElseIf": true,
+    "Catch": true
+}
+
+model Node:
+    kind
+    line = 0
+    a = none
+    b = none
+    c = none
+    d = none
+end
+
+when tok_debug(tok):
+    k = tok.kind
+    if k == "Int":
+        return "Int({tok.value})"
+    end
+    if k == "Float":
+        return "Float({bit.float_from_bits(tok.value)})"
+    end
+    if k == "Text":
+        return "Text({lexer.quote(tok.value)})"
+    end
+    if k == "Ident":
+        return "Ident({lexer.quote(tok.value)})"
+    end
+    if k == "Template":
+        items = []
+        for each p in tok.value:
+            if p.is_expr:
+                items.add("Expr \{ source: {lexer.quote(p.text)}, line: {p.line}, col: {p.col} }")
+            else:
+                items.add("Literal({lexer.quote(p.text)})")
+            end
+        end
+        return "Template([" + items.join(", ") + "])"
+    end
+    return k
+end
+
+model Parser:
+    tokens
+    size
+    pos = 0
+    depth = 0
+    ops = 0
+    error = none
+
+    when current():
+        if self.pos >= self.size:
+            return self.tokens[self.size - 1]
+        end
+        return self.tokens[self.pos]
+    end
+
+    when peek(offset = 0):
+        idx = self.pos + offset
+        if idx >= self.size:
+            return self.tokens[self.size - 1]
+        end
+        return self.tokens[idx]
+    end
+
+    when is_eof():
+        return self.current().kind == "Eof"
+    end
+
+    when advance():
+        tok = self.current()
+        if self.pos + 1 < self.size:
+            self.pos += 1
+        end
+        return tok
+    end
+
+    when fail(msg, line, col):
+        if self.error is none:
+            self.error = "ParseError at line {line}:{col} — {msg}"
+        end
+        return none
+    end
+
+    when fail_lex(msg, line, col):
+        if self.error is none:
+            self.error = "LexError at line {line}:{col} — {msg}"
+        end
+        return none
+    end
+
+    when enter():
+        self.depth += 1
+        if self.depth > MAX_NESTING:
+            tok = self.current()
+            self.fail("Code is nested too deeply (limit {MAX_NESTING})", tok.line, tok.col)
+            return false
+        end
+        return true
+    end
+
+    when count_op():
+        self.ops += 1
+        if self.ops > MAX_OPS:
+            tok = self.current()
+            self.fail("Expression is too long (limit {MAX_OPS} operations)", tok.line, tok.col)
+            return false
+        end
+        return true
+    end
+
+    when skip_newlines():
+        while self.current().kind == "Newline":
+            self.advance()
+        end
+    end
+
+    when skip_separators():
+        while self.current().kind == "Newline" or self.current().kind == "Semicolon":
+            self.advance()
+        end
+    end
+
+    when expect(expected, label):
+        tok = self.current()
+        if tok.kind == expected:
+            return self.advance()
+        end
+        return self.fail("Expected {label}, found {tok_debug(tok)}", tok.line, tok.col)
+    end
+
+    when expect_ident(label):
+        tok = self.current()
+        if tok.kind == "Ident":
+            return self.advance()
+        end
+        return self.fail("Expected {label}, found {tok_debug(tok)}", tok.line, tok.col)
+    end
+
+    when consume_stmt_end():
+        tok = self.current()
+        k = tok.kind
+        if k == "Newline" or k == "Semicolon":
+            self.advance()
+            return true
+        end
+        if STMT_ENDS.has(k):
+            return true
+        end
+        self.fail("Expected end of line, found {tok_debug(tok)}", tok.line, tok.col)
+        return false
+    end
+
+    when parse_block_until(stops):
+        stmts = []
+        self.skip_separators()
+        while not self.is_eof() and not stops.has(self.current().kind):
+            s = self.parse_stmt()
+            if self.error is not none:
+                return none
+            end
+            stmts.add(s)
+            self.skip_separators()
+        end
+        return stmts
+    end
+
+    when parse_stmt():
+        if not self.enter():
+            return none
+        end
+        self.ops = 0
+        s = self.parse_stmt_inner()
+        self.depth -= 1
+        return s
+    end
+
+    when parse_stmt_inner():
+        line = self.current().line
+        k = self.current().kind
+        if k == "Const":
+            return self.parse_const(line)
+        elseif k == "Print":
+            return self.parse_unary_stmt("Print", line)
+        elseif k == "Show":
+            return self.parse_unary_stmt("Show", line)
+        elseif k == "Assert":
+            return self.parse_assert(line)
+        elseif k == "Use":
+            return self.parse_use(line)
+        elseif k == "Test":
+            return self.parse_test(line)
+        elseif k == "Return":
+            return self.parse_return(line)
+        elseif k == "Break":
+            self.advance()
+            self.consume_stmt_end()
+            return Node("Break", line)
+        elseif k == "Continue":
+            self.advance()
+            self.consume_stmt_end()
+            return Node("Continue", line)
+        elseif k == "If":
+            return self.parse_if(line)
+        elseif k == "Match":
+            return self.parse_match(line)
+        elseif k == "For":
+            return self.parse_for_each(line)
+        elseif k == "Repeat":
+            return self.parse_repeat(line)
+        elseif k == "While":
+            return self.parse_while(line)
+        elseif k == "When":
+            if self.peek(1).kind == "LParen":
+                return self.parse_expr_or_assign(line)
+            end
+            return self.parse_function(line)
+        elseif k == "Model":
+            return self.parse_model(line)
+        elseif k == "Try":
+            return self.parse_try(line)
+        end
+        return self.parse_expr_or_assign(line)
+    end
+
+    when parse_unary_stmt(kind, line):
+        self.advance()
+        expr = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node(kind, line, expr)
+    end
+
+    when parse_const(line):
+        self.advance()
+        name_tok = self.expect_ident("constant name")
+        if name_tok is none:
+            return none
+        end
+        if self.expect("Eq", "'='") is none:
+            return none
+        end
+        val = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Const", line, name_tok.value, val)
+    end
+
+    when parse_assert(line):
+        self.advance()
+        cond = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        msg = none
+        if self.current().kind == "Comma":
+            self.advance()
+            msg = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+        end
+        self.consume_stmt_end()
+        return Node("Assert", line, cond, msg)
+    end
+
+    when parse_use(line):
+        self.advance()
+        if self.current().kind == "Text":
+            path = self.advance().value
+            alias = none
+            if self.current().kind == "Ident" and self.current().value == "as":
+                self.advance()
+                at = self.expect_ident("module alias")
+                if at is none:
+                    return none
+                end
+                alias = at.value
+            end
+            self.consume_stmt_end()
+            return Node("UseFile", line, path, alias)
+        end
+        first = self.expect_ident("module name")
+        if first is none:
+            return none
+        end
+        segs = [first.value]
+        while self.current().kind == "Dot":
+            self.advance()
+            seg = self.expect_ident("module segment")
+            if seg is none:
+                return none
+            end
+            segs.add(seg.value)
+        end
+        self.consume_stmt_end()
+        return Node("Use", line, segs)
+    end
+
+    when parse_test(line):
+        self.advance()
+        tok = self.current()
+        if tok.kind != "Text":
+            return self.fail("Expected test description string", tok.line, tok.col)
+        end
+        name = self.advance().value
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Test", line, name, body)
+    end
+
+    when parse_return(line):
+        self.advance()
+        val = none
+        if not STMT_ENDS.has(self.current().kind):
+            val = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+        end
+        self.consume_stmt_end()
+        return Node("Return", line, val)
+    end
+
+    when parse_if(line):
+        self.advance()
+        stops = {"ElseIf": true, "Else": true, "End": true}
+        branches = []
+        cond = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until(stops)
+        if self.error is not none:
+            return none
+        end
+        branches.add([cond, body])
+        while self.current().kind == "ElseIf":
+            self.advance()
+            self.ops = 0
+            ec = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            if self.expect("Colon", "':'") is none:
+                return none
+            end
+            eb = self.parse_block_until(stops)
+            if self.error is not none:
+                return none
+            end
+            branches.add([ec, eb])
+        end
+        else_body = none
+        if self.current().kind == "Else":
+            self.advance()
+            if self.expect("Colon", "':'") is none:
+                return none
+            end
+            else_body = self.parse_block_until({"End": true})
+            if self.error is not none:
+                return none
+            end
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("If", line, branches, else_body)
+    end
+
+    when parse_match(line):
+        self.advance()
+        subject = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        self.skip_separators()
+        arms = []
+        default_body = none
+        while not self.is_eof() and self.current().kind != "End":
+            if self.current().kind == "Default":
+                self.advance()
+                if self.expect("Arrow", "'->'") is none:
+                    return none
+                end
+                default_body = self.parse_stmt()
+                if self.error is not none:
+                    return none
+                end
+            else:
+                self.ops = 0
+                pat = self.parse_expr()
+                if self.error is not none:
+                    return none
+                end
+                if self.expect("Arrow", "'->'") is none:
+                    return none
+                end
+                body = self.parse_stmt()
+                if self.error is not none:
+                    return none
+                end
+                arms.add([pat, body])
+            end
+            self.skip_separators()
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Match", line, subject, arms, default_body)
+    end
+
+    when parse_for_each(line):
+        self.advance()
+        if self.expect("Each", "'each'") is none:
+            return none
+        end
+        vt = self.expect_ident("loop variable name")
+        if vt is none:
+            return none
+        end
+        if self.expect("In", "'in'") is none:
+            return none
+        end
+        iter = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("ForEach", line, vt.value, iter, body)
+    end
+
+    when parse_repeat(line):
+        self.advance()
+        cnt = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Times", "'times'") is none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Repeat", line, cnt, body)
+    end
+
+    when parse_while(line):
+        self.advance()
+        cond = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("While", line, cond, body)
+    end
+
+    when parse_params():
+        if self.expect("LParen", "'('") is none:
+            return none
+        end
+        self.skip_newlines()
+        params = []
+        while self.current().kind != "RParen":
+            pt = self.expect_ident("parameter name")
+            if pt is none:
+                return none
+            end
+            def = none
+            if self.current().kind == "Eq":
+                self.advance()
+                self.ops = 0
+                def = self.parse_expr()
+                if self.error is not none:
+                    return none
+                end
+            end
+            params.add([pt.value, def])
+            self.skip_newlines()
+            if self.current().kind == "Comma":
+                self.advance()
+                self.skip_newlines()
+            else:
+                break
+            end
+        end
+        if self.expect("RParen", "')'") is none:
+            return none
+        end
+        return params
+    end
+
+    when parse_function(line):
+        self.advance()
+        nt = self.expect_ident("function name")
+        if nt is none:
+            return none
+        end
+        params = self.parse_params()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Function", line, nt.value, params, body)
+    end
+
+    when parse_model(line):
+        self.advance()
+        nt = self.expect_ident("model name")
+        if nt is none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        self.skip_separators()
+        fields = []
+        methods = []
+        while not self.is_eof() and self.current().kind != "End":
+            if self.current().kind == "When":
+                mline = self.advance().line
+                mt = self.expect_ident("method name")
+                if mt is none:
+                    return none
+                end
+                params = self.parse_params()
+                if self.error is not none:
+                    return none
+                end
+                if self.expect("Colon", "':'") is none:
+                    return none
+                end
+                body = self.parse_block_until({"End": true})
+                if self.error is not none:
+                    return none
+                end
+                if self.expect("End", "'end'") is none:
+                    return none
+                end
+                methods.add(Node("Method", mline, mt.value, params, body))
+            else:
+                ft = self.expect_ident("field name")
+                if ft is none:
+                    return none
+                end
+                def = none
+                if self.current().kind == "Eq":
+                    self.advance()
+                    self.ops = 0
+                    def = self.parse_expr()
+                    if self.error is not none:
+                        return none
+                    end
+                end
+                fields.add([ft.value, def])
+            end
+            self.skip_separators()
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Model", line, nt.value, fields, methods)
+    end
+
+    when parse_try(line):
+        self.advance()
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        try_body = self.parse_block_until({"Catch": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Catch", "'catch'") is none:
+            return none
+        end
+        et = self.expect_ident("error variable name")
+        if et is none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        catch_body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        return Node("Try", line, try_body, et.value, catch_body)
+    end
+
+    when parse_expr_or_assign(line):
+        lhs = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        k = self.current().kind
+        if ASSIGN_OPS.has(k):
+            tok = self.advance()
+            op = ASSIGN_OPS[k]
+            target = none
+            if lhs.kind == "Var":
+                target = Node("ToVar", 0, lhs.a)
+            elseif lhs.kind == "Field":
+                target = Node("ToField", 0, lhs.b, lhs.a)
+            elseif lhs.kind == "Index":
+                target = Node("ToIndex", 0, lhs.a, lhs.b)
+            else:
+                return self.fail("Invalid assignment target", tok.line, tok.col)
+            end
+            val = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            self.consume_stmt_end()
+            return Node("Assign", line, op, target, val)
+        end
+        self.consume_stmt_end()
+        return Node("Expr", line, lhs)
+    end
+
+    when parse_expr():
+        if not self.enter():
+            return none
+        end
+        e = self.parse_or()
+        self.depth -= 1
+        return e
+    end
+
+    when parse_or():
+        expr = self.parse_and()
+        if self.error is not none:
+            return none
+        end
+        while self.current().kind == "Or":
+            if not self.count_op():
+                return none
+            end
+            line = self.advance().line
+            right = self.parse_and()
+            if self.error is not none:
+                return none
+            end
+            expr = Node("Binary", line, "Or", expr, right)
+        end
+        return expr
+    end
+
+    when parse_and():
+        expr = self.parse_not()
+        if self.error is not none:
+            return none
+        end
+        while self.current().kind == "And":
+            if not self.count_op():
+                return none
+            end
+            line = self.advance().line
+            right = self.parse_not()
+            if self.error is not none:
+                return none
+            end
+            expr = Node("Binary", line, "And", expr, right)
+        end
+        return expr
+    end
+
+    when parse_not():
+        if self.current().kind == "Not":
+            line = self.advance().line
+            if not self.enter():
+                return none
+            end
+            inner = self.parse_not()
+            self.depth -= 1
+            if self.error is not none:
+                return none
+            end
+            return Node("Unary", line, "Not", inner)
+        end
+        return self.parse_comparison()
+    end
+
+    when parse_comparison():
+        expr = self.parse_add()
+        if self.error is not none:
+            return none
+        end
+        while true:
+            line = self.current().line
+            k = self.current().kind
+            if k == "Is":
+                if not self.count_op():
+                    return none
+                end
+                self.advance()
+                op = "IsNone"
+                if self.current().kind == "Not":
+                    self.advance()
+                    op = "IsNotNone"
+                end
+                if self.expect("None", "'none'") is none:
+                    return none
+                end
+                expr = Node("Unary", line, op, expr)
+            elseif CMP_OPS.has(k):
+                if not self.count_op():
+                    return none
+                end
+                self.advance()
+                right = self.parse_add()
+                if self.error is not none:
+                    return none
+                end
+                expr = Node("Binary", line, CMP_OPS[k], expr, right)
+            else:
+                break
+            end
+        end
+        return expr
+    end
+
+    when parse_add():
+        expr = self.parse_mul()
+        if self.error is not none:
+            return none
+        end
+        while self.current().kind == "Plus" or self.current().kind == "Minus":
+            if not self.count_op():
+                return none
+            end
+            tok = self.advance()
+            op = "Add"
+            if tok.kind == "Minus":
+                op = "Sub"
+            end
+            right = self.parse_mul()
+            if self.error is not none:
+                return none
+            end
+            expr = Node("Binary", tok.line, op, expr, right)
+        end
+        return expr
+    end
+
+    when parse_mul():
+        expr = self.parse_unary()
+        if self.error is not none:
+            return none
+        end
+        while true:
+            k = self.current().kind
+            op = none
+            if k == "Star":
+                op = "Mul"
+            elseif k == "Slash":
+                op = "Div"
+            elseif k == "Percent":
+                op = "Mod"
+            else:
+                break
+            end
+            if not self.count_op():
+                return none
+            end
+            line = self.advance().line
+            right = self.parse_unary()
+            if self.error is not none:
+                return none
+            end
+            expr = Node("Binary", line, op, expr, right)
+        end
+        return expr
+    end
+
+    when parse_unary():
+        if self.current().kind == "Minus":
+            line = self.advance().line
+            if self.current().kind == "IntMin" and self.peek(1).kind != "Caret":
+                self.advance()
+                return Node("Int", line, -9223372036854775808)
+            end
+            if not self.enter():
+                return none
+            end
+            inner = self.parse_unary()
+            self.depth -= 1
+            if self.error is not none:
+                return none
+            end
+            return Node("Unary", line, "Neg", inner)
+        end
+        return self.parse_power()
+    end
+
+    when parse_power():
+        base = self.parse_postfix()
+        if self.error is not none:
+            return none
+        end
+        if self.current().kind == "Caret":
+            line = self.advance().line
+            if not self.enter():
+                return none
+            end
+            exp = self.parse_unary()
+            self.depth -= 1
+            if self.error is not none:
+                return none
+            end
+            return Node("Binary", line, "Pow", base, exp)
+        end
+        return base
+    end
+
+    when parse_postfix():
+        expr = self.parse_primary()
+        if self.error is not none:
+            return none
+        end
+        while true:
+            k = self.current().kind
+            if k == "Dot":
+                if not self.count_op():
+                    return none
+                end
+                line = self.advance().line
+                nt = self.expect_ident("field or method name")
+                if nt is none:
+                    return none
+                end
+                if self.current().kind == "LParen":
+                    self.advance()
+                    args = self.parse_plain_args()
+                    if self.error is not none:
+                        return none
+                    end
+                    expr = Node("MethodCall", line, expr, nt.value, args)
+                else:
+                    expr = Node("Field", line, expr, nt.value)
+                end
+            elseif k == "LParen":
+                if not self.count_op():
+                    return none
+                end
+                line = self.advance().line
+                args = self.parse_call_args()
+                if self.error is not none:
+                    return none
+                end
+                expr = Node("Call", line, expr, args)
+            elseif k == "LBracket":
+                if not self.count_op():
+                    return none
+                end
+                line = self.advance().line
+                self.skip_newlines()
+                idx = self.parse_expr()
+                if self.error is not none:
+                    return none
+                end
+                self.skip_newlines()
+                if self.expect("RBracket", "']'") is none:
+                    return none
+                end
+                expr = Node("Index", line, expr, idx)
+            else:
+                break
+            end
+        end
+        return expr
+    end
+
+    when parse_plain_args():
+        self.skip_newlines()
+        args = []
+        while self.current().kind != "RParen":
+            a = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            args.add(a)
+            self.skip_newlines()
+            if self.current().kind == "Comma":
+                self.advance()
+                self.skip_newlines()
+            else:
+                break
+            end
+        end
+        if self.expect("RParen", "')'") is none:
+            return none
+        end
+        return args
+    end
+
+    when parse_call_args():
+        self.skip_newlines()
+        args = []
+        while self.current().kind != "RParen":
+            named = none
+            if self.current().kind == "Ident" and self.peek(1).kind == "Colon":
+                named = self.advance().value
+                self.advance()
+            end
+            val = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            args.add([named, val])
+            self.skip_newlines()
+            if self.current().kind == "Comma":
+                self.advance()
+                self.skip_newlines()
+            else:
+                break
+            end
+        end
+        if self.expect("RParen", "')'") is none:
+            return none
+        end
+        return args
+    end
+
+    when parse_template(parts):
+        out = []
+        for each part in parts:
+            if not part.is_expr:
+                out.add(Node("Literal", 0, part.text))
+            else:
+                lexed = lexer.tokenize(part.text, part.line, part.col)
+                if lexed.error is not none:
+                    self.error = lexed.error
+                    return none
+                end
+                inner = Parser(lexed.tokens, len(lexed.tokens), 0, self.depth, self.ops)
+                inner.skip_newlines()
+                expr = inner.parse_expr()
+                if inner.error is not none:
+                    self.error = inner.error
+                    return none
+                end
+                inner.skip_newlines()
+                if not inner.is_eof():
+                    t = inner.current()
+                    return self.fail("Unexpected token inside string interpolation", t.line, t.col)
+                end
+                self.ops = inner.ops
+                out.add(expr)
+            end
+        end
+        return out
+    end
+
+    when parse_lambda(line):
+        self.advance()
+        params = self.parse_params()
+        if self.error is not none:
+            return none
+        end
+        if self.expect("Colon", "':'") is none:
+            return none
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        return Node("Lambda", line, params, body)
+    end
+
+    when parse_list(line):
+        self.advance()
+        self.skip_newlines()
+        items = []
+        while self.current().kind != "RBracket":
+            it = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            items.add(it)
+            self.skip_newlines()
+            if self.current().kind == "Comma":
+                self.advance()
+                self.skip_newlines()
+            else:
+                break
+            end
+        end
+        if self.expect("RBracket", "']'") is none:
+            return none
+        end
+        return Node("List", line, items)
+    end
+
+    when parse_map(line):
+        self.advance()
+        self.skip_newlines()
+        entries = []
+        while self.current().kind != "RBrace":
+            cur = self.current()
+            if cur.kind != "Ident" and cur.kind != "Text":
+                return self.fail("Expected map key (identifier or text)", cur.line, cur.col)
+            end
+            key = self.advance().value
+            if self.expect("Colon", "':'") is none:
+                return none
+            end
+            self.skip_newlines()
+            val = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            entries.add([key, val])
+            self.skip_newlines()
+            if self.current().kind == "Comma":
+                self.advance()
+                self.skip_newlines()
+            else:
+                break
+            end
+        end
+        if self.expect("RBrace", "'}'") is none:
+            return none
+        end
+        return Node("Map", line, entries)
+    end
+
+    when parse_primary():
+        tok = self.current()
+        line = tok.line
+        k = tok.kind
+        if k == "Int":
+            self.advance()
+            return Node("Int", line, tok.value)
+        elseif k == "IntMin":
+            return self.fail_lex("Integer overflow in literal '9223372036854775808'", tok.line, tok.col)
+        elseif k == "Float":
+            self.advance()
+            return Node("Float", line, tok.value)
+        elseif k == "Text":
+            self.advance()
+            return Node("Text", line, tok.value)
+        elseif k == "True":
+            self.advance()
+            return Node("Bool", line, true)
+        elseif k == "False":
+            self.advance()
+            return Node("Bool", line, false)
+        elseif k == "None":
+            self.advance()
+            return Node("None", line)
+        elseif k == "Ident":
+            self.advance()
+            return Node("Var", line, tok.value)
+        elseif k == "When":
+            return self.parse_lambda(line)
+        elseif k == "Template":
+            self.advance()
+            parts = self.parse_template(tok.value)
+            if self.error is not none:
+                return none
+            end
+            return Node("Template", line, parts)
+        elseif k == "LParen":
+            self.advance()
+            self.skip_newlines()
+            inner = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            self.skip_newlines()
+            if self.expect("RParen", "')'") is none:
+                return none
+            end
+            return inner
+        elseif k == "LBracket":
+            return self.parse_list(line)
+        elseif k == "LBrace":
+            return self.parse_map(line)
+        end
+        return self.fail("Expected expression, found {tok_debug(tok)}", tok.line, tok.col)
+    end
+end
+
+# Returns {stmts, error}. `error` is none on success.
+when parse(tokens):
+    p = Parser(tokens, len(tokens))
+    stmts = []
+    p.skip_separators()
+    while not p.is_eof() and p.error is none:
+        s = p.parse_stmt()
+        if p.error is none:
+            stmts.add(s)
+        end
+        p.skip_separators()
+    end
+    return {stmts: stmts, error: p.error}
+end
+
+model Dumper:
+    lines = []
+    depth = 0
+
+    when pad():
+        out = ""
+        repeat self.depth times:
+            out += "  "
+        end
+        return out
+    end
+
+    when emit(text):
+        self.lines.add(self.pad() + text)
+    end
+
+    when block(stmts):
+        for each s in stmts:
+            self.stmt(s)
+        end
+    end
+
+    when params(items):
+        for each p in items:
+            self.emit("Param {p[0]}")
+            if p[1] is not none:
+                self.depth += 1
+                self.expr(p[1])
+                self.depth -= 1
+            end
+        end
+    end
+
+    when stmt(s):
+        k = s.kind
+        n = s.line
+        if k == "Assign":
+            self.emit("Assign {n} {s.a}")
+            self.depth += 1
+            t = s.b
+            if t.kind == "ToVar":
+                self.emit("ToVar {t.a}")
+            elseif t.kind == "ToField":
+                self.emit("ToField {t.a}")
+                self.depth += 1
+                self.expr(t.b)
+                self.depth -= 1
+            else:
+                self.emit("ToIndex")
+                self.depth += 1
+                self.expr(t.a)
+                self.expr(t.b)
+                self.depth -= 1
+            end
+            self.expr(s.c)
+            self.depth -= 1
+        elseif k == "Const":
+            self.emit("Const {n} {s.a}")
+            self.depth += 1
+            self.expr(s.b)
+            self.depth -= 1
+        elseif k == "Print" or k == "Show" or k == "Expr":
+            self.emit("{k} {n}")
+            self.depth += 1
+            self.expr(s.a)
+            self.depth -= 1
+        elseif k == "Assert":
+            self.emit("Assert {n}")
+            self.depth += 1
+            self.expr(s.a)
+            if s.b is not none:
+                self.expr(s.b)
+            end
+            self.depth -= 1
+        elseif k == "Use":
+            self.emit("Use {n} " + s.a.join("."))
+        elseif k == "UseFile":
+            alias = s.b
+            if alias is none:
+                alias = "-"
+            end
+            self.emit("UseFile {n} {lexer.quote(s.a)} {alias}")
+        elseif k == "Test":
+            self.emit("Test {n} {lexer.quote(s.a)}")
+            self.depth += 1
+            self.block(s.b)
+            self.depth -= 1
+        elseif k == "Return":
+            self.emit("Return {n}")
+            if s.a is not none:
+                self.depth += 1
+                self.expr(s.a)
+                self.depth -= 1
+            end
+        elseif k == "Break" or k == "Continue":
+            self.emit("{k} {n}")
+        elseif k == "If":
+            self.emit("If {n}")
+            self.depth += 1
+            for each br in s.a:
+                self.emit("Branch")
+                self.depth += 1
+                self.expr(br[0])
+                self.emit("Body")
+                self.depth += 1
+                self.block(br[1])
+                self.depth -= 2
+            end
+            if s.b is not none:
+                self.emit("Else")
+                self.depth += 1
+                self.block(s.b)
+                self.depth -= 1
+            end
+            self.depth -= 1
+        elseif k == "Match":
+            self.emit("Match {n}")
+            self.depth += 1
+            self.expr(s.a)
+            for each arm in s.b:
+                self.emit("Arm")
+                self.depth += 1
+                self.expr(arm[0])
+                self.stmt(arm[1])
+                self.depth -= 1
+            end
+            if s.c is not none:
+                self.emit("Default")
+                self.depth += 1
+                self.stmt(s.c)
+                self.depth -= 1
+            end
+            self.depth -= 1
+        elseif k == "ForEach":
+            self.emit("ForEach {n} {s.a}")
+            self.depth += 1
+            self.expr(s.b)
+            self.emit("Body")
+            self.depth += 1
+            self.block(s.c)
+            self.depth -= 2
+        elseif k == "Repeat" or k == "While":
+            self.emit("{k} {n}")
+            self.depth += 1
+            self.expr(s.a)
+            self.emit("Body")
+            self.depth += 1
+            self.block(s.b)
+            self.depth -= 2
+        elseif k == "Function":
+            self.emit("Function {n} {s.a}")
+            self.depth += 1
+            self.params(s.b)
+            self.emit("Body")
+            self.depth += 1
+            self.block(s.c)
+            self.depth -= 2
+        elseif k == "Model":
+            self.emit("Model {n} {s.a}")
+            self.depth += 1
+            for each f in s.b:
+                self.emit("Field {f[0]}")
+                if f[1] is not none:
+                    self.depth += 1
+                    self.expr(f[1])
+                    self.depth -= 1
+                end
+            end
+            for each m in s.c:
+                self.emit("Method {m.line} {m.a}")
+                self.depth += 1
+                self.params(m.b)
+                self.emit("Body")
+                self.depth += 1
+                self.block(m.c)
+                self.depth -= 2
+            end
+            self.depth -= 1
+        elseif k == "Try":
+            self.emit("Try {n}")
+            self.depth += 1
+            self.emit("Body")
+            self.depth += 1
+            self.block(s.a)
+            self.depth -= 1
+            self.emit("Catch {s.b}")
+            self.depth += 1
+            self.block(s.c)
+            self.depth -= 2
+        end
+    end
+
+    when expr(e):
+        k = e.kind
+        n = e.line
+        if k == "Int" or k == "Float":
+            self.emit("{k} {n} {e.a}")
+        elseif k == "Text":
+            self.emit("Text {n} {lexer.quote(e.a)}")
+        elseif k == "Literal":
+            self.emit("Literal {lexer.quote(e.a)}")
+        elseif k == "Bool":
+            self.emit("Bool {n} {e.a}")
+        elseif k == "None":
+            self.emit("None {n}")
+        elseif k == "Var":
+            self.emit("Var {n} {e.a}")
+        elseif k == "Template" or k == "List":
+            self.emit("{k} {n}")
+            self.depth += 1
+            for each it in e.a:
+                self.expr(it)
+            end
+            self.depth -= 1
+        elseif k == "Map":
+            self.emit("Map {n}")
+            self.depth += 1
+            for each en in e.a:
+                self.emit("Entry {lexer.quote(en[0])}")
+                self.depth += 1
+                self.expr(en[1])
+                self.depth -= 1
+            end
+            self.depth -= 1
+        elseif k == "Lambda":
+            self.emit("Lambda {n}")
+            self.depth += 1
+            self.params(e.a)
+            self.emit("Body")
+            self.depth += 1
+            self.block(e.b)
+            self.depth -= 2
+        elseif k == "Unary":
+            self.emit("Unary {n} {e.a}")
+            self.depth += 1
+            self.expr(e.b)
+            self.depth -= 1
+        elseif k == "Binary":
+            self.emit("Binary {n} {e.a}")
+            self.depth += 1
+            self.expr(e.b)
+            self.expr(e.c)
+            self.depth -= 1
+        elseif k == "Call":
+            self.emit("Call {n}")
+            self.depth += 1
+            self.expr(e.a)
+            for each arg in e.b:
+                aname = arg[0]
+                if aname is none:
+                    aname = "-"
+                end
+                self.emit("Arg {aname}")
+                self.depth += 1
+                self.expr(arg[1])
+                self.depth -= 1
+            end
+            self.depth -= 1
+        elseif k == "Field":
+            self.emit("Field {n} {e.b}")
+            self.depth += 1
+            self.expr(e.a)
+            self.depth -= 1
+        elseif k == "MethodCall":
+            self.emit("MethodCall {n} {e.b}")
+            self.depth += 1
+            self.expr(e.a)
+            for each arg in e.c:
+                self.expr(arg)
+            end
+            self.depth -= 1
+        elseif k == "Index":
+            self.emit("Index {n}")
+            self.depth += 1
+            self.expr(e.a)
+            self.expr(e.b)
+            self.depth -= 1
+        end
+    end
+end
+
+when dump_ast(stmts):
+    d = Dumper()
+    d.block(stmts)
+    return d.lines.join("\n")
+end

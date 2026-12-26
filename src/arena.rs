@@ -10,7 +10,7 @@ const MAX_EQ_DEPTH: usize = 64;
 const MAX_FORMAT_DEPTH: usize = 16;
 const MAX_FORMAT_BYTES: usize = 1024 * 1024;
 const MAX_CLONE_DEPTH: usize = 64;
-const INITIAL_GC_THRESHOLD: usize = 1024;
+const INITIAL_GC_THRESHOLD: usize = 2048;
 
 /// Strings longer than this get a cached character index.
 const SHORT_TEXT: usize = 64;
@@ -201,6 +201,29 @@ impl Arena {
         })
     }
 
+    /// Byte range `(start, end)` of character `i` in a single index lookup.
+    pub fn char_byte_range(
+        &mut self,
+        val: Value,
+        intern: &Interner,
+        i: usize,
+    ) -> Option<(usize, usize)> {
+        let s = self.str_of(val, intern)?;
+        let bytes = s.len();
+        if bytes <= SHORT_TEXT {
+            let (start, ch) = s.char_indices().nth(i)?;
+            return Some((start, start + ch.len_utf8()));
+        }
+        Some(match self.text_index(val, intern)? {
+            TextIndex::Ascii => (i, (i + 1).min(bytes)),
+            TextIndex::Offsets(offsets) => {
+                let start = *offsets.get(i)? as usize;
+                let end = offsets.get(i + 1).map_or(bytes, |&at| at as usize);
+                (start, end)
+            }
+        })
+    }
+
     pub fn str_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a str> {
         match val {
             Value::Sym(sym) => Some(intern.get(sym)),
@@ -225,6 +248,19 @@ impl Arena {
     pub fn put_list(&mut self, id: ObjId, items: Vec<Value>) {
         if let Some(Obj::List(v)) = self.get_mut(id) {
             *v = items;
+        }
+    }
+
+    pub fn take_text(&mut self, id: ObjId) -> Option<String> {
+        match self.get_mut(id) {
+            Some(Obj::Text(s)) => Some(std::mem::take(s)),
+            _ => None,
+        }
+    }
+
+    pub fn put_text(&mut self, id: ObjId, text: String) {
+        if let Some(Obj::Text(s)) = self.get_mut(id) {
+            *s = text;
         }
     }
 

@@ -32,6 +32,22 @@ const MAX_STACK_REGS: usize = 1 << 20;
 const MAX_TRACE_LINES: usize = 20;
 const DEFAULT_RNG_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const MODEL_TAG_BIT: u32 = 0x8000_0000;
+const METHOD_IC_SIZE: usize = 256;
+
+#[derive(Clone, Copy)]
+struct MethodIcEntry {
+    func_id: u32,
+    ip: u32,
+    model_id: u32,
+    target_fid: u32,
+}
+
+const EMPTY_METHOD_IC: MethodIcEntry = MethodIcEntry {
+    func_id: u32::MAX,
+    ip: 0,
+    model_id: 0,
+    target_fid: 0,
+};
 
 #[derive(Clone, Copy)]
 enum IcState {
@@ -122,6 +138,7 @@ pub struct Vm {
     intern: Interner,
     shapes: ShapeTable,
     func_ics: Vec<Vec<IcState>>,
+    method_ics: Vec<MethodIcEntry>,
     consts: Vec<Value>,
     globals: Vec<Value>,
     global_consts: Vec<bool>,
@@ -151,6 +168,7 @@ impl Vm {
             intern: Interner::new(),
             shapes: ShapeTable::new(),
             func_ics: Vec::new(),
+            method_ics: vec![EMPTY_METHOD_IC; METHOD_IC_SIZE],
             consts: Vec::new(),
             globals: Vec::new(),
             global_consts: Vec::new(),
@@ -795,6 +813,10 @@ impl Vm {
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i > j);
+                        ip = branch_after(&code, ip, a, i > j);
+                        Ok(())
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Bool(p > q);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -809,6 +831,10 @@ impl Vm {
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i <= j);
+                        ip = branch_after(&code, ip, a, i <= j);
+                        Ok(())
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Bool(p <= q);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -823,6 +849,10 @@ impl Vm {
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i >= j);
+                        ip = branch_after(&code, ip, a, i >= j);
+                        Ok(())
+                    } else if let Some((p, q)) = floats(x, y) {
+                        self.regs[cur_base + a] = Value::Bool(p >= q);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -851,6 +881,7 @@ impl Vm {
                         _ => !self.arena.values_equal(x, y, &self.intern, &self.shapes),
                     };
                     self.regs[cur_base + a] = Value::Bool(neq);
+                    ip = branch_after(&code, ip, a, neq);
                     Ok(())
                 }
                 Op::Jmp => {
@@ -1001,6 +1032,57 @@ impl Vm {
                         let line = self.line_of(cur_func, inst_ip);
                         self.set_field_slow(cur_func, ic_id, const_idx, obj, val, line)
                     }
+                }
+                Op::GetIndex => {
+                    let line = self.line_of(cur_func, inst_ip);
+                    let obj = self.regs[cur_base + b];
+                    let idx = self.regs[cur_base + c];
+                    self.get_index(obj, idx, line).map(|v| {
+                        self.regs[cur_base + a] = v;
+                    })
+                }
+                Op::CallMethod => {
+                    self.frames[frame_idx].ip = ip;
+                    let obj_reg = cur_base + a;
+                    let cached = if let Value::Obj(id) = self.regs[obj_reg]
+                        && let Some(Obj::Instance(inst)) = self.arena.get(id)
+                    {
+                        let slot =
+                            ((cur_func as usize).wrapping_mul(31) ^ inst_ip) & (METHOD_IC_SIZE - 1);
+                        let entry = self.method_ics[slot];
+                        if entry.func_id == cur_func
+                            && entry.ip == inst_ip as u32
+                            && entry.model_id == inst.model_id.0
+                        {
+                            Some(entry.target_fid)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let r = if let Some(target_fid) = cached {
+                        self.push_fn_frame(
+                            target_fid,
+                            None,
+                            obj_reg,
+                            b + 1,
+                            c as u8,
+                            cur_func,
+                            inst_ip,
+                        )
+                    } else {
+                        self.exec_call_method(word, aux, cur_func, cur_base, inst_ip, host)
+                    };
+                    if r.is_ok() {
+                        frame_idx = self.frames.len() - 1;
+                        let f = self.frames[frame_idx];
+                        cur_func = f.func_id;
+                        cur_base = f.base;
+                        ip = f.ip;
+                        cur_closure = f.closure;
+                    }
+                    r
                 }
                 Op::LoadUpval => {
                     let val = self.read_upvalue(cur_closure, b);
@@ -1352,7 +1434,12 @@ impl Vm {
                 }
             }
             Op::Concat => {
-                let mut out = String::new();
+                let mut cap = 0usize;
+                for idx in 0..c {
+                    let v = self.regs[base + b + idx];
+                    cap += self.arena.str_of(v, &self.intern).map_or(8, str::len);
+                }
+                let mut out = String::with_capacity(cap);
                 for idx in 0..c {
                     let v = self.regs[base + b + idx];
                     if let Some(s) = self.arena.str_of(v, &self.intern) {
@@ -1364,11 +1451,6 @@ impl Vm {
                     }
                 }
                 self.regs[base + a] = self.arena.alloc_text(out, line)?;
-            }
-            Op::GetIndex => {
-                let obj = self.regs[base + b];
-                let idx = self.regs[base + c];
-                self.regs[base + a] = self.get_index(obj, idx, line)?;
             }
             Op::SetIndex => {
                 let obj = self.regs[base + a];
@@ -1459,42 +1541,6 @@ impl Vm {
                 let arg_start = base + a + 1;
                 let args = self.regs[arg_start..arg_start + arg_names.len()].to_vec();
                 self.call_named(callee, arg_names, args, aux as u8, func_id, line, host)?;
-            }
-            Op::CallMethod => {
-                let obj = self.regs[base + a];
-                let arg_start = base + a + 1;
-                if self.call_method_fast(
-                    base + a,
-                    b,
-                    c as u8,
-                    base + c,
-                    aux as usize,
-                    func_id,
-                    inst_ip,
-                )? {
-                    return Ok(());
-                }
-                // Short argument lists stay on the stack; no allocation per call.
-                let mut few = [Value::None; 4];
-                let many;
-                let args: &[Value] = if b <= few.len() {
-                    few[..b].copy_from_slice(&self.regs[arg_start..arg_start + b]);
-                    &few[..b]
-                } else {
-                    many = self.regs[arg_start..arg_start + b].to_vec();
-                    &many
-                };
-                let method: Rc<str> = match self.consts.get(aux as usize) {
-                    Some(&Value::Sym(sym)) => self.intern.shared(sym),
-                    _ => None,
-                }
-                .unwrap_or_else(|| Rc::from(self.const_str(aux as usize)));
-                match self.dispatch_method(obj, &method, args, c as u8, func_id, inst_ip, host)? {
-                    MethodOutcome::Value(v) => {
-                        self.regs[base + c] = v;
-                    }
-                    MethodOutcome::Pushed => {}
-                }
             }
             Op::DefineModel => {
                 let meta = self.program.funcs[func_id as usize].model_metas[aux as usize].clone();
@@ -1866,6 +1912,7 @@ impl Vm {
             }
         }
         self.arena.collect(roots);
+        self.method_ics.fill(EMPTY_METHOD_IC);
     }
 
     #[cold]
@@ -1932,8 +1979,36 @@ impl Vm {
     ) -> Result<(), KError> {
         match callee {
             Value::Builtin(id) => {
+                let caller_base = self.frames.last().map_or(0, |f| f.base);
+                if id == 0 && argc == 1 {
+                    let val = self.regs[arg_start];
+                    if let Value::Obj(obj) = val {
+                        if let Some(Obj::List(l)) = self.arena.get(obj) {
+                            self.regs[caller_base + usize::from(dst_reg)] =
+                                Value::Int(l.len() as i64);
+                            return Ok(());
+                        }
+                        if let Some(Obj::Map(m)) = self.arena.get(obj) {
+                            self.regs[caller_base + usize::from(dst_reg)] =
+                                Value::Int(m.len() as i64);
+                            return Ok(());
+                        }
+                    }
+                    if let Some(n) = self.arena.char_len(val, &self.intern) {
+                        self.regs[caller_base + usize::from(dst_reg)] = Value::Int(n as i64);
+                        return Ok(());
+                    }
+                }
                 let line = self.line_of(caller_func_id, ip);
-                let args = self.regs[arg_start..arg_start + argc].to_vec();
+                let mut few = [Value::None; 4];
+                let many;
+                let args: &[Value] = if argc <= few.len() {
+                    few[..argc].copy_from_slice(&self.regs[arg_start..arg_start + argc]);
+                    &few[..argc]
+                } else {
+                    many = self.regs[arg_start..arg_start + argc].to_vec();
+                    &many
+                };
                 let mut ctx = RtCtx {
                     arena: &mut self.arena,
                     intern: &mut self.intern,
@@ -1941,8 +2016,7 @@ impl Vm {
                     host,
                     rng_state: &mut self.rng_state,
                 };
-                let res = call_builtin(id, &args, &mut ctx, line)?;
-                let caller_base = self.frames.last().map_or(0, |f| f.base);
+                let res = call_builtin(id, args, &mut ctx, line)?;
                 self.regs[caller_base + usize::from(dst_reg)] = res;
                 Ok(())
             }
@@ -1958,6 +2032,13 @@ impl Vm {
                         caller_func_id,
                         ip,
                     );
+                }
+                if matches!(self.arena.get(obj_id), Some(Obj::Model(_))) {
+                    let line = self.line_of(caller_func_id, ip);
+                    let inst = self.instantiate_model_pos(obj_id, arg_start, argc, line)?;
+                    let caller_base = self.frames.last().map_or(0, |f| f.base);
+                    self.regs[caller_base + usize::from(dst_reg)] = inst;
+                    return Ok(());
                 }
                 let line = self.line_of(caller_func_id, ip);
                 let args = self.regs[arg_start..arg_start + argc].to_vec();
@@ -2241,6 +2322,110 @@ impl Vm {
     /// Returns `false` to fall back to `dispatch_method`.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
+    fn exec_call_method(
+        &mut self,
+        word: u32,
+        aux: u32,
+        func_id: u32,
+        base: usize,
+        inst_ip: usize,
+        host: &mut dyn Host,
+    ) -> Result<(), KError> {
+        let a = usize::from(a_of(word));
+        let b = usize::from(b_of(word));
+        let c = usize::from(c_of(word));
+        let obj = self.regs[base + a];
+        let arg_start = base + a + 1;
+        if self.call_method_fast(
+            base + a,
+            b,
+            c as u8,
+            base + c,
+            aux as usize,
+            func_id,
+            inst_ip,
+        )? {
+            return Ok(());
+        }
+        // Short argument lists stay on the stack; no allocation per call.
+        let mut few = [Value::None; 4];
+        let many;
+        let args: &[Value] = if b <= few.len() {
+            few[..b].copy_from_slice(&self.regs[arg_start..arg_start + b]);
+            &few[..b]
+        } else {
+            many = self.regs[arg_start..arg_start + b].to_vec();
+            &many
+        };
+        let method: Rc<str> = match self.consts.get(aux as usize) {
+            Some(&Value::Sym(sym)) => self.intern.shared(sym),
+            _ => None,
+        }
+        .unwrap_or_else(|| Rc::from(self.const_str(aux as usize)));
+        match self.dispatch_method(obj, &method, args, c as u8, func_id, inst_ip, host)? {
+            MethodOutcome::Value(v) => {
+                self.regs[base + c] = v;
+            }
+            MethodOutcome::Pushed => {}
+        }
+        Ok(())
+    }
+
+    fn instantiate_model_pos(
+        &mut self,
+        model_id: ObjId,
+        arg_start: usize,
+        argc: usize,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let Some(field_count) = self.arena.model_def(model_id).map(|d| d.fields.len()) else {
+            return Err(KError::runtime("Value of type model is not callable", line));
+        };
+        if argc > field_count {
+            let mname = self
+                .arena
+                .model_def(model_id)
+                .map_or("<unknown>", |d| self.intern.get(d.name));
+            return Err(KError::runtime(
+                format!("Too many arguments for model '{mname}'"),
+                line,
+            ));
+        }
+        let mut fields = Vec::with_capacity(field_count);
+        for i in 0..argc {
+            fields.push(self.regs[arg_start + i]);
+        }
+        for pos in argc..field_count {
+            let Some((fname, fdef)) = self.arena.model_def(model_id).map(|d| d.fields[pos]) else {
+                return Err(KError::runtime("Invalid model definition", line));
+            };
+            let Some(default_val) = fdef else {
+                let mname = self
+                    .arena
+                    .model_def(model_id)
+                    .map_or("<unknown>", |d| self.intern.get(d.name));
+                return Err(KError::runtime(
+                    format!(
+                        "Missing required field '{}' for model '{mname}'",
+                        self.intern.get(fname)
+                    ),
+                    line,
+                ));
+            };
+            let val = if matches!(default_val, Value::Obj(_)) {
+                self.arena
+                    .clone_default(default_val, &mut self.shapes, 0, line)?
+            } else {
+                default_val
+            };
+            fields.push(val);
+        }
+        self.arena
+            .alloc_instance(Instance { model_id, fields }, line)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn call_method_fast(
         &mut self,
         obj_reg: usize,
@@ -2255,10 +2440,29 @@ impl Vm {
         let Some(&Value::Sym(name_sym)) = self.consts.get(name_idx) else {
             return Ok(false);
         };
-        let Some(name) = self.intern.shared(name_sym) else {
-            return Ok(false);
-        };
-        let name: &str = &name;
+        if let Value::Obj(id) = self.regs[obj_reg]
+            && let Some(Obj::Instance(inst)) = self.arena.get(id)
+        {
+            let model_id = inst.model_id;
+            let method = self
+                .arena
+                .model_def(model_id)
+                .and_then(|model| model.methods.get(&name_sym).copied());
+            let Some(fid) = method else {
+                return Ok(false);
+            };
+            let slot = ((func_id as usize).wrapping_mul(31) ^ ip) & (METHOD_IC_SIZE - 1);
+            self.method_ics[slot] = MethodIcEntry {
+                func_id,
+                ip: ip as u32,
+                model_id: model_id.0,
+                target_fid: fid,
+            };
+            // `self` and the arguments already sit in consecutive registers.
+            self.push_fn_frame(fid, None, obj_reg, argc + 1, dst_reg, func_id, ip)?;
+            return Ok(true);
+        }
+        let name = self.intern.get(name_sym);
         let first = obj_reg + 1;
         // Text tests return a bool, so the receiver never needs copying.
         if argc == 1
@@ -2314,19 +2518,6 @@ impl Vm {
                     self.regs[dst] = val;
                     Ok(true)
                 }
-                Some(Obj::Instance(inst)) => {
-                    let model_id = inst.model_id;
-                    let method = self
-                        .arena
-                        .model_def(model_id)
-                        .and_then(|model| model.methods.get(&name_sym).copied());
-                    let Some(fid) = method else {
-                        return Ok(false);
-                    };
-                    // `self` and the arguments already sit in consecutive registers.
-                    self.push_fn_frame(fid, None, obj_reg, argc + 1, dst_reg, func_id, ip)?;
-                    Ok(true)
-                }
                 _ => Ok(false),
             },
             _ => Ok(false),
@@ -2350,8 +2541,8 @@ impl Vm {
             let val = self.text_len_or_slice(obj, method, args, line)?;
             return Ok(MethodOutcome::Value(val));
         }
-        if let Some(s) = self.arena.str_of(obj, &self.intern) {
-            let owned = s.to_string();
+        if let Value::Sym(sym) = obj {
+            let shared = self.intern.shared(sym).unwrap_or_else(|| Rc::from(""));
             let mut ctx = RtCtx {
                 arena: &mut self.arena,
                 intern: &mut self.intern,
@@ -2360,8 +2551,33 @@ impl Vm {
                 rng_state: &mut self.rng_state,
             };
             return Ok(MethodOutcome::Value(call_text_method(
-                &owned, method, args, &mut ctx, line,
+                &shared, method, args, &mut ctx, line,
             )?));
+        }
+        if let Value::Obj(id) = obj
+            && matches!(self.arena.get(id), Some(Obj::Text(_)))
+        {
+            let aliased = args.contains(&obj);
+            let owned = if aliased {
+                self.arena
+                    .str_of(obj, &self.intern)
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                self.arena.take_text(id).unwrap_or_default()
+            };
+            let mut ctx = RtCtx {
+                arena: &mut self.arena,
+                intern: &mut self.intern,
+                shapes: &mut self.shapes,
+                host,
+                rng_state: &mut self.rng_state,
+            };
+            let res = call_text_method(&owned, method, args, &mut ctx, line);
+            if !aliased {
+                self.arena.put_text(id, owned);
+            }
+            return Ok(MethodOutcome::Value(res?));
         }
 
         if let Value::Obj(id) = obj {
@@ -2720,10 +2936,9 @@ impl Vm {
     /// The character at `pos` (already bounds checked) as a text value.
     /// ASCII characters are interned, so reading them does not allocate.
     fn char_value(&mut self, text: Value, pos: usize, line: usize) -> Result<Value, KError> {
-        let start = self.arena.byte_of_char(text, &self.intern, pos);
-        let end = self.arena.byte_of_char(text, &self.intern, pos + 1);
-        let piece = match (start, end, self.arena.str_of(text, &self.intern)) {
-            (Some(a), Some(b), Some(s)) => &s[a..b],
+        let range = self.arena.char_byte_range(text, &self.intern, pos);
+        let piece = match (range, self.arena.str_of(text, &self.intern)) {
+            (Some((a, b)), Some(s)) => &s[a..b],
             _ => return Err(KError::runtime("Internal error: expected text", line)),
         };
         if piece.len() == 1 {

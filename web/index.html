@@ -310,8 +310,19 @@ end`
 
     runBtn.addEventListener("click", execute);
 
-    WebAssembly.instantiateStreaming(fetch("kreal_wasm.wasm"))
-      .catch(() => fetch("kreal_wasm.wasm").then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b)))
+    async function loadWasm() {
+      const resp = await fetch("./kreal_wasm.wasm");
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} loading ./kreal_wasm.wasm`);
+      }
+      try {
+        return await WebAssembly.instantiateStreaming(resp.clone());
+      } catch (_) {
+        return await WebAssembly.instantiate(await resp.arrayBuffer());
+      }
+    }
+
+    loadWasm()
       .then(mod => {
         wasm = mod.instance.exports;
         runBtn.disabled = false;

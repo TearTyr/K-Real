@@ -2,9 +2,10 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "v0.3", "perf/**" ]
+    branches: [ "main", "v0.3", "perf/**", "gec/**", "phase2/**", "ai/**" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,9 +28,10 @@ jobs:
 
       - name: Check formatting
         run: |
-          # No local Rust needed: perf branches are formatted here, and the diff is logged.
-          if [[ "$GITHUB_REF_NAME" == perf/* ]]; then
+          # No local Rust needed: non-main branches auto-format here and log the diff.
+          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
             cargo fmt --all
+            cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all
             git diff
           fi
           cargo fmt --all -- --check
@@ -46,14 +48,18 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Verify examples, .krc build/run, kreal test, and REPL
+      - name: Verify examples, GEC (.gec) build/run, Phase 2 parity, kreal test, and REPL
         run: |
           ./target/release/kreal check examples/ticket_system.kr
           ./target/release/kreal run examples/ticket_system.kr
-          ./target/release/kreal build examples/ticket_system.kr -o /tmp/tickets.krc
-          ./target/release/kreal run /tmp/tickets.krc
-          ./target/release/kreal dis /tmp/tickets.krc | grep -q "CallMethod"
+          ./target/release/kreal build examples/ticket_system.kr -o /tmp/tickets.gec
+          ./target/release/kreal run /tmp/tickets.gec
+          ./target/release/kreal dis /tmp/tickets.gec | grep -q "CallMethod"
           ./target/release/kreal run examples/basics.kr
+          for f in compiler/lexer.kr compiler/parser.kr examples/basics.kr examples/ticket_system.kr; do
+            diff -u <(./target/release/kreal dump --tokens "$f") <(./target/release/kreal run --allow-fs compiler/dump_tokens.kr -- "$f")
+            diff -u <(./target/release/kreal dump --ast "$f") <(./target/release/kreal run --allow-fs compiler/dump_ast.kr -- "$f")
+          done
           printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > /tmp/ci_smoke.kr
           ./target/release/kreal test /tmp/ci_smoke.kr
           printf '2 + 3\n:quit\n' | ./target/release/kreal repl | grep -q '=> 5'
@@ -69,3 +75,13 @@ jobs:
         run: |
           bash benchmarks/build_pgo.sh
           bash benchmarks/run_suite.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo ""
+            echo "### GEC Front-End Timings (lexer.kr)"
+            for d in compiler/dump_tokens.kr compiler/dump_ast.kr; do
+              t0=$(date +%s%N)
+              ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kr > /dev/null
+              t1=$(date +%s%N)
+              awk -v n="$d" -v a="$t0" -v b="$t1" 'BEGIN { printf "- `%s`: %.1f ms\n", n, (b - a) / 1e6 }'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

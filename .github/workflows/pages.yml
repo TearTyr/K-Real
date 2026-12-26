@@ -24,6 +24,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -33,9 +36,11 @@ jobs:
         run: |
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
           cp crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm web/kreal_wasm.wasm
+          touch web/.nojekyll
+          ls -lh web/kreal_wasm.wasm
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v5
         with:
           path: web
 

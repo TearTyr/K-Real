@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use kreal::bundle::compile_bundle;
 use kreal::error::KError;
-use kreal::krc::{decode_krc, encode_krc, is_krc_bytes};
+use kreal::gec::{decode_gec, encode_gec, is_gec_bytes};
 use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
@@ -51,8 +51,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 Some(cfg.path),
             );
             host.buffer_if_piped();
-            if is_krc_bytes(&bytes) || cfg.path.ends_with(".krc") {
-                let program = decode_krc(&bytes).map_err(|e| e.to_string())?;
+            if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {
+                let program = decode_gec(&bytes).map_err(|e| e.to_string())?;
                 run_program_with_fuel(program, &mut host, cfg.fuel, None)?;
             } else {
                 let src = String::from_utf8(bytes)
@@ -85,7 +85,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let src = read_file(input).map_err(|e| e.to_string())?;
             let mut host = NativeHost::with_entry(false, false, Vec::new(), Some(input));
             let program = compile_bundle(&src, input, &mut host).map_err(|e| e.to_string())?;
-            let bytes = encode_krc(&program).map_err(|e| e.to_string())?;
+            let bytes = encode_gec(&program).map_err(|e| e.to_string())?;
             fs::write(&output, bytes)
                 .map_err(|e| format!("IoError — Could not write '{output}': {e}"))?;
             println!("Built {output}");
@@ -122,8 +122,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let path = require_path(args, "dis").map_err(|e| e.to_string())?;
             let bytes =
                 fs::read(path).map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
-            if is_krc_bytes(&bytes) || path.ends_with(".krc") {
-                let program = decode_krc(&bytes).map_err(|e| e.to_string())?;
+            if is_gec_bytes(&bytes) || path.ends_with(".gec") || path.ends_with(".krc") {
+                let program = decode_gec(&bytes).map_err(|e| e.to_string())?;
                 print!("{}", program.disassemble());
             } else {
                 let src = String::from_utf8(bytes)
@@ -206,8 +206,8 @@ fn parse_build_args(rest: &[String]) -> Result<(&str, String), KError> {
     }
     let input = input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
     let out_path = output.unwrap_or_else(|| match input.strip_suffix(".kr") {
-        Some(stem) => format!("{stem}.krc"),
-        None => format!("{input}.krc"),
+        Some(stem) => format!("{stem}.gec"),
+        None => format!("{input}.gec"),
     });
     Ok((input, out_path))
 }
@@ -335,12 +335,12 @@ fn print_help() {
     println!();
     println!("Usage:");
     println!("  kreal repl [--allow-fs] [--allow-env]");
-    println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.krc> [-- args...]");
+    println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
     println!("  kreal test [--allow-fs] [--allow-env] <file.kr>");
-    println!("  kreal build <file.kr> [-o out.krc]");
+    println!("  kreal build <file.kr> [-o out.gec]     Compile with GEC (Get Compiled)");
     println!("  kreal check <file.kr>");
     println!("  kreal dump --tokens|--ast <file.kr>   Print tokens or syntax tree");
-    println!("  kreal dis <file.kr|.krc>");
+    println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");
     println!("  kreal help");
 }

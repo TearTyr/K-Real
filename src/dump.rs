@@ -1,6 +1,6 @@
 //! Stable text dumps of tokens and syntax trees. The K-Real compiler in
 //! `compiler/` must print exactly the same thing, so changing a format here
-//! means changing it there too. See `docs/KRC.md`.
+//! means changing it there too. See `docs/GEC.md`.
 
 use std::fmt::Write;
 

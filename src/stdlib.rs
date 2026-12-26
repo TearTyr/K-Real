@@ -193,24 +193,43 @@ pub fn call_list_method(
         }
         "join" => {
             expect_argc(method, 1, args.len(), line)?;
-            let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?.to_string();
-            let Some(Obj::List(items)) = ctx.arena.get(list_id) else {
-                return Err(KError::runtime("Internal error: expected list", line));
-            };
-            let mut out = String::new();
-            for (idx, &item) in items.iter().enumerate() {
-                if idx > 0 {
-                    if out.len().saturating_add(sep.len()) > MAX_FS_BYTES {
-                        return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
+            let out = {
+                let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?;
+                let Some(Obj::List(items)) = ctx.arena.get(list_id) else {
+                    return Err(KError::runtime("Internal error: expected list", line));
+                };
+                let mut out = String::new();
+                for (idx, &item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        if out.len().saturating_add(sep.len()) > MAX_FS_BYTES {
+                            return Err(KError::runtime(
+                                "join() result exceeds 16 MiB limit",
+                                line,
+                            ));
+                        }
+                        out.push_str(sep);
                     }
-                    out.push_str(&sep);
+                    if let Some(piece) = ctx.arena.str_of(item, ctx.intern) {
+                        if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
+                            return Err(KError::runtime(
+                                "join() result exceeds 16 MiB limit",
+                                line,
+                            ));
+                        }
+                        out.push_str(piece);
+                    } else {
+                        let piece = ctx.arena.display_raw(item, ctx.intern, ctx.shapes);
+                        if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
+                            return Err(KError::runtime(
+                                "join() result exceeds 16 MiB limit",
+                                line,
+                            ));
+                        }
+                        out.push_str(&piece);
+                    }
                 }
-                let piece = ctx.arena.display_raw(item, ctx.intern, ctx.shapes);
-                if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
-                    return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
-                }
-                out.push_str(&piece);
-            }
+                out
+            };
             ctx.arena.alloc_text(out, line)
         }
         "sort" => {
@@ -278,15 +297,27 @@ pub fn call_text_method(
         }
         "split" => {
             expect_argc(method, 1, args.len(), line)?;
-            let sep = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
-            let raw_parts: Vec<String> = if sep.is_empty() {
-                s.chars().map(|c| c.to_string()).collect()
-            } else {
-                s.split(sep).map(ToString::to_string).collect()
+            let ranges: Vec<(usize, usize)> = {
+                let sep = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+                if sep.is_empty() {
+                    s.char_indices()
+                        .map(|(i, c)| (i, i + c.len_utf8()))
+                        .collect()
+                } else {
+                    let sep_len = sep.len();
+                    let mut out = Vec::new();
+                    let mut start = 0usize;
+                    for (idx, _) in s.match_indices(sep) {
+                        out.push((start, idx));
+                        start = idx + sep_len;
+                    }
+                    out.push((start, s.len()));
+                    out
+                }
             };
-            let mut parts = Vec::with_capacity(raw_parts.len());
-            for part in raw_parts {
-                parts.push(ctx.arena.alloc_text(part, line)?);
+            let mut parts = Vec::with_capacity(ranges.len());
+            for (a, b) in ranges {
+                parts.push(ctx.arena.alloc_text(s[a..b].to_string(), line)?);
             }
             ctx.arena.alloc_list(parts, line)
         }
@@ -297,16 +328,28 @@ pub fn call_text_method(
             if from.is_empty() {
                 return Err(KError::runtime("replace() pattern cannot be empty", line));
             }
-            let count = s.matches(from).count();
-            let extra = to.len().saturating_sub(from.len());
-            if s.len().saturating_add(count.saturating_mul(extra)) > MAX_FS_BYTES {
+            let grows = to.len() > from.len();
+            let mut out = String::with_capacity(s.len());
+            let mut rest = s;
+            while let Some(idx) = rest.find(from) {
+                if grows && out.len().saturating_add(idx).saturating_add(to.len()) > MAX_FS_BYTES {
+                    return Err(KError::runtime(
+                        "replace() result exceeds 16 MiB limit",
+                        line,
+                    ));
+                }
+                out.push_str(&rest[..idx]);
+                out.push_str(to);
+                rest = &rest[idx + from.len()..];
+            }
+            if grows && out.len().saturating_add(rest.len()) > MAX_FS_BYTES {
                 return Err(KError::runtime(
                     "replace() result exceeds 16 MiB limit",
                     line,
                 ));
             }
-            let replaced = s.replace(from, to);
-            ctx.arena.alloc_text(replaced, line)
+            out.push_str(rest);
+            ctx.arena.alloc_text(out, line)
         }
         "slice" => {
             let chars: Vec<char> = s.chars().collect();

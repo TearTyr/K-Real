@@ -554,24 +554,24 @@ fn v032_regcode_instruction_is_4_bytes() {
 }
 
 #[test]
-fn v032_krc_roundtrip_and_corruption_rejected() {
+fn v032_gec_roundtrip_and_corruption_rejected() {
     let src = "x = 10\ny = 32\nprint x + y\n";
     let expected = exec(src).expect("source should run");
     let program = kreal::compile_source(src).expect("compile should succeed");
-    let mut bytes = kreal::krc::encode_krc(&program).expect("krc encode should succeed");
-    assert!(kreal::krc::is_krc_bytes(&bytes));
+    let mut bytes = kreal::gec::encode_gec(&program).expect("gec encode should succeed");
+    assert!(kreal::gec::is_gec_bytes(&bytes));
 
-    let decoded = kreal::krc::decode_krc(&bytes).expect("krc decode should succeed");
+    let decoded = kreal::gec::decode_gec(&bytes).expect("gec decode should succeed");
     let mut host = BufferHost::new();
-    kreal::run_program_with_fuel(decoded, &mut host, None, None).expect("krc run ok");
+    kreal::run_program_with_fuel(decoded, &mut host, None, None).expect("gec run ok");
     assert_eq!(host.output, expected);
 
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
-    assert!(kreal::krc::decode_krc(&bytes).is_err());
+    assert!(kreal::gec::decode_gec(&bytes).is_err());
 
     bytes[0] = b'X';
-    assert!(kreal::krc::decode_krc(&bytes).is_err());
+    assert!(kreal::gec::decode_gec(&bytes).is_err());
 }
 
 #[test]

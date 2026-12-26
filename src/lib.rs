@@ -9,7 +9,7 @@ pub mod fasthash;
 pub mod intern;
 pub mod json;
 pub mod kir;
-pub mod krc;
+pub mod gec;
 pub mod lexer;
 pub mod parser;
 pub mod regcode;

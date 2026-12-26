@@ -1,7 +1,7 @@
-# `.krc` format, version 3
+# GEC (Get Compiled) `.gec` format, version 3
 
 The K-Real compiler must produce these bytes exactly. All integers are little-endian.
-A `str` is a `u32` byte length followed by UTF-8. Source of truth: `src/krc.rs`.
+A `str` is a `u32` byte length followed by UTF-8. Legacy `.krc` files use the same bytes and still load. Source of truth: `src/gec.rs`.
 
 ## Header
 `"KRL\x03"`, `u16` version (3), `u32` payload length, `u32` CRC32 (IEEE, reflected,
