@@ -3238,7 +3238,7 @@ impl Vm {
                 match (is_filter, kernel) {
                     (true, PureKernel::FilterModEq { divisor, rem, negate }) => {
                         let mask = divisor - 1;
-                        let pow2 = divisor.is_power_of_two();
+                        let pow2 = divisor.unsigned_abs().is_power_of_two();
                         let mut out = Vec::with_capacity(src.len());
                         let mut ok = true;
                         for &item in src {
