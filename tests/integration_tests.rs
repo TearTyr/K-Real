@@ -1347,3 +1347,52 @@ print f()
 "##;
     assert_eq!(run_out(src).expect("should run"), "2\n");
 }
+
+// The VM combines common instruction pairs (`src/fuse.rs`). Each case below takes
+// the combined path first, then hits something it must hand back.
+#[test]
+fn combined_instructions_fall_back_without_changing_results() {
+    let src = r##"
+when mixed():
+    out = []
+    for each x in [7, -7, 2.5]:
+        out.add("{x % 3} {x * 3} {x + 3} {x == 7} {x < 3}")
+    end
+    return out
+end
+for each row in mixed():
+    print row
+end
+i = 0
+total = 0
+while i < 3:
+    total += i
+    i += 1
+end
+i = 0.5
+i += 1
+print "{total} {i}"
+"##;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "1 21 10 true false\n-1 -21 -4 false true\n2.5 7.5 5.5 false true\n3 1.5\n"
+    );
+}
+
+#[test]
+fn combined_instructions_keep_errors_and_lines() {
+    for (src, line, needle) in [
+        (
+            "const K = 1\ni = 0\nwhile i < 3:\n    i += 1\nend\nK += 1\n",
+            6,
+            "K",
+        ),
+        ("x = 9223372036854775807\ny = 1\nx += 1\n", 3, "overflow"),
+        ("a = 1\nc = a + nothing\nnothing = 2\n", 2, "nothing"),
+        ("a = 5\nb = a % 0\n", 2, "zero"),
+    ] {
+        let err = run_out(src).expect_err(src);
+        assert!(err.contains(&format!("line {line}")), "{src}: {err}");
+        assert!(err.contains(needle), "{src}: {err}");
+    }
+}

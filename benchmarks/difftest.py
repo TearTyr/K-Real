@@ -61,6 +61,48 @@ def program(seed):
     return head + setup + body + "print x\nprint y\nprint z\nprint xs\nprint o.n\n"
 
 
+NUMBERS = ["0", "1", "7", "-3", "100000", "9223372036854775807", "-9223372036854775808", "2.5"]
+OTHERS = ['"a"', '""', "none", "true", "[1]"]
+
+
+def loop_program(seed):
+    """Loops over globals and constants: the shapes `src/fuse.rs` combines."""
+    rng = random.Random(seed)
+
+    def pick():
+        return rng.choice(NUMBERS if rng.random() < 0.85 else OTHERS)
+
+    def line(indent):
+        v, w = rng.choice("abc"), rng.choice("abcK" if rng.random() < 0.95 else "q")
+        op = rng.choice(["+", "*", "%", "==", "<"])
+        return indent + rng.choice(
+            [
+                f"{v} = {w} {op} {pick()}",
+                f"{v} += 1",
+                f"{v} += {rng.choice(NUMBERS)}",
+                f"{v} = {w} + {rng.choice('abcK')}",
+                f"print {w} {op} {pick()}",
+                f"K += 1",
+                f"{v} = {pick()}",
+                f"if {w} < {pick()}:\n{indent}    print {w}\n{indent}end",
+            ]
+        )
+
+    head = "".join(f"{name} = {pick()}\n" for name in "abc") + f"const K = {pick()}\n"
+    parts = []
+    for n in range(4):
+        body = "\n".join(line("            ") for _ in range(rng.randint(2, 5)))
+        inner = f"    i = 0\n    while i < 4:\n        i += 1\n        try:\n{body}\n        catch err:\n            print err\n        end\n    end\n"
+        if rng.random() < 0.5:
+            parts.append(inner.replace("\n    ", "\n").lstrip())
+        else:
+            parts.append(f"when f{n}():\n    a = {pick()}\n    b = {pick()}\n{inner}end\nf{n}()\n")
+    tail = "print a\nprint b\nprint c\n"
+    if rng.random() < 0.3:
+        tail += rng.choice(["print a % 0\n", "a += 9223372036854775807\n", "K += 1\n", "print q + 1\n"])
+    return head + "".join(parts) + tail
+
+
 def main():
     old, new = sys.argv[1:3]
     count = int(sys.argv[3]) if len(sys.argv) > 3 else 5000
@@ -68,7 +110,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "case.kr")
         for seed in range(count):
-            path.write_text(program(seed), encoding="utf-8", newline="\n")
+            make = loop_program if seed % 2 else program
+            path.write_text(make(seed), encoding="utf-8", newline="\n")
             fuel = ["--fuel", "20000"] if seed % 5 == 0 else []
             results = [
                 subprocess.run(
@@ -80,7 +123,7 @@ def main():
             first, second = [(r.returncode, r.stdout, r.stderr) for r in results]
             if first != second:
                 bad += 1
-                print(f"DIFF seed {seed}\n{program(seed)}")
+                print(f"DIFF seed {seed}\n{make(seed)}")
                 if bad > 3:
                     break
     print(f"{count} programs, {failed} ending in a runtime error, {bad} differences")
