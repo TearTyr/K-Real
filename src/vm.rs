@@ -1690,8 +1690,7 @@ impl Vm {
                     line,
                 ));
             }
-            for idx in argc..param_len {
-                let param = &params[idx];
+            for (idx, param) in params.iter().enumerate().skip(argc) {
                 if !param.has_default {
                     let line = self.line_of(caller_func_id, ip);
                     let fname = &self.program.funcs[target_id as usize].name;
@@ -1763,7 +1762,7 @@ impl Vm {
             };
             let mut keys = [SymId(0); 8];
             let mut all_syms = true;
-            for pair_idx in 0..count {
+            for (pair_idx, key) in keys.iter_mut().enumerate().take(count) {
                 let k = self.regs[base + start + pair_idx * 2];
                 let v = self.regs[base + start + pair_idx * 2 + 1];
                 let sym = if let Value::Sym(s) = k {
@@ -1772,7 +1771,7 @@ impl Vm {
                     all_syms = false;
                     self.intern_key(k, line)?
                 };
-                keys[pair_idx] = sym;
+                *key = sym;
                 map.insert(sym, v, &mut self.shapes);
             }
             if all_syms
