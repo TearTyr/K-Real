@@ -99,7 +99,7 @@ impl Arena {
     }
 
     pub fn should_collect(&self) -> bool {
-        self.live_count >= self.gc_threshold
+        cfg!(feature = "gc-stress") || self.live_count >= self.gc_threshold
     }
 
     pub fn alloc(&mut self, obj: Obj, line: usize) -> Result<ObjId, KError> {

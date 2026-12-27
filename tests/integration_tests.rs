@@ -1276,3 +1276,74 @@ print i
     assert_eq!(out.lines().count(), 5, "{out}");
     assert!(out.starts_with("true false lt le \n"), "{out}");
 }
+
+// These hold values that are reachable only through VM-internal roots while more
+// objects are allocated. Run with `--features gc-stress` to make them bite.
+#[test]
+fn gc_keeps_temporaries_alive_across_callbacks_and_closures() {
+    let src = r##"
+when make():
+    xs = []
+    for each i in range(30):
+        xs.add({ id: i, name: "n{i}" })
+    end
+    return xs
+end
+when wrap(x):
+    junk = { a: [x.name, "junk {x.id}"] }
+    return { id: x.id, label: "label {x.name}" }
+end
+when even(x):
+    junk = ["junk {x.id}"]
+    return x.id % 2 == 0
+end
+mapped = make().map(wrap)
+kept = make().map(wrap).filter(even)
+print mapped[29].label
+print "{len(kept)} {kept[3].label}"
+
+when counter():
+    seen = ["start"]
+    when add(v):
+        seen.add("v{v}")
+        return seen
+    end
+    return add
+end
+add = counter()
+for each i in range(30):
+    junk = { s: "junk {i}" }
+    add(i)
+end
+print len(add(30))
+"##;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "label n29\n15 label n6\n32\n"
+    );
+}
+
+// The first closure dies while its captured local is still live. A second closure
+// must then find the same, still valid, upvalue cell.
+#[test]
+fn gc_keeps_open_upvalues_after_their_closure_dies() {
+    let src = r##"
+when f():
+    n = 1
+    when first():
+        return n
+    end
+    first = 0
+    for each i in range(50):
+        junk = { s: "junk {i}" }
+    end
+    when second():
+        return n
+    end
+    n = 2
+    return second()
+end
+print f()
+"##;
+    assert_eq!(run_out(src).expect("should run"), "2\n");
+}

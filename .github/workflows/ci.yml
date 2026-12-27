@@ -101,6 +101,7 @@ jobs:
           set -euo pipefail
           cargo test --locked --verbose
           cargo test --locked --release
+          cargo test --locked --release --features gc-stress --test integration_tests
 
       - name: Build release binary
         run: cargo build --locked --release

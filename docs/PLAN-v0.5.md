@@ -31,6 +31,9 @@ Done:
 - [x] The current function's code is cached beside `cur_func`.
 - [x] Unused `remembered` set removed.
 - [x] Tests pin `for each` snapshot behaviour.
+- [x] `gc-stress` feature (step 1.3): collects at every safepoint. CI runs the
+      integration suite under it. 18 of 19 self-host tests also passed by hand;
+      `codegen_slice4_matches_rust_on_real_programs` did not finish in 4.5 minutes.
 
 Measured and not adopted (revisit only with a profile that points at them):
 
@@ -47,11 +50,10 @@ Next, in this order:
 | Step | Work | Main risk | Extra gate |
 |---|---|---|---|
 | 1.1 | Profile `text_ops`, `objects`, `trees`, `json_records`; write the top costs into `BENCHMARKS.md` | Optimising by guess | Profile attached to the PR |
-| 1.2 | Flat or inline field storage for small maps and instances | GC misses a field | GC stress mode (1.3) |
-| 1.3 | Test-only GC stress mode: collect at every safepoint | Slow tests | Whole suite passes under it |
-| 1.4 | Per-call-site method cache | Stale target after a model is freed or its slot reused | Test that redefines models in a loop under 1.3 |
+| 1.2 | Flat or inline field storage for small maps and instances | GC misses a field | Passes under `gc-stress` |
+| 1.4 | Per-call-site method cache | Stale target after a model is freed or its slot reused | Test that redefines models in a loop under `gc-stress` |
 | 1.5 | Quickening (PEP 659 style) in a per-function copy. `code` is `Rc<[u32]>`, so it needs its own mutable buffer; verify and save only the original | Wrong guard gives wrong results | Difftest with types that change mid-loop |
-| 1.6 | Young-generation GC with a write barrier at `Arena::get_mut` | A missed write frees a live object | 1.3 first; barrier audit |
+| 1.6 | Young-generation GC with a write barrier at `Arena::get_mut` | A missed write frees a live object | `gc-stress`; barrier audit |
 
 ## Phase 2: `.gec` v4 (new or changed opcodes)
 

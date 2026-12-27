@@ -13,6 +13,7 @@ Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --verbose
+cargo test --locked --release --features gc-stress --test integration_tests
 cargo check --locked --lib --target wasm32-unknown-unknown
 ```
 
