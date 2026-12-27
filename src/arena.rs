@@ -64,7 +64,6 @@ pub struct Arena {
     live_count: usize,
     gc_threshold: usize,
     collections: u64,
-    remembered: Vec<ObjId>,
     mark_stack: Vec<ObjId>,
     children: Vec<ObjId>,
     text_index: FastMap<u64, TextIndex>,
@@ -84,7 +83,6 @@ impl Arena {
             live_count: 0,
             gc_threshold: INITIAL_GC_THRESHOLD,
             collections: 0,
-            remembered: Vec::new(),
             mark_stack: Vec::new(),
             children: Vec::new(),
             text_index: FastMap::default(),
@@ -722,7 +720,6 @@ impl Arena {
         self.children = children;
         self.live_count = live;
         self.collections += 1;
-        self.remembered.clear();
         // Without the `scanned` term, a long list of numbers would be rescanned
         // every few hundred allocations.
         self.gc_threshold = live
