@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod dump;
 pub mod error;
 pub mod fasthash;
+pub mod fuse;
 pub mod gec;
 pub mod intern;
 pub mod json;
