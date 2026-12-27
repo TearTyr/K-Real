@@ -1,10 +1,24 @@
 use crate::error::KError;
 use crate::regcode::{ConstVal, FuncCode, MAX_REGS, Op, Program, a_of, b_of, bx_of, c_of, op_of};
 
+const MAX_TABLE_LEN: usize = u16::MAX as usize;
+
 /// Validates every register, jump target, constant, global, IC slot, upvalue, and AUX boundary.
 pub fn verify_program(program: &Program) -> Result<(), KError> {
-    if program.funcs.is_empty() {
-        return Err(KError::compile("Program has no functions", 0, 0));
+    if program.global_names.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Global table exceeds 65535 entries", 0, 0));
+    }
+    if program.consts.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Constant pool exceeds 65535 entries", 0, 0));
+    }
+    if program.tests.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Test table exceeds 65535 entries", 0, 0));
+    }
+    if program.modules.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Module table exceeds 65535 entries", 0, 0));
+    }
+    if program.funcs.is_empty() || program.funcs.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Invalid function table size", 0, 0));
     }
     if (program.entry_func as usize) >= program.funcs.len() {
         return Err(KError::compile("Invalid entry function index", 0, 0));
@@ -15,6 +29,9 @@ pub fn verify_program(program: &Program) -> Result<(), KError> {
         }
     }
     for module in &program.modules {
+        if module.exports.len() > MAX_TABLE_LEN {
+            return Err(KError::compile("Module export table too large", 0, 0));
+        }
         let bad_slot = module
             .exports
             .iter()
@@ -45,7 +62,30 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
             0,
         ));
     }
+    if func.upvalues.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Upvalue table exceeds 65535 entries", 0, 0));
+    }
+    if func.call_metas.len() > MAX_TABLE_LEN || func.model_metas.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Metadata table exceeds 65535 entries", 0, 0));
+    }
+    for cm in &func.call_metas {
+        if cm.arg_names.len() > 255 {
+            return Err(KError::compile("Call metadata exceeds 255 arguments", 0, 0));
+        }
+    }
+    for mm in &func.model_metas {
+        if mm.fields.len() > MAX_TABLE_LEN || mm.methods.len() > MAX_TABLE_LEN {
+            return Err(KError::compile("Model metadata table too large", 0, 0));
+        }
+    }
     let len = func.code.len();
+    if !func.spans.is_empty() && func.spans.len() != len {
+        return Err(KError::compile(
+            format!("Debug span count mismatch in '{}'", func.name),
+            0,
+            0,
+        ));
+    }
     let mut is_boundary = vec![false; len];
     let mut ip = 0usize;
     while ip < len {

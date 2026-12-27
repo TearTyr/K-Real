@@ -1,0 +1,16 @@
+when run():
+    live = []
+    for each i in range(20000):
+        live.add({ id: i, v: i % 17 })
+    end
+    total = 0
+    for each i in range(30000):
+        tmp = { k: i, child: { m: i % 13 } }
+        total += tmp.k + tmp.child.m
+    end
+    for each item in live:
+        total += item.v
+    end
+    return total
+end
+print run()

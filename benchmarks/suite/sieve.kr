@@ -1,0 +1,26 @@
+when run():
+    limit = 50000
+    flags = []
+    i = 0
+    while i < limit:
+        flags.add(true)
+        i += 1
+    end
+    flags[0] = false
+    flags[1] = false
+    count = 0
+    p = 2
+    while p < limit:
+        if flags[p]:
+            count += 1
+            m = p * p
+            while m < limit:
+                flags[m] = false
+                m += p
+            end
+        end
+        p += 1
+    end
+    return count
+end
+print run()

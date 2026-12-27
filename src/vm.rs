@@ -203,6 +203,26 @@ impl IcState {
             Self::Mega => {}
         }
     }
+
+    fn clear_models(&mut self) {
+        if let Self::Poly { len, entries } = self {
+            let count = usize::from(*len);
+            let mut kept = [(0u32, 0u16); 4];
+            let mut write = 0;
+            for &entry in &entries[..count] {
+                if entry.0 & MODEL_TAG_BIT == 0 {
+                    kept[write] = entry;
+                    write += 1;
+                }
+            }
+            if write == 0 {
+                *self = Self::Empty;
+            } else {
+                *entries = kept;
+                *len = write as u8;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2500,6 +2520,11 @@ impl Vm {
         self.last_key_obj = u32::MAX;
         if freed_model {
             self.method_ics.fill(EMPTY_METHOD_IC);
+            for ics in &mut self.func_ics {
+                for ic in ics {
+                    ic.clear_models();
+                }
+            }
         }
     }
 

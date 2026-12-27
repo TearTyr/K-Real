@@ -1396,3 +1396,74 @@ fn combined_instructions_keep_errors_and_lines() {
         assert!(err.contains(needle), "{src}: {err}");
     }
 }
+
+#[test]
+fn gc_redefined_model_invalidates_field_ic() {
+    let src = r#"
+when read_second(o):
+    return o.b
+end
+when run():
+    i = 0
+    total = 0
+    while i < 200:
+        model Pair:
+            a
+            b
+        end
+        p = Pair(a: 1, b: i)
+        total += read_second(p)
+        Pair = 0
+        p = 0
+        model Shifted:
+            b
+            a
+        end
+        s = Shifted(b: i + 1, a: 99)
+        total += read_second(s)
+        Shifted = 0
+        s = 0
+        i += 1
+    end
+    return total
+end
+print run()
+"#;
+    assert_eq!(run_out(src).expect("should run"), "40000\n");
+}
+
+#[test]
+fn verifier_rejects_mismatched_spans_and_oversized_tables() {
+    use kreal::regcode::{CallMeta, DebugSpan, FuncCode, Op, Program, abc};
+    use kreal::verify::verify_program;
+
+    let mut bad_spans = Program::new();
+    bad_spans.funcs.push(FuncCode {
+        name: "spans".to_string(),
+        params: Vec::new(),
+        max_regs: 1,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: vec![DebugSpan { line: 1, col: 1 }],
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_spans).is_err());
+
+    let mut bad_args = Program::new();
+    bad_args.funcs.push(FuncCode {
+        name: "args".to_string(),
+        params: Vec::new(),
+        max_regs: 1,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: Vec::new(),
+        call_metas: vec![CallMeta {
+            arg_names: vec![None; 256],
+        }],
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_args).is_err());
+}

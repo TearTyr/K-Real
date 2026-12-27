@@ -15,16 +15,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  policy-and-lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Policy and safety gates (zero-dep, forbid unsafe, no panic, LF)
+      - name: Policy and safety gates (zero-dep, forbid unsafe, no panic, LF, syntax)
         run: |
           set -euo pipefail
           if grep -qE '^\[.*dependencies.*\]' Cargo.toml; then
@@ -52,12 +52,12 @@ jobs:
             fi
           done
           bash -n benchmarks/*.sh
+          python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown, aarch64-apple-ios, aarch64-linux-android
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -93,20 +93,45 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
           cargo doc --locked --no-deps
 
-      - name: Run hardened test suite (debug and release)
+      - name: Enforce formatting gate
+        if: steps.fmt.outcome == 'failure'
+        run: |
+          echo "Formatting failed — download the 'rustfmt-patch' artifact and run: git apply rustfmt.patch" >&2
+          exit 1
+
+  test-and-bootstrap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run hardened test suite (debug, release, and gc-stress)
         run: |
           set -euo pipefail
           cargo test --locked --verbose
           cargo test --locked --release
           cargo test --locked --release --features gc-stress --test integration_tests
+          cargo test --locked --release --features gc-stress --test selfhost_tests -- --skip codegen_slice4_matches_rust_on_real_programs
 
       - name: Build release binary
         run: cargo build --locked --release
 
-      - name: Verify examples, parity, 3-stage bootstrap, sandbox, fuel, and REPL
+      - name: Verify examples, parity, 3-stage bootstrap, sandbox, fuel, dump, and REPL
         run: |
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
@@ -120,7 +145,6 @@ jobs:
           "$BIN" build examples/basics.kr -o "$RUNNER_TEMP/basics.gec"
           "$BIN" run "$RUNNER_TEMP/basics.gec" > /dev/null
 
-          # Full token & AST dump parity across every compiler and example script
           for f in compiler/*.kr examples/*.kr; do
             diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kr -- "$f")
             diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kr -- "$f")
@@ -145,7 +169,12 @@ jobs:
           cmp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_b.gec"
           cmp "$RUNNER_TEMP/basics.gec" "$RUNNER_TEMP/basics_b.gec"
 
-          # Negative gates: corrupt .gec, sandbox permissions, fuel cap, invalid self-host builds
+          # Negative gates: dump CLI, corrupt .gec, sandbox permissions, fuel cap, invalid self-host builds
+          ! "$BIN" dump --tokens > /dev/null 2>&1
+          "$BIN" dump --tokens 2>&1 | grep -q "Usage: kreal dump"
+          ! "$BIN" dump --bad examples/basics.kr > /dev/null 2>&1
+          "$BIN" dump --bad examples/basics.kr 2>&1 | grep -q "Usage: kreal dump"
+
           cp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_bad.gec"
           python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-1]^=0xff; open(p,"wb").write(b)' "$RUNNER_TEMP/tickets_bad.gec"
           ! "$BIN" run "$RUNNER_TEMP/tickets_bad.gec" > /dev/null 2>&1
@@ -171,40 +200,142 @@ jobs:
           "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
           printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'
 
-      - name: Check mobile and WebAssembly targets
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary and run seeded fuzz gate
         run: |
           set -euo pipefail
+          cargo build --locked --release
+          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 400 --seed 20261227
+
+  targets-and-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown, aarch64-apple-ios, aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check mobile and WebAssembly targets and record WASM size
+        run: |
+          set -euo pipefail
+          cargo clippy --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
           cargo check --locked --lib --target wasm32-unknown-unknown
           cargo check --locked --lib --target aarch64-apple-ios
           cargo check --locked --lib --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
-          test -s crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm
+          WASM="crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm"
+          test -s "$WASM"
+          raw=$(wc -c < "$WASM")
+          gz=$(gzip -c "$WASM" | wc -c)
+          {
+            echo "### WebAssembly Module Size"
+            echo "- \`kreal_wasm.wasm\`: ${raw} bytes raw, ${gz} bytes gzip"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if command -v node > /dev/null 2>&1; then
+            node -e '
+              const fs = require("fs");
+              const bytes = fs.readFileSync(process.argv[1]);
+              WebAssembly.compile(bytes).then(async mod => {
+                if (WebAssembly.Module.imports(mod).length !== 0) {
+                  console.log("Skipping Node smoke: wasm module has host imports");
+                  return;
+                }
+                const inst = await WebAssembly.instantiate(mod);
+                const e = inst.exports;
+                const src = new TextEncoder().encode("print 2 + 2");
+                const ptr = e.kr_alloc(src.length);
+                new Uint8Array(e.memory.buffer, ptr, src.length).set(src);
+                const ok = e.kr_eval(ptr, src.length, 0);
+                const out = new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.kr_out_ptr(), e.kr_out_len()));
+                e.kr_dealloc(ptr, src.length);
+                const res = JSON.parse(out);
+                if (ok !== 1 || !res.ok || res.output !== "4\n") {
+                  console.error("WASM smoke failed:", ok, out);
+                  process.exit(1);
+                }
+                console.log("WASM Node smoke passed");
+              });
+            ' "$WASM"
+          fi
 
-      - name: Benchmark suite (plain and PGO) and self-host timings
+  benchmarks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build plain release binary and run benchmark suite
         run: |
           set -euo pipefail
-          bash benchmarks/build_pgo.sh
-          bash benchmarks/run_suite.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo build --locked --release
+          ./target/release/kreal build compiler/build.kr -o "$RUNNER_TEMP/gec_b.gec"
           {
+            echo "### Benchmarks (${{ matrix.os }})"
+            BENCH_JSON="$RUNNER_TEMP/bench-results.json" bash benchmarks/run_suite.sh ./target/release/kreal ""
             echo ""
-            echo "### GEC Front-End & Self-Host Timings"
+            echo "### GEC Front-End & Self-Host Timings (median of 5)"
             for d in compiler/dump_tokens.kr compiler/dump_ast.kr; do
-              t0=$(date +%s%N)
-              ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kr > /dev/null
-              t1=$(date +%s%N)
-              awk -v n="$d" -v a="$t0" -v b="$t1" 'BEGIN { printf "- `%s` (lexer.kr): %.1f ms\n", n, (b - a) / 1e6 }'
+              ms=$(for _ in 1 2 3 4 5; do
+                t0=$(date +%s%N)
+                ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kr > /dev/null
+                t1=$(date +%s%N)
+                echo $((t1 - t0))
+              done | sort -n | awk 'NR==3 { printf "%.1f", $1 / 1e6 }')
+              echo "- \`$d\` (lexer.kr): ${ms} ms"
             done
-            t0=$(date +%s%N)
-            ./target/release/kreal run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_bench.gec" > /dev/null
-            t1=$(date +%s%N)
-            awk -v a="$t0" -v b="$t1" 'BEGIN { printf "- `gec_b.gec` self-build (`compiler/build.kr`): %.1f ms\n", (b - a) / 1e6 }'
-          } >> "$GITHUB_STEP_SUMMARY"
+            ms=$(for _ in 1 2 3 4 5; do
+              t0=$(date +%s%N)
+              ./target/release/kreal run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_bench.gec" > /dev/null
+              t1=$(date +%s%N)
+              echo $((t1 - t0))
+            done | sort -n | awk 'NR==3 { printf "%.1f", $1 / 1e6 }')
+            echo "- \`gec_b.gec\` self-build (\`compiler/build.kr\`): ${ms} ms"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Enforce formatting gate
-        if: steps.fmt.outcome == 'failure'
-        run: |
-          echo "Formatting failed — download the 'rustfmt-patch' artifact and run: git apply rustfmt.patch" >&2
-          exit 1
+      - name: Upload benchmark JSON receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/bench-results.json
+          retention-days: 30
+          if-no-files-found: warn
 
   cross-platform:
     strategy:

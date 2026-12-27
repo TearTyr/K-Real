@@ -1,0 +1,49 @@
+name: K-Real Nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Extended fuzz, PGO A/B suite, and optional difftest
+        run: |
+          set -euo pipefail
+          cargo build --locked --release
+          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 2000 --seed 20261227
+          if git rev-parse HEAD~1 > /dev/null 2>&1; then
+            prev="$(mktemp -d)"
+            git worktree add "$prev" HEAD~1
+            (cd "$prev" && cargo build --locked --release)
+            python3 benchmarks/difftest.py "$prev/target/release/kreal" ./target/release/kreal 2000
+            git worktree remove "$prev"
+          fi
+          bash benchmarks/build_pgo.sh
+          BENCH_JSON="$RUNNER_TEMP/bench-pgo.json" bash benchmarks/run_suite.sh ./target/release/kreal ./target/pgo/release/kreal | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload nightly PGO benchmark receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-pgo-nightly
+          path: ${{ runner.temp }}/bench-pgo.json
+          retention-days: 30
+          if-no-files-found: warn

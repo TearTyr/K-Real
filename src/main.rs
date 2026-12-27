@@ -103,18 +103,21 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("dump") => {
-            let kind = args.get(2).map(String::as_str);
-            let path = require_path(&args[1..], "dump").map_err(|e| e.to_string())?;
-            let path = args.get(3).map_or(path, String::as_str);
+            let kind = match args.get(2).map(String::as_str) {
+                Some(k @ ("--tokens" | "--ast")) => k,
+                _ => return Err("Usage: kreal dump --tokens|--ast <file.kr>".to_string()),
+            };
+            let path = args
+                .get(3)
+                .map(String::as_str)
+                .ok_or_else(|| "Usage: kreal dump --tokens|--ast <file.kr>".to_string())?;
             let src = read_file(path).map_err(|e| e.to_string())?;
             let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
-            match kind {
-                Some("--tokens") => print!("{}", dump::tokens(&tokens)),
-                Some("--ast") => {
-                    let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
-                    print!("{}", dump::ast(&stmts));
-                }
-                _ => return Err("Usage: kreal dump --tokens|--ast <file.kr>".to_string()),
+            if kind == "--tokens" {
+                print!("{}", dump::tokens(&tokens));
+            } else {
+                let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
+                print!("{}", dump::ast(&stmts));
             }
             Ok(())
         }

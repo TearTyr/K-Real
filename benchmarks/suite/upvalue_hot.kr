@@ -1,0 +1,19 @@
+when make_pair():
+    a = 0
+    b = 1
+    return when(n):
+        a += n
+        b += a % 7
+        return b
+    end
+end
+
+when run():
+    step = make_pair()
+    acc = 0
+    for each i in range(150000):
+        acc += step(i % 11)
+    end
+    return acc
+end
+print run()
