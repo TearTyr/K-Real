@@ -1,0 +1,32 @@
+model AddOp:
+    k
+    when apply(x):
+        return x + self.k
+    end
+end
+
+model SubOp:
+    k
+    when apply(x):
+        return x - self.k
+    end
+end
+
+model MulOp:
+    k
+    when apply(x):
+        return x * self.k
+    end
+end
+
+when run():
+    ops = [AddOp(k: 3), SubOp(k: 1), MulOp(k: 2)]
+    val = 1
+    repeat 40000 times:
+        for each op in ops:
+            val = op.apply(val) % 1000003
+        end
+    end
+    return val
+end
+print run()

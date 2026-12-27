@@ -13,6 +13,7 @@ Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --verbose
+cargo test --locked --release --features gc-stress --test integration_tests
 cargo check --locked --lib --target wasm32-unknown-unknown
 ```
 
@@ -32,6 +33,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/ast.rs`, `src/parser.rs`, `src/dump.rs` — Grammar, AST & parity dumps.
 - `src/regcode.rs`, `src/kir.rs`, `src/gec.rs`, `src/verify.rs`, `src/bundle.rs` — Bytecode, compiler, `.gec` codec, verifier, bundler.
 - `src/arena.rs`, `src/intern.rs`, `src/shape.rs`, `src/value.rs`, `src/stdlib.rs`, `src/vm.rs` — GC arena, interner, shapes, stdlib, VM.
+- `src/fuse.rs` — Load-time superinstructions. A new one needs a fallback to the original code and a case in `benchmarks/difftest.py`.
 - `compiler/*.kr` — Self-hosted front end.
 - `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
 

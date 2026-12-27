@@ -1276,3 +1276,194 @@ print i
     assert_eq!(out.lines().count(), 5, "{out}");
     assert!(out.starts_with("true false lt le \n"), "{out}");
 }
+
+// These hold values that are reachable only through VM-internal roots while more
+// objects are allocated. Run with `--features gc-stress` to make them bite.
+#[test]
+fn gc_keeps_temporaries_alive_across_callbacks_and_closures() {
+    let src = r##"
+when make():
+    xs = []
+    for each i in range(30):
+        xs.add({ id: i, name: "n{i}" })
+    end
+    return xs
+end
+when wrap(x):
+    junk = { a: [x.name, "junk {x.id}"] }
+    return { id: x.id, label: "label {x.name}" }
+end
+when even(x):
+    junk = ["junk {x.id}"]
+    return x.id % 2 == 0
+end
+mapped = make().map(wrap)
+kept = make().map(wrap).filter(even)
+print mapped[29].label
+print "{len(kept)} {kept[3].label}"
+
+when counter():
+    seen = ["start"]
+    when add(v):
+        seen.add("v{v}")
+        return seen
+    end
+    return add
+end
+add = counter()
+for each i in range(30):
+    junk = { s: "junk {i}" }
+    add(i)
+end
+print len(add(30))
+"##;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "label n29\n15 label n6\n32\n"
+    );
+}
+
+// The first closure dies while its captured local is still live. A second closure
+// must then find the same, still valid, upvalue cell.
+#[test]
+fn gc_keeps_open_upvalues_after_their_closure_dies() {
+    let src = r##"
+when f():
+    n = 1
+    when first():
+        return n
+    end
+    first = 0
+    for each i in range(50):
+        junk = { s: "junk {i}" }
+    end
+    when second():
+        return n
+    end
+    n = 2
+    return second()
+end
+print f()
+"##;
+    assert_eq!(run_out(src).expect("should run"), "2\n");
+}
+
+// The VM combines common instruction pairs (`src/fuse.rs`). Each case below takes
+// the combined path first, then hits something it must hand back.
+#[test]
+fn combined_instructions_fall_back_without_changing_results() {
+    let src = r##"
+when mixed():
+    out = []
+    for each x in [7, -7, 2.5]:
+        out.add("{x % 3} {x * 3} {x + 3} {x == 7} {x < 3}")
+    end
+    return out
+end
+for each row in mixed():
+    print row
+end
+i = 0
+total = 0
+while i < 3:
+    total += i
+    i += 1
+end
+i = 0.5
+i += 1
+print "{total} {i}"
+"##;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "1 21 10 true false\n-1 -21 -4 false true\n2.5 7.5 5.5 false true\n3 1.5\n"
+    );
+}
+
+#[test]
+fn combined_instructions_keep_errors_and_lines() {
+    for (src, line, needle) in [
+        (
+            "const K = 1\ni = 0\nwhile i < 3:\n    i += 1\nend\nK += 1\n",
+            6,
+            "K",
+        ),
+        ("x = 9223372036854775807\ny = 1\nx += 1\n", 3, "overflow"),
+        ("a = 1\nc = a + nothing\nnothing = 2\n", 2, "nothing"),
+        ("a = 5\nb = a % 0\n", 2, "zero"),
+    ] {
+        let err = run_out(src).expect_err(src);
+        assert!(err.contains(&format!("line {line}")), "{src}: {err}");
+        assert!(err.contains(needle), "{src}: {err}");
+    }
+}
+
+#[test]
+fn gc_redefined_model_invalidates_field_ic() {
+    let src = r#"
+when read_second(o):
+    return o.b
+end
+when run():
+    i = 0
+    total = 0
+    while i < 200:
+        model Pair:
+            a
+            b
+        end
+        p = Pair(a: 1, b: i)
+        total += read_second(p)
+        Pair = 0
+        p = 0
+        model Shifted:
+            b
+            a
+        end
+        s = Shifted(b: i + 1, a: 99)
+        total += read_second(s)
+        Shifted = 0
+        s = 0
+        i += 1
+    end
+    return total
+end
+print run()
+"#;
+    assert_eq!(run_out(src).expect("should run"), "40000\n");
+}
+
+#[test]
+fn verifier_rejects_mismatched_spans_and_oversized_tables() {
+    use kreal::regcode::{CallMeta, DebugSpan, FuncCode, Op, Program, abc};
+    use kreal::verify::verify_program;
+
+    let mut bad_spans = Program::new();
+    bad_spans.funcs.push(FuncCode {
+        name: "spans".to_string(),
+        params: Vec::new(),
+        max_regs: 1,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: vec![DebugSpan { line: 1, col: 1 }],
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_spans).is_err());
+
+    let mut bad_args = Program::new();
+    bad_args.funcs.push(FuncCode {
+        name: "args".to_string(),
+        params: Vec::new(),
+        max_regs: 1,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: Vec::new(),
+        call_metas: vec![CallMeta {
+            arg_names: vec![None; 256],
+        }],
+        model_metas: Vec::new(),
+    });
+    assert!(verify_program(&bad_args).is_err());
+}

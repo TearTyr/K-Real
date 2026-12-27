@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "kreal"
 path = "src/main.rs"
 
+[features]
+# Testing only: collect garbage at every safepoint to expose missing GC roots.
+gc-stress = []
+
 [profile.release]
 opt-level = 3
 lto = true

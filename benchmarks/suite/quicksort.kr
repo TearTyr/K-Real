@@ -1,0 +1,34 @@
+when qsort(items, lo, hi):
+    if lo >= hi:
+        return
+    end
+    pivot = items[hi]
+    i = lo
+    j = lo
+    while j < hi:
+        if items[j] <= pivot:
+            tmp = items[i]
+            items[i] = items[j]
+            items[j] = tmp
+            i += 1
+        end
+        j += 1
+    end
+    tmp = items[i]
+    items[i] = items[hi]
+    items[hi] = tmp
+    qsort(items, lo, i - 1)
+    qsort(items, i + 1, hi)
+end
+
+when run():
+    items = []
+    seed = 42
+    repeat 8000 times:
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        items.add(seed % 100000)
+    end
+    qsort(items, 0, len(items) - 1)
+    return items[0] + items[4000] + items[7999]
+end
+print run()

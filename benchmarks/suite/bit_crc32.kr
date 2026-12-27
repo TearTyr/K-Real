@@ -1,0 +1,35 @@
+use bit
+
+when build_table():
+    table = []
+    n = 0
+    while n < 256:
+        c = n
+        k = 0
+        while k < 8:
+            if bit.band(c, 1) == 1:
+                c = bit.bxor(bit.shr(c, 1), 3988292384)
+            else:
+                c = bit.shr(c, 1)
+            end
+            k += 1
+        end
+        table.add(c)
+        n += 1
+    end
+    return table
+end
+
+when run():
+    table = build_table()
+    c = 4294967295
+    i = 0
+    while i < 120000:
+        b = i % 256
+        idx = bit.band(bit.bxor(c, b), 255)
+        c = bit.bxor(table[idx], bit.shr(c, 8))
+        i += 1
+    end
+    return bit.band(bit.bnot(c), 4294967295)
+end
+print run()

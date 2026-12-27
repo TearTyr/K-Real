@@ -35,7 +35,7 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
     verify_program(program)?;
     let mut payload = Vec::new();
-    write_u16(&mut payload, program.global_names.len() as u16);
+    write_u16(&mut payload, u16_len(program.global_names.len(), "Global table")?);
     for g in &program.global_names {
         write_str(&mut payload, g)?;
     }
@@ -74,7 +74,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
     write_u32(&mut payload, program.modules.len() as u32);
     for module in &program.modules {
         write_u32(&mut payload, module.entry);
-        write_u16(&mut payload, module.exports.len() as u16);
+        write_u16(&mut payload, u16_len(module.exports.len(), "Export table")?);
         for (name, slot) in &module.exports {
             write_str(&mut payload, name)?;
             write_u16(&mut payload, *slot);
@@ -83,14 +83,14 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
     write_u32(&mut payload, program.funcs.len() as u32);
     for f in &program.funcs {
         write_str(&mut payload, &f.name)?;
-        write_u16(&mut payload, f.params.len() as u16);
+        write_u16(&mut payload, u16_len(f.params.len(), "Param table")?);
         for p in &f.params {
             write_str(&mut payload, &p.name)?;
             payload.push(u8::from(p.has_default));
         }
         payload.push(f.max_regs);
         write_u16(&mut payload, f.ic_count);
-        write_u16(&mut payload, f.upvalues.len() as u16);
+        write_u16(&mut payload, u16_len(f.upvalues.len(), "Upvalue table")?);
         for uv in &f.upvalues {
             payload.push(u8::from(uv.is_local));
             payload.push(uv.index);
@@ -106,7 +106,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
         }
         write_u32(&mut payload, f.call_metas.len() as u32);
         for cm in &f.call_metas {
-            write_u16(&mut payload, cm.arg_names.len() as u16);
+            write_u16(&mut payload, u16_len(cm.arg_names.len(), "Call arg table")?);
             for arg in &cm.arg_names {
                 match arg {
                     Some(name) => {
@@ -120,7 +120,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
         write_u32(&mut payload, f.model_metas.len() as u32);
         for mm in &f.model_metas {
             write_str(&mut payload, &mm.name)?;
-            write_u16(&mut payload, mm.fields.len() as u16);
+            write_u16(&mut payload, u16_len(mm.fields.len(), "Model field table")?);
             for (fname, def_reg) in &mm.fields {
                 write_str(&mut payload, fname)?;
                 match def_reg {
@@ -131,7 +131,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
                     None => payload.push(0),
                 }
             }
-            write_u16(&mut payload, mm.methods.len() as u16);
+            write_u16(&mut payload, u16_len(mm.methods.len(), "Model method table")?);
             for (mname, fid) in &mm.methods {
                 write_str(&mut payload, mname)?;
                 write_u32(&mut payload, *fid);
@@ -361,6 +361,10 @@ pub fn decode_gec(bytes: &[u8]) -> Result<Program, KError> {
     }
     verify_program(&program)?;
     Ok(program)
+}
+
+fn u16_len(n: usize, what: &str) -> Result<u16, KError> {
+    u16::try_from(n).map_err(|_| KError::compile(format!("{what} exceeds 65535 entries"), 0, 0))
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {

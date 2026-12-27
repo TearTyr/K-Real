@@ -30,7 +30,14 @@ Done:
 - [x] Float `<`, `>`, `<=`, `>=` fuse with the following forward jump.
 - [x] The current function's code is cached beside `cur_func`.
 - [x] Unused `remembered` set removed.
+- [x] Superinstructions (`src/fuse.rs`): constant operand with `+ * % == <`, global
+      increment and two global loads. A VM-private copy; `.gec` is unchanged. Any
+      case they do not handle reruns the original instructions.
+- [x] All-integer `sort` uses the unstable sort.
 - [x] Tests pin `for each` snapshot behaviour.
+- [x] `gc-stress` feature (step 1.3): collects at every safepoint. CI runs the
+      integration suite under it. 18 of 19 self-host tests also passed by hand;
+      `codegen_slice4_matches_rust_on_real_programs` did not finish in 4.5 minutes.
 
 Measured and not adopted (revisit only with a profile that points at them):
 
@@ -40,18 +47,25 @@ Measured and not adopted (revisit only with a profile that points at them):
 | Iterating the live list | Changes what programs print. Rejected |
 | Instance check before text/`math` method shortcuts | About 1%, within noise |
 | `METHOD_IC_SIZE` 256 -> 1024 | No clear gain |
-| Matching raw opcode bytes instead of `Op` | No gain |
+| Matching raw opcode bytes instead of `Op` | No gain alone; adopted so the combined opcodes can be match arms |
+| Combined opcodes in a separate function | 3-12% more instructions in the main loop. Keep them inline |
+| `panic = "abort"`, `target-cpu=native` | Within noise |
+| PGO | Text and JSON 10-25% faster, `fib` about 70% and `trees` about 27% slower (x86-64, Rust 1.97). Measure per device |
+
+Goal not yet met: every benchmark under 20 ms. On the x86-64 test machine
+`fib`, `loop_fn`, `loop_top`, `map_ops` and `text_ops` were still 24-31 ms.
+The remaining cost is per call and per dispatch, so expect it to need the SSA/JIT
+work in `ARCHITECTURE-v0.5.md` or the register `ForLoop` and call changes below.
 
 Next, in this order:
 
 | Step | Work | Main risk | Extra gate |
 |---|---|---|---|
 | 1.1 | Profile `text_ops`, `objects`, `trees`, `json_records`; write the top costs into `BENCHMARKS.md` | Optimising by guess | Profile attached to the PR |
-| 1.2 | Flat or inline field storage for small maps and instances | GC misses a field | GC stress mode (1.3) |
-| 1.3 | Test-only GC stress mode: collect at every safepoint | Slow tests | Whole suite passes under it |
-| 1.4 | Per-call-site method cache | Stale target after a model is freed or its slot reused | Test that redefines models in a loop under 1.3 |
+| 1.2 | Flat or inline field storage for small maps and instances | GC misses a field | Passes under `gc-stress` |
+| 1.4 | Per-call-site method cache | Stale target after a model is freed or its slot reused | Test that redefines models in a loop under `gc-stress` |
 | 1.5 | Quickening (PEP 659 style) in a per-function copy. `code` is `Rc<[u32]>`, so it needs its own mutable buffer; verify and save only the original | Wrong guard gives wrong results | Difftest with types that change mid-loop |
-| 1.6 | Young-generation GC with a write barrier at `Arena::get_mut` | A missed write frees a live object | 1.3 first; barrier audit |
+| 1.6 | Young-generation GC with a write barrier at `Arena::get_mut` | A missed write frees a live object | `gc-stress`; barrier audit |
 
 ## Phase 2: `.gec` v4 (new or changed opcodes)
 

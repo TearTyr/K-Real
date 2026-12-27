@@ -5,6 +5,7 @@ use crate::Host;
 use crate::arena::{Arena, GcStats};
 use crate::error::KError;
 use crate::fasthash::FastMap;
+use crate::fuse;
 use crate::intern::{Interner, SymId};
 use crate::kir::compile_module_into;
 use crate::lexer::Lexer;
@@ -23,6 +24,8 @@ use crate::value::{
 use crate::verify::verify_program;
 
 const MAX_CALL_DEPTH: usize = 10_000;
+/// A function's code as compiled, and the copy with combined opcodes.
+type FusedCode = (Rc<[u32]>, Rc<[u32]>);
 /// Calls made from inside `map`/`filter` and similar recurse on the Rust stack,
 /// so they need a much lower limit than ordinary calls.
 const MAX_SYNC_DEPTH: usize = 40;
@@ -34,6 +37,52 @@ const DEFAULT_RNG_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 const MODEL_TAG_BIT: u32 = 0x8000_0000;
 const METHOD_IC_SIZE: usize = 256;
 const MAP_IC_SIZE: usize = 128;
+const OP_ADD: u8 = Op::Add as u8;
+const OP_ADD_IK: u8 = Op::AddIK as u8;
+const OP_BUILD_LIST: u8 = Op::BuildList as u8;
+const OP_BUILD_MAP: u8 = Op::BuildMap as u8;
+const OP_CALL_METHOD: u8 = Op::CallMethod as u8;
+const OP_CALL_POS: u8 = Op::CallPos as u8;
+const OP_CLOSE_UPVALS: u8 = Op::CloseUpvals as u8;
+const OP_CONCAT: u8 = Op::Concat as u8;
+const OP_DIV: u8 = Op::Div as u8;
+const OP_ENTER_RANGE: u8 = Op::EnterRange as u8;
+const OP_EQ: u8 = Op::Eq as u8;
+const OP_GE_IK: u8 = Op::GeIK as u8;
+const OP_GET_FIELD: u8 = Op::GetField as u8;
+const OP_GET_INDEX: u8 = Op::GetIndex as u8;
+const OP_GT: u8 = Op::Gt as u8;
+const OP_GT_EQ: u8 = Op::GtEq as u8;
+const OP_GT_IK: u8 = Op::GtIK as u8;
+const OP_IS_NONE: u8 = Op::IsNone as u8;
+const OP_IS_NOT_NONE: u8 = Op::IsNotNone as u8;
+const OP_JMP: u8 = Op::Jmp as u8;
+const OP_JMP_IF_FALSE: u8 = Op::JmpIfFalse as u8;
+const OP_JMP_IF_SET: u8 = Op::JmpIfSet as u8;
+const OP_JMP_IF_TRUE: u8 = Op::JmpIfTrue as u8;
+const OP_LE_IK: u8 = Op::LeIK as u8;
+const OP_LOAD_G: u8 = Op::LoadG as u8;
+const OP_LOAD_K: u8 = Op::LoadK as u8;
+const OP_LOAD_NONE: u8 = Op::LoadNone as u8;
+const OP_LOAD_UPVAL: u8 = Op::LoadUpval as u8;
+const OP_LT: u8 = Op::Lt as u8;
+const OP_LT_EQ: u8 = Op::LtEq as u8;
+const OP_LT_IK: u8 = Op::LtIK as u8;
+const OP_MOD: u8 = Op::Mod as u8;
+const OP_MOVE: u8 = Op::Move as u8;
+const OP_MUL: u8 = Op::Mul as u8;
+const OP_NOP: u8 = Op::Nop as u8;
+const OP_NOT_EQ: u8 = Op::NotEq as u8;
+const OP_RETURN: u8 = Op::Return as u8;
+const OP_SET_FIELD: u8 = Op::SetField as u8;
+const OP_SET_INDEX: u8 = Op::SetIndex as u8;
+const OP_STEP_ITER: u8 = Op::StepIter as u8;
+const OP_STEP_REPEAT: u8 = Op::StepRepeat as u8;
+const OP_STORE_CONST_G: u8 = Op::StoreConstG as u8;
+const OP_STORE_G: u8 = Op::StoreG as u8;
+const OP_STORE_UPVAL: u8 = Op::StoreUpval as u8;
+const OP_SUB: u8 = Op::Sub as u8;
+const OP_SUB_IK: u8 = Op::SubIK as u8;
 
 #[derive(Clone, Copy)]
 struct MapIcEntry {
@@ -154,6 +203,26 @@ impl IcState {
             Self::Mega => {}
         }
     }
+
+    fn clear_models(&mut self) {
+        if let Self::Poly { len, entries } = self {
+            let count = usize::from(*len);
+            let mut kept = [(0u32, 0u16); 4];
+            let mut write = 0;
+            for &entry in &entries[..count] {
+                if entry.0 & MODEL_TAG_BIT == 0 {
+                    kept[write] = entry;
+                    write += 1;
+                }
+            }
+            if write == 0 {
+                *self = Self::Empty;
+            } else {
+                *entries = kept;
+                *len = write as u8;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +268,8 @@ pub struct Vm {
     shapes: ShapeTable,
     func_ics: Vec<Vec<IcState>>,
     func_metas: Vec<FuncMeta>,
+    /// Per function: the original code and its `fuse`d copy.
+    fused: Vec<FusedCode>,
     method_ics: Vec<MethodIcEntry>,
     map_ics: Vec<MapIcEntry>,
     method_syms: MethodSyms,
@@ -253,6 +324,7 @@ impl Vm {
             shapes: ShapeTable::new(),
             func_ics: Vec::new(),
             func_metas: Vec::new(),
+            fused: Vec::new(),
             method_ics: vec![EMPTY_METHOD_IC; METHOD_IC_SIZE],
             map_ics: vec![EMPTY_MAP_IC; MAP_IC_SIZE],
             method_syms,
@@ -386,6 +458,20 @@ impl Vm {
             let idx = self.func_ics.len();
             let ic_len = usize::from(self.program.funcs[idx].ic_count);
             self.func_ics.push(vec![IcState::Empty; ic_len]);
+        }
+        for (idx, func) in self.program.funcs.iter().enumerate() {
+            let current =
+                matches!(self.fused.get(idx), Some((from, _)) if Rc::ptr_eq(from, &func.code));
+            if !current {
+                let entry = (
+                    Rc::clone(&func.code),
+                    fuse::fuse(&func.code, &self.program.consts),
+                );
+                match self.fused.get_mut(idx) {
+                    Some(slot) => *slot = entry,
+                    None => self.fused.push(entry),
+                }
+            }
         }
         while self.func_metas.len() < self.program.funcs.len() {
             let f = &self.program.funcs[self.func_metas.len()];
@@ -621,13 +707,13 @@ impl Vm {
         let has_fuel = self.fuel.is_some();
         // Kept beside `cur_func` so the loop does not index `funcs` on every
         // instruction. Every write to `cur_func` below must go through `enter!`.
-        let mut cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+        let mut cur_code = self.code_of(cur_func);
         macro_rules! enter {
             ($target:expr) => {{
                 let target = $target;
                 if target != cur_func {
                     cur_func = target;
-                    cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                    cur_code = self.code_of(cur_func);
                 }
             }};
         }
@@ -662,15 +748,8 @@ impl Vm {
 
             let word = code[ip];
             let op_byte = op_of(word);
-            let Some(op) = Op::from_u8(op_byte) else {
-                self.frames[frame_idx].ip = ip + 1;
-                return Err(KError::runtime(
-                    "Invalid bytecode instruction",
-                    self.line_of(cur_func, ip),
-                ));
-            };
             let inst_ip = ip;
-            let aux = if op.has_aux() {
+            let aux = if (50..fuse::FIRST).contains(&op_byte) {
                 ip += 2;
                 code[inst_ip + 1]
             } else {
@@ -682,13 +761,13 @@ impl Vm {
             let b = usize::from(b_of(word));
             let c = usize::from(c_of(word));
 
-            let step_res: Result<(), KError> = match op {
-                Op::Nop => Ok(()),
-                Op::LoadK => {
+            let step_res: Result<(), KError> = match op_byte {
+                OP_NOP => Ok(()),
+                OP_LOAD_K => {
                     self.regs[cur_base + a] = self.consts[usize::from(bx_of(word))];
                     Ok(())
                 }
-                Op::LoadG => {
+                OP_LOAD_G => {
                     let g = usize::from(bx_of(word));
                     let val = self.globals[g];
                     if matches!(val, Value::Uninit) {
@@ -698,7 +777,7 @@ impl Vm {
                         Ok(())
                     }
                 }
-                Op::StoreG => {
+                OP_STORE_G => {
                     let g = bx_of(word);
                     let val = self.regs[cur_base + a];
                     if self.global_consts[usize::from(g)] {
@@ -709,7 +788,7 @@ impl Vm {
                         Ok(())
                     }
                 }
-                Op::StoreConstG => {
+                OP_STORE_CONST_G => {
                     let g = usize::from(bx_of(word));
                     if self.global_consts[g] || !matches!(self.globals[g], Value::Uninit) {
                         Err(self.const_redef_err(g, cur_func, inst_ip))
@@ -719,15 +798,15 @@ impl Vm {
                         Ok(())
                     }
                 }
-                Op::Move => {
+                OP_MOVE => {
                     self.regs[cur_base + a] = self.regs[cur_base + b];
                     Ok(())
                 }
-                Op::LoadNone => {
+                OP_LOAD_NONE => {
                     self.regs[cur_base + a] = Value::None;
                     Ok(())
                 }
-                Op::Add => {
+                OP_ADD => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -753,7 +832,7 @@ impl Vm {
                         r
                     }
                 }
-                Op::Sub => {
+                OP_SUB => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -775,7 +854,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::Mul => {
+                OP_MUL => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -797,7 +876,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::AddIK => {
+                OP_ADD_IK => {
                     let x = self.regs[cur_base + b];
                     let imm = c as i64;
                     if let Value::Int(i) = x {
@@ -815,7 +894,7 @@ impl Vm {
                         })
                     }
                 }
-                Op::SubIK => {
+                OP_SUB_IK => {
                     let x = self.regs[cur_base + b];
                     let imm = c as i64;
                     if let Value::Int(i) = x {
@@ -834,7 +913,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::Lt => {
+                OP_LT => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -854,7 +933,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::LtIK => {
+                OP_LT_IK => {
                     let x = self.regs[cur_base + b];
                     let imm = c as i64;
                     if let Value::Int(i) = x {
@@ -869,7 +948,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::LeIK => {
+                OP_LE_IK => {
                     let x = self.regs[cur_base + b];
                     let imm = c as i64;
                     if let Value::Int(i) = x {
@@ -884,7 +963,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::GtIK => {
+                OP_GT_IK => {
                     let x = self.regs[cur_base + b];
                     let imm = c as i64;
                     if let Value::Int(i) = x {
@@ -899,7 +978,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::GeIK => {
+                OP_GE_IK => {
                     let x = self.regs[cur_base + b];
                     let imm = c as i64;
                     if let Value::Int(i) = x {
@@ -914,7 +993,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::Gt => {
+                OP_GT => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -934,7 +1013,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::LtEq => {
+                OP_LT_EQ => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -954,7 +1033,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::GtEq => {
+                OP_GT_EQ => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
@@ -974,7 +1053,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::Eq => {
+                OP_EQ => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     let eq = match (x, y) {
@@ -985,7 +1064,7 @@ impl Vm {
                     ip = branch_after(code, ip, a, eq);
                     Ok(())
                 }
-                Op::NotEq => {
+                OP_NOT_EQ => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     let neq = match (x, y) {
@@ -996,7 +1075,7 @@ impl Vm {
                     ip = branch_after(code, ip, a, neq);
                     Ok(())
                 }
-                Op::Jmp => {
+                OP_JMP => {
                     let target = aux as usize;
                     let r = if target <= inst_ip && self.fuel.is_some() {
                         let line = self.line_of(cur_func, inst_ip);
@@ -1009,7 +1088,7 @@ impl Vm {
                     }
                     r
                 }
-                Op::JmpIfFalse => {
+                OP_JMP_IF_FALSE => {
                     if !self.arena.is_truthy(self.regs[cur_base + a], &self.intern) {
                         let target = aux as usize;
                         let r = if target <= inst_ip && self.fuel.is_some() {
@@ -1026,7 +1105,7 @@ impl Vm {
                         Ok(())
                     }
                 }
-                Op::JmpIfTrue => {
+                OP_JMP_IF_TRUE => {
                     if self.arena.is_truthy(self.regs[cur_base + a], &self.intern) {
                         let target = aux as usize;
                         let r = if target <= inst_ip && self.fuel.is_some() {
@@ -1043,13 +1122,13 @@ impl Vm {
                         Ok(())
                     }
                 }
-                Op::JmpIfSet => {
+                OP_JMP_IF_SET => {
                     if !matches!(self.regs[cur_base + a], Value::Uninit) {
                         ip = aux as usize;
                     }
                     Ok(())
                 }
-                Op::CallPos => {
+                OP_CALL_POS => {
                     self.frames[frame_idx].ip = ip;
                     let callee = self.regs[cur_base + a];
                     let direct = match callee {
@@ -1149,7 +1228,7 @@ impl Vm {
                     }
                     r
                 }
-                Op::Return => {
+                OP_RETURN => {
                     let ret = self.regs[cur_base + a];
                     if !self.open_upvalues.is_empty() {
                         self.close_upvalues(cur_base);
@@ -1179,7 +1258,7 @@ impl Vm {
                     self.regs[cur_base + usize::from(frame.ret_reg)] = ret;
                     Ok(())
                 }
-                Op::GetField => {
+                OP_GET_FIELD => {
                     let obj = self.regs[cur_base + b];
                     let ic_id = (aux >> 16) as usize;
                     let const_idx = (aux & 0xffff) as usize;
@@ -1194,7 +1273,7 @@ impl Vm {
                             })
                     }
                 }
-                Op::SetField => {
+                OP_SET_FIELD => {
                     let obj = self.regs[cur_base + a];
                     let val = self.regs[cur_base + b];
                     let ic_id = (aux >> 16) as usize;
@@ -1206,7 +1285,7 @@ impl Vm {
                         self.set_field_slow(cur_func, ic_id, const_idx, obj, val, line)
                     }
                 }
-                Op::BuildList => {
+                OP_BUILD_LIST => {
                     let line = self.line_of(cur_func, inst_ip);
                     let items = self.regs[cur_base + b..cur_base + b + c].to_vec();
                     let r = self
@@ -1219,7 +1298,7 @@ impl Vm {
                     }
                     r
                 }
-                Op::BuildMap => {
+                OP_BUILD_MAP => {
                     let line = self.line_of(cur_func, inst_ip);
                     let r = self.exec_build_map(cur_func, inst_ip, cur_base, a, b, c, line);
                     if r.is_ok() && self.arena.should_collect() {
@@ -1228,7 +1307,7 @@ impl Vm {
                     }
                     r
                 }
-                Op::Concat => {
+                OP_CONCAT => {
                     let line = self.line_of(cur_func, inst_ip);
                     let r = self.exec_concat(cur_base, a, b, c, line);
                     if r.is_ok() && self.arena.should_collect() {
@@ -1237,19 +1316,19 @@ impl Vm {
                     }
                     r
                 }
-                Op::IsNone => {
+                OP_IS_NONE => {
                     let is_none = matches!(self.regs[cur_base + b], Value::None);
                     self.regs[cur_base + a] = Value::Bool(is_none);
                     ip = branch_after(code, ip, a, is_none);
                     Ok(())
                 }
-                Op::IsNotNone => {
+                OP_IS_NOT_NONE => {
                     let not_none = !matches!(self.regs[cur_base + b], Value::None);
                     self.regs[cur_base + a] = Value::Bool(not_none);
                     ip = branch_after(code, ip, a, not_none);
                     Ok(())
                 }
-                Op::GetIndex => {
+                OP_GET_INDEX => {
                     let obj = self.regs[cur_base + b];
                     let idx = self.regs[cur_base + c];
                     if let (Value::Obj(id), Value::Int(i)) = (obj, idx)
@@ -1271,7 +1350,7 @@ impl Vm {
                         r
                     }
                 }
-                Op::SetIndex => {
+                OP_SET_INDEX => {
                     let obj = self.regs[cur_base + a];
                     let idx = self.regs[cur_base + b];
                     let val = self.regs[cur_base + c];
@@ -1287,7 +1366,7 @@ impl Vm {
                         self.set_index(obj, idx, val, line)
                     }
                 }
-                Op::CallMethod => {
+                OP_CALL_METHOD => {
                     self.frames[frame_idx].ip = ip;
                     let obj_reg = cur_base + a;
                     let recv = self.regs[obj_reg];
@@ -1415,21 +1494,21 @@ impl Vm {
                     }
                     r
                 }
-                Op::LoadUpval => {
+                OP_LOAD_UPVAL => {
                     let val = self.read_upvalue(cur_closure, b);
                     self.regs[cur_base + a] = val;
                     Ok(())
                 }
-                Op::StoreUpval => {
+                OP_STORE_UPVAL => {
                     let val = self.regs[cur_base + a];
                     self.write_upvalue(cur_closure, b, val);
                     Ok(())
                 }
-                Op::CloseUpvals => {
+                OP_CLOSE_UPVALS => {
                     self.close_upvalues(cur_base + a);
                     Ok(())
                 }
-                Op::Div => {
+                OP_DIV => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     if let Some((p, q)) = floats(x, y)
@@ -1444,7 +1523,7 @@ impl Vm {
                         })
                     }
                 }
-                Op::Mod => {
+                OP_MOD => {
                     let x = self.regs[cur_base + b];
                     let y = self.regs[cur_base + c];
                     // A positive divisor can neither divide by zero nor overflow.
@@ -1460,7 +1539,7 @@ impl Vm {
                         })
                     }
                 }
-                Op::StepIter => {
+                OP_STEP_ITER => {
                     let mut r = Ok(());
                     if self.fuel.is_some() {
                         let line = self.line_of(cur_func, inst_ip);
@@ -1504,7 +1583,7 @@ impl Vm {
                     }
                     r
                 }
-                Op::EnterRange => {
+                OP_ENTER_RANGE => {
                     let bounds = match (self.regs[cur_base + a], b) {
                         (Value::Builtin(id), 1) if builtin_name(id) == "range" => {
                             match self.regs[cur_base + a + 1] {
@@ -1529,7 +1608,7 @@ impl Vm {
                     }
                     Ok(())
                 }
-                Op::StepRepeat => {
+                OP_STEP_REPEAT => {
                     let mut r = Ok(());
                     if self.fuel.is_some() {
                         let line = self.line_of(cur_func, inst_ip);
@@ -1555,8 +1634,78 @@ impl Vm {
                     }
                     r
                 }
+                // Combined opcodes written by `fuse`. When the plain case does not
+                // apply, rerun this position from the original code.
+                fuse::K_ADD | fuse::K_MUL | fuse::K_MOD | fuse::K_EQ | fuse::K_LT => {
+                    let k = self.consts[usize::from(bx_of(word))];
+                    let next = code[ip];
+                    let x = self.regs[cur_base + usize::from(b_of(next))];
+                    self.regs[cur_base + a] = k;
+                    let dst = cur_base + usize::from(a_of(next));
+                    let done = match (x, k) {
+                        (Value::Int(i), Value::Int(j)) => match op_byte {
+                            fuse::K_ADD => i.checked_add(j).map(Value::Int),
+                            fuse::K_MUL => i.checked_mul(j).map(Value::Int),
+                            fuse::K_MOD => (j > 0).then(|| Value::Int(i % j)),
+                            fuse::K_EQ => Some(Value::Bool(i == j)),
+                            _ => Some(Value::Bool(i < j)),
+                        },
+                        _ => None,
+                    };
+                    if let Some(value) = done {
+                        self.regs[dst] = value;
+                        ip += 1;
+                        if let Value::Bool(cond) = value {
+                            ip = branch_after(code, ip, usize::from(a_of(next)), cond);
+                        }
+                    } else {
+                        cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                        ip = inst_ip;
+                    }
+                    Ok(())
+                }
+                fuse::INC_G => {
+                    let g = usize::from(bx_of(word));
+                    let step = code[ip];
+                    let sum = match self.globals[g] {
+                        Value::Int(i) if !self.global_consts[g] => {
+                            i.checked_add(i64::from(c_of(step))).map(|sum| (i, sum))
+                        }
+                        _ => None,
+                    };
+                    if let Some((old, sum)) = sum {
+                        self.regs[cur_base + a] = Value::Int(old);
+                        self.regs[cur_base + usize::from(a_of(step))] = Value::Int(sum);
+                        self.globals[g] = Value::Int(sum);
+                        ip += 2;
+                    } else {
+                        cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                        ip = inst_ip;
+                    }
+                    Ok(())
+                }
+                fuse::G2 => {
+                    let next = code[ip];
+                    let x = self.globals[usize::from(bx_of(word))];
+                    let y = self.globals[usize::from(bx_of(next))];
+                    if matches!(x, Value::Uninit) || matches!(y, Value::Uninit) {
+                        cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                        ip = inst_ip;
+                    } else {
+                        self.regs[cur_base + a] = x;
+                        self.regs[cur_base + usize::from(a_of(next))] = y;
+                        ip += 1;
+                    }
+                    Ok(())
+                }
                 _ => {
                     self.frames[frame_idx].ip = ip;
+                    let Some(op) = Op::from_u8(op_byte) else {
+                        return Err(KError::runtime(
+                            "Invalid bytecode instruction",
+                            self.line_of(cur_func, inst_ip),
+                        ));
+                    };
                     let res = self.exec_cold_op(
                         op,
                         word,
@@ -1598,6 +1747,17 @@ impl Vm {
                     return Err(err);
                 }
             }
+        }
+    }
+
+    /// The code the dispatch loop should run for `func_id`: the fused copy when
+    /// it matches the current program, else the original.
+    #[inline]
+    fn code_of(&self, func_id: u32) -> Rc<[u32]> {
+        let original = &self.program.funcs[func_id as usize].code;
+        match self.fused.get(func_id as usize) {
+            Some((from, fused)) if Rc::ptr_eq(from, original) => Rc::clone(fused),
+            _ => Rc::clone(original),
         }
     }
 
@@ -2360,6 +2520,11 @@ impl Vm {
         self.last_key_obj = u32::MAX;
         if freed_model {
             self.method_ics.fill(EMPTY_METHOD_IC);
+            for ics in &mut self.func_ics {
+                for ic in ics {
+                    ic.clear_models();
+                }
+            }
         }
     }
 

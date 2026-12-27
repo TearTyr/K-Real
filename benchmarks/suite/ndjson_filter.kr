@@ -1,0 +1,22 @@
+use json
+
+when run():
+    raw = []
+    for each i in range(100):
+        rec = { id: i, svc: "api-{i % 4}", ms: (i * 17) % 250, ok: i % 5 != 0 }
+        raw.add(json.stringify(rec))
+    end
+    hits = 0
+    ms_sum = 0
+    repeat 100 times:
+        for each line in raw:
+            doc = json.parse(line)
+            if doc.ok and doc.ms >= 100 and doc.svc == "api-2":
+                hits += 1
+                ms_sum += doc.ms
+            end
+        end
+    end
+    return hits * 1000 + (ms_sum % 1000)
+end
+print run()

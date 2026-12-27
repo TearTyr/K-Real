@@ -1,0 +1,9 @@
+when run():
+    total = 0
+    for each i in range(60000):
+        obj = { a: i, b: i + 1, label: "item-{i % 100}" }
+        total += obj.a + obj.b + len(obj.label)
+    end
+    return total
+end
+print run()
