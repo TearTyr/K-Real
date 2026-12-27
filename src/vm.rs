@@ -830,7 +830,9 @@ impl Vm {
                         ip = branch_after(code, ip, a, i < j);
                         Ok(())
                     } else if let Some((p, q)) = floats(x, y) {
-                        self.regs[cur_base + a] = Value::Bool(p < q);
+                        let cond = p < q;
+                        self.regs[cur_base + a] = Value::Bool(cond);
+                        ip = branch_after(code, ip, a, cond);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -908,7 +910,9 @@ impl Vm {
                         ip = branch_after(code, ip, a, i > j);
                         Ok(())
                     } else if let Some((p, q)) = floats(x, y) {
-                        self.regs[cur_base + a] = Value::Bool(p > q);
+                        let cond = p > q;
+                        self.regs[cur_base + a] = Value::Bool(cond);
+                        ip = branch_after(code, ip, a, cond);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -926,7 +930,9 @@ impl Vm {
                         ip = branch_after(code, ip, a, i <= j);
                         Ok(())
                     } else if let Some((p, q)) = floats(x, y) {
-                        self.regs[cur_base + a] = Value::Bool(p <= q);
+                        let cond = p <= q;
+                        self.regs[cur_base + a] = Value::Bool(cond);
+                        ip = branch_after(code, ip, a, cond);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -944,7 +950,9 @@ impl Vm {
                         ip = branch_after(code, ip, a, i >= j);
                         Ok(())
                     } else if let Some((p, q)) = floats(x, y) {
-                        self.regs[cur_base + a] = Value::Bool(p >= q);
+                        let cond = p >= q;
+                        self.regs[cur_base + a] = Value::Bool(cond);
+                        ip = branch_after(code, ip, a, cond);
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
