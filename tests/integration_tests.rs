@@ -1153,3 +1153,126 @@ print s.split(s)
 "#;
     assert_eq!(run_out(src).expect("should run"), "ok\n[\"\", \"\"]\n");
 }
+
+// `for each` walks the list as it was when the loop started. These tests pin that
+// down so a faster iterator cannot change what programs print.
+#[test]
+fn for_each_list_ignores_every_mutation_made_by_the_body() {
+    let src = r##"
+use math
+for each op in ["add", "pop", "set", "clear", "remove", "reverse", "sort"]:
+    xs = [3, 1, 2]
+    seen = []
+    for each x in xs:
+        seen.add(x)
+        if op == "add":
+            xs.add(9)
+        elseif op == "pop" and len(xs) > 0:
+            xs.pop()
+        elseif op == "set":
+            xs[2] = 100
+        elseif op == "clear":
+            xs.clear()
+        elseif op == "remove" and len(xs) > 0:
+            xs.remove(0)
+        elseif op == "reverse":
+            xs.reverse()
+        elseif op == "sort":
+            xs.sort()
+        end
+    end
+    print "{op} {seen} {xs}"
+end
+"##;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "add [3, 1, 2] [3, 1, 2, 9, 9, 9]\n\
+         pop [3, 1, 2] []\n\
+         set [3, 1, 2] [3, 1, 100]\n\
+         clear [3, 1, 2] []\n\
+         remove [3, 1, 2] []\n\
+         reverse [3, 1, 2] [2, 1, 3]\n\
+         sort [3, 1, 2] [1, 2, 3]\n"
+    );
+}
+
+#[test]
+fn for_each_snapshot_survives_gc_nesting_break_and_errors() {
+    let src = r##"
+xs = []
+for each i in range(50):
+    xs.add({ id: i, tag: "item #{i}" })
+end
+total = 0
+for each a in xs:
+    xs.clear()
+    for each j in range(2000):
+        junk = { n: j, s: "junk #{j}" }
+    end
+    total += a.id
+end
+print total
+
+ys = [1, 2, 3]
+count = 0
+for each a in ys:
+    for each b in ys:
+        ys.add(0)
+        count += 1
+        if b == 2:
+            break
+        end
+    end
+end
+print "{count} {len(ys)}"
+
+when boom(list):
+    for each v in list:
+        list.add(v)
+        assert v < 2, "stop"
+    end
+end
+zs = [1, 2, 3]
+try:
+    boom(zs)
+catch err:
+    print "caught"
+end
+print zs
+"##;
+    assert_eq!(
+        run_out(src).expect("should run"),
+        "1225\n6 9\ncaught\n[1, 2, 3, 1, 2]\n"
+    );
+}
+
+#[test]
+fn float_comparisons_branch_the_same_as_their_values() {
+    let src = r##"
+nan = num("nan")
+for each v in [0.5, 1.0, 1.5, nan]:
+    hits = ""
+    if v < 1.0:
+        hits = hits + "lt "
+    end
+    if v > 1.0:
+        hits = hits + "gt "
+    end
+    if v <= 1.0:
+        hits = hits + "le "
+    end
+    if v >= 1.0:
+        hits = hits + "ge "
+    end
+    print "{v < 1.0} {v >= 1.0} {hits}"
+end
+i = 0.0
+while i < 3.0:
+    i += 1.0
+end
+print i
+"##;
+    let out = run_out(src).expect("should run");
+    assert_eq!(out.lines().count(), 5, "{out}");
+    assert!(out.starts_with("true false lt le \n"), "{out}");
+}
