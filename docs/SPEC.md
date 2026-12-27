@@ -1,8 +1,8 @@
-# K-Real (KRL) Language Specification — v0.2
+# K-Real (KRL) Language Specification — v0.3.x
 
 > ***"How you say it is how you code it."***
 
-- **Extension:** `.kr`
+- **Extension:** `.kr` (compiled bundle: `.gec` v3, see `docs/GEC.md`)
 - **Comments:** `#` to end of line
 - **Blocks:** `:` to open, `end` to close
 - **Safety:** Zero implicit type coercion (`5 + "hi"` errors cleanly), checked integer math (including `checked_rem`), bounded nesting/calls/memory, `--allow-fs` required for native file access.
@@ -12,14 +12,14 @@
 |---|---|---|
 | `int` | `42`, `-7` | 64-bit signed, overflow-checked |
 | `float` | `3.14`, `0.5` | 64-bit IEEE-754 |
-| `text` | `"hi"`, `"#{id}"` | `.len()`, `.upper()`, `.lower()`, `.contains(s)`, `.split(sep)`, `.trim()`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)` |
+| `text` | `"hi"`, `"#{id}"` | `.len()`, `.upper()`, `.lower()`, `.contains(s)`, `.split(sep)`, `.trim()`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)`, `.code()`, `.bytes()` |
 | `bool` | `true`, `false` | Truthiness: `false`, `none`, `0`, `0.0`, NaN, `""`, `[]`, `{}` are falsy |
 | `none` | `none` | Absence of value |
-| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(i)`, `.clear()`, `.len()`, `.get(i)`, `.join(sep)`, `.reverse()`, `.sort()`, `.slice(start, end?)` |
+| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(i)`, `.clear()`, `.len()`, `.get(i)`, `.join(sep)`, `.reverse()`, `.sort()`, `.slice(start, end?)`, `.map(fn)`, `.filter(fn)` |
 | `map` | `{ id: 1 }` | Insertion-ordered; `.len()`, `.keys()`, `.values()`, `.has(k)`, `.get(k, default?)`, `.remove(k)` |
 | `model` | `model Ticket:` | Lightweight named struct with optional defaults |
 | `function` | `when f(a):` | First-class callable with fresh default params |
-| `module` | `use math` | `math`, `fs` (`use sys.fs`), `dom` (`use web.dom`) |
+| `module` | `use math` | `math`, `bit`, `json`, `sys`, `fs` (`use sys.fs`), `random`, `dom` (`use web.dom`), or a file: `use "./lib.kr" as lib` |
 
 Notes:
 - `slice` is UTF-8 char-safe on `text`, supports negative indices, and clamps to `0..=len`.
@@ -29,7 +29,7 @@ Notes:
 ## 2. Variables, Constants & Modules
 - `x = 10` (mutable), `const MAX = 100` (immutable).
 - Compound assignment: `+=`, `-=`, `*=`, `/=` (vars, fields, indices).
-- Scope: inside functions, params and new vars are local; assigning to an existing global updates it. Loop (`for each`), `catch`, `model`, and `use` names are global at top level and local inside functions.
+- Scope: inside functions, params and new vars are local; assigning to an existing global or enclosing local updates it (closures capture). Loop (`for each`), `catch`, `model`, and `use` names are global at top level and local inside functions.
 - Dotted imports bind the final segment: `use math` → `math`, `use sys.fs` → `fs`, `use web.dom` → `dom`.
 
 ## 3. Operators (Lowest → Highest)
@@ -49,32 +49,32 @@ Notes:
 
 ## 5. Control Flow, Loops, Functions & Models
 - `if / elseif / else / end`, `match ... -> ... default -> ... end`.
+- `for each` over a list visits the elements the list held when the loop started. Adding, removing or assigning elements in the body changes the list, not the loop. Text yields characters; maps yield keys.
 - `for each item in expr: ... end`, `repeat N times: ... end`, `while cond: ... end`, `break`, `continue`.
 - `when name(a, b = expr): ... return value end` (positional & named args; fresh defaults).
-- `model Name: field; status = "open" end`.
+- `model Name: field; status = "open"; when method(): ... end end` (methods use `self`).
+- `test "name": ... end` runs under `kreal test`.
 - `try: ... catch err: ... end`, `assert cond, "msg"`.
 
 ## 6. Built-ins & Standard Modules
 - **Built-ins:** `len(x)`, `type_of(x)`, `text(x)`, `num(x)`, `range(end)` / `range(start, end)`, `input(prompt?)`.
-- **`use math`:** `math.PI`, `abs`, `sqrt`, `floor`, `ceil`, `round` *(finite & `i64`-checked)*, `min`, `max`, `pow`.
-- **`use sys.fs` (requires `--allow-fs` on CLI; blocked on WASM):** `fs.read(path)`, `fs.write(path, data)`, `fs.append(path, data)`, `fs.exists(path)`, `fs.list_dir(path)`.
-- **`use web.dom` (browser/WASM host; blocked on CLI):** `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, val)`, `dom.clear(id)`, `dom.alert(msg)`. *(Raw HTML injection is intentionally omitted.)*
+- **`use math`:** `PI`, `E`, `abs`, `sqrt`, `sin`, `cos`, `tan`, `log`, `exp`, `clamp`, `floor`, `ceil`, `round` *(finite & `i64`-checked)*, `min`, `max`, `pow`.
+- **`use bit`:** `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` *(zero-fill)*, `chr`, `float_bits`, `float_from_bits`.
+- **`use json`:** `parse`, `stringify`.
+- **`use sys`:** `args()`, `time_ms()`, `env(key)` (needs `--allow-env`).
+- **`use random`:** `seed`, `int`, `float`.
+- **`use sys.fs` (requires `--allow-fs` on CLI; blocked on WASM):** `fs.read(path)`, `fs.write(path, data)`, `fs.append(path, data)`, `fs.exists(path)`, `fs.list_dir(path)`, `fs.read_bytes(path)`, `fs.write_bytes(path, list)` *(ints 0–255)*.
+- **`use web.dom` (browser/WASM host; blocked on CLI):** `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, val)`, `dom.clear(id)`, `dom.alert(msg)`, `dom.on_click(id, fn)`. *(Raw HTML injection is intentionally omitted.)*
 
-## 7. Interactive REPL (`kreal repl [--allow-fs]`)
+## 7. Interactive REPL (`kreal repl [--allow-fs] [--allow-env]`)
 - Keeps variables, constants, functions, and models across prompts.
 - Auto-continues multi-line blocks until matching `end`.
 - Prints `=> value` when the last statement is a non-`none` expression.
 - Commands: `:help`, `:vars`, `:reset`, `:quit`.
 
-## 8. Limits & Known Gaps (v0.2)
-- Source nesting limited to 64 levels; 500 ops per statement; call depth 256; VM stack 16,384; `range` 1,000,000 items.
+## 8. Limits (v0.3.x)
+- Source nesting 64 levels; 500 ops per statement; call depth 10,000; callbacks inside `map`/`filter` nest 40 deep; `range` 1,000,000 items.
 - File I/O, `text.replace`, and `list.join` capped at 16 MiB; `fs.list_dir` capped at 10,000 entries; `input()` capped at 64 KiB.
-- No closures over enclosing function locals yet.
-- Self-referential lists/maps are not garbage-collected, and deep runtime nesting (`a = [a]` in a long loop) can overflow the native stack.
-
-## Text access, limits and binary data (0.3.x)
 - `text[i]`, `len(text)` and `text.slice(a, b)` count characters. Long strings build an index once, so later access takes constant time.
-- Calls can nest 10,000 deep. Callbacks inside `map`/`filter` can nest 40 deep.
-- `"A".code()` gives the code point; `"é".bytes()` gives the UTF-8 bytes.
-- `use bit`: `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` (fills with zeros), `chr`, `float_bits`, `float_from_bits`.
-- `sys.fs`: `read_bytes(path)` returns a list of ints; `write_bytes(path, list)` needs values from 0 to 255.
+- Self-referential lists and maps are collected, and printing them is cycle-safe (`[1, [...]]`).
+- Planned work is in `docs/PLAN-v0.5.md`.
