@@ -619,9 +619,21 @@ impl Vm {
         let mut ip = self.frames[frame_idx].ip;
         let mut cur_closure = self.frames[frame_idx].closure;
         let has_fuel = self.fuel.is_some();
+        // Kept beside `cur_func` so the loop does not index `funcs` on every
+        // instruction. Every write to `cur_func` below must go through `enter!`.
+        let mut cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+        macro_rules! enter {
+            ($target:expr) => {{
+                let target = $target;
+                if target != cur_func {
+                    cur_func = target;
+                    cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                }
+            }};
+        }
 
         loop {
-            let code: &[u32] = &self.program.funcs[cur_func as usize].code;
+            let code: &[u32] = &cur_code;
             if ip >= code.len() {
                 if !self.open_upvalues.is_empty() {
                     self.close_upvalues(cur_base);
@@ -638,7 +650,7 @@ impl Vm {
                 }
                 frame_idx = self.frames.len() - 1;
                 let caller = self.frames[frame_idx];
-                cur_func = caller.func_id;
+                enter!(caller.func_id);
                 cur_base = caller.base;
                 ip = caller.ip;
                 cur_closure = caller.closure;
@@ -1095,7 +1107,7 @@ impl Vm {
                                 loop_base: self.loops.len(),
                                 closure,
                             });
-                            cur_func = target_id;
+                            enter!(target_id);
                             cur_base = new_base;
                             ip = 0;
                             cur_closure = closure;
@@ -1127,7 +1139,7 @@ impl Vm {
                     if r.is_ok() {
                         frame_idx = self.frames.len() - 1;
                         let f = self.frames[frame_idx];
-                        cur_func = f.func_id;
+                        enter!(f.func_id);
                         cur_base = f.base;
                         ip = f.ip;
                         cur_closure = f.closure;
@@ -1158,7 +1170,7 @@ impl Vm {
                     }
                     frame_idx = self.frames.len() - 1;
                     let caller = self.frames[frame_idx];
-                    cur_func = caller.func_id;
+                    enter!(caller.func_id);
                     cur_base = caller.base;
                     ip = caller.ip;
                     cur_closure = caller.closure;
@@ -1369,7 +1381,7 @@ impl Vm {
                                 loop_base: self.loops.len(),
                                 closure: None,
                             });
-                            cur_func = target_fid;
+                            enter!(target_fid);
                             cur_base = new_base;
                             ip = 0;
                             cur_closure = None;
@@ -1393,7 +1405,7 @@ impl Vm {
                     if r.is_ok() {
                         frame_idx = self.frames.len() - 1;
                         let f = self.frames[frame_idx];
-                        cur_func = f.func_id;
+                        enter!(f.func_id);
                         cur_base = f.base;
                         ip = f.ip;
                         cur_closure = f.closure;
@@ -1558,7 +1570,7 @@ impl Vm {
                     if res.is_ok() {
                         frame_idx = self.frames.len() - 1;
                         let f = self.frames[frame_idx];
-                        cur_func = f.func_id;
+                        enter!(f.func_id);
                         cur_base = f.base;
                         ip = f.ip;
                         cur_closure = f.closure;
@@ -1578,7 +1590,7 @@ impl Vm {
                     self.recover(err)?;
                     frame_idx = self.frames.len() - 1;
                     let f = self.frames[frame_idx];
-                    cur_func = f.func_id;
+                    enter!(f.func_id);
                     cur_base = f.base;
                     ip = f.ip;
                     cur_closure = f.closure;
