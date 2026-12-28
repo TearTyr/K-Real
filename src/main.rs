@@ -11,8 +11,7 @@ use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
 use kreal::{
-    NativeHost, Session, disassemble_source, run_file_source, run_program_with_fuel,
-    run_tests_source,
+    NativeHost, Session, disassemble_source, run_file_source,
 };
 use kreal::{dump, parser};
 
@@ -53,7 +52,11 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             host.buffer_if_piped();
             if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {
                 let program = decode_gec(&bytes).map_err(|e| e.to_string())?;
-                run_program_with_fuel(program, &mut host, cfg.fuel, None)?;
+                let entry = program.entry_func;
+                let mut vm = kreal::vm::Vm::new(program);
+                vm.set_fuel(cfg.fuel);
+                vm.run_func(entry, &mut host)
+                    .map_err(|e| vm.format_diagnostic(&e, None))?;
             } else {
                 let src = String::from_utf8(bytes)
                     .map_err(|_| format!("IoError — '{}' is not valid UTF-8", cfg.path))?;
@@ -70,7 +73,13 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 cfg.script_args,
                 Some(cfg.path),
             );
-            let report = run_tests_source(&src, &mut host, Some(cfg.path))?;
+            let program = kreal::compile_source(&src).map_err(|e| e.to_string())?;
+            let mut vm = kreal::vm::Vm::new(program);
+            vm.set_fuel(cfg.fuel);
+            vm.set_entry_path(Some(cfg.path.to_string()));
+            let report = vm
+                .run_tests(&mut host)
+                .map_err(|e| vm.format_diagnostic(&e, Some(&src)))?;
             for (name, err) in &report.failed {
                 eprintln!("FAIL {name}: {err}");
             }
@@ -96,6 +105,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             run_repl(allow_fs, allow_env).map_err(|e| e.to_string())
         }
         Some("check") => run_check_cmd(&args[2..]),
+        Some("map") => run_map_cmd(&args[2..]),
         Some("dump") => {
             let kind = match args.get(2).map(String::as_str) {
                 Some(k @ ("--tokens" | "--ast")) => k,
@@ -365,6 +375,34 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
     }
 }
 
+fn run_map_cmd(rest: &[String]) -> Result<(), String> {
+    let path = match (rest.first().map(String::as_str), rest.get(1).map(String::as_str)) {
+        (Some("--sig"), Some(p)) if rest.len() == 2 => p,
+        _ => return Err("Usage: kreal map --sig <file.kr>".to_string()),
+    };
+    let src = read_file(path).map_err(|e| e.to_string())?;
+    let summary = kreal::store::analyze_source(&src).map_err(|e| e.to_string())?;
+    for sym in &summary.symbols {
+        let caps = sym.caps.names();
+        let cap_suffix = if caps.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", caps.join(","))
+        };
+        if sym.params.is_empty() && matches!(sym.kind, "const" | "test") {
+            println!("{} {}{cap_suffix}", sym.kind, sym.name);
+        } else {
+            println!(
+                "{} {}({}){cap_suffix}",
+                sym.kind,
+                sym.name,
+                sym.params.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
 fn require_path<'a>(args: &'a [String], cmd: &str) -> Result<&'a str, KError> {
     args.get(2)
         .map(String::as_str)
@@ -384,6 +422,7 @@ fn print_help() {
     println!("  kreal test [--allow-fs] [--allow-env] <file.kr>");
     println!("  kreal build <file.kr> [-o out.gec]     Compile with GEC (Get Compiled)");
     println!("  kreal check [--json] <file.kr>");
+    println!("  kreal map --sig <file.kr>             List module signatures and caps");
     println!("  kreal dump --tokens|--ast <file.kr>   Print tokens or syntax tree");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");

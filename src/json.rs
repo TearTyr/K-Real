@@ -374,24 +374,36 @@ fn push_checked(out: &mut String, piece: &str, line: usize) -> Result<(), KError
 
 pub fn push_json_string(out: &mut String, s: &str, line: usize) -> Result<(), KError> {
     push_checked(out, "\"", line)?;
-    for ch in s.chars() {
-        let mut tmp = [0u8; 4];
-        let esc = match ch {
-            '"' => "\\\"",
-            '\\' => "\\\\",
-            '\u{0008}' => "\\b",
-            '\u{000C}' => "\\f",
-            '\n' => "\\n",
-            '\r' => "\\r",
-            '\t' => "\\t",
-            c if (c as u32) < 0x20 => {
-                let hex = format!("\\u{:04x}", c as u32);
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x00..=0x1f => {
+                if idx > start {
+                    push_checked(out, &s[start..idx], line)?;
+                }
+                let hex = format!("\\u{b:04x}");
                 push_checked(out, &hex, line)?;
+                start = idx + 1;
                 continue;
             }
-            other => other.encode_utf8(&mut tmp),
+            _ => continue,
         };
+        if idx > start {
+            push_checked(out, &s[start..idx], line)?;
+        }
         push_checked(out, esc, line)?;
+        start = idx + 1;
+    }
+    if start < bytes.len() {
+        push_checked(out, &s[start..], line)?;
     }
     push_checked(out, "\"", line)
 }
@@ -416,7 +428,7 @@ fn write_json(
     match value {
         Value::None => push_checked(out, "null", line),
         Value::Bool(b) => push_checked(out, if b { "true" } else { "false" }, line),
-        Value::Int(n) => push_checked(out, &n.to_string(), line),
+        Value::Int(n) => push_checked(out, crate::vm::itoa(n, &mut [0; 20]), line),
         Value::Float(f) => {
             if !f.is_finite() {
                 return Err(KError::runtime(

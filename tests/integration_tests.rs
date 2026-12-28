@@ -1575,3 +1575,65 @@ end
     assert!(json.starts_with("{\"body_hash\":"));
     assert!(err_j.contains("\"ok\":false"));
 }
+
+#[test]
+fn batch1_crc32_const_index_json_concat_and_verify() {
+    use kreal::gec::crc32;
+    use kreal::json::push_json_string;
+    use kreal::regcode::{ConstVal, FuncCode, Op, Program, abc};
+    use kreal::verify::verify_funcs_from;
+
+    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+
+    let mut prog = Program::new();
+    let p0 = prog.add_const(ConstVal::Float(0.0)).expect("0.0");
+    let pn0 = prog.add_const(ConstVal::Float(-0.0)).expect("-0.0");
+    assert_eq!(p0, pn0);
+    let n1 = prog.add_const(ConstVal::Float(f64::NAN)).expect("nan1");
+    let n2 = prog.add_const(ConstVal::Float(f64::NAN)).expect("nan2");
+    assert_ne!(n1, n2);
+    let t1 = prog.add_const(ConstVal::Text("hi".into())).expect("t1");
+    let t2 = prog.add_const(ConstVal::Text("hi".into())).expect("t2");
+    assert_eq!(t1, t2);
+    prog.truncate_consts(1);
+    assert_eq!(prog.consts.len(), 1);
+    prog.consts = vec![ConstVal::Int(42)];
+    let i_dup = prog.add_const(ConstVal::Int(42)).expect("rebuild dedup");
+    assert_eq!(i_dup, 0);
+
+    let mut jout = String::new();
+    push_json_string(&mut jout, "a\"b\\c\n\x07é✓", 0).expect("json escape");
+    assert_eq!(jout, "\"a\\\"b\\\\c\\n\\u0007é✓\"");
+
+    let concat_src = r#"
+a = "hello"
+b = " world"
+c = a + b
+d = "x"
+while len(d) < 35:
+    d = d + "y"
+end
+xs = [10, 20]
+print "{c}|{len(d)}|{xs.pop()}|{xs.pop()}"
+"#;
+    assert_eq!(
+        exec(concat_src).expect("concat and pop"),
+        "hello world|35|20|10\n"
+    );
+    assert!(exec("xs = []\nxs.pop()\n").is_err());
+
+    let mut vprog = Program::new();
+    vprog.consts.push(ConstVal::Fn(9));
+    vprog.funcs.push(FuncCode {
+        name: "ok".to_string(),
+        params: Vec::new(),
+        max_regs: 1,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![abc(Op::LoadNone, 0, 0, 0), abc(Op::Return, 0, 0, 0)].into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    assert!(verify_funcs_from(&vprog, 1).is_err());
+}

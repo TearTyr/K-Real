@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+use crate::fasthash::FastMap;
+use crate::intern::fnv1a_64;
+
 pub const MAX_REGS: usize = 250;
 
 /// Fixed-width 32-bit register instruction opcodes (Lua 5.4 / Luau inspired).
@@ -287,6 +290,7 @@ impl FuncCode {
 #[derive(Debug, Clone)]
 pub struct Program {
     pub consts: Vec<ConstVal>,
+    pub const_index: FastMap<u64, Vec<u16>>,
     pub global_names: Vec<String>,
     pub global_index: HashMap<String, u16>,
     pub funcs: Vec<FuncCode>,
@@ -312,6 +316,7 @@ impl Program {
     pub fn new() -> Self {
         let mut program = Self {
             consts: Vec::new(),
+            const_index: FastMap::default(),
             global_names: Vec::new(),
             global_index: HashMap::new(),
             funcs: Vec::new(),
@@ -348,13 +353,35 @@ impl Program {
         self.ensure_global(&scoped_key)
     }
 
+    pub fn truncate_consts(&mut self, len: usize) {
+        self.consts.truncate(len);
+        self.const_index.clear();
+    }
+
     pub fn add_const(&mut self, val: ConstVal) -> Result<u16, crate::error::KError> {
-        if let Some(pos) = self.consts.iter().position(|existing| existing == &val) {
-            return Ok(pos as u16);
+        if self.const_index.is_empty() && !self.consts.is_empty() {
+            for (pos, existing) in self.consts.iter().enumerate() {
+                if let Some(h) = const_hash(existing) {
+                    self.const_index.entry(h).or_default().push(pos as u16);
+                }
+            }
+        }
+        let hash = const_hash(&val);
+        if let Some(h) = hash
+            && let Some(bucket) = self.const_index.get(&h)
+        {
+            for &pos in bucket {
+                if self.consts.get(usize::from(pos)) == Some(&val) {
+                    return Ok(pos);
+                }
+            }
         }
         let idx = u16::try_from(self.consts.len())
             .map_err(|_| crate::error::KError::compile("Constant pool limit exceeded", 0, 0))?;
         self.consts.push(val);
+        if let Some(h) = hash {
+            self.const_index.entry(h).or_default().push(idx);
+        }
         Ok(idx)
     }
 
@@ -372,5 +399,41 @@ impl Program {
             out.push_str(&func.disassemble(&label));
         }
         out
+    }
+}
+
+fn const_hash(val: &ConstVal) -> Option<u64> {
+    let mut buf = [0u8; 9];
+    match val {
+        ConstVal::None => Some(fnv1a_64(&[0])),
+        ConstVal::Bool(b) => Some(fnv1a_64(&[1, u8::from(*b)])),
+        ConstVal::Int(n) => {
+            buf[0] = 2;
+            buf[1..9].copy_from_slice(&n.to_le_bytes());
+            Some(fnv1a_64(&buf))
+        }
+        ConstVal::Float(f) if f.is_nan() => None,
+        ConstVal::Float(f) => {
+            let bits = if *f == 0.0 { 0 } else { f.to_bits() };
+            buf[0] = 3;
+            buf[1..9].copy_from_slice(&bits.to_le_bytes());
+            Some(fnv1a_64(&buf))
+        }
+        ConstVal::Text(s) => {
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            h ^= 4;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+            for &b in s.as_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            Some(h)
+        }
+        ConstVal::Fn(fid) => {
+            let mut fb = [0u8; 5];
+            fb[0] = 5;
+            fb[1..5].copy_from_slice(&fid.to_le_bytes());
+            Some(fnv1a_64(&fb))
+        }
     }
 }

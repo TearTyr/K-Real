@@ -1,5 +1,7 @@
 //! v0.4: the compiler written in K-Real must agree with the Rust compiler.
 
+use std::sync::OnceLock;
+
 use kreal::bundle::compile_bundle;
 use kreal::gec::{decode_gec, encode_gec};
 use kreal::lexer::Lexer;
@@ -20,13 +22,19 @@ fn rust_tokens(src: &str) -> String {
 }
 
 fn kreal_tokens(src: &str) -> String {
+    static GEC: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = GEC.get_or_init(|| {
+        let mut h = BufferHost::new();
+        h.modules.insert("lexer.kr".to_string(), LEXER.to_string());
+        let p = compile_bundle(DRIVER, "dump_tokens.kr", &mut h).expect("bundle token driver");
+        encode_gec(&p).expect("encode token driver")
+    });
     let mut host = BufferHost::new();
     host.allow_fs = true;
     host.args = vec!["input.kr".to_string()];
     host.files.insert("input.kr".to_string(), src.to_string());
-    host.modules
-        .insert("lexer.kr".to_string(), LEXER.to_string());
-    run_source(DRIVER, &mut host).expect("K-Real lexer should run");
+    let prog = decode_gec(bytes).expect("decode token driver");
+    run_program_with_fuel(prog, &mut host, None, None).expect("K-Real lexer should run");
     host.output
 }
 
@@ -137,15 +145,21 @@ fn rust_ast(src: &str) -> String {
 }
 
 fn kreal_ast(src: &str) -> String {
+    static GEC: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = GEC.get_or_init(|| {
+        let mut h = BufferHost::new();
+        h.modules.insert("lexer.kr".to_string(), LEXER.to_string());
+        h.modules
+            .insert("parser.kr".to_string(), PARSER.to_string());
+        let p = compile_bundle(AST_DRIVER, "dump_ast.kr", &mut h).expect("bundle ast driver");
+        encode_gec(&p).expect("encode ast driver")
+    });
     let mut host = BufferHost::new();
     host.allow_fs = true;
     host.args = vec!["input.kr".to_string()];
     host.files.insert("input.kr".to_string(), src.to_string());
-    host.modules
-        .insert("lexer.kr".to_string(), LEXER.to_string());
-    host.modules
-        .insert("parser.kr".to_string(), PARSER.to_string());
-    run_source(AST_DRIVER, &mut host).expect("K-Real parser should run");
+    let prog = decode_gec(bytes).expect("decode ast driver");
+    run_program_with_fuel(prog, &mut host, None, None).expect("K-Real parser should run");
     host.output
 }
 
@@ -490,7 +504,9 @@ print "rejected"
 }
 
 fn kreal_compile_slice1(src: &str) -> Vec<u8> {
-    let driver = r#"
+    static GEC: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = GEC.get_or_init(|| {
+        let driver = r#"
 use sys
 use sys.fs
 use "./lexer.kr"
@@ -508,20 +524,24 @@ encoded = gec.encode(compiled.program)
 assert encoded.error is none
 fs.write_bytes("out.gec", encoded.bytes)
 "#;
+        let mut h = BufferHost::new();
+        h.modules.insert("lexer.kr".to_string(), LEXER.to_string());
+        h.modules
+            .insert("parser.kr".to_string(), PARSER.to_string());
+        h.modules
+            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        h.modules
+            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        let p = compile_bundle(driver, "slice1.kr", &mut h).expect("bundle slice1 driver");
+        encode_gec(&p).expect("encode slice1 driver")
+    });
 
     let mut host = BufferHost::new();
     host.allow_fs = true;
     host.args = vec!["input.kr".to_string()];
     host.files.insert("input.kr".to_string(), src.to_string());
-    host.modules
-        .insert("lexer.kr".to_string(), LEXER.to_string());
-    host.modules
-        .insert("parser.kr".to_string(), PARSER.to_string());
-    host.modules
-        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
-    host.modules
-        .insert("codegen.kr".to_string(), CODEGEN.to_string());
-    run_source(driver, &mut host).expect("K-Real Slice 1 compiler should run");
+    let prog = decode_gec(bytes).expect("decode slice1 driver");
+    run_program_with_fuel(prog, &mut host, None, None).expect("K-Real compiler should run");
     host.byte_files
         .get("out.gec")
         .expect("out.gec written")

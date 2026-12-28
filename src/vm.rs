@@ -21,7 +21,7 @@ use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
     MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
 };
-use crate::verify::verify_program;
+use crate::verify::verify_funcs_from;
 
 const MAX_CALL_DEPTH: usize = 10_000;
 /// A function's code as compiled, and the copy with combined opcodes.
@@ -110,6 +110,7 @@ struct FuncMeta {
 #[derive(Clone, Copy)]
 struct MethodSyms {
     add: SymId,
+    pop: SymId,
     get: SymId,
     has: SymId,
     contains: SymId,
@@ -302,6 +303,7 @@ impl Vm {
         let mut intern = Interner::new();
         let method_syms = MethodSyms {
             add: intern.intern("add", 0).unwrap_or(SymId(0)),
+            pop: intern.intern("pop", 0).unwrap_or(SymId(0)),
             get: intern.intern("get", 0).unwrap_or(SymId(0)),
             has: intern.intern("has", 0).unwrap_or(SymId(0)),
             contains: intern.intern("contains", 0).unwrap_or(SymId(0)),
@@ -2342,9 +2344,24 @@ impl Vm {
                 .next_module_scope
                 .checked_add(1)
                 .ok_or_else(|| KError::runtime("Module scope limit exceeded", line))?;
+            let orig_consts = self.program.consts.len();
+            let orig_globals = self.program.global_names.len();
+            let orig_funcs = self.program.funcs.len();
+            let orig_tests = self.program.tests.len();
             let (entry_fid, exports) = compile_module_into(&stmts, &mut self.program, scope_id)?;
-            verify_program(&self.program)?;
-            self.sync_tables(line)?;
+            if let Err(err) = verify_funcs_from(&self.program, orig_funcs)
+                .and_then(|()| self.sync_tables(line))
+            {
+                self.program.truncate_consts(orig_consts);
+                while self.program.global_names.len() > orig_globals {
+                    if let Some(name) = self.program.global_names.pop() {
+                        self.program.global_index.remove(&name);
+                    }
+                }
+                self.program.funcs.truncate(orig_funcs);
+                self.program.tests.truncate(orig_tests);
+                return Err(err);
+            }
             let obj = self.run_module(entry_fid, &exports, host, line)?;
             self.module_cache.insert(canonical.clone(), obj);
             Ok(obj)
@@ -3124,6 +3141,15 @@ impl Vm {
                     }
                     self.regs[dst] = Value::None;
                     Ok(true)
+                }
+                Some(Obj::List(_)) if name_sym == syms.pop && argc == 0 => {
+                    if let Some(Obj::List(list)) = self.arena.get_mut(id)
+                        && let Some(val) = list.pop()
+                    {
+                        self.regs[dst] = val;
+                        return Ok(true);
+                    }
+                    Ok(false)
                 }
                 Some(Obj::List(_))
                     if (name_sym == syms.filter || name_sym == syms.map) && argc == 1 =>
@@ -4083,7 +4109,16 @@ impl Vm {
             self.arena.str_of(a, &self.intern),
             self.arena.str_of(b, &self.intern),
         ) {
-            let joined = format!("{sx}{sy}");
+            let total = sx.len().saturating_add(sy.len());
+            if total <= INLINE_TEXT_MAX {
+                let mut buf = [0u8; INLINE_TEXT_MAX];
+                buf[..sx.len()].copy_from_slice(sx.as_bytes());
+                buf[sx.len()..total].copy_from_slice(sy.as_bytes());
+                return self.arena.alloc_inline_bytes(&buf[..total], line);
+            }
+            let mut joined = String::with_capacity(total);
+            joined.push_str(sx);
+            joined.push_str(sy);
             return self.arena.alloc_text(joined, line);
         }
         match (a, b) {
@@ -4472,7 +4507,7 @@ fn branch_after(code: &[u32], ip: usize, reg: usize, cond: bool) -> usize {
     ip
 }
 
-fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
+pub(crate) fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
     let mut rest = n.unsigned_abs();
     let mut at = buf.len();
     loop {

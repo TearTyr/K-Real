@@ -43,6 +43,38 @@ pub fn verify_program(program: &Program) -> Result<(), KError> {
     for func in &program.funcs {
         verify_func(func, program)?;
     }
+    check_fn_consts(program)
+}
+
+/// Verifies `program.funcs[start..]` and `ConstVal::Fn` bounds (for incremental imports).
+pub fn verify_funcs_from(program: &Program, start: usize) -> Result<(), KError> {
+    if program.global_names.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Global table exceeds 65535 entries", 0, 0));
+    }
+    if program.consts.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Constant pool exceeds 65535 entries", 0, 0));
+    }
+    if program.funcs.len() > MAX_TABLE_LEN {
+        return Err(KError::compile("Invalid function table size", 0, 0));
+    }
+    for func in program.funcs.iter().skip(start) {
+        verify_func(func, program)?;
+    }
+    check_fn_consts(program)
+}
+
+fn check_fn_consts(program: &Program) -> Result<(), KError> {
+    for c in &program.consts {
+        if let ConstVal::Fn(fid) = c
+            && (*fid as usize) >= program.funcs.len()
+        {
+            return Err(KError::compile(
+                format!("Function constant {fid} out of bounds"),
+                0,
+                0,
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -346,16 +378,5 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
         ip += if op.has_aux() { 2 } else { 1 };
     }
 
-    for c in &program.consts {
-        if let ConstVal::Fn(fid) = c
-            && (*fid as usize) >= program.funcs.len()
-        {
-            return Err(KError::compile(
-                format!("Function constant {fid} out of bounds"),
-                0,
-                0,
-            ));
-        }
-    }
     Ok(())
 }

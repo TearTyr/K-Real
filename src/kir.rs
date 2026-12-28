@@ -63,7 +63,7 @@ pub fn compile_into(
         &mut enclosing,
     );
     if res.is_err() {
-        program.consts.truncate(orig_consts);
+        program.truncate_consts(orig_consts);
         while program.global_names.len() > orig_globals {
             if let Some(name) = program.global_names.pop() {
                 program.global_index.remove(&name);
@@ -98,7 +98,7 @@ pub fn compile_module_into(
     match res {
         Ok(fid) => Ok((fid, exports)),
         Err(err) => {
-            program.consts.truncate(orig_consts);
+            program.truncate_consts(orig_consts);
             while program.global_names.len() > orig_globals {
                 if let Some(name) = program.global_names.pop() {
                     program.global_index.remove(&name);
