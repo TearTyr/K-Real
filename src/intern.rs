@@ -60,11 +60,16 @@ impl Interner {
     }
 
     pub fn lookup(&self, s: &str) -> Option<SymId> {
-        let hash = fnv1a_64(s.as_bytes());
+        self.lookup_bytes(s.as_bytes())
+    }
+
+    #[inline]
+    pub fn lookup_bytes(&self, bytes: &[u8]) -> Option<SymId> {
+        let hash = fnv1a_64(bytes);
         let list = self.buckets.get(&hash)?;
         list.iter()
             .copied()
-            .find(|&id| self.strings[id.0 as usize].as_ref() == s)
+            .find(|&id| self.strings[id.0 as usize].as_bytes() == bytes)
     }
 
     pub fn get(&self, id: SymId) -> &str {

@@ -194,10 +194,47 @@ pub fn call_list_method(
         "join" => {
             expect_argc(method, 1, args.len(), line)?;
             let out = {
-                let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?;
+                let sep_b = ctx.arena.bytes_of(args[0], ctx.intern).ok_or_else(|| {
+                    KError::runtime(
+                        format!("'join' expected text, got {}", ctx.arena.type_name(args[0])),
+                        line,
+                    )
+                })?;
                 let Some(Obj::List(items)) = ctx.arena.get(list_id) else {
                     return Err(KError::runtime("Internal error: expected list", line));
                 };
+                if items.is_empty() {
+                    return Ok(Value::Sym(crate::intern::SymId(0)));
+                }
+                if sep_b.len() <= INLINE_TEXT_MAX {
+                    let mut buf = [0u8; INLINE_TEXT_MAX];
+                    let mut pos = 0usize;
+                    let mut fits = true;
+                    for (idx, &item) in items.iter().enumerate() {
+                        if idx > 0 {
+                            if pos + sep_b.len() > INLINE_TEXT_MAX {
+                                fits = false;
+                                break;
+                            }
+                            buf[pos..pos + sep_b.len()].copy_from_slice(sep_b);
+                            pos += sep_b.len();
+                        }
+                        let Some(pb) = ctx.arena.bytes_of(item, ctx.intern) else {
+                            fits = false;
+                            break;
+                        };
+                        if pos + pb.len() > INLINE_TEXT_MAX {
+                            fits = false;
+                            break;
+                        }
+                        buf[pos..pos + pb.len()].copy_from_slice(pb);
+                        pos += pb.len();
+                    }
+                    if fits {
+                        return ctx.arena.alloc_inline_bytes(&buf[..pos], line);
+                    }
+                }
+                let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?;
                 let mut cap = 0usize;
                 let mut all_text = true;
                 for (idx, &item) in items.iter().enumerate() {
@@ -213,23 +250,6 @@ pub fn call_list_method(
                 }
                 if all_text && cap > MAX_FS_BYTES {
                     return Err(KError::runtime("join() result exceeds 16 MiB limit", line));
-                }
-                if all_text && cap <= INLINE_TEXT_MAX {
-                    let mut buf = [0u8; INLINE_TEXT_MAX];
-                    let mut pos = 0usize;
-                    let sb = sep.as_bytes();
-                    for (idx, &item) in items.iter().enumerate() {
-                        if idx > 0 {
-                            buf[pos..pos + sb.len()].copy_from_slice(sb);
-                            pos += sb.len();
-                        }
-                        if let Some(piece) = ctx.arena.str_of(item, ctx.intern) {
-                            let pb = piece.as_bytes();
-                            buf[pos..pos + pb.len()].copy_from_slice(pb);
-                            pos += pb.len();
-                        }
-                    }
-                    return ctx.arena.alloc_inline_bytes(&buf[..pos], line);
                 }
                 let mut out = String::with_capacity(cap.min(MAX_FS_BYTES));
                 for (idx, &item) in items.iter().enumerate() {

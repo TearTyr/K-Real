@@ -1444,11 +1444,11 @@ impl Vm {
                             || name_sym == syms.starts_with
                             || name_sym == syms.ends_with
                         {
-                            if let Some(hay) = self.arena.str_of(recv, &self.intern)
-                                && let Some(needle) = self.arena.str_of(arg, &self.intern)
+                            if let Some(hay) = self.arena.bytes_of(recv, &self.intern)
+                                && let Some(needle) = self.arena.bytes_of(arg, &self.intern)
                             {
                                 let hit = if name_sym == syms.contains {
-                                    hay.contains(needle)
+                                    bytes_contains(hay, needle)
                                 } else if name_sym == syms.starts_with {
                                     hay.starts_with(needle)
                                 } else {
@@ -1517,6 +1517,39 @@ impl Vm {
                     {
                         self.regs[cur_base + c] = val;
                         continue;
+                    }
+                    if b == 2
+                        && let Value::Obj(id) = recv
+                        && let Some(&Value::Sym(name_sym)) = self.consts.get(aux as usize)
+                        && name_sym == self.method_syms.get
+                        && let Some(Obj::Map(map)) = self.arena.get(id)
+                    {
+                        let key_val = self.regs[obj_reg + 1];
+                        let found_sym = match key_val {
+                            Value::Sym(sym) => Some(Some(sym)),
+                            Value::Obj(kid) if kid.0 == self.last_key_obj => {
+                                Some(Some(self.last_key_sym))
+                            }
+                            other => {
+                                if let Some(kb) = self.arena.bytes_of(other, &self.intern) {
+                                    let looked = self.intern.lookup_bytes(kb);
+                                    if let (Value::Obj(kid), Some(s)) = (other, looked) {
+                                        self.last_key_obj = kid.0;
+                                        self.last_key_sym = s;
+                                    }
+                                    Some(looked)
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+                        if let Some(sym_opt) = found_sym {
+                            let val = sym_opt
+                                .and_then(|sym| map.get(sym, &self.shapes))
+                                .unwrap_or(self.regs[obj_reg + 2]);
+                            self.regs[cur_base + c] = val;
+                            continue;
+                        }
                     }
                     let cached = if let Value::Obj(id) = recv
                         && let Some(Obj::Instance(inst)) = self.arena.get(id)
@@ -2094,8 +2127,7 @@ impl Vm {
         let mut overflow_at = count;
         for idx in 0..count {
             let v = self.regs[base + start + idx];
-            if let Some(s) = self.arena.str_of(v, &self.intern) {
-                let bytes = s.as_bytes();
+            if let Some(bytes) = self.arena.bytes_of(v, &self.intern) {
                 if pos.saturating_add(bytes.len()) <= INLINE_TEXT_MAX {
                     buf[pos..pos + bytes.len()].copy_from_slice(bytes);
                     pos += bytes.len();
@@ -3252,7 +3284,38 @@ impl Vm {
                         || (name_sym == syms.replace && argc == 2) =>
                 {
                     let copy = *it;
+                    let raw = copy.as_bytes();
                     let line = self.line_of(func_id, ip);
+                    if argc == 0 && raw.is_ascii() {
+                        let mut buf = [0u8; INLINE_TEXT_MAX];
+                        let is_up = name_sym == syms.upper;
+                        for (dst_b, &src_b) in buf.iter_mut().zip(raw) {
+                            *dst_b = if is_up {
+                                src_b.to_ascii_uppercase()
+                            } else {
+                                src_b.to_ascii_lowercase()
+                            };
+                        }
+                        self.regs[dst] = self.arena.alloc_inline_bytes(&buf[..raw.len()], line)?;
+                        return Ok(true);
+                    }
+                    if name_sym == syms.replace
+                        && argc == 2
+                        && let Some(from) = self.arena.bytes_of(self.regs[first], &self.intern)
+                        && let Some(to) = self.arena.bytes_of(self.regs[first + 1], &self.intern)
+                        && from.len() == 1
+                        && to.len() == 1
+                        && from[0].is_ascii()
+                        && to[0].is_ascii()
+                    {
+                        let (fb, tb) = (from[0], to[0]);
+                        let mut buf = [0u8; INLINE_TEXT_MAX];
+                        for (dst_b, &src_b) in buf.iter_mut().zip(raw) {
+                            *dst_b = if src_b == fb { tb } else { src_b };
+                        }
+                        self.regs[dst] = self.arena.alloc_inline_bytes(&buf[..raw.len()], line)?;
+                        return Ok(true);
+                    }
                     let mname = if name_sym == syms.upper {
                         "upper"
                     } else if name_sym == syms.lower {
@@ -3283,10 +3346,10 @@ impl Vm {
                         Value::Sym(sym) => Some(sym),
                         Value::Obj(kid) if kid.0 == self.last_key_obj => Some(self.last_key_sym),
                         other => {
-                            let Some(key) = self.arena.str_of(other, &self.intern) else {
+                            let Some(key) = self.arena.bytes_of(other, &self.intern) else {
                                 return Ok(false);
                             };
-                            let looked = self.intern.lookup(key);
+                            let looked = self.intern.lookup_bytes(key);
                             if let (Value::Obj(kid), Some(s)) = (other, looked) {
                                 self.last_key_obj = kid.0;
                                 self.last_key_sym = s;
@@ -4138,15 +4201,17 @@ impl Vm {
                     Value::Sym(sym) => sym,
                     Value::Obj(kid) if kid.0 == self.last_key_obj => self.last_key_sym,
                     _ => {
-                        let Some(k) = self.arena.str_of(idx, &self.intern) else {
+                        let Some(kb) = self.arena.bytes_of(idx, &self.intern) else {
                             return Err(KError::runtime(
                                 format!("Cannot assign index {} on map", self.arena.type_name(idx)),
                                 line,
                             ));
                         };
-                        let sym = match self.intern.lookup(k) {
+                        let sym = match self.intern.lookup_bytes(kb) {
                             Some(sym) => sym,
                             None => {
+                                let k = std::str::from_utf8(kb)
+                                    .map_err(|_| KError::runtime("Invalid UTF-8 key", line))?;
                                 let key = k.to_string();
                                 self.intern.intern(&key, line)?
                             }
@@ -4549,6 +4614,17 @@ fn run_pure_callback(
 /// Formats an int into a stack buffer, so templates allocate no temporary text.
 /// Both operands as floats when at least one is a float and both are numbers.
 #[inline(always)]
+#[inline(always)]
+fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > hay.len() {
+        return false;
+    }
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
 fn floats(x: Value, y: Value) -> Option<(f64, f64)> {
     match (x, y) {
         (Value::Float(p), Value::Float(q)) => Some((p, q)),

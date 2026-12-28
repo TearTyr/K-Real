@@ -2067,3 +2067,31 @@ print "{lit.a}|{inline.k}|{len(parsed.long)}|{len(heap)}|{len(bad)}"
     assert_eq!(exec(src).expect("json ok"), "1|2|32|43|45\n");
     assert!(exec("use json\njson.parse(123)\n").is_err());
 }
+
+#[test]
+fn bytes_fast_paths_unicode_and_map_get_inline() {
+    let src = r#"
+u = "hé✓"
+c0 = u.contains("")
+c1 = u.contains("é")
+c2 = u.contains("z")
+sw = u.starts_with("hé")
+ew = u.ends_with("✓")
+j1 = ["a", "b"].join(";")
+j2 = [].join(",")
+j3 = ["a", 1].join(":")
+long_j = ["0123456789abcdef", "0123456789abcdef"].join(",")
+m = { k1: 7 }
+g1 = m.get("k" + "1", 0)
+g2 = m.get("miss", 99)
+heap_k = "0123456789abcdef0123456789abcdef"
+m[heap_k] = 42
+g3 = m.get(heap_k, 0)
+print "{len(u)}|{c0}|{c1}|{c2}|{sw}|{ew}|{j1}|{j2}|{j3}|{len(long_j)}|{g1}|{g2}|{g3}"
+"#;
+    assert_eq!(
+        exec(src).expect("bytes fast paths ok"),
+        "3|true|true|false|true|true|a;b||a:1|33|7|99|42\n"
+    );
+    assert!(exec("m = {}\nprint m.get(123, 0)\n").is_err());
+}

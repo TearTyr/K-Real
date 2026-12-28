@@ -203,6 +203,11 @@ impl Arena {
 
     /// Number of characters, or `None` if `val` is not text.
     pub fn char_len(&mut self, val: Value, intern: &Interner) -> Option<usize> {
+        if let Value::Obj(id) = val
+            && let Some(Obj::InlineText(it)) = self.get(id)
+        {
+            return Some(it.as_bytes().iter().filter(|&&b| (b & 0xc0) != 0x80).count());
+        }
         let s = self.str_of(val, intern)?;
         let bytes = s.len();
         if bytes <= SHORT_TEXT {
@@ -249,6 +254,19 @@ impl Arena {
                 (start, end)
             }
         })
+    }
+
+    #[inline]
+    pub fn bytes_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a [u8]> {
+        match val {
+            Value::Sym(sym) => Some(intern.get(sym).as_bytes()),
+            Value::Obj(id) => match self.get(id) {
+                Some(Obj::Text(s)) => Some(s.as_bytes()),
+                Some(Obj::InlineText(it)) => Some(it.as_bytes()),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     pub fn str_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a str> {
