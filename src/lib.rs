@@ -3,7 +3,9 @@
 pub mod arena;
 pub mod ast;
 pub mod bundle;
+pub mod cache;
 pub mod dump;
+pub mod emit_arm64;
 pub mod error;
 pub mod fasthash;
 pub mod fuse;
@@ -12,6 +14,7 @@ pub mod intern;
 pub mod json;
 pub mod kir;
 pub mod lexer;
+pub mod lir;
 pub mod ownership;
 pub mod parser;
 pub mod regcode;

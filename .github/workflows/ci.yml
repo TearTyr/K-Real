@@ -221,6 +221,61 @@ jobs:
           done
           rm -rf "$bad"
 
+          if command -v node > /dev/null 2>&1; then
+            cat > "$RUNNER_TEMP/wasm_math.kr" <<'KR'
+when add_check(a, b):
+    return (a + b) * 2
+end
+when sum_to(n):
+    i = 0
+    s = 0
+    while i < n:
+        s += i
+        i += 1
+    end
+    return s
+end
+when neg_x(x):
+    return -x
+end
+when exact_div(a, b):
+    return a / b
+end
+when rem_x(a, b):
+    return a % b
+end
+KR
+            "$BIN" build --target wasm "$RUNNER_TEMP/wasm_math.kr" -o "$RUNNER_TEMP/wasm_math.wasm"
+            node -e '
+              const fs = require("fs");
+              const bytes = fs.readFileSync(process.argv[1]);
+              WebAssembly.compile(bytes).then(async mod => {
+                if (WebAssembly.Module.imports(mod).length !== 0) process.exit(1);
+                const inst = await WebAssembly.instantiate(mod);
+                const e = inst.exports;
+                const mustEq = (got, want, label) => {
+                  if (got !== want) { console.error(label, got, "!=", want); process.exit(1); }
+                };
+                const mustTrap = (fn, label) => {
+                  let trapped = false;
+                  try { fn(); } catch (_) { trapped = true; }
+                  if (!trapped) { console.error("expected trap:", label); process.exit(1); }
+                };
+                mustEq(e.add_check(2n, 3n), 10n, "add_check");
+                mustEq(e.sum_to(10n), 45n, "sum_to");
+                mustEq(e.neg_x(7n), -7n, "neg_x");
+                mustEq(e.exact_div(20n, 4n), 5n, "exact_div");
+                mustEq(e.rem_x(-7n, 3n), -1n, "rem_x");
+                mustTrap(() => e.add_check(9223372036854775807n, 1n), "add overflow");
+                mustTrap(() => e.neg_x(-9223372036854775808n), "neg overflow");
+                mustTrap(() => e.exact_div(10n, 0n), "div zero");
+                mustTrap(() => e.exact_div(5n, 2n), "inexact div");
+                mustTrap(() => e.rem_x(10n, 0n), "mod zero");
+                console.log("WASM AOT V8 execution & trap suite passed");
+              });
+            ' "$RUNNER_TEMP/wasm_math.wasm"
+          fi
+
           printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
           "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
           printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'

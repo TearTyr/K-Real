@@ -1897,3 +1897,78 @@ end
     let mut shapes = kreal::shape::ShapeTable::new();
     assert!(kreal::json::parse_json(&json, &mut arena, &mut intern, &mut shapes, 0).is_ok());
 }
+
+#[test]
+fn phase3_lir_linear_scan_arm64_emitter_and_store_cache() {
+    use kreal::cache::{StoreCache, StoreEntry, decode_entry, encode_entry};
+    use kreal::emit_arm64::{dump_arm64_hex, emit_arm64_func};
+    use kreal::lir::{LIR_NUM_REGS, dump_lir, lower_to_lir};
+    use kreal::ssa::{lower_func, optimize, verify_ssa};
+
+    let src = r#"
+when compute(a, b):
+    x = a + b
+    y = a - b
+    z = x * y
+    q = z / 2
+    r = z % 3
+    if q > r:
+        return -q
+    end
+    return r
+end
+"#;
+    let prog = kreal::compile_source(src).expect("compile");
+    let fc = prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "compute")
+        .expect("compute fn");
+    let mut ssa = lower_func(fc, &prog);
+    let _ = optimize(&mut ssa);
+    verify_ssa(&ssa).expect("verify ssa");
+
+    let lir = lower_to_lir(&ssa);
+    assert!(lir.stats.regs_used <= LIR_NUM_REGS);
+    assert_eq!(lir.deopt_snapshots.len(), ssa.blocks.len());
+    let lir_txt = dump_lir(&lir);
+    assert!(lir_txt.contains("lir compute"), "{lir_txt}");
+
+    let mc = emit_arm64_func(&lir).expect("emit arm64");
+    assert_eq!(mc.len() % 4, 0);
+    let words: Vec<u32> = mc
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    // Prologue starts with STP X29, X30, [SP, #-16]!
+    assert_eq!(words[0], 0xa9bf_7bfd);
+    // Ends with RET followed by cold BRK #1 trap stub
+    assert_eq!(words[words.len() - 2], 0xd65f_03c0);
+    assert_eq!(words[words.len() - 1], 0xd420_0020);
+    assert!(dump_arm64_hex("compute", &mc).contains("arm64 compute"));
+
+    // Store cache round-trip and tamper/version/hash checks
+    let entry = StoreEntry {
+        compiler_version: "0.4.0".to_string(),
+        source_hash: "abc123".to_string(),
+        iface_hash: "if1".to_string(),
+        body_hash: "bd1".to_string(),
+        caps: 0b101,
+        gec_bytes: vec![75, 82, 76, 3, 1, 2, 3],
+    };
+    let encoded = encode_entry(&entry).expect("encode cache");
+    let decoded = decode_entry(&encoded, "abc123", "0.4.0").expect("decode cache");
+    assert_eq!(decoded, entry);
+    assert!(decode_entry(&encoded, "wrong", "0.4.0").is_err());
+    assert!(decode_entry(&encoded, "abc123", "0.3.0").is_err());
+    let mut bad = encoded.clone();
+    let last = bad.len() - 1;
+    bad[last] ^= 0xff;
+    assert!(decode_entry(&bad, "abc123", "0.4.0").is_err());
+
+    let mut cache = StoreCache::new();
+    cache.insert(entry);
+    assert_eq!(cache.len(), 1);
+    assert!(cache.get("abc123", "0.4.0").is_some());
+    assert!(cache.get("abc123", "0.9.0").is_none());
+}
