@@ -66,7 +66,11 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
         return Err(KError::compile("Upvalue table exceeds 65535 entries", 0, 0));
     }
     if func.call_metas.len() > MAX_TABLE_LEN || func.model_metas.len() > MAX_TABLE_LEN {
-        return Err(KError::compile("Metadata table exceeds 65535 entries", 0, 0));
+        return Err(KError::compile(
+            "Metadata table exceeds 65535 entries",
+            0,
+            0,
+        ));
     }
     for cm in &func.call_metas {
         if cm.arg_names.len() > 255 {
