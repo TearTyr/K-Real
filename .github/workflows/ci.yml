@@ -222,29 +222,28 @@ jobs:
           rm -rf "$bad"
 
           if command -v node > /dev/null 2>&1; then
-            cat > "$RUNNER_TEMP/wasm_math.kr" <<'KR'
-when add_check(a, b):
-    return (a + b) * 2
-end
-when sum_to(n):
-    i = 0
-    s = 0
-    while i < n:
-        s += i
-        i += 1
-    end
-    return s
-end
-when neg_x(x):
-    return -x
-end
-when exact_div(a, b):
-    return a / b
-end
-when rem_x(a, b):
-    return a % b
-end
-KR
+            printf '%s\n' \
+              'when add_check(a, b):' \
+              '    return (a + b) * 2' \
+              'end' \
+              'when sum_to(n):' \
+              '    i = 0' \
+              '    s = 0' \
+              '    while i < n:' \
+              '        s += i' \
+              '        i += 1' \
+              '    end' \
+              '    return s' \
+              'end' \
+              'when neg_x(x):' \
+              '    return -x' \
+              'end' \
+              'when exact_div(a, b):' \
+              '    return a / b' \
+              'end' \
+              'when rem_x(a, b):' \
+              '    return a % b' \
+              'end' > "$RUNNER_TEMP/wasm_math.kr"
             "$BIN" build --target wasm "$RUNNER_TEMP/wasm_math.kr" -o "$RUNNER_TEMP/wasm_math.wasm"
             node -e '
               const fs = require("fs");
