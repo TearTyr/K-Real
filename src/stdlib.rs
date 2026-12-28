@@ -55,8 +55,19 @@ pub fn call_builtin(
         }
         "text" => {
             expect_argc("text", 1, args.len(), line)?;
-            let out = ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes);
-            ctx.arena.alloc_text(out, line)
+            match args[0] {
+                Value::Int(n) => {
+                    let mut buf = [0u8; 20];
+                    let s = crate::vm::itoa(n, &mut buf);
+                    ctx.arena.alloc_text_str(s, line)
+                }
+                Value::Bool(b) => ctx.arena.alloc_text_str(if b { "true" } else { "false" }, line),
+                Value::None => ctx.arena.alloc_text_str("none", line),
+                other => {
+                    let out = ctx.arena.display_raw(other, ctx.intern, ctx.shapes);
+                    ctx.arena.alloc_text(out, line)
+                }
+            }
         }
         "num" => {
             expect_argc("num", 1, args.len(), line)?;
@@ -351,7 +362,7 @@ pub fn call_text_method(
         }
         "trim" => {
             expect_argc(method, 0, args.len(), line)?;
-            ctx.arena.alloc_text(s.trim().to_string(), line)
+            ctx.arena.alloc_text_str(s.trim(), line)
         }
         "contains" => {
             expect_argc(method, 1, args.len(), line)?;
@@ -473,10 +484,14 @@ pub fn call_text_method(
             ctx.arena.alloc_text(out, line)
         }
         "slice" => {
-            let chars: Vec<char> = s.chars().collect();
-            let (start, end) = resolve_slice_bounds(args, chars.len(), ctx.arena, "slice", line)?;
-            let sliced: String = chars[start..end].iter().collect();
-            ctx.arena.alloc_text(sliced, line)
+            if s.is_ascii() {
+                let (start, end) = resolve_slice_bounds(args, s.len(), ctx.arena, "slice", line)?;
+                return ctx.arena.alloc_text_str(&s[start..end], line);
+            }
+            let count = s.chars().count();
+            let (start, end) = resolve_slice_bounds(args, count, ctx.arena, "slice", line)?;
+            let sliced: String = s.chars().skip(start).take(end - start).collect();
+            ctx.arena.alloc_text_str(&sliced, line)
         }
         "code" => {
             expect_argc(method, 0, args.len(), line)?;

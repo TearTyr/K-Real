@@ -331,13 +331,13 @@ impl Arena {
         }
     }
 
-    pub fn is_truthy(&self, val: Value, intern: &Interner) -> bool {
+    pub fn is_truthy(&self, val: Value, _intern: &Interner) -> bool {
         match val {
             Value::Bool(b) => b,
             Value::None | Value::Uninit => false,
             Value::Int(n) => n != 0,
             Value::Float(f) => f != 0.0 && !f.is_nan(),
-            Value::Sym(sym) => !intern.get(sym).is_empty(),
+            Value::Sym(sym) => sym.0 != 0,
             Value::Fn(_) | Value::Builtin(_) | Value::Module(_) => true,
             Value::Obj(id) => match self.get(id) {
                 Some(Obj::Text(s)) => !s.is_empty(),
@@ -415,11 +415,27 @@ impl Arena {
 
     /// Iterative structural equality (never recurses on the native stack).
     pub fn values_equal(&self, a: Value, b: Value, intern: &Interner, shapes: &ShapeTable) -> bool {
-        // Scalars first, so comparing them never allocates the work stack.
+        // Scalars, text pairs, and identical handles first to avoid allocating the work stack.
         match (a, b) {
+            (Value::Int(i), Value::Int(j)) => return i == j,
+            (Value::Float(i), Value::Float(j)) => return i == j,
+            (Value::Int(i), Value::Float(j)) => return (i as f64) == j,
+            (Value::Float(i), Value::Int(j)) => return i == (j as f64),
             (Value::Sym(i), Value::Sym(j)) => return i == j,
             (Value::Bool(i), Value::Bool(j)) => return i == j,
             (Value::None, Value::None) => return true,
+            (Value::Fn(i), Value::Fn(j)) => return i == j,
+            (Value::Builtin(i), Value::Builtin(j)) => return i == j,
+            (Value::Module(i), Value::Module(j)) => return i == j,
+            (Value::Obj(i), Value::Obj(j)) if i == j => return true,
+            (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => {
+                let sb = intern.get(s).as_bytes();
+                return match self.get(o) {
+                    Some(Obj::Text(t)) => t.as_bytes() == sb,
+                    Some(Obj::InlineText(t)) => t.as_bytes() == sb,
+                    _ => false,
+                };
+            }
             _ => {}
         }
         let mut stack = vec![(a, b, 0usize)];
@@ -440,20 +456,21 @@ impl Arena {
                 (Value::Module(i), Value::Module(j)) if i == j => {}
                 (Value::Obj(i), Value::Obj(j)) if i == j => {}
                 (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => {
+                    let sb = intern.get(s).as_bytes();
                     match self.get(o) {
-                        Some(Obj::Text(t)) if t.as_str() == intern.get(s) => {}
-                        Some(Obj::InlineText(t)) if t.as_str() == intern.get(s) => {}
+                        Some(Obj::Text(t)) if t.as_bytes() == sb => {}
+                        Some(Obj::InlineText(t)) if t.as_bytes() == sb => {}
                         _ => return false,
                     }
                 }
                 (Value::Obj(i), Value::Obj(j)) => match (self.get(i), self.get(j)) {
                     (Some(Obj::Text(s1)), Some(Obj::Text(s2))) if s1 == s2 => {}
                     (Some(Obj::InlineText(s1)), Some(Obj::InlineText(s2)))
-                        if s1.as_str() == s2.as_str() => {}
+                        if s1.as_bytes() == s2.as_bytes() => {}
                     (Some(Obj::Text(s1)), Some(Obj::InlineText(s2)))
-                        if s1.as_str() == s2.as_str() => {}
+                        if s1.as_bytes() == s2.as_bytes() => {}
                     (Some(Obj::InlineText(s1)), Some(Obj::Text(s2)))
-                        if s1.as_str() == s2.as_str() => {}
+                        if s1.as_bytes() == s2.as_bytes() => {}
                     (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
                         for (&v1, &v2) in l1.iter().zip(l2.iter()) {
                             stack.push((v1, v2, depth + 1));

@@ -2117,3 +2117,46 @@ print "{a}|{b}|{c}|{d}|{e}|{f}|{g}"
     );
     assert!(exec("print 5 % 0\n").is_err());
 }
+
+#[test]
+fn batch5_fast_paths_and_edge_cases() {
+    let src = r#"
+print "{text(42)}|{text(-99)}|{text(true)}|{text(false)}|{text(none)}"
+s1 = "  hi  ".trim()
+s2 = "abcdef".slice(1, 4)
+s3 = "héllo✓".slice(1, 5)
+s4 = "héllo✓".slice(-3)
+print "{s1}|{s2}|{s3}|{s4}"
+if "":
+    t1 = true
+else:
+    t1 = false
+end
+if "a":
+    t2 = true
+else:
+    t2 = false
+end
+e1 = ("h" + "é✓") == "hé✓"
+e2 = num("nan") == num("nan")
+e3 = 0.0 == -0.0
+e4 = 1 == 1.0
+xs = [1]
+ys = [1]
+e5 = xs == xs
+e6 = xs != ys
+i1 = "é" in ("h" + "é✓")
+i2 = "" in "a"
+m = { k1: 7 }
+i3 = ("k" + "1") in m
+mv = m["k" + "1"]
+print "{t1}|{t2}|{e1}|{e2}|{e3}|{e4}|{e5}|{e6}|{i1}|{i2}|{i3}|{mv}"
+print 42
+print "ok"
+"#;
+    assert_eq!(
+        exec(src).expect("batch5 ok"),
+        "42|-99|true|false|none\nhi|bcd|éllo|lo✓\nfalse|true|true|false|true|true|true|false|true|true|true|7\n42\nok\n"
+    );
+    assert!(exec("m = {}\nprint m[\"missing\"]\n").is_err());
+}

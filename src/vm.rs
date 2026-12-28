@@ -1115,6 +1115,10 @@ impl Vm {
                     let y = self.regs[cur_base + c];
                     let eq = match (x, y) {
                         (Value::Int(i), Value::Int(j)) => i == j,
+                        (Value::Sym(i), Value::Sym(j)) => i == j,
+                        (Value::Bool(i), Value::Bool(j)) => i == j,
+                        (Value::None, Value::None) => true,
+                        (Value::Obj(i), Value::Obj(j)) if i == j => true,
                         _ => self.arena.values_equal(x, y, &self.intern, &self.shapes),
                     };
                     self.regs[cur_base + a] = Value::Bool(eq);
@@ -1126,6 +1130,10 @@ impl Vm {
                     let y = self.regs[cur_base + c];
                     let neq = match (x, y) {
                         (Value::Int(i), Value::Int(j)) => i != j,
+                        (Value::Sym(i), Value::Sym(j)) => i != j,
+                        (Value::Bool(i), Value::Bool(j)) => i != j,
+                        (Value::None, Value::None) => false,
+                        (Value::Obj(i), Value::Obj(j)) if i == j => false,
                         _ => !self.arena.values_equal(x, y, &self.intern, &self.shapes),
                     };
                     self.regs[cur_base + a] = Value::Bool(neq);
@@ -1146,7 +1154,15 @@ impl Vm {
                     r
                 }
                 OP_JMP_IF_FALSE => {
-                    if !self.arena.is_truthy(self.regs[cur_base + a], &self.intern) {
+                    let cond = self.regs[cur_base + a];
+                    let truthy = match cond {
+                        Value::Bool(b) => b,
+                        Value::Int(n) => n != 0,
+                        Value::None | Value::Uninit => false,
+                        Value::Sym(sym) => sym.0 != 0,
+                        _ => self.arena.is_truthy(cond, &self.intern),
+                    };
+                    if !truthy {
                         let target = aux as usize;
                         let r = if target <= inst_ip && self.fuel.is_some() {
                             let line = self.line_of(cur_func, inst_ip);
@@ -1163,7 +1179,15 @@ impl Vm {
                     }
                 }
                 OP_JMP_IF_TRUE => {
-                    if self.arena.is_truthy(self.regs[cur_base + a], &self.intern) {
+                    let cond = self.regs[cur_base + a];
+                    let truthy = match cond {
+                        Value::Bool(b) => b,
+                        Value::Int(n) => n != 0,
+                        Value::None | Value::Uninit => false,
+                        Value::Sym(sym) => sym.0 != 0,
+                        _ => self.arena.is_truthy(cond, &self.intern),
+                    };
+                    if truthy {
                         let target = aux as usize;
                         let r = if target <= inst_ip && self.fuel.is_some() {
                             let line = self.line_of(cur_func, inst_ip);
@@ -1226,8 +1250,10 @@ impl Vm {
                             && new_base + callee_max <= self.regs.len()
                         {
                             let arg_start = cur_base + a + 1;
-                            for idx in 0..b {
-                                self.regs[new_base + idx] = self.regs[arg_start + idx];
+                            if b == 1 {
+                                self.regs[new_base] = self.regs[arg_start];
+                            } else if b > 0 {
+                                self.regs.copy_within(arg_start..arg_start + b, new_base);
                             }
                             if b < callee_max {
                                 self.regs[new_base + b..new_base + callee_max].fill(Value::None);
@@ -1344,7 +1370,11 @@ impl Vm {
                 }
                 OP_BUILD_LIST => {
                     let line = self.line_of(cur_func, inst_ip);
-                    let items = self.regs[cur_base + b..cur_base + b + c].to_vec();
+                    let items = if c == 0 {
+                        Vec::new()
+                    } else {
+                        self.regs[cur_base + b..cur_base + b + c].to_vec()
+                    };
                     let r = self
                         .arena
                         .alloc_list(items, line)
@@ -1572,8 +1602,11 @@ impl Vm {
                         if argc == usize::from(meta.param_len)
                             && new_base + callee_max <= self.regs.len()
                         {
-                            for idx in 0..argc {
-                                self.regs[new_base + idx] = self.regs[obj_reg + idx];
+                            if argc == 2 {
+                                self.regs[new_base] = self.regs[obj_reg];
+                                self.regs[new_base + 1] = self.regs[obj_reg + 1];
+                            } else {
+                                self.regs.copy_within(obj_reg..obj_reg + argc, new_base);
                             }
                             if argc < callee_max {
                                 self.regs[new_base + argc..new_base + callee_max].fill(Value::None);
@@ -2351,11 +2384,19 @@ impl Vm {
                 self.regs[base + a] = self.arena.alloc_closure(child_id, uvs, line)?;
             }
             Op::Print => {
-                let mut text =
-                    self.arena
-                        .display_raw(self.regs[base + a], &self.intern, &self.shapes);
-                text.push('\n');
-                host.write_out(&text);
+                let val = self.regs[base + a];
+                if let Some(s) = self.arena.str_of(val, &self.intern) {
+                    host.write_out(s);
+                    host.write_out("\n");
+                } else if let Value::Int(n) = val {
+                    let mut buf = [0u8; 20];
+                    host.write_out(itoa(n, &mut buf));
+                    host.write_out("\n");
+                } else {
+                    let mut text = self.arena.display_raw(val, &self.intern, &self.shapes);
+                    text.push('\n');
+                    host.write_out(&text);
+                }
             }
             Op::Show => {
                 let val = self.regs[base + a];
@@ -4153,16 +4194,26 @@ impl Vm {
                     Ok(list[pos])
                 }
                 Some(Obj::Map(map)) => {
-                    let Some(k) = self.arena.str_of(idx, &self.intern) else {
-                        return Err(KError::runtime(
-                            format!("Cannot index map with {}", self.arena.type_name(idx)),
-                            line,
-                        ));
+                    let sym = match idx {
+                        Value::Sym(s) => Some(s),
+                        Value::Obj(kid) if kid.0 == self.last_key_obj => Some(self.last_key_sym),
+                        _ => {
+                            let Some(kb) = self.arena.bytes_of(idx, &self.intern) else {
+                                return Err(KError::runtime(
+                                    format!(
+                                        "Cannot index map with {}",
+                                        self.arena.type_name(idx)
+                                    ),
+                                    line,
+                                ));
+                            };
+                            self.intern.lookup_bytes(kb)
+                        }
                     };
-                    self.intern
-                        .lookup(k)
-                        .and_then(|sym| map.get(sym, &self.shapes))
-                        .ok_or_else(|| KError::runtime(format!("Map has no key '{k}'"), line))
+                    sym.and_then(|s| map.get(s, &self.shapes)).ok_or_else(|| {
+                        let k = self.arena.str_of(idx, &self.intern).unwrap_or("");
+                        KError::runtime(format!("Map has no key '{k}'"), line)
+                    })
                 }
                 _ => Err(KError::runtime(
                     format!(
@@ -4255,21 +4306,24 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn exec_add_slow(&mut self, a: Value, b: Value, line: usize) -> Result<Value, KError> {
-        if let (Some(sx), Some(sy)) = (
-            self.arena.str_of(a, &self.intern),
-            self.arena.str_of(b, &self.intern),
+        if let (Some(bx), Some(by)) = (
+            self.arena.bytes_of(a, &self.intern),
+            self.arena.bytes_of(b, &self.intern),
         ) {
-            let total = sx.len().saturating_add(sy.len());
+            let total = bx.len().saturating_add(by.len());
             if total <= INLINE_TEXT_MAX {
                 let mut buf = [0u8; INLINE_TEXT_MAX];
-                buf[..sx.len()].copy_from_slice(sx.as_bytes());
-                buf[sx.len()..total].copy_from_slice(sy.as_bytes());
+                buf[..bx.len()].copy_from_slice(bx);
+                buf[bx.len()..total].copy_from_slice(by);
                 return self.arena.alloc_inline_bytes(&buf[..total], line);
             }
             let mut joined = String::with_capacity(total);
-            joined.push_str(sx);
-            joined.push_str(sy);
-            return self.arena.alloc_text(joined, line);
+            if let (Ok(sx), Ok(sy)) = (std::str::from_utf8(bx), std::str::from_utf8(by)) {
+                joined.push_str(sx);
+                joined.push_str(sy);
+                return self.arena.alloc_text(joined, line);
+            }
+            return Err(KError::runtime("Invalid UTF-8 text", line));
         }
         match (a, b) {
             (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x + y)),
@@ -4415,8 +4469,8 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn exec_in(&self, needle: Value, container: Value, line: usize) -> Result<Value, KError> {
-        if let Some(s) = self.arena.str_of(container, &self.intern) {
-            let Some(sub) = self.arena.str_of(needle, &self.intern) else {
+        if let Some(hay) = self.arena.bytes_of(container, &self.intern) {
+            let Some(sub) = self.arena.bytes_of(needle, &self.intern) else {
                 return Err(KError::runtime(
                     format!(
                         "'in' on text requires text needle, got {}",
@@ -4425,7 +4479,7 @@ impl Vm {
                     line,
                 ));
             };
-            return Ok(Value::Bool(s.contains(sub)));
+            return Ok(Value::Bool(bytes_contains(hay, sub)));
         }
         let found = match container {
             Value::Obj(id) => match self.arena.get(id) {
@@ -4434,7 +4488,7 @@ impl Vm {
                         .values_equal(item, needle, &self.intern, &self.shapes)
                 }),
                 Some(Obj::Map(map)) => {
-                    let Some(k) = self.arena.str_of(needle, &self.intern) else {
+                    let Some(kb) = self.arena.bytes_of(needle, &self.intern) else {
                         return Err(KError::runtime(
                             format!(
                                 "'in' on map requires text key, got {}",
@@ -4444,7 +4498,7 @@ impl Vm {
                         ));
                     };
                     self.intern
-                        .lookup(k)
+                        .lookup_bytes(kb)
                         .is_some_and(|sym| map.contains_key(sym, &self.shapes))
                 }
                 _ => {
