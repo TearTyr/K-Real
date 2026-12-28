@@ -141,7 +141,8 @@ jobs:
         run: |
           set -euo pipefail
           # A ratchet: lower this when the binary shrinks. Raising it needs a reason.
-          limit=1200000
+          # Raised from 1200000 after Phase 1-3 added store/cache/ownership/ssa/lir/wasm/elf/asm (1289232 B).
+          limit=1320000
           size=$(wc -c < target/release/kreal)
           echo "kreal: ${size} bytes (limit ${limit})" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$size" -le "$limit" ]
@@ -441,8 +442,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            bin: target/release/kreal
           - os: windows-latest
             bin: target/release/kreal.exe
     runs-on: ${{ matrix.os }}

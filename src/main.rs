@@ -10,9 +10,7 @@ use kreal::gec::{decode_gec, encode_gec, is_gec_bytes};
 use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
-use kreal::{
-    NativeHost, Session, disassemble_source, run_file_source,
-};
+use kreal::{NativeHost, Session, disassemble_source, run_file_source};
 use kreal::{dump, parser};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -72,7 +70,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let mut host = NativeHost::with_entry(false, false, Vec::new(), Some(input));
             let program = compile_bundle(&src, input, &mut host).map_err(|e| e.to_string())?;
             let bytes = match target {
-                "wasm" => kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?,
+                "wasm" => {
+                    kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?
+                }
                 "elf-arm64" | "elf-x64" => emit_elf_target(&program, target)?,
                 _ => encode_gec(&program).map_err(|e| e.to_string())?,
             };
@@ -88,8 +88,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             }
             if json {
                 let mut out = format!("{{\"bytes\":{nbytes},\"ok\":true,\"output\":");
-                kreal::json::push_json_string(&mut out, &output, 0)
-                    .map_err(|e| e.to_string())?;
+                kreal::json::push_json_string(&mut out, &output, 0).map_err(|e| e.to_string())?;
                 println!("{out},\"target\":\"{target}\"}}");
             } else {
                 println!("Built {output}");
@@ -110,26 +109,26 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let kind = match args.get(2).map(String::as_str) {
                 Some(k @ ("--tokens" | "--ast" | "--ir" | "--lir" | "--asm" | "--x64")) => k,
                 _ => {
-                    return Err("Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>".to_string());
+                    return Err(
+                        "Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>"
+                            .to_string(),
+                    );
                 }
             };
-            let path = args
-                .get(3)
-                .map(String::as_str)
-                .ok_or_else(|| "Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>".to_string())?;
+            let path = args.get(3).map(String::as_str).ok_or_else(|| {
+                "Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>".to_string()
+            })?;
             if matches!(kind, "--ir" | "--lir" | "--asm" | "--x64") {
                 let bytes = fs::read(path)
                     .map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
-                let program = if is_gec_bytes(&bytes)
-                    || path.ends_with(".gec")
-                    || path.ends_with(".krc")
-                {
-                    decode_gec(&bytes).map_err(|e| e.to_string())?
-                } else {
-                    let src = String::from_utf8(bytes)
-                        .map_err(|_| format!("IoError — '{path}' is not valid UTF-8"))?;
-                    kreal::compile_source(&src).map_err(|e| e.to_string())?
-                };
+                let program =
+                    if is_gec_bytes(&bytes) || path.ends_with(".gec") || path.ends_with(".krc") {
+                        decode_gec(&bytes).map_err(|e| e.to_string())?
+                    } else {
+                        let src = String::from_utf8(bytes)
+                            .map_err(|_| format!("IoError — '{path}' is not valid UTF-8"))?;
+                        kreal::compile_source(&src).map_err(|e| e.to_string())?
+                    };
                 if kind == "--ir" {
                     print!("{}", kreal::ssa::dump_ir(&program, true));
                 } else {
@@ -401,8 +400,8 @@ fn parse_check_args(rest: &[String]) -> Result<(&str, bool), KError> {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let path = path
-        .ok_or_else(|| KError::io("Missing file path for 'kreal check [--json] <file.kr>'"))?;
+    let path =
+        path.ok_or_else(|| KError::io("Missing file path for 'kreal check [--json] <file.kr>'"))?;
     Ok((path, json))
 }
 
@@ -419,8 +418,8 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
     match res {
         Ok(summary) => {
             if json {
-                let out = kreal::store::summary_json(&summary, Some(path))
-                    .map_err(|e| e.to_string())?;
+                let out =
+                    kreal::store::summary_json(&summary, Some(path)).map_err(|e| e.to_string())?;
                 println!("{out}");
             } else {
                 println!("OK: {path}");
@@ -449,12 +448,8 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
     }
     let cfg = parse_run_args(&forward).map_err(|e| e.to_string())?;
     let src = read_file(cfg.path).map_err(|e| e.to_string())?;
-    let mut host = NativeHost::with_entry(
-        cfg.allow_fs,
-        cfg.allow_env,
-        cfg.script_args,
-        Some(cfg.path),
-    );
+    let mut host =
+        NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
     let program = kreal::compile_source(&src).map_err(|e| e.to_string())?;
     let mut vm = kreal::vm::Vm::new(program);
     vm.set_fuel(cfg.fuel);
@@ -489,7 +484,10 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
 }
 
 fn run_map_cmd(rest: &[String]) -> Result<(), String> {
-    let (flag, path) = match (rest.first().map(String::as_str), rest.get(1).map(String::as_str)) {
+    let (flag, path) = match (
+        rest.first().map(String::as_str),
+        rest.get(1).map(String::as_str),
+    ) {
         (Some(f @ ("--sig" | "--own")), Some(p)) if rest.len() == 2 => (f, p),
         _ => return Err("Usage: kreal map --sig|--own <file.kr>".to_string()),
     };
@@ -540,8 +538,10 @@ fn emit_elf_target(program: &kreal::regcode::Program, target: &str) -> Result<Ve
         .find(|f| f.name == "main")
         .or_else(|| {
             program.funcs.iter().enumerate().find_map(|(idx, f)| {
-                (idx as u32 != program.entry_func && !f.name.starts_with('<') && f.params.is_empty())
-                    .then_some(f)
+                (idx as u32 != program.entry_func
+                    && !f.name.starts_with('<')
+                    && f.params.is_empty())
+                .then_some(f)
             })
         })
         .ok_or_else(|| "No zero-arg pure i64 'main' function found for ELF target".to_string())?;

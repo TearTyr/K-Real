@@ -2443,8 +2443,8 @@ impl Vm {
             let orig_funcs = self.program.funcs.len();
             let orig_tests = self.program.tests.len();
             let (entry_fid, exports) = compile_module_into(&stmts, &mut self.program, scope_id)?;
-            if let Err(err) = verify_funcs_from(&self.program, orig_funcs)
-                .and_then(|()| self.sync_tables(line))
+            if let Err(err) =
+                verify_funcs_from(&self.program, orig_funcs).and_then(|()| self.sync_tables(line))
             {
                 self.program.truncate_consts(orig_consts);
                 while self.program.global_names.len() > orig_globals {

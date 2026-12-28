@@ -86,9 +86,13 @@ impl Host for OverlayHost {
         if self.truncated {
             return;
         }
-        let room = self.budget.max_output_bytes.saturating_sub(self.output.len());
+        let room = self
+            .budget
+            .max_output_bytes
+            .saturating_sub(self.output.len());
         if text.len() > room {
-            self.output.push_str(&text[..floor_char_boundary(text, room)]);
+            self.output
+                .push_str(&text[..floor_char_boundary(text, room)]);
             self.truncated = true;
             return;
         }

@@ -122,12 +122,7 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
                     RAX,
                 );
                 emit_test_rr(&mut code, RAX, RAX);
-                emit_jcc_fixup(
-                    &mut code,
-                    &mut fixups,
-                    CC_E,
-                    Label::Block(else_bb as usize),
-                );
+                emit_jcc_fixup(&mut code, &mut fixups, CC_E, Label::Block(else_bb as usize));
                 emit_jmp_fixup(&mut code, &mut fixups, Label::Block(then_bb as usize));
             }
             SsaTerm::Unreachable => emit_jmp_fixup(&mut code, &mut fixups, Label::Trap),
@@ -243,13 +238,7 @@ fn emit_op(
             store_val(code, local_slots, reg_spill_base, dst, RAX);
         }
         SsaOp::StoreLocal(r, src) => {
-            load_val(
-                code,
-                local_slots,
-                reg_spill_base,
-                loc_of(lir, src),
-                RAX,
-            );
+            load_val(code, local_slots, reg_spill_base, loc_of(lir, src), RAX);
             emit_store_rsp(code, i32::from(r) * 8, RAX);
         }
         SsaOp::Neg(x) => {

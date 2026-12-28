@@ -139,8 +139,7 @@ fn read_str(buf: &[u8], pos: &mut usize) -> Result<String, KError> {
     let len_bytes = buf
         .get(*pos..pos.saturating_add(4))
         .ok_or_else(|| KError::io("Truncated cache string length"))?;
-    let len =
-        u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+    let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
     *pos += 4;
     let end = pos
         .checked_add(len)

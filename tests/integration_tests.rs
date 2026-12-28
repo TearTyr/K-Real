@@ -1565,8 +1565,8 @@ end
     assert_eq!(unimported.caps.0, 0);
 
     let json = summary_json(&s, Some("app.kr")).expect("summary json");
-    let err_j = error_json(&kreal::error::KError::parse("bad", 2, 4), Some("app.kr"))
-        .expect("error json");
+    let err_j =
+        error_json(&kreal::error::KError::parse("bad", 2, 4), Some("app.kr")).expect("error json");
     let mut arena = kreal::arena::Arena::new();
     let mut intern = kreal::intern::Interner::new();
     let mut shapes = kreal::shape::ShapeTable::new();
@@ -1677,7 +1677,7 @@ print sum_to(10)
         .iter()
         .find(|f| f.name == "calc")
         .expect("calc fn");
-    let mut calc_raw = lower_func(calc_fn, &prog);
+    let calc_raw = lower_func(calc_fn, &prog);
     verify_ssa(&calc_raw).expect("verify raw calc");
     let mut calc_opt = calc_raw.clone();
     let stats = optimize(&mut calc_opt);
@@ -1936,7 +1936,12 @@ end
 
     let mc = emit_arm64_func(&lir).expect("emit arm64");
     assert_eq!(mc.len() % 4, 0);
-    let words: Vec<u32> = mc.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+    let words: Vec<u32> = mc
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
     // Prologue starts with STP X29, X30, [SP, #-16]!
     assert_eq!(words[0], 0xa9bf_7bfd);
     // Ends with RET followed by cold BRK #1 trap stub

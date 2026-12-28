@@ -69,7 +69,11 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     let total_slots = local_slots.saturating_add(lir.spill_slots);
     let frame_bytes = total_slots.saturating_mul(8).next_multiple_of(16);
     if frame_bytes > 4080 {
-        return Err(KError::compile("ARM64 stack frame exceeds 4080 bytes", 0, 0));
+        return Err(KError::compile(
+            "ARM64 stack frame exceeds 4080 bytes",
+            0,
+            0,
+        ));
     }
 
     let mut code: Vec<u32> = Vec::new();
