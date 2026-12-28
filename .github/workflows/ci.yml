@@ -51,6 +51,11 @@ jobs:
               exit 1
             fi
           done
+          # `! command` never fails a `set -e` script, so it cannot be used as a check.
+          if grep -nE '^[[:space:]]*![[:space:]]' .github/workflows/*.yml; then
+            echo "Use must_fail (or if/exit) for negative checks, not '!'" >&2
+            exit 1
+          fi
           bash -n benchmarks/*.sh
           python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py
 
@@ -131,10 +136,30 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release
 
+      - name: Binary size budget
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          # A ratchet: lower this when the binary shrinks. Raising it needs a reason.
+          limit=1200000
+          size=$(wc -c < target/release/kreal)
+          echo "kreal: ${size} bytes (limit ${limit})" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$size" -le "$limit" ]
+
       - name: Verify examples, parity, 3-stage bootstrap, sandbox, fuel, dump, and REPL
         run: |
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          # `! cmd` never trips `set -e`, so negative checks go through here. Exit
+          # status must be exactly 1: a panic or signal is a failure too.
+          must_fail() {
+            local status=0
+            "$@" > /dev/null 2>&1 || status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "expected exit 1, got $status: $*" >&2
+              exit 1
+            fi
+          }
           for ex in examples/*.kr; do
             "$BIN" check "$ex"
             "$BIN" run "$ex" > /dev/null
@@ -170,29 +195,29 @@ jobs:
           cmp "$RUNNER_TEMP/basics.gec" "$RUNNER_TEMP/basics_b.gec"
 
           # Negative gates: dump CLI, corrupt .gec, sandbox permissions, fuel cap, invalid self-host builds
-          ! "$BIN" dump --tokens > /dev/null 2>&1
-          "$BIN" dump --tokens 2>&1 | grep -q "Usage: kreal dump"
-          ! "$BIN" dump --bad examples/basics.kr > /dev/null 2>&1
-          "$BIN" dump --bad examples/basics.kr 2>&1 | grep -q "Usage: kreal dump"
+          must_fail "$BIN" dump --tokens
+          { "$BIN" dump --tokens 2>&1 || true; } | grep -q "Usage: kreal dump"
+          must_fail "$BIN" dump --bad examples/basics.kr
+          { "$BIN" dump --bad examples/basics.kr 2>&1 || true; } | grep -q "Usage: kreal dump"
 
           cp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_bad.gec"
           python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-1]^=0xff; open(p,"wb").write(b)' "$RUNNER_TEMP/tickets_bad.gec"
-          ! "$BIN" run "$RUNNER_TEMP/tickets_bad.gec" > /dev/null 2>&1
+          must_fail "$BIN" run "$RUNNER_TEMP/tickets_bad.gec"
 
           printf 'use sys.fs\nprint fs.exists(".")\n' > "$RUNNER_TEMP/fs_deny.kr"
-          ! "$BIN" run "$RUNNER_TEMP/fs_deny.kr" > /dev/null 2>&1
+          must_fail "$BIN" run "$RUNNER_TEMP/fs_deny.kr"
           printf 'use sys\nprint sys.env("PATH")\n' > "$RUNNER_TEMP/env_deny.kr"
-          ! "$BIN" run "$RUNNER_TEMP/env_deny.kr" > /dev/null 2>&1
+          must_fail "$BIN" run "$RUNNER_TEMP/env_deny.kr"
           printf 'while true:\nend\n' > "$RUNNER_TEMP/spin.kr"
-          ! "$BIN" run --fuel 500 "$RUNNER_TEMP/spin.kr" > /dev/null 2>&1
+          must_fail "$BIN" run --fuel 500 "$RUNNER_TEMP/spin.kr"
 
           bad="$(mktemp -d)"
           printf 'break\n' > "$bad/bad.kr"
           printf 'use "./b.kr"\n' > "$bad/a.kr"
           printf 'use "./a.kr"\n' > "$bad/b.kr"
           for target in "$bad/bad.kr" "$bad/a.kr"; do
-            ! "$BIN" build "$target" -o "$bad/out.gec" > /dev/null 2>&1
-            ! "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- "$target" -o "$bad/out.gec" > /dev/null 2>&1
+            must_fail "$BIN" build "$target" -o "$bad/out.gec"
+            must_fail "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- "$target" -o "$bad/out.gec"
           done
           rm -rf "$bad"
 
@@ -220,6 +245,9 @@ jobs:
           set -euo pipefail
           cargo build --locked --release
           python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 400 --seed 20261227
+          cargo build --locked --release --features gc-stress --target-dir target/stress
+          python3 benchmarks/crossfuzz.py --bin ./target/release/kreal \
+            --also ./target/stress/release/kreal --count 500 --seed 20261227
 
   targets-and-wasm:
     runs-on: ubuntu-latest

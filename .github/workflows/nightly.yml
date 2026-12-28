@@ -30,6 +30,10 @@ jobs:
           set -euo pipefail
           cargo build --locked --release
           python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 2000 --seed 20261227
+          cargo build --locked --release --features gc-stress --target-dir target/stress
+          # A new seed range each run, so the weekly job keeps finding new programs.
+          python3 benchmarks/crossfuzz.py --bin ./target/release/kreal \
+            --also ./target/stress/release/kreal --count 3000 --seed "$((GITHUB_RUN_NUMBER * 10000))"
           if git rev-parse HEAD~1 > /dev/null 2>&1; then
             prev="$(mktemp -d)"
             git worktree add "$prev" HEAD~1
