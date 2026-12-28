@@ -2045,3 +2045,23 @@ print "{sum}|{last}|{bit.shr(-1, 60)}|{bit.bnot(0)}"
     assert!(exec("use bit\nprint bit.band(1, \"x\")\n").is_err());
     assert!(exec("xs = []\nxs.pop()\n").is_err());
 }
+
+#[test]
+fn json_parse_zero_copy_preserves_text_and_errors() {
+    let src = r#"
+use json
+lit = json.parse("{\"a\":1}")
+inline = json.parse("{\"k\":" + "2}")
+heap = "{\"long\":\"" + "abcdefghijklmnopqrstuvwxyz012345" + "\"}"
+parsed = json.parse(heap)
+bad = "{\"bad\":true," + "abcdefghijklmnopqrstuvwxyz012345}"
+try:
+    json.parse(bad)
+catch e:
+    assert e.contains("string key")
+end
+print "{lit.a}|{inline.k}|{len(parsed.long)}|{len(heap)}|{len(bad)}"
+"#;
+    assert_eq!(exec(src).expect("json ok"), "1|2|32|43|45\n");
+    assert!(exec("use json\njson.parse(123)\n").is_err());
+}

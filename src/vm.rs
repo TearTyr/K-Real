@@ -2005,7 +2005,7 @@ impl Vm {
     ) -> Result<(), KError> {
         if count <= 8 {
             let ic_slot = ((func_id as usize).wrapping_mul(31) ^ inst_ip) & (MAP_IC_SIZE - 1);
-            let entry = self.map_ics[ic_slot];
+            let entry = &self.map_ics[ic_slot];
             if entry.func_id == func_id
                 && entry.ip == inst_ip as u32
                 && usize::from(entry.count) == count

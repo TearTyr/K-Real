@@ -688,8 +688,41 @@ pub fn call_json(
     match method {
         "parse" => {
             expect_argc("json.parse", 1, args.len(), line)?;
-            let raw = as_text(args[0], ctx.arena, ctx.intern, "json.parse", line)?.to_string();
-            parse_json(&raw, ctx.arena, ctx.intern, ctx.shapes, line)
+            match args[0] {
+                Value::Sym(sym) => {
+                    let raw = ctx
+                        .intern
+                        .shared(sym)
+                        .unwrap_or_else(|| std::rc::Rc::from(""));
+                    parse_json(&raw, ctx.arena, ctx.intern, ctx.shapes, line)
+                }
+                Value::Obj(id) => match ctx.arena.get(id) {
+                    Some(Obj::InlineText(it)) => {
+                        let copy = *it;
+                        parse_json(copy.as_str(), ctx.arena, ctx.intern, ctx.shapes, line)
+                    }
+                    Some(Obj::Text(_)) => {
+                        let raw = ctx.arena.take_text(id).unwrap_or_default();
+                        let res = parse_json(&raw, ctx.arena, ctx.intern, ctx.shapes, line);
+                        ctx.arena.put_text(id, raw);
+                        res
+                    }
+                    _ => Err(KError::runtime(
+                        format!(
+                            "'json.parse' expected text, got {}",
+                            ctx.arena.type_name(args[0])
+                        ),
+                        line,
+                    )),
+                },
+                other => Err(KError::runtime(
+                    format!(
+                        "'json.parse' expected text, got {}",
+                        ctx.arena.type_name(other)
+                    ),
+                    line,
+                )),
+            }
         }
         "stringify" => {
             expect_argc("json.stringify", 1, args.len(), line)?;
