@@ -1776,3 +1776,124 @@ print "{doc.k}|{doc.u}|{doc.n}|{doc.f}|{doc.a[0]}|{doc.a[1]}|{doc.a[2]}"
         );
     }
 }
+
+#[test]
+fn phase3_wasm_emit_produces_valid_zero_import_module() {
+    use kreal::wasm_emit::emit_wasm_program;
+
+    let src = r#"
+when add_check(a, b):
+    x = a + b
+    return x * 2
+end
+when sum_to(n):
+    i = 0
+    s = 0
+    while i < n:
+        s += i
+        i += 1
+    end
+    return s
+end
+print add_check(2, 3)
+print sum_to(10)
+"#;
+    let prog = kreal::compile_source(src).expect("compile");
+    let wasm = emit_wasm_program(&prog).expect("emit wasm");
+    assert_eq!(&wasm[..4], b"\0asm");
+    assert_eq!(&wasm[4..8], &[1, 0, 0, 0]);
+
+    let read_uleb = |pos: &mut usize| -> u64 {
+        let mut val = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let b = wasm[*pos];
+            *pos += 1;
+            val |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return val;
+            }
+            shift += 7;
+        }
+    };
+
+    let mut pos = 8usize;
+    let mut ids = Vec::new();
+    let mut exports = Vec::new();
+    while pos < wasm.len() {
+        let id = wasm[pos];
+        pos += 1;
+        let len = read_uleb(&mut pos) as usize;
+        let end = pos + len;
+        assert!(end <= wasm.len(), "truncated wasm section {id}");
+        assert_ne!(id, 2, "must have zero import section");
+        ids.push(id);
+        if id == 7 {
+            let mut ep = pos;
+            let count = read_uleb(&mut ep);
+            for _ in 0..count {
+                let nlen = read_uleb(&mut ep) as usize;
+                let name = std::str::from_utf8(&wasm[ep..ep + nlen]).expect("utf8 export");
+                ep += nlen;
+                let kind = wasm[ep];
+                ep += 1;
+                let _idx = read_uleb(&mut ep);
+                assert_eq!(kind, 0);
+                exports.push(name.to_string());
+            }
+            assert_eq!(ep, end);
+        }
+        pos = end;
+    }
+    assert_eq!(pos, wasm.len());
+    assert_eq!(ids, vec![1, 3, 7, 10]);
+    assert_eq!(exports, vec!["add_check", "sum_to"]);
+
+    let bad = kreal::compile_source("print \"only script\"\n").expect("compile bad");
+    assert!(emit_wasm_program(&bad).is_err());
+}
+
+#[test]
+fn phase2_ownership_escape_inference_and_json() {
+    use kreal::lexer::Lexer;
+    use kreal::ownership::{OwnershipClass, analyze_ownership, format_ownership, ownership_json};
+    use kreal::parser;
+
+    let src = r#"
+when demo(p):
+    local = 1
+    acc = 0
+    acc += local
+    tmp = [1]
+    print len(tmp)
+    cap = 10
+    inc = when(): cap += 1 end
+    out = p + acc
+    return out
+end
+"#;
+    let tokens = Lexer::new(src).tokenize().expect("lex");
+    let stmts = parser::parse(tokens).expect("parse");
+    let report = analyze_ownership(&stmts);
+    assert_eq!(report.len(), 1);
+    let vars = &report[0].vars;
+    let find = |n: &str| vars.iter().find(|v| v.name == n).expect(n);
+
+    assert_eq!(find("local").class, OwnershipClass::StackLocal);
+    assert!(!find("local").mutated);
+    assert_eq!(find("acc").class, OwnershipClass::StackLocal);
+    assert!(find("acc").mutated);
+    assert_eq!(find("tmp").class, OwnershipClass::Borrowed);
+    assert_eq!(find("cap").class, OwnershipClass::Escaping);
+    assert!(find("cap").mutated);
+    assert_eq!(find("out").class, OwnershipClass::Escaping);
+    assert!(find("out").move_candidate);
+
+    let txt = format_ownership(&report);
+    assert!(txt.contains("out: escape move"), "{txt}");
+    let json = ownership_json(&report).expect("json");
+    let mut arena = kreal::arena::Arena::new();
+    let mut intern = kreal::intern::Interner::new();
+    let mut shapes = kreal::shape::ShapeTable::new();
+    assert!(kreal::json::parse_json(&json, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+}

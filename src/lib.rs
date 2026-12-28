@@ -12,6 +12,7 @@ pub mod intern;
 pub mod json;
 pub mod kir;
 pub mod lexer;
+pub mod ownership;
 pub mod parser;
 pub mod regcode;
 pub mod shape;
@@ -23,6 +24,7 @@ pub mod token;
 pub mod value;
 pub mod verify;
 pub mod vm;
+pub mod wasm_emit;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;

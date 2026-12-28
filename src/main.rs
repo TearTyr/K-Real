@@ -66,14 +66,23 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         Some("test") => run_test_cmd(&args[2..]),
         Some("build") => {
-            let (input, output) = parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
+            let (input, output, target) =
+                parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
             let src = read_file(input).map_err(|e| e.to_string())?;
             let mut host = NativeHost::with_entry(false, false, Vec::new(), Some(input));
             let program = compile_bundle(&src, input, &mut host).map_err(|e| e.to_string())?;
-            let bytes = encode_gec(&program).map_err(|e| e.to_string())?;
+            let bytes = if target == "wasm" {
+                kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?
+            } else {
+                encode_gec(&program).map_err(|e| e.to_string())?
+            };
             fs::write(&output, bytes)
                 .map_err(|e| format!("IoError — Could not write '{output}': {e}"))?;
             println!("Built {output}");
+            Ok(())
+        }
+        Some("guide") => {
+            print_guide();
             Ok(())
         }
         Some("repl") => {
@@ -189,9 +198,10 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
     })
 }
 
-fn parse_build_args(rest: &[String]) -> Result<(&str, String), KError> {
+fn parse_build_args(rest: &[String]) -> Result<(&str, String, &str), KError> {
     let mut input: Option<&str> = None;
     let mut output: Option<String> = None;
+    let mut target = "gec";
     let mut iter = rest.iter();
     while let Some(arg) = iter.next() {
         if arg == "-o" {
@@ -199,6 +209,14 @@ fn parse_build_args(rest: &[String]) -> Result<(&str, String), KError> {
                 .next()
                 .ok_or_else(|| KError::io("Missing output path after '-o'"))?;
             output = Some(out.clone());
+        } else if arg == "--target" {
+            let t = iter
+                .next()
+                .ok_or_else(|| KError::io("Missing target after '--target' (gec|wasm)"))?;
+            match t.as_str() {
+                "gec" | "wasm" => target = t.as_str(),
+                other => return Err(KError::io(format!("Unsupported build target '{other}'"))),
+            }
         } else if input.is_none() {
             input = Some(arg.as_str());
         } else {
@@ -206,11 +224,12 @@ fn parse_build_args(rest: &[String]) -> Result<(&str, String), KError> {
         }
     }
     let input = input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
+    let ext = if target == "wasm" { "wasm" } else { "gec" };
     let out_path = output.unwrap_or_else(|| match input.strip_suffix(".kr") {
-        Some(stem) => format!("{stem}.gec"),
-        None => format!("{input}.gec"),
+        Some(stem) => format!("{stem}.{ext}"),
+        None => format!("{input}.{ext}"),
     });
-    Ok((input, out_path))
+    Ok((input, out_path, target))
 }
 
 fn parse_repl_args(rest: &[String]) -> Result<(bool, bool), KError> {
@@ -421,11 +440,18 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
 }
 
 fn run_map_cmd(rest: &[String]) -> Result<(), String> {
-    let path = match (rest.first().map(String::as_str), rest.get(1).map(String::as_str)) {
-        (Some("--sig"), Some(p)) if rest.len() == 2 => p,
-        _ => return Err("Usage: kreal map --sig <file.kr>".to_string()),
+    let (flag, path) = match (rest.first().map(String::as_str), rest.get(1).map(String::as_str)) {
+        (Some(f @ ("--sig" | "--own")), Some(p)) if rest.len() == 2 => (f, p),
+        _ => return Err("Usage: kreal map --sig|--own <file.kr>".to_string()),
     };
     let src = read_file(path).map_err(|e| e.to_string())?;
+    if flag == "--own" {
+        let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
+        let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
+        let report = kreal::ownership::analyze_ownership(&stmts);
+        print!("{}", kreal::ownership::format_ownership(&report));
+        return Ok(());
+    }
     let summary = kreal::store::analyze_source(&src).map_err(|e| e.to_string())?;
     for sym in &summary.symbols {
         let caps = sym.caps.names();
@@ -458,6 +484,22 @@ fn read_file(path: &str) -> Result<String, KError> {
     fs::read_to_string(path).map_err(|e| KError::io(format!("Could not read '{path}': {e}")))
 }
 
+fn print_guide() {
+    println!("K-Real (kreal) v{VERSION} — Quick Reference");
+    println!("Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)");
+    println!("Values:  int float text bool none list map model fn module");
+    println!("Output:  print expr (raw/fast) | show expr (diagnostic)");
+    println!("Funcs:   when f(a, b = 1): return a + b end | lambdas: when(x): ... end");
+    println!("Flow:    if/elseif/else/end | match v: p -> s default -> s end | try/catch/end");
+    println!("Loops:   for each x in xs: | repeat n times: | while cond: | break | continue");
+    println!("Models:  model M: field; status = \"open\"; when m(): self.field end end");
+    println!("Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom");
+    println!("Builtins: len type_of text num range input");
+    println!("Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB");
+    println!("CLI:     run test(--json) build(--target gec|wasm) check(--json) map(--sig|--own)");
+    println!("         dump(--tokens|--ast|--ir) dis repl version help guide");
+}
+
 fn print_help() {
     println!("K-Real (kreal) v{VERSION} — \"How you say it is how you code it.\"");
     println!();
@@ -465,11 +507,12 @@ fn print_help() {
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
     println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] <file.kr>");
-    println!("  kreal build <file.kr> [-o out.gec]     Compile with GEC (Get Compiled)");
+    println!("  kreal build [--target gec|wasm] <file> [-o out]");
     println!("  kreal check [--json] <file.kr>");
-    println!("  kreal map --sig <file.kr>             List module signatures and caps");
+    println!("  kreal map --sig|--own <file.kr>       List signatures or ownership");
     println!("  kreal dump --tokens|--ast|--ir <file> Print tokens, AST, or SSA IR");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");
+    println!("  kreal guide");
     println!("  kreal help");
 }
