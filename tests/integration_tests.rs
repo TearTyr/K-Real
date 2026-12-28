@@ -2010,3 +2010,38 @@ fn phase5_x64_emitter_and_elf64_writer() {
     }
     assert!(wrap_elf64_exit(ElfArch::Arm64, &[1, 2, 3]).is_err());
 }
+
+#[test]
+fn inline_bit_list_fast_paths_and_poly_method_ic() {
+    let src = r#"
+use bit
+model A:
+    when v(): return 1 end
+end
+model B:
+    when v(): return 2 end
+end
+model C:
+    when v(): return 3 end
+end
+model D:
+    when v(): return 4 end
+end
+model E:
+    when v(): return 5 end
+end
+xs = [A(), B(), C(), D(), E()]
+sum = 0
+for each o in xs:
+    sum += o.v()
+end
+xs.add(bit.bxor(bit.bor(bit.band(15, 6), 8), bit.shl(1, 2)))
+last = xs.pop()
+print "{sum}|{last}|{bit.shr(-1, 60)}|{bit.bnot(0)}"
+"#;
+    assert_eq!(exec(src).expect("fast paths ok"), "15|10|15|-1\n");
+    assert!(exec("use bit\nprint bit.shl(1, 64)\n").is_err());
+    assert!(exec("use bit\nprint bit.shr(1, -1)\n").is_err());
+    assert!(exec("use bit\nprint bit.band(1, \"x\")\n").is_err());
+    assert!(exec("xs = []\nxs.pop()\n").is_err());
+}

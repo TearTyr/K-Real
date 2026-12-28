@@ -125,6 +125,12 @@ struct MethodSyms {
     join: SymId,
     filter: SymId,
     map: SymId,
+    band: SymId,
+    bor: SymId,
+    bxor: SymId,
+    bnot: SymId,
+    shl: SymId,
+    shr: SymId,
 }
 
 #[derive(Clone, Copy)]
@@ -144,16 +150,59 @@ enum PureKernel {
 struct MethodIcEntry {
     func_id: u32,
     ip: u32,
-    model_id: u32,
-    target_fid: u32,
+    len: u8,
+    entries: [(u32, u32); 4],
 }
 
 const EMPTY_METHOD_IC: MethodIcEntry = MethodIcEntry {
     func_id: u32::MAX,
     ip: 0,
-    model_id: 0,
-    target_fid: 0,
+    len: 0,
+    entries: [(0, 0); 4],
 };
+
+impl MethodIcEntry {
+    #[inline(always)]
+    fn lookup(&self, func_id: u32, ip: u32, model_id: u32) -> Option<u32> {
+        if self.func_id != func_id || self.ip != ip {
+            return None;
+        }
+        if self.len > 0 && self.entries[0].0 == model_id {
+            return Some(self.entries[0].1);
+        }
+        for &(mid, fid) in self.entries.iter().take(usize::from(self.len)).skip(1) {
+            if mid == model_id {
+                return Some(fid);
+            }
+        }
+        None
+    }
+
+    fn record(&mut self, func_id: u32, ip: u32, model_id: u32, fid: u32) {
+        if self.func_id != func_id || self.ip != ip {
+            *self = Self {
+                func_id,
+                ip,
+                len: 1,
+                entries: [(model_id, fid), (0, 0), (0, 0), (0, 0)],
+            };
+            return;
+        }
+        let count = usize::from(self.len);
+        for pair in &mut self.entries[..count] {
+            if pair.0 == model_id {
+                pair.1 = fid;
+                return;
+            }
+        }
+        if count < 4 {
+            self.entries[count] = (model_id, fid);
+            self.len += 1;
+        } else {
+            self.entries[0] = (model_id, fid);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum IcState {
@@ -318,6 +367,12 @@ impl Vm {
             join: intern.intern("join", 0).unwrap_or(SymId(0)),
             filter: intern.intern("filter", 0).unwrap_or(SymId(0)),
             map: intern.intern("map", 0).unwrap_or(SymId(0)),
+            band: intern.intern("band", 0).unwrap_or(SymId(0)),
+            bor: intern.intern("bor", 0).unwrap_or(SymId(0)),
+            bxor: intern.intern("bxor", 0).unwrap_or(SymId(0)),
+            bnot: intern.intern("bnot", 0).unwrap_or(SymId(0)),
+            shl: intern.intern("shl", 0).unwrap_or(SymId(0)),
+            shr: intern.intern("shr", 0).unwrap_or(SymId(0)),
         };
         let mut vm = Self {
             program,
@@ -1377,7 +1432,15 @@ impl Vm {
                     {
                         let arg = self.regs[obj_reg + 1];
                         let syms = self.method_syms;
-                        if name_sym == syms.contains
+                        if name_sym == syms.add {
+                            if let Value::Obj(id) = recv
+                                && let Some(Obj::List(list)) = self.arena.get_mut(id)
+                            {
+                                list.push(arg);
+                                self.regs[cur_base + c] = Value::None;
+                                continue;
+                            }
+                        } else if name_sym == syms.contains
                             || name_sym == syms.starts_with
                             || name_sym == syms.ends_with
                         {
@@ -1414,22 +1477,53 @@ impl Vm {
                                     continue;
                                 }
                             }
+                        } else if let Value::Module(MOD_BIT) = recv
+                            && name_sym == syms.bnot
+                            && let Value::Int(x) = arg
+                        {
+                            self.regs[cur_base + c] = Value::Int(!x);
+                            continue;
                         }
+                    } else if b == 2
+                        && let Value::Module(MOD_BIT) = recv
+                        && let Some(&Value::Sym(name_sym)) = self.consts.get(aux as usize)
+                        && let (Value::Int(x), Value::Int(y)) =
+                            (self.regs[obj_reg + 1], self.regs[obj_reg + 2])
+                    {
+                        let syms = self.method_syms;
+                        let val = if name_sym == syms.band {
+                            Some(x & y)
+                        } else if name_sym == syms.bor {
+                            Some(x | y)
+                        } else if name_sym == syms.bxor {
+                            Some(x ^ y)
+                        } else if name_sym == syms.shl && (0..64).contains(&y) {
+                            Some(((x as u64) << (y as u32)) as i64)
+                        } else if name_sym == syms.shr && (0..64).contains(&y) {
+                            Some(((x as u64) >> (y as u32)) as i64)
+                        } else {
+                            None
+                        };
+                        if let Some(v) = val {
+                            self.regs[cur_base + c] = Value::Int(v);
+                            continue;
+                        }
+                    } else if b == 0
+                        && let Some(&Value::Sym(name_sym)) = self.consts.get(aux as usize)
+                        && name_sym == self.method_syms.pop
+                        && let Value::Obj(id) = recv
+                        && let Some(Obj::List(list)) = self.arena.get_mut(id)
+                        && let Some(val) = list.pop()
+                    {
+                        self.regs[cur_base + c] = val;
+                        continue;
                     }
                     let cached = if let Value::Obj(id) = recv
                         && let Some(Obj::Instance(inst)) = self.arena.get(id)
                     {
                         let slot =
                             ((cur_func as usize).wrapping_mul(31) ^ inst_ip) & (METHOD_IC_SIZE - 1);
-                        let entry = self.method_ics[slot];
-                        if entry.func_id == cur_func
-                            && entry.ip == inst_ip as u32
-                            && entry.model_id == inst.model_id.0
-                        {
-                            Some(entry.target_fid)
-                        } else {
-                            None
-                        }
+                        self.method_ics[slot].lookup(cur_func, inst_ip as u32, inst.model_id.0)
                     } else {
                         None
                     };
@@ -3085,12 +3179,7 @@ impl Vm {
                 return Ok(false);
             };
             let slot = ((func_id as usize).wrapping_mul(31) ^ ip) & (METHOD_IC_SIZE - 1);
-            self.method_ics[slot] = MethodIcEntry {
-                func_id,
-                ip: ip as u32,
-                model_id: model_id.0,
-                target_fid: fid,
-            };
+            self.method_ics[slot].record(func_id, ip as u32, model_id.0, fid);
             let caller_base = self.frames.last().map_or(0, |f| f.base);
             // `self` and the arguments already sit in consecutive registers.
             self.push_fn_frame(
@@ -3134,23 +3223,6 @@ impl Vm {
                 Ok(true)
             }
             Value::Obj(id) => match self.arena.get(id) {
-                Some(Obj::List(_)) if name_sym == syms.add && argc == 1 => {
-                    let item = self.regs[first];
-                    if let Some(Obj::List(list)) = self.arena.get_mut(id) {
-                        list.push(item);
-                    }
-                    self.regs[dst] = Value::None;
-                    Ok(true)
-                }
-                Some(Obj::List(_)) if name_sym == syms.pop && argc == 0 => {
-                    if let Some(Obj::List(list)) = self.arena.get_mut(id)
-                        && let Some(val) = list.pop()
-                    {
-                        self.regs[dst] = val;
-                        return Ok(true);
-                    }
-                    Ok(false)
-                }
                 Some(Obj::List(_))
                     if (name_sym == syms.filter || name_sym == syms.map) && argc == 1 =>
                 {
