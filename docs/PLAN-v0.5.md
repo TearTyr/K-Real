@@ -107,8 +107,12 @@ Answer the open question before writing code.
 
 ## Phase 4: tooling and hardening
 
-- [ ] Fuzz source and `.gec` input in CI for a fixed time budget, with a fixed seed.
-      A manual run of 40,486 mutated inputs on 0.3.x found no panic or hang.
+- [x] Fuzz source and `.gec` input in CI with a fixed seed (`benchmarks/fuzz.py`).
+- [x] `benchmarks/crossfuzz.py`: Rust against self-hosted front end (tokens, AST,
+      errors, `.gec` bytes), source against `.gec`, normal against `gc-stress`.
+      Modelled on Blood's `tools/diff-fuzz`, including the shrinking step.
+- [x] Binary size budget in CI. `panic = "abort"` saved 5% more but cost 3-12%
+      more instructions, so it is not used.
 - [ ] Extend `difftest.py` to closures, maps, text methods and `break`/`continue`.
 - [ ] `kreal fmt`. Gate: formatting twice equals once, and `.gec` output is unchanged.
 - [ ] Small pattern matching module, `set`, `sys.path` helpers (no dependencies).
