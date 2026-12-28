@@ -1637,3 +1637,142 @@ print "{c}|{len(d)}|{xs.pop()}|{xs.pop()}"
     });
     assert!(verify_funcs_from(&vprog, 1).is_err());
 }
+
+#[test]
+fn phase3_ssa_fold_gvn_dce_and_diff_eval_match_vm() {
+    use kreal::ssa::{dump_ir, eval_ssa_pure, lower_func, optimize, verify_ssa};
+    use kreal::value::Value;
+
+    let src = r#"
+when calc(x):
+    a = 2 + 3 * 4
+    b = x + a
+    c = a + x
+    dead = 99 * 100
+    if true:
+        return b + c
+    else:
+        return dead
+    end
+end
+when sum_to(n):
+    i = 0
+    s = 0
+    while i < n:
+        s += i
+        i += 1
+    end
+    return s
+end
+print calc(5)
+print sum_to(10)
+"#;
+    let prog = kreal::compile_source(src).expect("compile");
+    let ir = dump_ir(&prog, true);
+    assert!(ir.contains("fn calc"), "{ir}");
+    assert!(ir.contains("fn sum_to"), "{ir}");
+
+    let calc_fn = prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "calc")
+        .expect("calc fn");
+    let mut calc_raw = lower_func(calc_fn, &prog);
+    verify_ssa(&calc_raw).expect("verify raw calc");
+    let mut calc_opt = calc_raw.clone();
+    let stats = optimize(&mut calc_opt);
+    verify_ssa(&calc_opt).expect("verify opt calc");
+    assert!(stats.folded > 0, "expected constant folding: {stats:?}");
+    assert!(stats.gvn_eliminated > 0, "expected GVN CSE: {stats:?}");
+    assert!(stats.dce_eliminated > 0, "expected DCE: {stats:?}");
+
+    for x in [-10_i64, 0, 5, 42] {
+        let r_raw = eval_ssa_pure(&calc_raw, &[Value::Int(x)], 500).expect("raw eval");
+        let r_opt = eval_ssa_pure(&calc_opt, &[Value::Int(x)], 500).expect("opt eval");
+        match (r_raw, r_opt) {
+            (Value::Int(a), Value::Int(b)) => {
+                assert_eq!(a, (x + 14) * 2);
+                assert_eq!(a, b);
+            }
+            other => panic!("unexpected SSA result: {other:?}"),
+        }
+    }
+
+    let sum_fn = prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "sum_to")
+        .expect("sum_to fn");
+    let mut sum_ssa = lower_func(sum_fn, &prog);
+    verify_ssa(&sum_ssa).expect("verify raw sum_to");
+    let _ = optimize(&mut sum_ssa);
+    verify_ssa(&sum_ssa).expect("verify opt sum_to");
+    let s10 = eval_ssa_pure(&sum_ssa, &[Value::Int(10)], 500).expect("sum_to(10)");
+    assert!(matches!(s10, Value::Int(45)));
+    assert_eq!(exec(src).expect("vm run"), "38\n45\n");
+
+    let ov_src = "when boom(x): return x + 1 end\n";
+    let ov_prog = kreal::compile_source(ov_src).expect("compile ov");
+    let ov_ssa = lower_func(&ov_prog.funcs[1], &ov_prog);
+    assert!(eval_ssa_pure(&ov_ssa, &[Value::Int(i64::MAX)], 50).is_err());
+}
+
+#[test]
+fn phase1_testkit_overlay_replay_and_ddmin_shrink() {
+    use kreal::testkit::{
+        Budget, OverlayHost, TapeRng, parse_replay_token, record_replay_token, shrink_tape,
+    };
+
+    let mut host = OverlayHost::new().with_budget(Budget {
+        max_fuel: 1000,
+        max_output_bytes: 5,
+        max_dom_ops: 2,
+    });
+    assert!(kreal::run_source("use sys.fs\nprint fs.exists(\"a\")\n", &mut host).is_err());
+    kreal::run_source("print \"abcdefghij\"\n", &mut host).expect("print capped");
+    assert_eq!(host.output, "abcde");
+    assert!(host.truncated);
+
+    let mut rng1 = TapeRng::new(77);
+    let mut rng2 = TapeRng::new(77);
+    let a = [rng1.next_u64(), rng1.next_range(10), rng1.next_u64()];
+    let b = [rng2.next_u64(), rng2.next_range(10), rng2.next_u64()];
+    assert_eq!(a, b);
+    let tok = record_replay_token(77, &rng1.tape);
+    let (seed, tape) = parse_replay_token(&tok).expect("parse token");
+    assert_eq!((seed, tape), (77, rng1.tape));
+    assert!(parse_replay_token("bad-token").is_err());
+
+    let big: Vec<u64> = (0..32).collect();
+    let shrunk = shrink_tape(&big, |xs| xs.contains(&7) && xs.contains(&23));
+    assert_eq!(shrunk, vec![7, 23]);
+}
+
+#[test]
+fn phase2_zero_copy_json_parser_edge_cases() {
+    let src = r#"
+use json
+doc = json.parse("\{\"k\":\"plain\",\"u\":\"\\u0041\\uD83D\\uDE00\",\"n\":-42,\"f\":1.5e2,\"a\":[null,true,false]}")
+print "{doc.k}|{doc.u}|{doc.n}|{doc.f}|{doc.a[0]}|{doc.a[1]}|{doc.a[2]}"
+"#;
+    assert_eq!(
+        exec(src).expect("json ok"),
+        "plain|A\u{1F600}|-42|150.0|none|true|false\n"
+    );
+    for bad in [
+        "123 trailing",
+        "\"a\x01b\"",
+        "\"\\u12\"",
+        "\"\\uD800\"",
+        "1.",
+        "1e",
+    ] {
+        let mut arena = kreal::arena::Arena::new();
+        let mut intern = kreal::intern::Interner::new();
+        let mut shapes = kreal::shape::ShapeTable::new();
+        assert!(
+            kreal::json::parse_json(bad, &mut arena, &mut intern, &mut shapes, 1).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}

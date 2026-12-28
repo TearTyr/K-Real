@@ -64,31 +64,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some("test") => {
-            let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
-            let src = read_file(cfg.path).map_err(|e| e.to_string())?;
-            let mut host = NativeHost::with_entry(
-                cfg.allow_fs,
-                cfg.allow_env,
-                cfg.script_args,
-                Some(cfg.path),
-            );
-            let program = kreal::compile_source(&src).map_err(|e| e.to_string())?;
-            let mut vm = kreal::vm::Vm::new(program);
-            vm.set_fuel(cfg.fuel);
-            vm.set_entry_path(Some(cfg.path.to_string()));
-            let report = vm
-                .run_tests(&mut host)
-                .map_err(|e| vm.format_diagnostic(&e, Some(&src)))?;
-            for (name, err) in &report.failed {
-                eprintln!("FAIL {name}: {err}");
-            }
-            println!("{} passed, {} failed", report.passed, report.failed.len());
-            if !report.failed.is_empty() {
-                return Err(String::new());
-            }
-            Ok(())
-        }
+        Some("test") => run_test_cmd(&args[2..]),
         Some("build") => {
             let (input, output) = parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
             let src = read_file(input).map_err(|e| e.to_string())?;
@@ -108,13 +84,31 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         Some("map") => run_map_cmd(&args[2..]),
         Some("dump") => {
             let kind = match args.get(2).map(String::as_str) {
-                Some(k @ ("--tokens" | "--ast")) => k,
-                _ => return Err("Usage: kreal dump --tokens|--ast <file.kr>".to_string()),
+                Some(k @ ("--tokens" | "--ast" | "--ir")) => k,
+                _ => {
+                    return Err("Usage: kreal dump --tokens|--ast|--ir <file.kr|.gec>".to_string());
+                }
             };
             let path = args
                 .get(3)
                 .map(String::as_str)
-                .ok_or_else(|| "Usage: kreal dump --tokens|--ast <file.kr>".to_string())?;
+                .ok_or_else(|| "Usage: kreal dump --tokens|--ast|--ir <file.kr|.gec>".to_string())?;
+            if kind == "--ir" {
+                let bytes = fs::read(path)
+                    .map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
+                let program = if is_gec_bytes(&bytes)
+                    || path.ends_with(".gec")
+                    || path.ends_with(".krc")
+                {
+                    decode_gec(&bytes).map_err(|e| e.to_string())?
+                } else {
+                    let src = String::from_utf8(bytes)
+                        .map_err(|_| format!("IoError — '{path}' is not valid UTF-8"))?;
+                    kreal::compile_source(&src).map_err(|e| e.to_string())?
+                };
+                print!("{}", kreal::ssa::dump_ir(&program, true));
+                return Ok(());
+            }
             let src = read_file(path).map_err(|e| e.to_string())?;
             let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
             if kind == "--tokens" {
@@ -375,6 +369,57 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
     }
 }
 
+fn run_test_cmd(rest: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut forward = Vec::with_capacity(rest.len());
+    for arg in rest {
+        if arg == "--json" {
+            json = true;
+        } else {
+            forward.push(arg.clone());
+        }
+    }
+    let cfg = parse_run_args(&forward).map_err(|e| e.to_string())?;
+    let src = read_file(cfg.path).map_err(|e| e.to_string())?;
+    let mut host = NativeHost::with_entry(
+        cfg.allow_fs,
+        cfg.allow_env,
+        cfg.script_args,
+        Some(cfg.path),
+    );
+    let program = kreal::compile_source(&src).map_err(|e| e.to_string())?;
+    let mut vm = kreal::vm::Vm::new(program);
+    vm.set_fuel(cfg.fuel);
+    vm.set_entry_path(Some(cfg.path.to_string()));
+    let report = vm
+        .run_tests(&mut host)
+        .map_err(|e| vm.format_diagnostic(&e, Some(&src)))?;
+    if json {
+        let mut out = String::from("{\"failed\":[");
+        for (idx, (name, err)) in report.failed.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            kreal::json::push_json_string(&mut out, name, 0).map_err(|e| e.to_string())?;
+            out.push(',');
+            kreal::json::push_json_string(&mut out, err, 0).map_err(|e| e.to_string())?;
+            out.push(']');
+        }
+        let ok = report.failed.is_empty();
+        println!("{out}],\"ok\":{ok},\"passed\":{}}}", report.passed);
+    } else {
+        for (name, err) in &report.failed {
+            eprintln!("FAIL {name}: {err}");
+        }
+        println!("{} passed, {} failed", report.passed, report.failed.len());
+    }
+    if !report.failed.is_empty() {
+        return Err(String::new());
+    }
+    Ok(())
+}
+
 fn run_map_cmd(rest: &[String]) -> Result<(), String> {
     let path = match (rest.first().map(String::as_str), rest.get(1).map(String::as_str)) {
         (Some("--sig"), Some(p)) if rest.len() == 2 => p,
@@ -419,11 +464,11 @@ fn print_help() {
     println!("Usage:");
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
-    println!("  kreal test [--allow-fs] [--allow-env] <file.kr>");
+    println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] <file.kr>");
     println!("  kreal build <file.kr> [-o out.gec]     Compile with GEC (Get Compiled)");
     println!("  kreal check [--json] <file.kr>");
     println!("  kreal map --sig <file.kr>             List module signatures and caps");
-    println!("  kreal dump --tokens|--ast <file.kr>   Print tokens or syntax tree");
+    println!("  kreal dump --tokens|--ast|--ir <file> Print tokens, AST, or SSA IR");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");
     println!("  kreal help");

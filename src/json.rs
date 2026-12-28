@@ -21,7 +21,8 @@ pub fn parse_json(
         ));
     }
     let mut parser = JsonParser {
-        chars: input.chars().collect(),
+        src: input,
+        bytes: input.as_bytes(),
         pos: 0,
         depth: 0,
         line,
@@ -51,8 +52,14 @@ pub fn stringify_json(
     Ok(out)
 }
 
+enum JsonStr {
+    Borrowed(usize, usize),
+    Owned(String),
+}
+
 struct JsonParser<'a> {
-    chars: Vec<char>,
+    src: &'a str,
+    bytes: &'a [u8],
     pos: usize,
     depth: usize,
     line: usize,
@@ -62,19 +69,22 @@ struct JsonParser<'a> {
 }
 
 impl JsonParser<'_> {
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
     }
 
-    fn advance(&mut self) -> Option<char> {
-        let ch = self.chars.get(self.pos).copied()?;
+    #[inline]
+    fn advance(&mut self) -> Option<u8> {
+        let b = self.bytes.get(self.pos).copied()?;
         self.pos += 1;
-        Some(ch)
+        Some(b)
     }
 
+    #[inline]
     fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
-            self.advance();
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
         }
     }
 
@@ -90,73 +100,108 @@ impl JsonParser<'_> {
     }
 
     fn expect_keyword(&mut self, word: &str, val: Value) -> Result<Value, KError> {
-        for expected in word.chars() {
-            if self.advance() != Some(expected) {
-                return Err(KError::runtime(
-                    format!("Invalid JSON token (expected '{word}')"),
-                    self.line,
-                ));
-            }
+        let want = word.as_bytes();
+        let end = self.pos.saturating_add(want.len());
+        if self.bytes.get(self.pos..end) != Some(want) {
+            return Err(KError::runtime(
+                format!("Invalid JSON token (expected '{word}')"),
+                self.line,
+            ));
         }
+        self.pos = end;
         Ok(val)
     }
 
     fn parse_value(&mut self) -> Result<Value, KError> {
         self.skip_ws();
         match self.peek() {
-            Some('n') => self.expect_keyword("null", Value::None),
-            Some('t') => self.expect_keyword("true", Value::Bool(true)),
-            Some('f') => self.expect_keyword("false", Value::Bool(false)),
-            Some('"') => {
-                let s = self.parse_string()?;
-                self.arena.alloc_text(s, self.line)
+            Some(b'n') => self.expect_keyword("null", Value::None),
+            Some(b't') => self.expect_keyword("true", Value::Bool(true)),
+            Some(b'f') => self.expect_keyword("false", Value::Bool(false)),
+            Some(b'"') => match self.parse_string()? {
+                JsonStr::Borrowed(a, b) => self.arena.alloc_text_str(&self.src[a..b], self.line),
+                JsonStr::Owned(s) => self.arena.alloc_text_str(&s, self.line),
+            },
+            Some(b'[') => self.parse_array(),
+            Some(b'{') => self.parse_object(),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            Some(_) => {
+                let c = self.src[self.pos..].chars().next().unwrap_or('?');
+                Err(KError::runtime(
+                    format!("Unexpected JSON character '{c}'"),
+                    self.line,
+                ))
             }
-            Some('[') => self.parse_array(),
-            Some('{') => self.parse_object(),
-            Some('-' | '0'..='9') => self.parse_number(),
-            Some(c) => Err(KError::runtime(
-                format!("Unexpected JSON character '{c}'"),
-                self.line,
-            )),
             None => Err(KError::runtime("Unexpected end of JSON input", self.line)),
         }
     }
 
-    fn parse_string(&mut self) -> Result<String, KError> {
-        self.advance();
-        let mut out = String::new();
-        while let Some(ch) = self.advance() {
-            match ch {
-                '"' => return Ok(out),
-                '\\' => {
+    fn parse_string(&mut self) -> Result<JsonStr, KError> {
+        self.pos += 1;
+        let start = self.pos;
+        let mut seg_start = start;
+        let mut owned: Option<String> = None;
+
+        while let Some(&b) = self.bytes.get(self.pos) {
+            match b {
+                b'"' => {
+                    let end = self.pos;
+                    self.pos += 1;
+                    return Ok(match owned {
+                        None => JsonStr::Borrowed(start, end),
+                        Some(mut out) => {
+                            if end > seg_start {
+                                out.push_str(&self.src[seg_start..end]);
+                            }
+                            JsonStr::Owned(out)
+                        }
+                    });
+                }
+                b'\\' => {
+                    let esc_pos = self.pos;
+                    self.pos += 1;
                     let esc = self.advance().ok_or_else(|| {
                         KError::runtime("Unterminated escape in JSON string", self.line)
                     })?;
+                    let out = owned.get_or_insert_with(String::new);
+                    if esc_pos > seg_start {
+                        out.push_str(&self.src[seg_start..esc_pos]);
+                    }
                     match esc {
-                        '"' => out.push('"'),
-                        '\\' => out.push('\\'),
-                        '/' => out.push('/'),
-                        'b' => out.push('\u{0008}'),
-                        'f' => out.push('\u{000C}'),
-                        'n' => out.push('\n'),
-                        'r' => out.push('\r'),
-                        't' => out.push('\t'),
-                        'u' => out.push(self.parse_unicode_escape()?),
-                        other => {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let ch = self.parse_unicode_escape()?;
+                            if let Some(buf) = owned.as_mut() {
+                                buf.push(ch);
+                            }
+                        }
+                        _ => {
+                            let c = self.src[self.pos.saturating_sub(1)..]
+                                .chars()
+                                .next()
+                                .unwrap_or('?');
                             return Err(KError::runtime(
-                                format!("Invalid JSON escape '\\{other}'"),
+                                format!("Invalid JSON escape '\\{c}'"),
                                 self.line,
                             ));
                         }
                     }
+                    seg_start = self.pos;
                 }
-                c if (c as u32) < 0x20 => {
+                0x00..=0x1f => {
                     return Err(KError::runtime(
                         "Unescaped control character in JSON string",
                         self.line,
                     ));
                 }
-                other => out.push(other),
+                _ => self.pos += 1,
             }
         }
         Err(KError::runtime("Unterminated JSON string", self.line))
@@ -165,10 +210,10 @@ impl JsonParser<'_> {
     fn parse_hex4(&mut self) -> Result<u32, KError> {
         let mut val = 0u32;
         for _ in 0..4 {
-            let ch = self.advance().ok_or_else(|| {
+            let b = self.advance().ok_or_else(|| {
                 KError::runtime("Incomplete \\u escape in JSON string", self.line)
             })?;
-            let digit = ch.to_digit(16).ok_or_else(|| {
+            let digit = char::from(b).to_digit(16).ok_or_else(|| {
                 KError::runtime("Invalid hex digit in JSON \\u escape", self.line)
             })?;
             val = (val << 4) | digit;
@@ -179,7 +224,7 @@ impl JsonParser<'_> {
     fn parse_unicode_escape(&mut self) -> Result<char, KError> {
         let code = self.parse_hex4()?;
         if (0xD800..=0xDBFF).contains(&code) {
-            if self.advance() != Some('\\') || self.advance() != Some('u') {
+            if self.advance() != Some(b'\\') || self.advance() != Some(b'u') {
                 return Err(KError::runtime(
                     "Invalid Unicode surrogate in JSON",
                     self.line,
@@ -207,70 +252,46 @@ impl JsonParser<'_> {
     }
 
     fn parse_number(&mut self) -> Result<Value, KError> {
-        let mut buf = String::new();
+        let start = self.pos;
         let mut is_float = false;
 
-        if self.peek() == Some('-') {
-            buf.push('-');
-            self.advance();
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
         }
         match self.peek() {
-            Some('0') => {
-                buf.push('0');
-                self.advance();
-            }
-            Some('1'..='9') => {
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() {
-                        buf.push(c);
-                        self.advance();
-                    } else {
-                        break;
-                    }
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.pos += 1;
                 }
             }
             _ => return Err(KError::runtime("Invalid JSON number", self.line)),
         }
-        if self.peek() == Some('.') {
+        if self.peek() == Some(b'.') {
             is_float = true;
-            buf.push('.');
-            self.advance();
-            let mut digits = 0usize;
-            while let Some(c) = self.peek() {
-                if c.is_ascii_digit() {
-                    buf.push(c);
-                    self.advance();
-                    digits += 1;
-                } else {
-                    break;
-                }
+            self.pos += 1;
+            let fstart = self.pos;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
             }
-            if digits == 0 {
+            if self.pos == fstart {
                 return Err(KError::runtime(
                     "Invalid fraction in JSON number",
                     self.line,
                 ));
             }
         }
-        if matches!(self.peek(), Some('e' | 'E')) {
+        if matches!(self.peek(), Some(b'e' | b'E')) {
             is_float = true;
-            buf.push('e');
-            self.advance();
-            if let Some(sign @ ('+' | '-')) = self.peek() {
-                buf.push(sign);
-                self.advance();
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
             }
-            let mut digits = 0usize;
-            while let Some(c) = self.peek() {
-                if c.is_ascii_digit() {
-                    buf.push(c);
-                    self.advance();
-                    digits += 1;
-                } else {
-                    break;
-                }
+            let estart = self.pos;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
             }
-            if digits == 0 {
+            if self.pos == estart {
                 return Err(KError::runtime(
                     "Invalid exponent in JSON number",
                     self.line,
@@ -278,12 +299,13 @@ impl JsonParser<'_> {
             }
         }
 
-        if !is_float && let Ok(n) = buf.parse::<i64>() {
+        let slice = &self.src[start..self.pos];
+        if !is_float && let Ok(n) = slice.parse::<i64>() {
             return Ok(Value::Int(n));
         }
-        let f = buf
+        let f = slice
             .parse::<f64>()
-            .map_err(|_| KError::runtime(format!("Invalid JSON number '{buf}'"), self.line))?;
+            .map_err(|_| KError::runtime(format!("Invalid JSON number '{slice}'"), self.line))?;
         if !f.is_finite() {
             return Err(KError::runtime("JSON number out of range", self.line));
         }
@@ -292,11 +314,11 @@ impl JsonParser<'_> {
 
     fn parse_array(&mut self) -> Result<Value, KError> {
         self.enter()?;
-        self.advance();
+        self.pos += 1;
         self.skip_ws();
         let mut items = Vec::new();
-        if self.peek() == Some(']') {
-            self.advance();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
             self.depth -= 1;
             return self.arena.alloc_list(items, self.line);
         }
@@ -304,8 +326,8 @@ impl JsonParser<'_> {
             items.push(self.parse_value()?);
             self.skip_ws();
             match self.advance() {
-                Some(',') => continue,
-                Some(']') => break,
+                Some(b',') => continue,
+                Some(b']') => break,
                 _ => {
                     return Err(KError::runtime(
                         "Expected ',' or ']' in JSON array",
@@ -320,34 +342,36 @@ impl JsonParser<'_> {
 
     fn parse_object(&mut self) -> Result<Value, KError> {
         self.enter()?;
-        self.advance();
+        self.pos += 1;
         self.skip_ws();
         let mut map = MapRepr::new();
-        if self.peek() == Some('}') {
-            self.advance();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
             self.depth -= 1;
             return self.arena.alloc_map(map, self.line);
         }
         loop {
             self.skip_ws();
-            if self.peek() != Some('"') {
+            if self.peek() != Some(b'"') {
                 return Err(KError::runtime(
                     "Expected string key in JSON object",
                     self.line,
                 ));
             }
-            let key_str = self.parse_string()?;
-            let key = self.intern.intern(&key_str, self.line)?;
+            let key = match self.parse_string()? {
+                JsonStr::Borrowed(a, b) => self.intern.intern(&self.src[a..b], self.line)?,
+                JsonStr::Owned(s) => self.intern.intern(&s, self.line)?,
+            };
             self.skip_ws();
-            if self.advance() != Some(':') {
+            if self.advance() != Some(b':') {
                 return Err(KError::runtime("Expected ':' in JSON object", self.line));
             }
             let val = self.parse_value()?;
             map.insert(key, val, self.shapes);
             self.skip_ws();
             match self.advance() {
-                Some(',') => continue,
-                Some('}') => break,
+                Some(b',') => continue,
+                Some(b'}') => break,
                 _ => {
                     return Err(KError::runtime(
                         "Expected ',' or '}' in JSON object",
