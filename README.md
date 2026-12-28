@@ -175,7 +175,7 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **v0.1.0 — Foundation:** Language spec, zero-dep Rust compiler & VM, `print`/`show`, `when`, `model`, `match`, `try/catch`, loops, `use math`, CI + WASM lib check.
 - [x] **v0.2.0 — Stdlib, REPL & Web:** `kreal repl`, expanded `text`/`list`/`map`, `input()`, `json`/`sys`/`random`, gated `sys.fs` & `sys.env`, `crates/kreal-wasm` + browser playground, benchmark harness, multi-platform Releases.
 - [x] **v0.3.0 — Performance Engine:** Register bytecode VM, `.gec` bundling/verifier, hidden shapes & inline caches, `InlineText`, pure `map`/`filter` kernels, closures/upvalues, multi-file imports, `model` methods, `use bit`, and cycle-collecting Arena GC.
-- [ ] **v0.4.0 — Self-Hosted Front End:** Complete & CI-verified (`compiler/*.kr`, 3-stage bootstrap `A == B == C` green); finalizing phone timings and `v0.4.0` tag. See [`docs/PLAN-v0.4.md`](docs/PLAN-v0.4.md).
+- [x] **v0.4.0 — Self-Hosted Front End:** Complete & CI-verified (`compiler/*.kr`, 3-stage bootstrap `A == B == C` green). See [`docs/PLAN-v0.4.md`](docs/PLAN-v0.4.md).
 - [ ] **v0.5+ — IR, Wasm & Native:** Flat SSA IR + GVN, direct `.wasm` AOT emitter, and isolated profile-guided JIT (`crates/kreal-jit/`). See [`docs/PLAN-v0.5.md`](docs/PLAN-v0.5.md) and [`docs/ARCHITECTURE-v0.5.md`](docs/ARCHITECTURE-v0.5.md).
 
 ---

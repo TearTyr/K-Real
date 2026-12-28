@@ -1,8 +1,8 @@
-# K-Real v0.3 Feature Tour
+# K-Real v0.4 Feature Tour
 use math
 
 const APP = "K-Real"
-print "Welcome to {APP} v0.3!"
+print "Welcome to {APP} v0.4!"
 show math.sqrt(16)
 
 # Models (lightweight structs)

@@ -17,7 +17,7 @@ Phases are numbered, not versioned, so version numbers are decided at release ti
 ## Phase 0: close v0.4 (blocks every syntax and format change)
 
 - [ ] Pass CI on the current stable Rust.
-- [ ] Set the version to 0.4.0 in `Cargo.toml`, the CLI output and the docs.
+- [x] Set the version to 0.4.0 in `Cargo.toml`, the CLI output and the docs.
 - [ ] Measure the self-build on the phone (the 0.4.5 step in `PLAN-v0.4.md`).
 - [ ] Tag `v0.4.0`. The syntax and `.gec` v3 freeze ends here.
 - [ ] Decide on pinning the toolchain. CI follows `stable`, so a new lint can turn
