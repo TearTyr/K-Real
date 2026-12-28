@@ -1659,7 +1659,7 @@ impl Vm {
                     if let (Value::Int(i), Value::Int(j)) = (x, y)
                         && j > 0
                     {
-                        self.regs[cur_base + a] = Value::Int(i % j);
+                        self.regs[cur_base + a] = Value::Int(fast_mod_pos(i, j));
                         Ok(())
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
@@ -1776,7 +1776,7 @@ impl Vm {
                         (Value::Int(i), Value::Int(j)) => match op_byte {
                             fuse::K_ADD => i.checked_add(j).map(Value::Int),
                             fuse::K_MUL => i.checked_mul(j).map(Value::Int),
-                            fuse::K_MOD => (j > 0).then(|| Value::Int(i % j)),
+                            fuse::K_MOD => (j > 0).then(|| Value::Int(fast_mod_pos(i, j))),
                             fuse::K_EQ => Some(Value::Bool(i == j)),
                             _ => Some(Value::Bool(i < j)),
                         },
@@ -3316,6 +3316,19 @@ impl Vm {
                         self.regs[dst] = self.arena.alloc_inline_bytes(&buf[..raw.len()], line)?;
                         return Ok(true);
                     }
+                    if name_sym == syms.split
+                        && argc == 1
+                        && let Value::Sym(sep_sym) = self.regs[first]
+                        && let &[sep_b] = self.intern.get(sep_sym).as_bytes()
+                        && sep_b.is_ascii()
+                    {
+                        let mut parts = Vec::with_capacity(4);
+                        for piece in raw.split(|&byte| byte == sep_b) {
+                            parts.push(self.arena.alloc_inline_bytes(piece, line)?);
+                        }
+                        self.regs[dst] = self.arena.alloc_list(parts, line)?;
+                        return Ok(true);
+                    }
                     let mname = if name_sym == syms.upper {
                         "upper"
                     } else if name_sym == syms.lower {
@@ -4501,7 +4514,7 @@ fn run_pure_callback(
                 if let (Value::Int(i), Value::Int(j)) = (r[b], r[c])
                     && j > 0
                 {
-                    r[a] = Value::Int(i % j);
+                    r[a] = Value::Int(fast_mod_pos(i, j));
                 } else {
                     return None;
                 }
@@ -4623,6 +4636,19 @@ fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
         return false;
     }
     hay.windows(needle.len()).any(|w| w == needle)
+}
+
+#[inline(always)]
+fn fast_mod_pos(i: i64, j: i64) -> i64 {
+    if i >= 0 {
+        if (j & (j - 1)) == 0 {
+            return i & (j - 1);
+        }
+        if ((i as u64) | (j as u64)) <= u64::from(u32::MAX) {
+            return i64::from((i as u32) % (j as u32));
+        }
+    }
+    i % j
 }
 
 fn floats(x: Value, y: Value) -> Option<(f64, f64)> {

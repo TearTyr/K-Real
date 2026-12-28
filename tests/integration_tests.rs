@@ -2095,3 +2095,25 @@ print "{len(u)}|{c0}|{c1}|{c2}|{sw}|{ew}|{j1}|{j2}|{j3}|{len(long_j)}|{g1}|{g2}|
     );
     assert!(exec("m = {}\nprint m.get(123, 0)\n").is_err());
 }
+
+#[test]
+fn fast_mod_pos_and_inline_split_edge_cases() {
+    let src = r#"
+u = "hé,✓" + ","
+ps = u.split(",")
+print "{len(ps)}|{ps[0]}|{ps[1]}|{ps[2]}"
+a = 513 % 256
+b = 4294967295 % 3
+c = 4294967296 % 3
+d = 9223372036854775807 % 7
+e = -7 % 3
+f = (-9223372036854775807 - 1) % 1
+g = 2147483653 % 2147483648
+print "{a}|{b}|{c}|{d}|{e}|{f}|{g}"
+"#;
+    assert_eq!(
+        exec(src).expect("mod and split ok"),
+        "3|hé|✓|\n1|0|1|0|-1|0|5\n"
+    );
+    assert!(exec("print 5 % 0\n").is_err());
+}
