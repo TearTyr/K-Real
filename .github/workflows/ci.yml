@@ -276,6 +276,23 @@ KR
             ' "$RUNNER_TEMP/wasm_math.wasm"
           fi
 
+          # Execute isolated W^X JIT crate natively on both x86-64 and ARM64 runners
+          cargo test --manifest-path crates/kreal-jit/Cargo.toml --release
+
+          # Emit and directly execute a standalone ELF64 binary (zero libc/clang)
+          printf 'when main():\n    return 42\nend\n' > "$RUNNER_TEMP/elf_exit.kr"
+          if [ "$(uname -m)" = "aarch64" ]; then
+            "$BIN" build --target elf-arm64 "$RUNNER_TEMP/elf_exit.kr" -o "$RUNNER_TEMP/elf_exit"
+          else
+            "$BIN" build --target elf-x64 "$RUNNER_TEMP/elf_exit.kr" -o "$RUNNER_TEMP/elf_exit"
+          fi
+          elf_status=0
+          "$RUNNER_TEMP/elf_exit" || elf_status=$?
+          if [ "$elf_status" -ne 42 ]; then
+            echo "expected ELF64 exit 42, got $elf_status" >&2
+            exit 1
+          fi
+
           printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
           "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
           printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'

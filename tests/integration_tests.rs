@@ -1972,3 +1972,41 @@ end
     assert!(cache.get("abc123", "0.4.0").is_some());
     assert!(cache.get("abc123", "0.9.0").is_none());
 }
+
+#[test]
+fn phase5_x64_emitter_and_elf64_writer() {
+    use kreal::emit_arm64::emit_arm64_func;
+    use kreal::emit_elf64::{ElfArch, wrap_elf64_exit};
+    use kreal::emit_x64::{dump_x64_hex, emit_x64_func};
+    use kreal::lir::lower_to_lir;
+    use kreal::ssa::{lower_func, optimize, verify_ssa};
+
+    let src = "when main():\n    x = 20 + 22\n    return x\nend\n";
+    let prog = kreal::compile_source(src).expect("compile");
+    let fc = prog.funcs.iter().find(|f| f.name == "main").expect("main");
+    let mut ssa = lower_func(fc, &prog);
+    let _ = optimize(&mut ssa);
+    verify_ssa(&ssa).expect("verify ssa");
+    let lir = lower_to_lir(&ssa);
+
+    let x64 = emit_x64_func(&lir).expect("emit x64");
+    assert_eq!(x64[0], 0x53); // push rbx
+    assert_eq!(&x64[x64.len() - 3..], &[0xc3, 0x0f, 0x0b]); // ret; ud2
+    assert!(dump_x64_hex("main", &x64).contains("x64 main"));
+
+    let arm = emit_arm64_func(&lir).expect("emit arm64");
+    for (arch, mc, want_mach) in [
+        (ElfArch::X86_64, &x64, 62u16),
+        (ElfArch::Arm64, &arm, 183u16),
+    ] {
+        let elf = wrap_elf64_exit(arch, mc).expect("wrap elf64");
+        assert_eq!(&elf[..4], b"\x7fELF");
+        assert_eq!(elf[4], 2); // ELF64
+        assert_eq!(elf[5], 1); // little-endian
+        assert_eq!(u16::from_le_bytes([elf[16], elf[17]]), 2); // ET_EXEC
+        assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), want_mach);
+        assert_eq!(u32::from_le_bytes([elf[64], elf[65], elf[66], elf[67]]), 1); // PT_LOAD
+        assert_eq!(u32::from_le_bytes([elf[68], elf[69], elf[70], elf[71]]), 5); // PF_R|PF_X
+    }
+    assert!(wrap_elf64_exit(ElfArch::Arm64, &[1, 2, 3]).is_err());
+}

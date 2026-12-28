@@ -71,14 +71,21 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let src = read_file(input).map_err(|e| e.to_string())?;
             let mut host = NativeHost::with_entry(false, false, Vec::new(), Some(input));
             let program = compile_bundle(&src, input, &mut host).map_err(|e| e.to_string())?;
-            let bytes = if target == "wasm" {
-                kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?
-            } else {
-                encode_gec(&program).map_err(|e| e.to_string())?
+            let bytes = match target {
+                "wasm" => kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?,
+                "elf-arm64" | "elf-x64" => emit_elf_target(&program, target)?,
+                _ => encode_gec(&program).map_err(|e| e.to_string())?,
             };
             let nbytes = bytes.len();
             fs::write(&output, bytes)
                 .map_err(|e| format!("IoError — Could not write '{output}': {e}"))?;
+            #[cfg(unix)]
+            if matches!(target, "elf-arm64" | "elf-x64") {
+                use std::os::unix::fs::PermissionsExt;
+                let perms = fs::Permissions::from_mode(0o755);
+                fs::set_permissions(&output, perms)
+                    .map_err(|e| format!("IoError — Could not chmod '{output}': {e}"))?;
+            }
             if json {
                 let mut out = format!("{{\"bytes\":{nbytes},\"ok\":true,\"output\":");
                 kreal::json::push_json_string(&mut out, &output, 0)
@@ -101,16 +108,16 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         Some("map") => run_map_cmd(&args[2..]),
         Some("dump") => {
             let kind = match args.get(2).map(String::as_str) {
-                Some(k @ ("--tokens" | "--ast" | "--ir" | "--lir" | "--asm")) => k,
+                Some(k @ ("--tokens" | "--ast" | "--ir" | "--lir" | "--asm" | "--x64")) => k,
                 _ => {
-                    return Err("Usage: kreal dump --tokens|--ast|--ir|--lir|--asm <file>".to_string());
+                    return Err("Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>".to_string());
                 }
             };
             let path = args
                 .get(3)
                 .map(String::as_str)
-                .ok_or_else(|| "Usage: kreal dump --tokens|--ast|--ir|--lir|--asm <file>".to_string())?;
-            if matches!(kind, "--ir" | "--lir" | "--asm") {
+                .ok_or_else(|| "Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>".to_string())?;
+            if matches!(kind, "--ir" | "--lir" | "--asm" | "--x64") {
                 let bytes = fs::read(path)
                     .map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
                 let program = if is_gec_bytes(&bytes)
@@ -127,7 +134,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                     print!("{}", kreal::ssa::dump_ir(&program, true));
                 } else {
                     for (idx, fc) in program.funcs.iter().enumerate() {
-                        if kind == "--asm"
+                        if matches!(kind, "--asm" | "--x64")
                             && (idx as u32 == program.entry_func || fc.name.starts_with('<'))
                         {
                             continue;
@@ -139,9 +146,15 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                         if kind == "--lir" {
                             print!("{}", kreal::lir::dump_lir(&lir));
                         } else if kreal::wasm_emit::is_wasm_i64_eligible(&lir.ssa) {
-                            let mc = kreal::emit_arm64::emit_arm64_func(&lir)
-                                .map_err(|e| e.to_string())?;
-                            print!("{}", kreal::emit_arm64::dump_arm64_hex(&lir.name, &mc));
+                            if kind == "--asm" {
+                                let mc = kreal::emit_arm64::emit_arm64_func(&lir)
+                                    .map_err(|e| e.to_string())?;
+                                print!("{}", kreal::emit_arm64::dump_arm64_hex(&lir.name, &mc));
+                            } else {
+                                let mc = kreal::emit_x64::emit_x64_func(&lir)
+                                    .map_err(|e| e.to_string())?;
+                                print!("{}", kreal::emit_x64::dump_x64_hex(&lir.name, &mc));
+                            }
                         }
                     }
                 }
@@ -244,9 +257,9 @@ fn parse_build_args(rest: &[String]) -> Result<(&str, String, &str, bool), KErro
         } else if arg == "--target" {
             let t = iter
                 .next()
-                .ok_or_else(|| KError::io("Missing target after '--target' (gec|wasm)"))?;
+                .ok_or_else(|| KError::io("Missing target after '--target'"))?;
             match t.as_str() {
-                "gec" | "wasm" => target = t.as_str(),
+                "gec" | "wasm" | "elf-arm64" | "elf-x64" => target = t.as_str(),
                 other => return Err(KError::io(format!("Unsupported build target '{other}'"))),
             }
         } else if input.is_none() {
@@ -256,7 +269,11 @@ fn parse_build_args(rest: &[String]) -> Result<(&str, String, &str, bool), KErro
         }
     }
     let input = input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
-    let ext = if target == "wasm" { "wasm" } else { "gec" };
+    let ext = match target {
+        "wasm" => "wasm",
+        "elf-arm64" | "elf-x64" => "elf",
+        _ => "gec",
+    };
     let out_path = output.unwrap_or_else(|| match input.strip_suffix(".kr") {
         Some(stem) => format!("{stem}.{ext}"),
         None => format!("{input}.{ext}"),
@@ -516,6 +533,36 @@ fn read_file(path: &str) -> Result<String, KError> {
     fs::read_to_string(path).map_err(|e| KError::io(format!("Could not read '{path}': {e}")))
 }
 
+fn emit_elf_target(program: &kreal::regcode::Program, target: &str) -> Result<Vec<u8>, String> {
+    let fc = program
+        .funcs
+        .iter()
+        .find(|f| f.name == "main")
+        .or_else(|| {
+            program.funcs.iter().enumerate().find_map(|(idx, f)| {
+                (idx as u32 != program.entry_func && !f.name.starts_with('<') && f.params.is_empty())
+                    .then_some(f)
+            })
+        })
+        .ok_or_else(|| "No zero-arg pure i64 'main' function found for ELF target".to_string())?;
+    let mut ssa = kreal::ssa::lower_func(fc, program);
+    let _ = kreal::ssa::optimize(&mut ssa);
+    kreal::ssa::verify_ssa(&ssa).map_err(|e| e.to_string())?;
+    let lir = kreal::lir::lower_to_lir(&ssa);
+    let (arch, mc) = if target == "elf-arm64" {
+        (
+            kreal::emit_elf64::ElfArch::Arm64,
+            kreal::emit_arm64::emit_arm64_func(&lir).map_err(|e| e.to_string())?,
+        )
+    } else {
+        (
+            kreal::emit_elf64::ElfArch::X86_64,
+            kreal::emit_x64::emit_x64_func(&lir).map_err(|e| e.to_string())?,
+        )
+    };
+    kreal::emit_elf64::wrap_elf64_exit(arch, &mc).map_err(|e| e.to_string())
+}
+
 fn print_guide() {
     println!("K-Real (kreal) v{VERSION} — Quick Reference");
     println!("Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)");
@@ -539,10 +586,10 @@ fn print_help() {
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
     println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] <file.kr>");
-    println!("  kreal build [--target gec|wasm] [--json] <file> [-o out]");
+    println!("  kreal build [--target gec|wasm|elf-arm64|elf-x64] [--json] <file> [-o out]");
     println!("  kreal check [--json] <file.kr>");
     println!("  kreal map --sig|--own <file.kr>       List signatures or ownership");
-    println!("  kreal dump --tokens|--ast|--ir|--lir|--asm <file>");
+    println!("  kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");
     println!("  kreal guide");

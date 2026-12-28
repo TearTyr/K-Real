@@ -6,6 +6,8 @@ pub mod bundle;
 pub mod cache;
 pub mod dump;
 pub mod emit_arm64;
+pub mod emit_elf64;
+pub mod emit_x64;
 pub mod error;
 pub mod fasthash;
 pub mod fuse;
