@@ -35,7 +35,10 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
     verify_program(program)?;
     let mut payload = Vec::new();
-    write_u16(&mut payload, u16_len(program.global_names.len(), "Global table")?);
+    write_u16(
+        &mut payload,
+        u16_len(program.global_names.len(), "Global table")?,
+    );
     for g in &program.global_names {
         write_str(&mut payload, g)?;
     }
@@ -131,7 +134,10 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
                     None => payload.push(0),
                 }
             }
-            write_u16(&mut payload, u16_len(mm.methods.len(), "Model method table")?);
+            write_u16(
+                &mut payload,
+                u16_len(mm.methods.len(), "Model method table")?,
+            );
             for (mname, fid) in &mm.methods {
                 write_str(&mut payload, mname)?;
                 write_u32(&mut payload, *fid);

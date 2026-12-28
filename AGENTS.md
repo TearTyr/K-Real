@@ -14,6 +14,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --verbose
 cargo test --locked --release --features gc-stress --test integration_tests
+cargo build --release && python3 benchmarks/crossfuzz.py --bin target/release/kreal
 cargo check --locked --lib --target wasm32-unknown-unknown
 ```
 

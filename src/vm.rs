@@ -1639,8 +1639,9 @@ impl Vm {
                 fuse::K_ADD | fuse::K_MUL | fuse::K_MOD | fuse::K_EQ | fuse::K_LT => {
                     let k = self.consts[usize::from(bx_of(word))];
                     let next = code[ip];
-                    let x = self.regs[cur_base + usize::from(b_of(next))];
+                    // Load first: the other operand may be this same register.
                     self.regs[cur_base + a] = k;
+                    let x = self.regs[cur_base + usize::from(b_of(next))];
                     let dst = cur_base + usize::from(a_of(next));
                     let done = match (x, k) {
                         (Value::Int(i), Value::Int(j)) => match op_byte {

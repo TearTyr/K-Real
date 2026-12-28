@@ -1,3 +1,5 @@
 /target
+/crates/*/target
+__pycache__/
 *.wasm
 .DS_Store

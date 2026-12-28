@@ -1467,3 +1467,39 @@ fn verifier_rejects_mismatched_spans_and_oversized_tables() {
     });
     assert!(verify_program(&bad_args).is_err());
 }
+
+// The compiler never gives both operands the constant's register, but a verified
+// `.gec` may. The combined opcode must still see the constant on both sides.
+#[test]
+fn combined_instruction_reads_operands_after_loading_the_constant() {
+    use kreal::regcode::{ConstVal, FuncCode, Op, Program, abc, abx};
+
+    let mut program = Program::new();
+    program.consts = vec![ConstVal::Int(5), ConstVal::Int(1)];
+    program.funcs.push(FuncCode {
+        name: "same_register".to_string(),
+        params: Vec::new(),
+        max_regs: 2,
+        ic_count: 0,
+        upvalues: Vec::new(),
+        code: vec![
+            abx(Op::LoadK, 0, 0),
+            abx(Op::LoadK, 0, 1),
+            abc(Op::Add, 1, 0, 0),
+            abc(Op::Return, 1, 0, 0),
+        ]
+        .into(),
+        spans: Vec::new(),
+        call_metas: Vec::new(),
+        model_metas: Vec::new(),
+    });
+    kreal::verify::verify_program(&program).expect("valid bytecode");
+    let mut host = kreal::BufferHost::new();
+    let value = kreal::vm::Vm::new(program)
+        .run_func(0, &mut host)
+        .expect("should run");
+    assert!(
+        matches!(value, kreal::value::Value::Int(2)),
+        "got {value:?}"
+    );
+}
