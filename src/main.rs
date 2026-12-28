@@ -11,7 +11,7 @@ use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
 use kreal::{
-    NativeHost, Session, check_source, disassemble_source, run_file_source, run_program_with_fuel,
+    NativeHost, Session, disassemble_source, run_file_source, run_program_with_fuel,
     run_tests_source,
 };
 use kreal::{dump, parser};
@@ -95,13 +95,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             let (allow_fs, allow_env) = parse_repl_args(&args[2..]).map_err(|e| e.to_string())?;
             run_repl(allow_fs, allow_env).map_err(|e| e.to_string())
         }
-        Some("check") => {
-            let path = require_path(args, "check").map_err(|e| e.to_string())?;
-            let src = read_file(path).map_err(|e| e.to_string())?;
-            check_source(&src).map_err(|e| e.to_string())?;
-            println!("OK: {path}");
-            Ok(())
-        }
+        Some("check") => run_check_cmd(&args[2..]),
         Some("dump") => {
             let kind = match args.get(2).map(String::as_str) {
                 Some(k @ ("--tokens" | "--ast")) => k,
@@ -323,6 +317,54 @@ fn needs_more_lines(source: &str) -> bool {
     depth > 0
 }
 
+fn parse_check_args(rest: &[String]) -> Result<(&str, bool), KError> {
+    let mut path: Option<&str> = None;
+    let mut json = false;
+    for arg in rest {
+        if arg == "--json" {
+            json = true;
+        } else if !arg.starts_with('-') && path.is_none() {
+            path = Some(arg.as_str());
+        } else {
+            return Err(KError::io(format!("Unexpected argument '{arg}'")));
+        }
+    }
+    let path = path
+        .ok_or_else(|| KError::io("Missing file path for 'kreal check [--json] <file.kr>'"))?;
+    Ok((path, json))
+}
+
+fn run_check_cmd(rest: &[String]) -> Result<(), String> {
+    let (path, json) = parse_check_args(rest).map_err(|e| e.to_string())?;
+    let res = (|| -> Result<kreal::store::ModuleSummary, KError> {
+        let src = read_file(path)?;
+        let tokens = Lexer::new(&src).tokenize()?;
+        let stmts = parser::parse(tokens)?;
+        let program = kreal::kir::compile_program(&stmts)?;
+        kreal::verify::verify_program(&program)?;
+        Ok(kreal::store::analyze_stmts(&src, &stmts))
+    })();
+    match res {
+        Ok(summary) => {
+            if json {
+                let out = kreal::store::summary_json(&summary, Some(path))
+                    .map_err(|e| e.to_string())?;
+                println!("{out}");
+            } else {
+                println!("OK: {path}");
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if json && let Ok(out) = kreal::store::error_json(&err, Some(path)) {
+                println!("{out}");
+                return Err(String::new());
+            }
+            Err(err.to_string())
+        }
+    }
+}
+
 fn require_path<'a>(args: &'a [String], cmd: &str) -> Result<&'a str, KError> {
     args.get(2)
         .map(String::as_str)
@@ -341,7 +383,7 @@ fn print_help() {
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
     println!("  kreal test [--allow-fs] [--allow-env] <file.kr>");
     println!("  kreal build <file.kr> [-o out.gec]     Compile with GEC (Get Compiled)");
-    println!("  kreal check <file.kr>");
+    println!("  kreal check [--json] <file.kr>");
     println!("  kreal dump --tokens|--ast <file.kr>   Print tokens or syntax tree");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");

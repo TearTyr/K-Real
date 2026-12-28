@@ -16,6 +16,7 @@ pub mod parser;
 pub mod regcode;
 pub mod shape;
 pub mod stdlib;
+pub mod store;
 pub mod token;
 pub mod value;
 pub mod verify;

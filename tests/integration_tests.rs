@@ -1503,3 +1503,75 @@ fn combined_instruction_reads_operands_after_loading_the_constant() {
         "got {value:?}"
     );
 }
+
+#[test]
+fn phase1_store_sha256_hashes_caps_and_json() {
+    use kreal::store::{
+        CAP_CLOCK, CAP_DOM, CAP_ENV, CAP_FS, CAP_IO, CAP_RAND, analyze_source, error_json,
+        sha256_hex, summary_json,
+    };
+
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+
+    let a = analyze_source("when add(x, y):\n    return x + y\nend\n").expect("analyze a");
+    let b = analyze_source("when add(x, y):\n    return y + x\nend\n").expect("analyze b");
+    let c = analyze_source("when add(x, y = 0):\n    return x + y\nend\n").expect("analyze c");
+    assert_eq!(a.iface_hash, b.iface_hash);
+    assert_ne!(a.body_hash, b.body_hash);
+    assert_ne!(a.iface_hash, c.iface_hash);
+    assert_eq!(a.caps.0, 0);
+
+    let src = r#"
+use sys
+use sys.fs
+use random
+use web.dom
+when run_all(p):
+    t = sys.time_ms()
+    e = sys.env("HOME")
+    r = random.int(1, 3)
+    dom.set_text("id", "ok")
+    return fs.read(p) + input("> ")
+end
+when shadowed(input):
+    fs = { read: when(): return 1 end }
+    return input + fs.read()
+end
+"#;
+    let s = analyze_source(src).expect("analyze caps");
+    assert_eq!(
+        s.caps.0,
+        CAP_FS | CAP_ENV | CAP_CLOCK | CAP_RAND | CAP_IO | CAP_DOM
+    );
+    let sh = s
+        .symbols
+        .iter()
+        .find(|sym| sym.name == "shadowed")
+        .expect("shadowed fn");
+    assert_eq!(sh.caps.0, 0);
+
+    let unimported = analyze_source("print fs.read(\"x\")\n").expect("unimported");
+    assert_eq!(unimported.caps.0, 0);
+
+    let json = summary_json(&s, Some("app.kr")).expect("summary json");
+    let err_j = error_json(&kreal::error::KError::parse("bad", 2, 4), Some("app.kr"))
+        .expect("error json");
+    let mut arena = kreal::arena::Arena::new();
+    let mut intern = kreal::intern::Interner::new();
+    let mut shapes = kreal::shape::ShapeTable::new();
+    assert!(kreal::json::parse_json(&json, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+    assert!(kreal::json::parse_json(&err_j, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+    assert!(json.starts_with("{\"body_hash\":"));
+    assert!(err_j.contains("\"ok\":false"));
+}
