@@ -215,8 +215,8 @@ pub fn dump_arm64_hex(name: &str, bytes: &[u8]) -> String {
         bytes.len(),
         bytes.len() / 4
     );
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
-        let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let w = u32::from_le_bytes(*chunk);
         let _ = writeln!(out, "  +{:04x}: {w:08x}", idx * 4);
     }
     out

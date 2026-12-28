@@ -74,9 +74,9 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         emit_sub_rsp(&mut code, frame_bytes);
     }
 
-    for p in 0..usize::from(lir.param_len) {
+    for (p, &reg) in ARG_REGS.iter().enumerate().take(usize::from(lir.param_len)) {
         if p < local_slots as usize {
-            emit_store_rsp(&mut code, (p * 8) as i32, ARG_REGS[p]);
+            emit_store_rsp(&mut code, (p * 8) as i32, reg);
         }
     }
 

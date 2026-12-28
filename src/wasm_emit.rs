@@ -137,9 +137,7 @@ pub fn emit_wasm_module(funcs: &[SsaFunc]) -> Result<Vec<u8>, KError> {
     for f in funcs {
         type_sec.push(TY_FUNC);
         push_uleb(&mut type_sec, u64::from(f.param_len));
-        for _ in 0..f.param_len {
-            type_sec.push(TY_I64);
-        }
+        type_sec.extend(std::iter::repeat_n(TY_I64, usize::from(f.param_len)));
         push_uleb(&mut type_sec, 1);
         type_sec.push(TY_I64);
     }

@@ -1936,10 +1936,7 @@ end
 
     let mc = emit_arm64_func(&lir).expect("emit arm64");
     assert_eq!(mc.len() % 4, 0);
-    let words: Vec<u32> = mc
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect();
+    let words: Vec<u32> = mc.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
     // Prologue starts with STP X29, X30, [SP, #-16]!
     assert_eq!(words[0], 0xa9bf_7bfd);
     // Ends with RET followed by cold BRK #1 trap stub
@@ -2050,11 +2047,11 @@ print "{sum}|{last}|{bit.shr(-1, 60)}|{bit.bnot(0)}"
 fn json_parse_zero_copy_preserves_text_and_errors() {
     let src = r#"
 use json
-lit = json.parse("{\"a\":1}")
-inline = json.parse("{\"k\":" + "2}")
-heap = "{\"long\":\"" + "abcdefghijklmnopqrstuvwxyz012345" + "\"}"
+lit = json.parse("\{\"a\":1}")
+inline = json.parse("\{\"k\":" + "2}")
+heap = "\{\"long\":\"" + "abcdefghijklmnopqrstuvwxyz012345" + "\"}"
 parsed = json.parse(heap)
-bad = "{\"bad\":true," + "abcdefghijklmnopqrstuvwxyz012345}"
+bad = "\{\"bad\":true," + "abcdefghijklmnopqrstuvwxyz012345}"
 try:
     json.parse(bad)
 catch e:
