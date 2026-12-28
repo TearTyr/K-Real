@@ -23,4 +23,6 @@ gc-stress = []
 opt-level = 3
 lto = true
 codegen-units = 1
+# Smaller binary (about 13% on x86-64 Linux). Panics still report file and line.
+strip = true
 overflow-checks = false
