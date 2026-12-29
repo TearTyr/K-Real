@@ -340,6 +340,18 @@ model Parser:
             return self.fail("Expected test description string", tok.line, tok.col)
         end
         name = self.advance().value
+        at = self.current()
+        provide = self.parse_caps("provide")
+        if self.error is not none:
+            return none
+        end
+        if provide is not none:
+            for each c in provide:
+                if c != "fs" and c != "clock":
+                    return self.fail("'provide' supports only fs and clock", at.line, at.col)
+                end
+            end
+        end
         if self.expect("Colon", "':'") is none:
             return none
         end
@@ -351,7 +363,7 @@ model Parser:
             return none
         end
         self.consume_stmt_end()
-        return Node("Test", line, name, body)
+        return Node("Test", line, name, body, provide)
     end
 
     when parse_return(line):
@@ -571,6 +583,36 @@ model Parser:
         return params
     end
 
+    # `word {fs, clock}` before the colon: `needs` or `provide`.
+    when parse_caps(word):
+        if not (self.current().kind == "Ident" and self.current().value == word):
+            return none
+        end
+        self.advance()
+        if self.expect("LBrace", "'\{'") is none:
+            return none
+        end
+        self.skip_newlines()
+        caps = []
+        while self.current().kind != "RBrace":
+            ct = self.expect_ident("capability name")
+            if ct is none:
+                return none
+            end
+            caps.add(ct.value)
+            self.skip_newlines()
+            if self.current().kind != "Comma":
+                break
+            end
+            self.advance()
+            self.skip_newlines()
+        end
+        if self.expect("RBrace", "'\}'") is none:
+            return none
+        end
+        return caps
+    end
+
     when parse_function(line):
         self.advance()
         nt = self.expect_ident("function name")
@@ -578,6 +620,10 @@ model Parser:
             return none
         end
         params = self.parse_params()
+        if self.error is not none:
+            return none
+        end
+        needs = self.parse_caps("needs")
         if self.error is not none:
             return none
         end
@@ -592,7 +638,7 @@ model Parser:
             return none
         end
         self.consume_stmt_end()
-        return Node("Function", line, nt.value, params, body)
+        return Node("Function", line, nt.value, params, body, needs)
     end
 
     when parse_model(line):
@@ -1281,6 +1327,10 @@ model Dumper:
         elseif k == "Test":
             self.emit("Test {n} {lexer.quote(s.a)}")
             self.depth += 1
+            if s.c is not none and len(s.c) > 0:
+                names = s.c.join(" ")
+                self.emit("Provide {names}")
+            end
             self.block(s.b)
             self.depth -= 1
         elseif k == "Return":
@@ -1348,6 +1398,10 @@ model Dumper:
         elseif k == "Function":
             self.emit("Function {n} {s.a}")
             self.depth += 1
+            if s.d is not none:
+                names = s.d.join(" ")
+                self.emit("Needs {names}")
+            end
             self.params(s.b)
             self.emit("Body")
             self.depth += 1

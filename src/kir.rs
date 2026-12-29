@@ -863,7 +863,11 @@ impl FnCompiler<'_> {
                     }
                 }
             }
-            StmtKind::Test { name, body } => {
+            StmtKind::Test {
+                name,
+                provide,
+                body,
+            } => {
                 if !self.is_top_level {
                     return Err(KError::compile(
                         "'test' blocks must be defined at top level",
@@ -881,6 +885,10 @@ impl FnCompiler<'_> {
                     ));
                 }
                 self.program.tests.push((name.clone(), fid));
+                let mask = crate::provide::mask(provide);
+                if mask != 0 {
+                    self.program.provided.push((fid, mask));
+                }
             }
             StmtKind::Return(expr) => {
                 if let Some(val) = expr
@@ -1047,7 +1055,9 @@ impl FnCompiler<'_> {
                 self.free_temp(cond_r);
                 self.compile_loop(LoopKind::While, cond_ip, exit_jmp, body, line)?;
             }
-            StmtKind::Function { name, params, body } => {
+            StmtKind::Function {
+                name, params, body, ..
+            } => {
                 let (child_id, uvs) = self.compile_child_function(name, params, body, line)?;
                 match self.resolve_var(name, true, line)? {
                     VarTarget::Global(slot) => {

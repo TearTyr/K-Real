@@ -145,6 +145,8 @@ pub enum StmtKind {
     Use(UseTarget),
     Test {
         name: String,
+        /// Services named by `provide {…}`; empty without the clause.
+        provide: Vec<String>,
         body: Vec<Stmt>,
     },
     Return(Option<Expr>),
@@ -175,6 +177,8 @@ pub enum StmtKind {
     Function {
         name: String,
         params: Vec<Param>,
+        /// Declared capabilities; `None` means no `needs` clause.
+        needs: Option<Vec<String>>,
         body: Vec<Stmt>,
     },
     Model {

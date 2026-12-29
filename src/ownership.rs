@@ -46,7 +46,9 @@ pub fn analyze_ownership(stmts: &[Stmt]) -> Vec<FnOwnership> {
     let mut out = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
-            StmtKind::Function { name, params, body } => {
+            StmtKind::Function {
+                name, params, body, ..
+            } => {
                 out.push(analyze_fn(name, params, body));
             }
             StmtKind::Model { name, methods, .. } => {

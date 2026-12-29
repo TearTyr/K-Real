@@ -139,8 +139,17 @@ impl Dumper {
                 let alias = alias.as_deref().unwrap_or("-");
                 self.line(&format!("UseFile {n} {} {alias}", quote(path)));
             }
-            StmtKind::Test { name, body } => {
-                self.nest(&format!("Test {n} {}", quote(name)), |d| d.block(body));
+            StmtKind::Test {
+                name,
+                provide,
+                body,
+            } => {
+                self.nest(&format!("Test {n} {}", quote(name)), |d| {
+                    if !provide.is_empty() {
+                        d.nest(&format!("Provide {}", provide.join(" ")), |_| {});
+                    }
+                    d.block(body);
+                });
             }
             StmtKind::Return(e) => self.nest(&format!("Return {n}"), |d| {
                 if let Some(e) = e {
@@ -195,8 +204,16 @@ impl Dumper {
                 d.expr(condition);
                 d.nest("Body", |d| d.block(body));
             }),
-            StmtKind::Function { name, params, body } => {
+            StmtKind::Function {
+                name,
+                params,
+                needs,
+                body,
+            } => {
                 self.nest(&format!("Function {n} {name}"), |d| {
+                    if let Some(caps) = needs {
+                        d.nest(&format!("Needs {}", caps.join(" ")), |_| {});
+                    }
                     d.params(params);
                     d.nest("Body", |d| d.block(body));
                 });

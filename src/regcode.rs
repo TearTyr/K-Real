@@ -295,6 +295,9 @@ pub struct Program {
     pub global_index: HashMap<String, u16>,
     pub funcs: Vec<FuncCode>,
     pub tests: Vec<(String, u32)>,
+    /// Stand-in services per test function (`provide`). Source runs only:
+    /// `.gec` files do not carry it.
+    pub provided: Vec<(u32, u8)>,
     pub entry_func: u32,
     /// Imported files compiled into this program (`kreal build` only).
     pub modules: Vec<BundledModule>,
@@ -321,6 +324,7 @@ impl Program {
             global_index: HashMap::new(),
             funcs: Vec::new(),
             tests: Vec::new(),
+            provided: Vec::new(),
             entry_func: 0,
             modules: Vec::new(),
         };

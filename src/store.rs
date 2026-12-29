@@ -179,7 +179,9 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
     let mut symbols = Vec::new();
     for stmt in stmts {
         let sym = match &stmt.kind {
-            StmtKind::Function { name, params, body } => {
+            StmtKind::Function {
+                name, params, body, ..
+            } => {
                 let mut w = CapWalker {
                     imported,
                     shadowed: params_shadow(params),
@@ -187,7 +189,13 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                 };
                 collect_local_shadows(body, &mut w.shadowed);
                 w.scan_block(body);
-                let iface = format!("fn {name}({})", format_params(params));
+                let mut iface = format!("fn {name}({})", format_params(params));
+                if let StmtKind::Function {
+                    needs: Some(caps), ..
+                } = &stmt.kind
+                {
+                    let _ = write!(iface, " needs {}", caps.join(" "));
+                }
                 Some(SymbolInfo {
                     name: name.clone(),
                     kind: "fn",
@@ -261,7 +269,7 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                     caps: w.caps,
                 })
             }
-            StmtKind::Test { name, body } => {
+            StmtKind::Test { name, body, .. } => {
                 let mut w = CapWalker {
                     imported,
                     shadowed: 0,

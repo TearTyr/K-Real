@@ -306,12 +306,26 @@ impl Parser {
                 ));
             }
         };
+        let tok = self.current();
+        let (at_line, at_col) = (tok.line, tok.col);
+        let provide = self.parse_caps("provide")?.unwrap_or_default();
+        if provide.iter().any(|c| c != "fs" && c != "clock") {
+            return Err(KError::parse(
+                "'provide' supports only fs and clock",
+                at_line,
+                at_col,
+            ));
+        }
         self.expect(TokenKind::Colon, "':'")?;
         let body = self.parse_block_until(&[TokenKind::End])?;
         self.expect(TokenKind::End, "'end'")?;
         self.consume_stmt_end()?;
         Ok(Stmt {
-            kind: StmtKind::Test { name, body },
+            kind: StmtKind::Test {
+                name,
+                provide,
+                body,
+            },
             line,
         })
     }
@@ -489,16 +503,44 @@ impl Parser {
         Ok(params)
     }
 
+    /// `word {fs, clock}` before the colon: `needs` or `provide`.
+    fn parse_caps(&mut self, word: &str) -> Result<Option<Vec<String>>, KError> {
+        if !matches!(&self.current().kind, TokenKind::Ident(n) if n == word) {
+            return Ok(None);
+        }
+        self.advance();
+        self.expect(TokenKind::LBrace, "'{'")?;
+        self.skip_newlines();
+        let mut caps = Vec::new();
+        while self.current().kind != TokenKind::RBrace {
+            caps.push(self.expect_ident("capability name")?.0);
+            self.skip_newlines();
+            if self.current().kind != TokenKind::Comma {
+                break;
+            }
+            self.advance();
+            self.skip_newlines();
+        }
+        self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(Some(caps))
+    }
+
     fn parse_function(&mut self, line: usize) -> Result<Stmt, KError> {
         self.advance();
         let (name, _, _) = self.expect_ident("function name")?;
         let params = self.parse_params()?;
+        let needs = self.parse_caps("needs")?;
         self.expect(TokenKind::Colon, "':'")?;
         let body = self.parse_block_until(&[TokenKind::End])?;
         self.expect(TokenKind::End, "'end'")?;
         self.consume_stmt_end()?;
         Ok(Stmt {
-            kind: StmtKind::Function { name, params, body },
+            kind: StmtKind::Function {
+                name,
+                params,
+                needs,
+                body,
+            },
             line,
         })
     }

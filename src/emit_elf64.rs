@@ -20,7 +20,7 @@ pub fn wrap_elf64_exit(arch: ElfArch, func_code: &[u8]) -> Result<Vec<u8>, KErro
     }
     let (e_machine, stub): (u16, &[u8]) = match arch {
         ElfArch::Arm64 => {
-            if func_code.len() % 4 != 0 {
+            if func_code.len() & 3 != 0 {
                 return Err(KError::compile("ARM64 code must be 4-byte aligned", 0, 0));
             }
             // BL +3 ; MOVZ X8, #93 (SYS_exit) ; SVC #0

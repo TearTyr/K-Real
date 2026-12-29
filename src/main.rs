@@ -413,6 +413,7 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
         let stmts = parser::parse(tokens)?;
         let program = kreal::kir::compile_program(&stmts)?;
         kreal::verify::verify_program(&program)?;
+        kreal::needs::check(&stmts)?;
         Ok(kreal::store::analyze_stmts(&src, &stmts))
     })();
     match res {

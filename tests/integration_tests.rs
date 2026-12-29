@@ -2160,3 +2160,89 @@ print "ok"
     );
     assert!(exec("m = {}\nprint m[\"missing\"]\n").is_err());
 }
+
+fn needs_check(src: &str) -> Result<(), String> {
+    let tokens = kreal::lexer::Lexer::new(src)
+        .tokenize()
+        .map_err(|e| e.to_string())?;
+    let stmts = kreal::parser::parse(tokens).map_err(|e| e.to_string())?;
+    kreal::needs::check(&stmts).map_err(|e| e.to_string())
+}
+
+#[test]
+fn needs_accepts_what_it_can_follow() {
+    for src in [
+        "when add(a, b) needs {}:\n    return a + b\nend\nprint add(1, 2)\n",
+        "use sys.fs\nwhen load(p) needs {fs}:\n    return fs.read(p)\nend\n",
+        "when say(x) needs {io}:\n    print x\nend\n",
+        "when double(x) needs {}:\n    return x * 2\nend\nwhen all(xs) needs {}:\n    xs.add(1)\n    return xs.map(double)\nend\n",
+        "use sys.fs\nprint fs.exists(\".\")\n",
+    ] {
+        assert_eq!(needs_check(src), Ok(()), "{src}");
+    }
+}
+
+#[test]
+fn needs_rejects_every_way_around_it() {
+    let head = "use sys.fs\nwhen f(x) needs {}:\n";
+    for src in [
+        format!("{head}    return fs.read(x)\nend\n"),
+        format!("{head}    print x\nend\n"),
+        format!("{head}    return x()\nend\n"),
+        format!("{head}    return g(x)\nend\nwhen g(x):\n    return fs.read(x)\nend\n"),
+        format!("{head}    return x\nend\nm = fs\n"),
+        format!("{head}    return x\nend\nr = fs.read\n"),
+        format!(
+            "{head}    return x\nend\nwhen g():\n    return 1\nend\nm = {{}}\nm[\"add\"] = g\n"
+        ),
+        format!("{head}    return x\nend\ncb = input\n"),
+        format!("{head}    return fs.read(x)\nend\nwhen g(fs):\n    return fs\nend\n"),
+        format!(
+            "{head}    return x.save()\nend\nmodel M:\n    when save():\n        return 1\n    end\nend\n"
+        ),
+        format!(
+            "{head}    return x\nend\nmodel M:\n    when save():\n        return 1\n    end\nend\ns = M().save\n"
+        ),
+        format!("{head}    return x\nend\nuse \"other.kr\"\n"),
+        format!(
+            "{head}    return x\nend\nif true:\n    when g() needs {{}}:\n        return 1\n    end\nend\n"
+        ),
+        "when f() needs {disk}:\n    return 1\nend\n".to_string(),
+    ] {
+        assert!(needs_check(&src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn provide_gives_each_test_an_empty_memory_filesystem() {
+    let src = r#"
+use sys.fs
+
+test "writes stay in memory" provide {fs, clock}:
+    fs.write("d/a.txt", "1")
+    fs.append("d/a.txt", "2")
+    assert fs.read("d/a.txt") == "12"
+    assert fs.exists("d")
+    assert fs.list_dir("d") == ["a.txt"]
+end
+
+test "the next test starts empty" provide {fs}:
+    assert not fs.exists("d/a.txt")
+end
+
+test "without provide writes reach the host":
+    fs.write("real.txt", "1")
+end
+"#;
+    let mut host = BufferHost::new();
+    let report = kreal::run_tests_source(src, &mut host, None).unwrap();
+    assert_eq!(report.passed, 3, "{:?}", report.failed);
+    assert!(kreal::Host::fs_exists(&host, "real.txt").unwrap());
+    assert!(!kreal::Host::fs_exists(&host, "d/a.txt").unwrap());
+}
+
+#[test]
+fn provide_rejects_unknown_services() {
+    let src = "test \"x\" provide {net}:\nend\n";
+    assert!(check_source(src).is_err());
+}
