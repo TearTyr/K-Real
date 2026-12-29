@@ -78,6 +78,49 @@ pub fn check(stmts: &[Stmt]) -> Result<(), KError> {
     Ok(())
 }
 
+/// One line per top-level function: what it declares, then what its own body
+/// touches. Calls into other functions are not followed; `check` does that.
+pub fn report(stmts: &[Stmt], direct: &crate::store::ModuleSummary) -> String {
+    let mut out = String::new();
+    for stmt in stmts {
+        let StmtKind::Function {
+            name,
+            needs,
+            fails,
+            body,
+            ..
+        } = &stmt.kind
+        else {
+            continue;
+        };
+        out.push_str(name);
+        for (word, list) in [("needs", needs), ("fails", fails)] {
+            match list {
+                Some(items) => out.push_str(&format!("  {word} {{{}}}", items.join(", "))),
+                None => out.push_str(&format!("  {word} ?")),
+            }
+        }
+        let mut uses = direct
+            .symbols
+            .iter()
+            .find(|s| s.name == *name)
+            .map(|s| s.caps.names())
+            .unwrap_or_default();
+        // The store counts only `input` as io; `check` counts output too.
+        let mut writes = false;
+        visit(body, &mut |s| {
+            writes |= matches!(s.kind, StmtKind::Print(_) | StmtKind::Show(_));
+        });
+        if writes && !uses.contains(&"io") {
+            uses.push("io");
+            uses.sort_unstable();
+        }
+        let uses = uses.join(", ");
+        out.push_str(&format!("  uses {{{uses}}}\n"));
+    }
+    out
+}
+
 /// The tag of `raise "tag: detail"`, when it can be read from the source.
 fn raised_tag(value: &Expr) -> Option<&str> {
     let text = match &value.kind {

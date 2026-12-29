@@ -2355,3 +2355,15 @@ fn comptime_folds_whole_number_arithmetic() {
         assert!(check_source(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn caps_report_shows_declared_and_direct_use() {
+    let src = "use sys.fs\nwhen load(p) needs {fs} fails {}:\n    return fs.read(p)\nend\nwhen other():\n    print 1\nend\n";
+    let tokens = kreal::lexer::Lexer::new(src).tokenize().unwrap();
+    let stmts = kreal::parser::parse(tokens).unwrap();
+    let summary = kreal::store::analyze_source(src).unwrap();
+    assert_eq!(
+        kreal::needs::report(&stmts, &summary),
+        "load  needs {fs}  fails {}  uses {fs}\nother  needs ?  fails ?  uses {io}\n"
+    );
+}

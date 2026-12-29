@@ -137,3 +137,8 @@ There is no `?` operator: errors already propagate to the caller.
 whole-number literals, must start with a number, and covers the rest of the
 expression. Overflow and `% 0` are compile errors. It cannot call functions or
 read names.
+
+## `kreal map --caps`
+
+Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
+the capabilities its own body uses directly. Calls are not followed.
