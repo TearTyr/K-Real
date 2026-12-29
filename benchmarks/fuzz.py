@@ -19,6 +19,10 @@ SEEDS = [
     "try:\n    print 1 / 0\ncatch e:\n    print e\nend\n",
     "use bit\nprint bit.band(bit.shl(1, 5), 255)\n",
     "use json\nprint json.stringify({ a: [1, 2, true, none] })\n",
+    "const D = comptime 60 * 60\nprint D\n",
+    "when f(x):\n    defer print x\n    if x < 0: raise \"neg: {x}\" end\n    return x\nend\ntry:\n    f(-1)\ncatch e:\n    print e\nend\n",
+    "use sys.fs\nwhen rd(p) needs {fs} fails {missing}:\n    if not fs.exists(p): raise \"missing: {p}\" end\n    return fs.read(p)\nend\n",
+    "use sys.fs\ntest \"t\" provide {fs, clock}:\n    fs.write(\"a\", \"1\")\n    assert fs.read(\"a\") == \"1\"\nend\n",
 ]
 FRAGMENTS = [
     "\n", ":", "end", "(", ")", "[", "]", "{", "}", "\"", "'", "\\", "{x}",
@@ -26,6 +30,7 @@ FRAGMENTS = [
     "+", "-", "*", "/", "%", "^", "==", "!=", "<=", "is none", "and", "or",
     "const ", "model ", "when ", "return ", "if ", "match ", "break", "continue",
     "use sys.fs", "assert false", "test \"t\":", "é✓", "\0",
+    "defer ", "defer:\n", "raise ", "comptime ", "needs {} ", "fails {bad} ", "provide {fs} ",
 ]
 
 
@@ -93,6 +98,11 @@ def main():
                 if bad:
                     print(f"SRC {bad} at case {i} (seed={args.seed}):\n{src}", file=sys.stderr)
                     return 1
+                if i % 4 == 2:
+                    bad = run_case(args.bin, ["check", str(kr_path)])
+                    if bad:
+                        print(f"CHECK {bad} at case {i} (seed={args.seed}):\n{src}", file=sys.stderr)
+                        return 1
     print(f"Fuzzed {args.count} cases (seed={args.seed}): 0 crashes, 0 timeouts")
     return 0
 
