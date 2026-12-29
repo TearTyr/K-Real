@@ -72,7 +72,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
 
 ## Instruction words
 `op | a << 8 | b << 16 | c << 24`, or `op | a << 8 | bx << 16` (`a`, `b`, `c` are `u8`; `bx` is
-`u16`). Opcodes 50 and above are followed by one extra 32-bit `aux` word. Word `49` is unused.
+`u16`). Opcodes 50 and above are followed by one extra 32-bit `aux` word. Opcode `49` (`Raise`) is a single word.
 
 | Number | Opcode | Format | Operands & semantics |
 |---:|---|---|---|
@@ -125,6 +125,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
 | 46 | `LoadUpval` | ABC | `R[a] = upvalues[b]`, `c=0`. |
 | 47 | `StoreUpval` | ABC | `upvalues[b] = R[a]`, `c=0`. |
 | 48 | `CloseUpvals` | ABC | Close open upvalues at register `>= a`, `b=0, c=0`. Not emitted by `src/kir.rs`. |
+| 49 | `Raise` | ABC | Raise `R[a]`; `b=1` re-raises a caught message and keeps its line. `c=0`. |
 | 50 | `Jmp` | AUX | `a=0, bx=0, aux=target_ip`. |
 | 51 | `JmpIfFalse` | AUX | If `!truthy(R[a])`, jump to `aux` (`bx=0`). |
 | 52 | `JmpIfTrue` | AUX | If `truthy(R[a])`, jump to `aux` (`bx=0`). |

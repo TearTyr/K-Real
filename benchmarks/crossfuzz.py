@@ -25,13 +25,14 @@ ATOMS = ["1", "0", "-3", "2.5", "9223372036854775807", "true", "false", "none", 
 BINOPS = ["+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=", "and", "or", "in"]
 NOISE = ["(", ")", "[", "]", "{", "}", ":", ",", ".", "=", "+=", "end", "when", "if", "else", "for", "each",
          "in", "match", "->", "default", "model", "use", "const", "try", "catch", "not", "is", "none", "assert",
-         "test", "#", '"', "'", "\\", "1.", ".5", "1e5", "@", "$", "?", "é", "\t", "return", "break"]
+         "test", "#", '"', "'", "\\", "1.", ".5", "1e5", "@", "$", "?", "é", "\t", "return", "break",
+         "defer", "raise", "comptime", "needs", "fails", "provide"]
 
 
 def expr(rng, depth=0):
     if depth > 3 or rng.random() < 0.45:
         return rng.choice(ATOMS)
-    kind = rng.randrange(9)
+    kind = rng.randrange(10)
     sub = lambda: expr(rng, depth + 1)
     if kind == 0:
         return f"({sub()})"
@@ -49,6 +50,10 @@ def expr(rng, depth=0):
         return f"{{k: {sub()}, \"j\": {sub()}}}"
     if kind == 7:
         return f"({sub()} is {rng.choice(['none', 'not none'])})"
+    if kind == 8:
+        if rng.random() < 0.2:
+            return rng.choice(["comptime 9223372036854775807 + 1", "comptime 1 % 0", "comptime 1 + a"])
+        return f"comptime {rng.randint(0, 99)} {rng.choice(['+', '-', '*', '%'])} {rng.randint(1, 20)}"
     return f"{sub()} {rng.choice(BINOPS)} {sub()}"
 
 
@@ -56,10 +61,17 @@ def block(rng, depth, pad):
     return "".join(stmt(rng, depth + 1, pad + "    ") for _ in range(rng.randint(1, 3)))
 
 
+def caps_clause(rng, word, choices):
+    if rng.random() >= 0.4:
+        return ""
+    picks = rng.sample(choices, rng.randint(0, min(2, len(choices))))
+    return f" {word} {{{', '.join(picks)}}}"
+
+
 def stmt(rng, depth, pad):
     e = lambda: expr(rng)
     v = rng.choice(["a", "b", "c", "xs", "m"])
-    kind = rng.randrange(8 if depth > 2 else 19)
+    kind = rng.randrange(8 if depth > 2 else 22)
     if kind == 16 and depth:
         kind = 0  # `test` blocks are top level only
     if kind == 0:
@@ -89,7 +101,9 @@ def stmt(rng, depth, pad):
     if kind == 10:
         name = rng.choice(["f", "g", "h"])
         params = rng.choice(["", "p", "p, q", f"p, q = {e()}"])
-        return f"{pad}when {name}({params}):\n{block(rng, depth, pad)}{pad}end\n"
+        clauses = caps_clause(rng, "needs", ["fs", "io", "clock", "env", "rand", "dom"])
+        clauses += caps_clause(rng, "fails", ["bad", "worse"])
+        return f"{pad}when {name}({params}){clauses}:\n{block(rng, depth, pad)}{pad}end\n"
     if kind == 11:
         method = f"{pad}    when bump(p):\n{pad}        self.n += p\n{pad}    end\n"
         return f"{pad}model M{rng.randrange(3)}:\n{pad}    n = {e()}\n{pad}    k\n{method}{pad}end\n"
@@ -103,9 +117,19 @@ def stmt(rng, depth, pad):
     if kind == 15:
         return f"{pad}{rng.choice(['use math', 'use sys.fs', 'use json', 'use bit', 'use random'])}\n"
     if kind == 16:
-        return f"{pad}test \"t\":\n{block(rng, depth, pad)}{pad}end\n"
+        provide = caps_clause(rng, "provide", ["fs", "clock"])
+        return f"{pad}test \"t\"{provide}:\n{block(rng, depth, pad)}{pad}end\n"
     if kind == 17:
         return f"{pad}{v} = when(p):\n{block(rng, depth, pad)}{pad}end\n"
+    if kind == 18:
+        if rng.random() < 0.5:
+            return f"{pad}defer {rng.choice(['print', 'show'])} {e()}\n"
+        return f"{pad}defer:\n{pad}    print {e()}\n{pad}    {v} = {e()}\n{pad}end\n"
+    if kind == 19:
+        return f"{pad}raise {rng.choice(['\"bad: x\"', '\"bad: {a}\"', 'a', '\"plain\"'])}\n"
+    if kind == 20:
+        name = rng.choice(["defer", "raise", "comptime"])
+        return f"{pad}{name} = {e()}\n{pad}print {name}\n"
     return f"{pad}# note {e()}\n"
 
 
@@ -193,6 +217,9 @@ class Harness:
             if want not in b[2].decode():
                 return f"message from build differs: rust {want!r} / self {b[2][:200]!r}"
         if a[0] == 0:
+            ck = self.run("check", str(path))
+            if ck[0] not in (0, 1):
+                return f"crash in check: {ck[0]} {ck[2][:200]!r}"
             base = self.execute(self.bin, path)
             if base[0] not in (0, 1):
                 return f"crash in run: {base[0]} {base[2][:200]!r}"
