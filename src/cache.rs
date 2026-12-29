@@ -4,6 +4,7 @@ use crate::error::KError;
 use crate::gec::crc32;
 
 pub const CACHE_MAGIC: &[u8; 4] = b"KRS\x01";
+const CACHE_HEADER_BYTES: usize = 12;
 const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Content-addressed compilation artifact keyed by source SHA-256 and compiler version.
@@ -61,7 +62,7 @@ pub fn encode_entry(entry: &StoreEntry) -> Result<Vec<u8>, KError> {
         return Err(KError::io("Cache entry exceeds 16 MiB limit"));
     }
     let checksum = crc32(&payload);
-    let mut out = Vec::with_capacity(12 + payload.len());
+    let mut out = Vec::with_capacity(CACHE_HEADER_BYTES + payload.len());
     out.extend_from_slice(CACHE_MAGIC);
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&checksum.to_le_bytes());
@@ -74,7 +75,7 @@ pub fn decode_entry(
     expected_source_hash: &str,
     expected_version: &str,
 ) -> Result<StoreEntry, KError> {
-    if bytes.len() < 12 || bytes.len() > MAX_ENTRY_BYTES {
+    if bytes.len() < CACHE_HEADER_BYTES || bytes.len() > MAX_ENTRY_BYTES + CACHE_HEADER_BYTES {
         return Err(KError::io("Invalid cache entry size"));
     }
     if &bytes[..4] != CACHE_MAGIC {
@@ -82,10 +83,10 @@ pub fn decode_entry(
     }
     let payload_len = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let want_crc = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-    if payload_len != bytes.len() - 12 {
+    if payload_len != bytes.len() - CACHE_HEADER_BYTES {
         return Err(KError::io("Corrupted cache entry length"));
     }
-    let payload = &bytes[12..];
+    let payload = &bytes[CACHE_HEADER_BYTES..];
     if crc32(payload) != want_crc {
         return Err(KError::io("Corrupted cache entry checksum"));
     }

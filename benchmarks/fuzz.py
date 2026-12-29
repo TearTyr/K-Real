@@ -23,6 +23,7 @@ SEEDS = [
     "when f(x):\n    defer print x\n    if x < 0: raise \"neg: {x}\" end\n    return x\nend\ntry:\n    f(-1)\ncatch e:\n    print e\nend\n",
     "use sys.fs\nwhen rd(p) needs {fs} fails {missing}:\n    if not fs.exists(p): raise \"missing: {p}\" end\n    return fs.read(p)\nend\n",
     "use sys.fs\ntest \"t\" provide {fs, clock}:\n    fs.write(\"a\", \"1\")\n    assert fs.read(\"a\") == \"1\"\nend\n",
+    "when dbl(x):\n    return x * 2\nend\nexample dbl(2) == 4\n",
 ]
 FRAGMENTS = [
     "\n", ":", "end", "(", ")", "[", "]", "{", "}", "\"", "'", "\\", "{x}",
@@ -30,7 +31,7 @@ FRAGMENTS = [
     "+", "-", "*", "/", "%", "^", "==", "!=", "<=", "is none", "and", "or",
     "const ", "model ", "when ", "return ", "if ", "match ", "break", "continue",
     "use sys.fs", "assert false", "test \"t\":", "é✓", "\0",
-    "defer ", "defer:\n", "raise ", "comptime ", "needs {} ", "fails {bad} ", "provide {fs} ",
+    "defer ", "defer:\n", "raise ", "comptime ", "needs {} ", "fails {bad} ", "provide {fs} ", "example ",
 ]
 
 

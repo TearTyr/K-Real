@@ -651,7 +651,7 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
 }
 
 fn run_explain_cmd(rest: &[String]) -> Result<(), String> {
-    const ENTRIES: [(&str, &str); 12] = [
+    const ENTRIES: [(&str, &str); 13] = [
         ("use-before-set", "A local may be read before assignment. Assign on every path."),
         ("dead-code", "Code after return/raise/break/continue never runs. Remove it."),
         ("unused-import", "A top-level 'use' binding is never read. Remove or prefix with '_'."),
@@ -664,6 +664,7 @@ fn run_explain_cmd(rest: &[String]) -> Result<(), String> {
         ("defer", "Cleanup cannot use return, break, continue, defer, const, use, model, test."),
         ("overflow", "Integer math is checked 64-bit signed. Use float or smaller values."),
         ("fuel", "Execution hit --fuel N. Fix the loop or raise the fuel budget."),
+        ("example", "Top-level test sugar: example f(2) == 4 (runs under kreal test)."),
     ];
     let Some(code) = rest.first().map(String::as_str) else {
         for (k, msg) in ENTRIES {
@@ -737,10 +738,9 @@ fn print_guide() {
     println!("Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom");
     println!("Builtins: len type_of text num range input");
     println!("Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB");
-    println!(
-        "CLI:     run test(--json) build(--target gec|wasm) check(--json) map(--sig|--own|--caps)"
-    );
-    println!("         dump(--tokens|--ast|--ir) dis repl version help guide");
+    println!("CLI:     run test(--json|--mutate) build(--target ...|--cache dir|--json)");
+    println!("         check(--json) map(--sig|--own|--caps|--diff) explain dis repl");
+    println!("         dump(--tokens|--ast|--ir|--lir|--asm|--x64) version help guide");
 }
 
 fn print_help() {

@@ -75,9 +75,11 @@ jobs:
           ok=0
           cargo fmt --all -- --check || ok=1
           cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check || ok=1
+          cargo fmt --manifest-path crates/kreal-jit/Cargo.toml --all -- --check || ok=1
           if [[ "$ok" -ne 0 ]]; then
             cargo fmt --all
             cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all
+            cargo fmt --manifest-path crates/kreal-jit/Cargo.toml --all
             git diff > "$RUNNER_TEMP/rustfmt.patch"
             git checkout -- .
             exit 1
@@ -98,6 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/kreal-jit/Cargo.toml --all-targets -- -D warnings
           cargo doc --locked --no-deps
 
       - name: Enforce formatting gate
@@ -293,8 +296,24 @@ jobs:
             exit 1
           fi
 
-          printf 'test "ci":\n    assert 2 + 2 == 4\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
+          printf 'when dbl(n):\n    return n * 2\nend\nexample dbl(2) == 4\ntest "ci":\n    assert dbl(3) == 6\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
           "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
+          "$BIN" test --mutate "$RUNNER_TEMP/ci_smoke.kr"
+          printf 'when add(a, b):\n    return a + b\nend\ntest "weak":\n    add(1, 2)\n    assert true\nend\n' > "$RUNNER_TEMP/weak_mut.kr"
+          must_fail "$BIN" test --mutate "$RUNNER_TEMP/weak_mut.kr"
+          "$BIN" explain | grep -q "example"
+          "$BIN" explain use-before-set | grep -q "use-before-set"
+          must_fail "$BIN" explain bogus-code
+          printf 'when a():\n    return 1\nend\n' > "$RUNNER_TEMP/cap_old.kr"
+          printf 'when a():\n    print 1\n    return 1\nend\n' > "$RUNNER_TEMP/cap_new.kr"
+          "$BIN" map --diff "$RUNNER_TEMP/cap_old.kr" "$RUNNER_TEMP/cap_old.kr"
+          must_fail "$BIN" map --diff "$RUNNER_TEMP/cap_old.kr" "$RUNNER_TEMP/cap_new.kr"
+          cdir="$(mktemp -d)"
+          "$BIN" build --cache "$cdir" examples/basics.kr -o "$RUNNER_TEMP/cache_1.gec"
+          test -n "$(ls -A "$cdir")"
+          "$BIN" build --cache "$cdir" examples/basics.kr -o "$RUNNER_TEMP/cache_2.gec"
+          cmp "$RUNNER_TEMP/cache_1.gec" "$RUNNER_TEMP/cache_2.gec"
+          rm -rf "$cdir"
           printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'
 
   fuzz:

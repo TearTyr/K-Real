@@ -102,12 +102,13 @@ cargo build --locked --release
 | `kreal run app.kr` | Run sandboxed (no filesystem or env access) |
 | `kreal run --allow-fs --allow-env --fuel 100000 app.kr -- a b` | Run with permissions, a fuel cap and arguments |
 | `kreal run app.gec` | Run a compiled `.gec` (or legacy `.krc`) bundle |
-| `kreal test [--json] app.kr` | Run `test "...": ... end` blocks |
-| `kreal check [--json] app.kr` | Compile, verify and check clauses without running |
-| `kreal build app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 |
+| `kreal test [--json] [--mutate] app.kr` | Run `test` blocks and `example` assertions (with optional mutation testing) |
+| `kreal check [--json] app.kr` | Compile, verify, check clauses, and run provable lints |
+| `kreal build [--cache dir] app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 (optional cache) |
 | `kreal build --target wasm\|elf-arm64\|elf-x64 app.kr` | Emit WebAssembly or ELF64 (pure integer code) |
-| `kreal map --sig\|--own\|--caps app.kr` | List signatures, ownership or clauses |
+| `kreal map --sig\|--own\|--caps app.kr \| --diff old.kr new.kr` | List signatures, ownership, clauses, or capability diffs |
 | `kreal dump --tokens\|--ast\|--ir\|--lir\|--asm\|--x64 app.kr` | Print compiler stages |
+| `kreal explain [code]` | Explain lint codes and language features |
 | `kreal dis app.kr\|app.gec` | Disassemble bytecode |
 | `kreal guide` / `help` / `version` | Quick reference, usage, version |
 
@@ -184,8 +185,9 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 
 - [x] **v0.1–v0.3:** Language, standard library, REPL, browser playground, register VM and `.gec` bundles.
 - [x] **v0.4:** Self-hosted front end with a 3-stage bootstrap (`A == B == C`).
-- [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`.
-- [ ] **Next:** fuzz the new features, per-benchmark budgets, native code for `fib` and loops, linear resources.
+- [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`.
+- [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
+- [ ] **Next:** native/JIT loops and deopt, binary/runtime hardening, real `.kr` apps, Python interop prototype, linear resources.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 

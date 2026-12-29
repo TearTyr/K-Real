@@ -11,6 +11,7 @@ pub const GEC_MAGIC: &[u8; 4] = b"KRL\x03";
 const GEC_VERSION: u16 = 3;
 /// Version 2 files have no module table but are otherwise the same.
 const GEC_OLDEST_VERSION: u16 = 2;
+const GEC_HEADER_BYTES: usize = 14;
 const MAX_GEC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TABLE_LEN: usize = 65_535;
 const MAX_CODE_LEN: usize = 1_000_000;
@@ -156,7 +157,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
         return Err(KError::compile("Encoded .gec exceeds 16 MiB limit", 0, 0));
     }
     let checksum = crc32(&payload);
-    let mut out = Vec::with_capacity(14 + payload.len());
+    let mut out = Vec::with_capacity(GEC_HEADER_BYTES + payload.len());
     out.extend_from_slice(GEC_MAGIC);
     write_u16(&mut out, GEC_VERSION);
     write_u32(&mut out, payload.len() as u32);
@@ -167,7 +168,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
 
 /// Decodes, CRC-checks, and verifies a `.gec` bytecode binary before execution.
 pub fn decode_gec(bytes: &[u8]) -> Result<Program, KError> {
-    if bytes.len() < 14 || bytes.len() > MAX_GEC_BYTES {
+    if bytes.len() < GEC_HEADER_BYTES || bytes.len() > MAX_GEC_BYTES + GEC_HEADER_BYTES {
         return Err(KError::io("Invalid .gec file size"));
     }
     if &bytes[..4] != GEC_MAGIC {

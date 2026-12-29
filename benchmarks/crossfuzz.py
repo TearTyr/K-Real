@@ -26,7 +26,7 @@ BINOPS = ["+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=", "and",
 NOISE = ["(", ")", "[", "]", "{", "}", ":", ",", ".", "=", "+=", "end", "when", "if", "else", "for", "each",
          "in", "match", "->", "default", "model", "use", "const", "try", "catch", "not", "is", "none", "assert",
          "test", "#", '"', "'", "\\", "1.", ".5", "1e5", "@", "$", "?", "é", "\t", "return", "break",
-         "defer", "raise", "comptime", "needs", "fails", "provide"]
+         "defer", "raise", "comptime", "needs", "fails", "provide", "example"]
 
 
 def expr(rng, depth=0):
@@ -71,9 +71,9 @@ def caps_clause(rng, word, choices):
 def stmt(rng, depth, pad):
     e = lambda: expr(rng)
     v = rng.choice(["a", "b", "c", "xs", "m"])
-    kind = rng.randrange(8 if depth > 2 else 22)
-    if kind == 16 and depth:
-        kind = 0  # `test` blocks are top level only
+    kind = rng.randrange(8 if depth > 2 else 23)
+    if kind in (16, 21) and depth:
+        kind = 0  # `test` and `example` are top level only
     if kind == 0:
         return f"{pad}{v} = {e()}\n"
     if kind == 1:
@@ -128,8 +128,11 @@ def stmt(rng, depth, pad):
     if kind == 19:
         return f"{pad}raise {rng.choice(['\"bad: x\"', '\"bad: {a}\"', 'a', '\"plain\"'])}\n"
     if kind == 20:
-        name = rng.choice(["defer", "raise", "comptime"])
+        name = rng.choice(["defer", "raise", "comptime", "example"])
         return f"{pad}{name} = {e()}\n{pad}print {name}\n"
+    if kind == 21:
+        sample = rng.choice(["1 == 1", "not false", "[1, 2] == [1, 2]", "a == a", "true"])
+        return f"{pad}example {sample}\n"
     return f"{pad}# note {e()}\n"
 
 
