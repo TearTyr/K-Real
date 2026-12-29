@@ -179,7 +179,9 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
     let mut symbols = Vec::new();
     for stmt in stmts {
         let sym = match &stmt.kind {
-            StmtKind::Function { name, params, body } => {
+            StmtKind::Function {
+                name, params, body, ..
+            } => {
                 let mut w = CapWalker {
                     imported,
                     shadowed: params_shadow(params),
@@ -187,7 +189,13 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                 };
                 collect_local_shadows(body, &mut w.shadowed);
                 w.scan_block(body);
-                let iface = format!("fn {name}({})", format_params(params));
+                let mut iface = format!("fn {name}({})", format_params(params));
+                if let StmtKind::Function {
+                    needs: Some(caps), ..
+                } = &stmt.kind
+                {
+                    let _ = write!(iface, " needs {}", caps.join(" "));
+                }
                 Some(SymbolInfo {
                     name: name.clone(),
                     kind: "fn",
@@ -261,7 +269,7 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                     caps: w.caps,
                 })
             }
-            StmtKind::Test { name, body } => {
+            StmtKind::Test { name, body, .. } => {
                 let mut w = CapWalker {
                     imported,
                     shadowed: 0,
@@ -432,6 +440,10 @@ fn collect_top_imports(stmts: &[Stmt], imported: &mut u8, caps: &mut Caps) {
             | StmtKind::While { body, .. } => {
                 collect_top_imports(body, imported, caps);
             }
+            StmtKind::Defer { cleanup, body } => {
+                collect_top_imports(body, imported, caps);
+                collect_top_imports(cleanup, imported, caps);
+            }
             StmtKind::TryCatch {
                 try_body,
                 catch_body,
@@ -519,6 +531,10 @@ fn collect_local_shadows(stmts: &[Stmt], shadowed: &mut u8) {
                 if let Some(def) = default_body {
                     collect_local_shadows(std::slice::from_ref(def.as_ref()), shadowed);
                 }
+            }
+            StmtKind::Defer { cleanup, body } => {
+                collect_local_shadows(body, shadowed);
+                collect_local_shadows(cleanup, shadowed);
             }
             StmtKind::TryCatch {
                 try_body,
@@ -661,6 +677,11 @@ impl CapWalker {
                     (self.imported, self.shadowed) = prev;
                 }
             }
+            StmtKind::Defer { cleanup, body } => {
+                self.scan_block(body);
+                self.scan_block(cleanup);
+            }
+            StmtKind::Raise(value) => self.scan_expr(value),
             StmtKind::TryCatch {
                 try_body,
                 catch_body,

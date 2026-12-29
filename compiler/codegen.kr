@@ -78,6 +78,7 @@ const OP_POP_HANDLER = 35
 const OP_PRINT = 36
 const OP_SHOW = 37
 const OP_ASSERT = 38
+const OP_RAISE = 49
 const OP_RETURN = 39
 const OP_ADD_IK = 40
 const OP_SUB_IK = 41
@@ -349,6 +350,19 @@ when collect_top_level_globals(stmts, prog, scope_id, exports):
             if err is not none:
                 return err
             end
+        elseif k == "Defer":
+            r = ensure_top_slot(prog, scope_id, "@defer{s.line}", exports)
+            if r.error is not none:
+                return r.error
+            end
+            err = collect_top_level_globals(s.b, prog, scope_id, exports)
+            if err is not none:
+                return err
+            end
+            err = collect_top_level_globals(s.a, prog, scope_id, exports)
+            if err is not none:
+                return err
+            end
         elseif k == "Try":
             err = collect_top_level_globals(s.a, prog, scope_id, exports)
             if err is not none:
@@ -549,6 +563,19 @@ when scan_block_locals(stmts, prog, scope_id, enclosing, state, line):
             if err is not none:
                 return err
             end
+        elseif k == "Defer":
+            err = add_local_slot(state, "@defer{s.line}", line)
+            if err is not none:
+                return err
+            end
+            err = scan_block_locals(s.b, prog, scope_id, enclosing, state, line)
+            if err is not none:
+                return err
+            end
+            err = scan_block_locals(s.a, prog, scope_id, enclosing, state, line)
+            if err is not none:
+                return err
+            end
         elseif k == "Try":
             err = scan_block_locals(s.a, prog, scope_id, enclosing, state, line)
             if err is not none:
@@ -655,7 +682,8 @@ model FnCompiler:
     temp_top = 0
     max_regs = 0
     ic_count = 0
-    try_depth = 0
+    # Open handlers, innermost last: none for `try`, else a `defer` block.
+    cleanups = []
     error = none
 
     when fail(msg, line = 0):
@@ -963,7 +991,7 @@ model FnCompiler:
         ctx = {
             kind: kind,
             continue_ip: continue_ip,
-            try_depth: self.try_depth,
+            cleanup_depth: len(self.cleanups),
             break_patches: []
         }
         self.loop_stack.add(ctx)
@@ -990,12 +1018,7 @@ model FnCompiler:
             return
         end
         ctx = self.loop_stack[-1]
-        try_delta = self.try_depth - ctx.try_depth
-        i = 0
-        while i < try_delta:
-            self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
-            i += 1
-        end
+        self.unwind(ctx.cleanup_depth, line)
         if ctx.kind == "Managed":
             self.emit_single(gec.abc(OP_EXIT_LOOP, 0, 0, 0), line)
         end
@@ -1009,12 +1032,7 @@ model FnCompiler:
             return
         end
         ctx = self.loop_stack[-1]
-        try_delta = self.try_depth - ctx.try_depth
-        i = 0
-        while i < try_delta:
-            self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
-            i += 1
-        end
+        self.unwind(ctx.cleanup_depth, line)
         self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), ctx.continue_ip, line)
     end
 
@@ -1210,9 +1228,9 @@ model FnCompiler:
             is_global = 1
         end
         push_ip = self.emit_pair(gec.abx(OP_PUSH_HANDLER, is_global, target.slot), 0, line)
-        self.try_depth += 1
+        self.cleanups.add(none)
         self.compile_block(try_body)
-        self.try_depth -= 1
+        self.cleanups.pop()
         if self.error is not none:
             return
         end
@@ -1222,6 +1240,85 @@ model FnCompiler:
         self.compile_block(catch_body)
         if self.error is not none:
             return
+        end
+        self.patch_aux(end_jmp, len(self.code))
+    end
+
+    when first_cleanups(all, count):
+        out = []
+        i = 0
+        while i < count:
+            out.add(all[i])
+            i += 1
+        end
+        return out
+    end
+
+    # Leaves every handler above `depth`, running its `defer` if it has one.
+    when unwind(depth, line):
+        all = self.cleanups
+        i = len(all) - 1
+        while i >= depth:
+            self.cleanups = self.first_cleanups(all, i)
+            self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
+            if all[i] is not none:
+                self.compile_block(all[i])
+            end
+            i -= 1
+        end
+        self.cleanups = all
+    end
+
+    when compile_raise(value, line):
+        r = self.alloc_temp(line)
+        if r is none:
+            return
+        end
+        self.compile_expr_into(value, r)
+        if self.error is not none:
+            return
+        end
+        self.emit_single(gec.abc(OP_RAISE, r, 0, 0), line)
+        self.free_temp(r)
+    end
+
+    # The body runs under a handler; `cleanup` is emitted once for falling
+    # through and once for failing, which then re-raises.
+    when compile_defer(cleanup, body, line):
+        target = self.resolve_var("@defer{line}", true, line)
+        if target is none:
+            return
+        end
+        if target.kind == "Upval":
+            self.fail("'defer' slot cannot be an upvalue", line)
+            return
+        end
+        is_global = 0
+        if target.kind == "Global":
+            is_global = 1
+        end
+        push_ip = self.emit_pair(gec.abx(OP_PUSH_HANDLER, is_global, target.slot), 0, line)
+        self.cleanups.add(cleanup)
+        self.compile_block(body)
+        self.cleanups.pop()
+        if self.error is not none:
+            return
+        end
+        self.emit_single(gec.abc(OP_POP_HANDLER, 0, 0, 0), line)
+        self.compile_block(cleanup)
+        end_jmp = self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), 0, line)
+        self.patch_aux(push_ip, len(self.code))
+        self.compile_block(cleanup)
+        if is_global == 0:
+            self.emit_single(gec.abc(OP_RAISE, target.slot, 1, 0), line)
+        else:
+            r = self.alloc_temp(line)
+            if r is none:
+                return
+            end
+            self.emit_single(gec.abx(OP_LOAD_G, r, target.slot), line)
+            self.emit_single(gec.abc(OP_RAISE, r, 1, 0), line)
+            self.free_temp(r)
         end
         self.patch_aux(end_jmp, len(self.code))
     end
@@ -1351,7 +1448,8 @@ model FnCompiler:
     end
 
     when compile_return(val, line):
-        if val is not none:
+        # Cleanup may change a local, so it cannot be returned in place.
+        if val is not none and len(self.cleanups) == 0:
             lr = self.local_reg(val)
             if lr is not none:
                 self.emit_single(gec.abc(OP_RETURN, lr, 0, 0), line)
@@ -1370,6 +1468,7 @@ model FnCompiler:
         else:
             self.emit_single(gec.abc(OP_LOAD_NONE, r, 0, 0), line)
         end
+        self.unwind(0, line)
         self.emit_single(gec.abc(OP_RETURN, r, 0, 0), line)
         self.free_temp(r)
     end
@@ -1712,6 +1811,10 @@ model FnCompiler:
             self.compile_repeat(stmt.a, stmt.b, line)
         elseif k == "While":
             self.compile_while(stmt.a, stmt.b, line)
+        elseif k == "Raise":
+            self.compile_raise(stmt.a, line)
+        elseif k == "Defer":
+            self.compile_defer(stmt.a, stmt.b, line)
         elseif k == "Try":
             self.compile_try(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Return":

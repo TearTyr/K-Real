@@ -1,0 +1,28 @@
+# `needs` says which parts of the host a function can reach.
+# `kreal check` rejects the file if a function reaches further than it says.
+
+use sys.fs
+
+when total(prices) needs {}:
+    sum = 0
+    for each p in prices:
+        sum += p
+    end
+    return sum
+end
+
+when report(prices) needs {io}:
+    print "Total: {total(prices)}"
+end
+
+when save(path, prices) needs {fs}:
+    fs.write(path, text(total(prices)))
+end
+
+report([3, 4, 5])
+
+# A test can stand in for the filesystem, so no --allow-fs and no real files.
+test "save writes the total" provide {fs}:
+    save("total.txt", [1, 2])
+    assert fs.read("total.txt") == "3"
+end

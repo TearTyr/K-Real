@@ -61,7 +61,9 @@ pub fn call_builtin(
                     let s = crate::vm::itoa(n, &mut buf);
                     ctx.arena.alloc_text_str(s, line)
                 }
-                Value::Bool(b) => ctx.arena.alloc_text_str(if b { "true" } else { "false" }, line),
+                Value::Bool(b) => ctx
+                    .arena
+                    .alloc_text_str(if b { "true" } else { "false" }, line),
                 Value::None => ctx.arena.alloc_text_str("none", line),
                 other => {
                     let out = ctx.arena.display_raw(other, ctx.intern, ctx.shapes);

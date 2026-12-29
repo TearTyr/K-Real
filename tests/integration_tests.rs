@@ -2160,3 +2160,155 @@ print "ok"
     );
     assert!(exec("m = {}\nprint m[\"missing\"]\n").is_err());
 }
+
+fn needs_check(src: &str) -> Result<(), String> {
+    let tokens = kreal::lexer::Lexer::new(src)
+        .tokenize()
+        .map_err(|e| e.to_string())?;
+    let stmts = kreal::parser::parse(tokens).map_err(|e| e.to_string())?;
+    kreal::needs::check(&stmts).map_err(|e| e.to_string())
+}
+
+#[test]
+fn needs_accepts_what_it_can_follow() {
+    for src in [
+        "when add(a, b) needs {}:\n    return a + b\nend\nprint add(1, 2)\n",
+        "use sys.fs\nwhen load(p) needs {fs}:\n    return fs.read(p)\nend\n",
+        "when say(x) needs {io}:\n    print x\nend\n",
+        "when double(x) needs {}:\n    return x * 2\nend\nwhen all(xs) needs {}:\n    xs.add(1)\n    return xs.map(double)\nend\n",
+        "use sys.fs\nprint fs.exists(\".\")\n",
+    ] {
+        assert_eq!(needs_check(src), Ok(()), "{src}");
+    }
+}
+
+#[test]
+fn needs_rejects_every_way_around_it() {
+    let head = "use sys.fs\nwhen f(x) needs {}:\n";
+    for src in [
+        format!("{head}    return fs.read(x)\nend\n"),
+        format!("{head}    print x\nend\n"),
+        format!("{head}    return x()\nend\n"),
+        format!("{head}    return g(x)\nend\nwhen g(x):\n    return fs.read(x)\nend\n"),
+        format!("{head}    return x\nend\nm = fs\n"),
+        format!("{head}    return x\nend\nr = fs.read\n"),
+        format!(
+            "{head}    return x\nend\nwhen g():\n    return 1\nend\nm = {{}}\nm[\"add\"] = g\n"
+        ),
+        format!("{head}    return x\nend\ncb = input\n"),
+        format!("{head}    return fs.read(x)\nend\nwhen g(fs):\n    return fs\nend\n"),
+        format!(
+            "{head}    return x.save()\nend\nmodel M:\n    when save():\n        return 1\n    end\nend\n"
+        ),
+        format!(
+            "{head}    return x\nend\nmodel M:\n    when save():\n        return 1\n    end\nend\ns = M().save\n"
+        ),
+        format!("{head}    return x\nend\nuse \"other.kr\"\n"),
+        format!(
+            "{head}    return x\nend\nif true:\n    when g() needs {{}}:\n        return 1\n    end\nend\n"
+        ),
+        "when f() needs {disk}:\n    return 1\nend\n".to_string(),
+    ] {
+        assert!(needs_check(&src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn provide_gives_each_test_an_empty_memory_filesystem() {
+    let src = r#"
+use sys.fs
+
+test "writes stay in memory" provide {fs, clock}:
+    fs.write("d/a.txt", "1")
+    fs.append("d/a.txt", "2")
+    assert fs.read("d/a.txt") == "12"
+    assert fs.exists("d")
+    assert fs.list_dir("d") == ["a.txt"]
+end
+
+test "the next test starts empty" provide {fs}:
+    assert not fs.exists("d/a.txt")
+end
+
+test "without provide writes reach the host":
+    fs.write("real.txt", "1")
+end
+"#;
+    let mut host = BufferHost::new();
+    let report = kreal::run_tests_source(src, &mut host, None).unwrap();
+    assert_eq!(report.passed, 3, "{:?}", report.failed);
+    assert!(kreal::Host::fs_exists(&host, "real.txt").unwrap());
+    assert!(!kreal::Host::fs_exists(&host, "d/a.txt").unwrap());
+}
+
+#[test]
+fn provide_rejects_unknown_services() {
+    let src = "test \"x\" provide {net}:\nend\n";
+    assert!(check_source(src).is_err());
+}
+
+fn printed(src: &str) -> String {
+    let mut host = BufferHost::new();
+    kreal::run_source(src, &mut host).unwrap();
+    host.output
+}
+
+#[test]
+fn defer_runs_on_every_way_out_in_reverse_order() {
+    let src = r#"
+when f(x):
+    defer print "first"
+    defer print "second"
+    if x:
+        return "early"
+    end
+    print "fell"
+end
+print f(true)
+print f(false)
+for each i in range(3):
+    defer print "end {i}"
+    if i == 0:
+        continue
+    end
+    if i == 1:
+        break
+    end
+end
+"#;
+    assert_eq!(
+        printed(src),
+        "second\nfirst\nearly\nfell\nsecond\nfirst\nnone\nend 0\nend 1\n"
+    );
+}
+
+#[test]
+fn defer_re_raises_with_the_original_line_and_message() {
+    let plain = "try:\n    x = 1 / 0\ncatch e:\n    print e\nend\n";
+    let deferred = "try:\n    defer print \"a\"\n    defer print \"b\"\n    x = 1 / 0\ncatch e:\n    print e\nend\n";
+    assert_eq!(printed(plain), "[line:2] Division by zero\n");
+    assert_eq!(printed(deferred), "b\na\n[line:4] Division by zero\n");
+}
+
+#[test]
+fn defer_cannot_change_a_returned_value() {
+    let src = "when f():\n    v = 1\n    defer v = 2\n    return v\nend\nprint f()\n";
+    assert_eq!(printed(src), "1\n");
+}
+
+#[test]
+fn raise_is_catchable_and_words_stay_usable_as_names() {
+    let src = "defer = 3\nraise = 4\nprint defer + raise\ntry:\n    raise \"no {raise}\"\ncatch e:\n    print e\nend\n";
+    assert_eq!(printed(src), "7\n[line:5] no 4\n");
+}
+
+#[test]
+fn defer_rejects_control_flow_in_its_cleanup() {
+    for bad in [
+        "when f():\n    defer:\n        return 1\n    end\nend\n",
+        "while true:\n    defer:\n        break\n    end\nend\n",
+        "defer:\n    defer print 1\nend\n",
+    ] {
+        assert!(check_source(bad).is_err(), "{bad}");
+    }
+}

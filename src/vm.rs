@@ -576,7 +576,14 @@ impl Vm {
         let mut passed = 0usize;
         let mut failed = Vec::new();
         for (name, fid) in tests {
-            match self.run_func_keep_state(fid, host) {
+            let mask = self
+                .program
+                .provided
+                .iter()
+                .find(|(f, _)| *f == fid)
+                .map_or(0, |(_, m)| *m);
+            let mut stand_in = crate::provide::Provided::new(&mut *host, mask);
+            match self.run_func_keep_state(fid, &mut stand_in) {
                 Ok(_) => passed += 1,
                 Err(err) => failed.push((name, err.to_string())),
             }
@@ -822,7 +829,7 @@ impl Vm {
                 OP_NOP => Ok(()),
                 OP_LOAD_K => {
                     self.regs[cur_base + a] = self.consts[usize::from(bx_of(word))];
-                    Ok(())
+                    continue;
                 }
                 OP_LOAD_G => {
                     let g = usize::from(bx_of(word));
@@ -831,7 +838,7 @@ impl Vm {
                         Err(self.undefined_global_err(g, cur_func, inst_ip))
                     } else {
                         self.regs[cur_base + a] = val;
-                        Ok(())
+                        continue;
                     }
                 }
                 OP_STORE_G => {
@@ -842,7 +849,7 @@ impl Vm {
                         self.store_slot(true, g, cur_base, val, line)
                     } else {
                         self.globals[usize::from(g)] = val;
-                        Ok(())
+                        continue;
                     }
                 }
                 OP_STORE_CONST_G => {
@@ -852,16 +859,16 @@ impl Vm {
                     } else {
                         self.global_consts[g] = true;
                         self.globals[g] = self.regs[cur_base + a];
-                        Ok(())
+                        continue;
                     }
                 }
                 OP_MOVE => {
                     self.regs[cur_base + a] = self.regs[cur_base + b];
-                    Ok(())
+                    continue;
                 }
                 OP_LOAD_NONE => {
                     self.regs[cur_base + a] = Value::None;
-                    Ok(())
+                    continue;
                 }
                 OP_ADD => {
                     let x = self.regs[cur_base + b];
@@ -870,13 +877,13 @@ impl Vm {
                         match i.checked_add(j) {
                             Some(sum) => {
                                 self.regs[cur_base + a] = Value::Int(sum);
-                                Ok(())
+                                continue;
                             }
                             None => Err(self.overflow_err("addition", cur_func, inst_ip)),
                         }
                     } else if let Some((p, q)) = floats(x, y) {
                         self.regs[cur_base + a] = Value::Float(p + q);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         let r = self.exec_add_slow(x, y, line).map(|v| {
@@ -896,13 +903,13 @@ impl Vm {
                         match i.checked_sub(j) {
                             Some(d) => {
                                 self.regs[cur_base + a] = Value::Int(d);
-                                Ok(())
+                                continue;
                             }
                             None => Err(self.overflow_err("subtraction", cur_func, inst_ip)),
                         }
                     } else if let Some((p, q)) = floats(x, y) {
                         self.regs[cur_base + a] = Value::Float(p - q);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_num_slow(x, y, "subtraction", |p, q| p - q, line)
@@ -918,13 +925,13 @@ impl Vm {
                         match i.checked_mul(j) {
                             Some(p) => {
                                 self.regs[cur_base + a] = Value::Int(p);
-                                Ok(())
+                                continue;
                             }
                             None => Err(self.overflow_err("multiplication", cur_func, inst_ip)),
                         }
                     } else if let Some((p, q)) = floats(x, y) {
                         self.regs[cur_base + a] = Value::Float(p * q);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_num_slow(x, y, "multiplication", |p, q| p * q, line)
@@ -940,7 +947,7 @@ impl Vm {
                         match i.checked_add(imm) {
                             Some(sum) => {
                                 self.regs[cur_base + a] = Value::Int(sum);
-                                Ok(())
+                                continue;
                             }
                             None => Err(self.overflow_err("addition", cur_func, inst_ip)),
                         }
@@ -958,7 +965,7 @@ impl Vm {
                         match i.checked_sub(imm) {
                             Some(d) => {
                                 self.regs[cur_base + a] = Value::Int(d);
-                                Ok(())
+                                continue;
                             }
                             None => Err(self.overflow_err("subtraction", cur_func, inst_ip)),
                         }
@@ -976,12 +983,12 @@ impl Vm {
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i < j);
                         ip = branch_after(code, ip, a, i < j);
-                        Ok(())
+                        continue;
                     } else if let Some((p, q)) = floats(x, y) {
                         let cond = p < q;
                         self.regs[cur_base + a] = Value::Bool(cond);
                         ip = branch_after(code, ip, a, cond);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, y, |p, q| p < q, |p, q| p < q, line)
@@ -996,7 +1003,7 @@ impl Vm {
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i < imm);
                         ip = branch_after(code, ip, a, i < imm);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, Value::Int(imm), |p, q| p < q, |p, q| p < q, line)
@@ -1011,7 +1018,7 @@ impl Vm {
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i <= imm);
                         ip = branch_after(code, ip, a, i <= imm);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, Value::Int(imm), |p, q| p <= q, |p, q| p <= q, line)
@@ -1026,7 +1033,7 @@ impl Vm {
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i > imm);
                         ip = branch_after(code, ip, a, i > imm);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, Value::Int(imm), |p, q| p > q, |p, q| p > q, line)
@@ -1041,7 +1048,7 @@ impl Vm {
                     if let Value::Int(i) = x {
                         self.regs[cur_base + a] = Value::Bool(i >= imm);
                         ip = branch_after(code, ip, a, i >= imm);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, Value::Int(imm), |p, q| p >= q, |p, q| p >= q, line)
@@ -1056,12 +1063,12 @@ impl Vm {
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i > j);
                         ip = branch_after(code, ip, a, i > j);
-                        Ok(())
+                        continue;
                     } else if let Some((p, q)) = floats(x, y) {
                         let cond = p > q;
                         self.regs[cur_base + a] = Value::Bool(cond);
                         ip = branch_after(code, ip, a, cond);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, y, |p, q| p > q, |p, q| p > q, line)
@@ -1076,12 +1083,12 @@ impl Vm {
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i <= j);
                         ip = branch_after(code, ip, a, i <= j);
-                        Ok(())
+                        continue;
                     } else if let Some((p, q)) = floats(x, y) {
                         let cond = p <= q;
                         self.regs[cur_base + a] = Value::Bool(cond);
                         ip = branch_after(code, ip, a, cond);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, y, |p, q| p <= q, |p, q| p <= q, line)
@@ -1096,12 +1103,12 @@ impl Vm {
                     if let (Value::Int(i), Value::Int(j)) = (x, y) {
                         self.regs[cur_base + a] = Value::Bool(i >= j);
                         ip = branch_after(code, ip, a, i >= j);
-                        Ok(())
+                        continue;
                     } else if let Some((p, q)) = floats(x, y) {
                         let cond = p >= q;
                         self.regs[cur_base + a] = Value::Bool(cond);
                         ip = branch_after(code, ip, a, cond);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_cmp_slow(x, y, |p, q| p >= q, |p, q| p >= q, line)
@@ -1123,7 +1130,7 @@ impl Vm {
                     };
                     self.regs[cur_base + a] = Value::Bool(eq);
                     ip = branch_after(code, ip, a, eq);
-                    Ok(())
+                    continue;
                 }
                 OP_NOT_EQ => {
                     let x = self.regs[cur_base + b];
@@ -1138,11 +1145,15 @@ impl Vm {
                     };
                     self.regs[cur_base + a] = Value::Bool(neq);
                     ip = branch_after(code, ip, a, neq);
-                    Ok(())
+                    continue;
                 }
                 OP_JMP => {
                     let target = aux as usize;
-                    let r = if target <= inst_ip && self.fuel.is_some() {
+                    if self.fuel.is_none() {
+                        ip = target;
+                        continue;
+                    }
+                    let r = if target <= inst_ip {
                         let line = self.line_of(cur_func, inst_ip);
                         self.consume_fuel(line)
                     } else {
@@ -1339,7 +1350,7 @@ impl Vm {
                     let cmax = usize::from(self.func_metas[cur_func as usize].max_regs);
                     self.reg_top = cur_base + cmax;
                     self.regs[cur_base + usize::from(frame.ret_reg)] = ret;
-                    Ok(())
+                    continue;
                 }
                 OP_GET_FIELD => {
                     let obj = self.regs[cur_base + b];
@@ -1347,7 +1358,7 @@ impl Vm {
                     let const_idx = (aux & 0xffff) as usize;
                     if let Some(val) = self.get_field_fast(cur_func, ic_id, obj) {
                         self.regs[cur_base + a] = val;
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.get_field_slow(cur_func, ic_id, const_idx, obj, line)
@@ -1407,13 +1418,13 @@ impl Vm {
                     let is_none = matches!(self.regs[cur_base + b], Value::None);
                     self.regs[cur_base + a] = Value::Bool(is_none);
                     ip = branch_after(code, ip, a, is_none);
-                    Ok(())
+                    continue;
                 }
                 OP_IS_NOT_NONE => {
                     let not_none = !matches!(self.regs[cur_base + b], Value::None);
                     self.regs[cur_base + a] = Value::Bool(not_none);
                     ip = branch_after(code, ip, a, not_none);
-                    Ok(())
+                    continue;
                 }
                 OP_GET_INDEX => {
                     let obj = self.regs[cur_base + b];
@@ -1424,7 +1435,7 @@ impl Vm {
                         && let Some(&val) = list.get(i as usize)
                     {
                         self.regs[cur_base + a] = val;
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         let r = self
@@ -1659,7 +1670,7 @@ impl Vm {
                 OP_LOAD_UPVAL => {
                     let val = self.read_upvalue(cur_closure, b);
                     self.regs[cur_base + a] = val;
-                    Ok(())
+                    continue;
                 }
                 OP_STORE_UPVAL => {
                     let val = self.regs[cur_base + a];
@@ -1677,7 +1688,7 @@ impl Vm {
                         && q != 0.0
                     {
                         self.regs[cur_base + a] = Value::Float(p / q);
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_div(x, y, line).map(|v| {
@@ -1693,7 +1704,7 @@ impl Vm {
                         && j > 0
                     {
                         self.regs[cur_base + a] = Value::Int(fast_mod_pos(i, j));
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.exec_mod(x, y, line).map(|v| {
@@ -1825,7 +1836,7 @@ impl Vm {
                         cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
                         ip = inst_ip;
                     }
-                    Ok(())
+                    continue;
                 }
                 fuse::INC_G => {
                     let g = usize::from(bx_of(word));
@@ -1845,7 +1856,7 @@ impl Vm {
                         cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
                         ip = inst_ip;
                     }
-                    Ok(())
+                    continue;
                 }
                 fuse::G2 => {
                     let next = code[ip];
@@ -1859,7 +1870,7 @@ impl Vm {
                         self.regs[cur_base + usize::from(a_of(next))] = y;
                         ip += 1;
                     }
-                    Ok(())
+                    continue;
                 }
                 _ => {
                     self.frames[frame_idx].ip = ip;
@@ -2408,6 +2419,20 @@ impl Vm {
                     self.arena.display_debug(val, &self.intern, &self.shapes)
                 );
                 host.write_out(&out);
+            }
+            Op::Raise => {
+                let text = self
+                    .arena
+                    .display_raw(self.regs[base + a], &self.intern, &self.shapes);
+                // A caught message reads "[line:N] message".
+                let original = (b == 1)
+                    .then(|| text.strip_prefix("[line:")?.split_once("] "))
+                    .flatten()
+                    .and_then(|(n, msg)| Some((n.parse::<usize>().ok()?, msg)));
+                return Err(match original {
+                    Some((at, msg)) => KError::runtime(msg.to_string(), at),
+                    None => KError::runtime(text, line),
+                });
             }
             Op::Assert if !self.arena.is_truthy(self.regs[base + a], &self.intern) => {
                 let msg = if c == 1 {
@@ -4200,10 +4225,7 @@ impl Vm {
                         _ => {
                             let Some(kb) = self.arena.bytes_of(idx, &self.intern) else {
                                 return Err(KError::runtime(
-                                    format!(
-                                        "Cannot index map with {}",
-                                        self.arena.type_name(idx)
-                                    ),
+                                    format!("Cannot index map with {}", self.arena.type_name(idx)),
                                     line,
                                 ));
                             };
@@ -4678,9 +4700,6 @@ fn run_pure_callback(
     Some(Value::None)
 }
 
-/// Formats an int into a stack buffer, so templates allocate no temporary text.
-/// Both operands as floats when at least one is a float and both are numbers.
-#[inline(always)]
 #[inline(always)]
 fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
@@ -4705,6 +4724,7 @@ fn fast_mod_pos(i: i64, j: i64) -> i64 {
     i % j
 }
 
+/// Both operands as floats when at least one is a float and both are numbers.
 fn floats(x: Value, y: Value) -> Option<(f64, f64)> {
     match (x, y) {
         (Value::Float(p), Value::Float(q)) => Some((p, q)),
@@ -4735,6 +4755,7 @@ fn branch_after(code: &[u32], ip: usize, reg: usize, cond: bool) -> usize {
     ip
 }
 
+/// Formats an int into a stack buffer, so templates allocate no temporary text.
 pub(crate) fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
     let mut rest = n.unsigned_abs();
     let mut at = buf.len();

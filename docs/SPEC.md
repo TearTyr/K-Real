@@ -78,3 +78,44 @@ Notes:
 - `text[i]`, `len(text)` and `text.slice(a, b)` count characters. Long strings build an index once, so later access takes constant time.
 - Self-referential lists and maps are collected, and printing them is cycle-safe (`[1, [...]]`).
 - Planned work is in `docs/PLAN-v0.5.md`.
+
+## `needs` (capability clauses)
+
+`when load(path) needs {fs}:` declares what a top-level function may reach:
+`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`) or `rand`.
+`needs {}` means no host access. It does not mean the function leaves lists or
+globals unchanged.
+
+`kreal check` enforces it. `kreal run` and `kreal build` do not, and `--allow-fs`
+and `--allow-env` remain the runtime sandbox.
+
+A file that uses `needs` must keep every call visible:
+
+- no file imports
+- no functions as values; lambdas only inside `map()` and `filter()`
+- a `needs` function calls only other `needs` functions, pure built-ins and
+  module members, not model methods
+- model field defaults are literals
+
+
+## `provide` (stand-in services for tests)
+
+`test "saves" provide {fs}:` runs that one test against an empty in-memory
+filesystem, so it needs no `--allow-fs` and touches no real file. `clock` stops
+time. Only `fs` and `clock` are supported, and only on `test` blocks. Code
+outside the test, including the file's top level, still uses the real host.
+`.gec` files do not carry `provide`; run tests from source.
+
+## `defer` and `raise`
+
+`defer <statement>`, or `defer:` … `end`, runs when the enclosing block ends:
+falling through, `return`, `break`, `continue` or an error. Several run last
+first. A returned value is computed before cleanup runs. An error raised by
+cleanup replaces the one in flight. Cleanup cannot contain `return`, `break`,
+`continue`, `defer`, `const`, `use`, `model` or `test`. Fuel exhaustion and
+other errors that `try` cannot catch skip cleanup.
+
+`raise "message"` (or `raise name`) raises a runtime error that `try` catches.
+
+Neither word is reserved. Both use the `Raise` instruction, which older binaries
+reject when loading a `.gec` that contains it.

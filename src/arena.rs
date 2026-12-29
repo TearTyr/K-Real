@@ -206,7 +206,12 @@ impl Arena {
         if let Value::Obj(id) = val
             && let Some(Obj::InlineText(it)) = self.get(id)
         {
-            return Some(it.as_bytes().iter().filter(|&&b| (b & 0xc0) != 0x80).count());
+            return Some(
+                it.as_bytes()
+                    .iter()
+                    .filter(|&&b| (b & 0xc0) != 0x80)
+                    .count(),
+            );
         }
         let s = self.str_of(val, intern)?;
         let bytes = s.len();

@@ -78,6 +78,7 @@ model Parser:
     pos = 0
     depth = 0
     ops = 0
+    in_cleanup = false
     error = none
 
     when current():
@@ -187,6 +188,14 @@ model Parser:
         stmts = []
         self.skip_separators()
         while not self.is_eof() and not stops.has(self.current().kind):
+            if self.at_defer():
+                d = self.parse_defer(stops)
+                if self.error is not none:
+                    return none
+                end
+                stmts.add(d)
+                break
+            end
             s = self.parse_stmt()
             if self.error is not none:
                 return none
@@ -195,6 +204,58 @@ model Parser:
             self.skip_separators()
         end
         return stmts
+    end
+
+    # `defer` is not reserved: it starts a statement only before `:` and a new
+    # line, or before another statement's first word.
+    when at_defer():
+        if not (self.current().kind == "Ident" and self.current().value == "defer"):
+            return false
+        end
+        k = self.peek(1).kind
+        if k == "Colon":
+            return self.peek(2).kind == "Newline"
+        end
+        return k == "Ident" or k == "Print" or k == "Show"
+    end
+
+    # Parses the cleanup, then the rest of the enclosing block as its body.
+    when parse_defer(stops):
+        line = self.current().line
+        if self.in_cleanup:
+            tok = self.current()
+            return self.fail("Not allowed inside 'defer'", tok.line, tok.col)
+        end
+        if not self.enter():
+            return none
+        end
+        self.advance()
+        self.in_cleanup = true
+        cleanup = []
+        if self.current().kind == "Colon":
+            self.advance()
+            cleanup = self.parse_block_until({"End": true})
+            if self.error is not none:
+                return none
+            end
+            if self.expect("End", "'end'") is none:
+                return none
+            end
+            self.consume_stmt_end()
+        else:
+            one = self.parse_stmt()
+            if self.error is not none:
+                return none
+            end
+            cleanup.add(one)
+        end
+        self.in_cleanup = false
+        body = self.parse_block_until(stops)
+        if self.error is not none:
+            return none
+        end
+        self.depth -= 1
+        return Node("Defer", line, cleanup, body)
     end
 
     when parse_stmt():
@@ -210,6 +271,19 @@ model Parser:
     when parse_stmt_inner():
         line = self.current().line
         k = self.current().kind
+        if self.in_cleanup:
+            banned = k == "Return" or k == "Break" or k == "Continue" or k == "Model"
+            if banned or k == "Const" or k == "Use" or k == "Test":
+                tok = self.current()
+                return self.fail("Not allowed inside 'defer'", tok.line, tok.col)
+            end
+        end
+        if k == "Ident" and self.current().value == "raise":
+            after = self.peek(1).kind
+            if after == "Ident" or after == "Text" or after == "Template":
+                return self.parse_unary_stmt("Raise", line)
+            end
+        end
         if k == "Const":
             return self.parse_const(line)
         elseif k == "Print":
@@ -340,6 +414,18 @@ model Parser:
             return self.fail("Expected test description string", tok.line, tok.col)
         end
         name = self.advance().value
+        at = self.current()
+        provide = self.parse_caps("provide")
+        if self.error is not none:
+            return none
+        end
+        if provide is not none:
+            for each c in provide:
+                if c != "fs" and c != "clock":
+                    return self.fail("'provide' supports only fs and clock", at.line, at.col)
+                end
+            end
+        end
         if self.expect("Colon", "':'") is none:
             return none
         end
@@ -351,7 +437,7 @@ model Parser:
             return none
         end
         self.consume_stmt_end()
-        return Node("Test", line, name, body)
+        return Node("Test", line, name, body, provide)
     end
 
     when parse_return(line):
@@ -571,6 +657,36 @@ model Parser:
         return params
     end
 
+    # `word {fs, clock}` before the colon: `needs` or `provide`.
+    when parse_caps(word):
+        if not (self.current().kind == "Ident" and self.current().value == word):
+            return none
+        end
+        self.advance()
+        if self.expect("LBrace", "'\{'") is none:
+            return none
+        end
+        self.skip_newlines()
+        caps = []
+        while self.current().kind != "RBrace":
+            ct = self.expect_ident("capability name")
+            if ct is none:
+                return none
+            end
+            caps.add(ct.value)
+            self.skip_newlines()
+            if self.current().kind != "Comma":
+                break
+            end
+            self.advance()
+            self.skip_newlines()
+        end
+        if self.expect("RBrace", "'\}'") is none:
+            return none
+        end
+        return caps
+    end
+
     when parse_function(line):
         self.advance()
         nt = self.expect_ident("function name")
@@ -578,6 +694,10 @@ model Parser:
             return none
         end
         params = self.parse_params()
+        if self.error is not none:
+            return none
+        end
+        needs = self.parse_caps("needs")
         if self.error is not none:
             return none
         end
@@ -592,7 +712,7 @@ model Parser:
             return none
         end
         self.consume_stmt_end()
-        return Node("Function", line, nt.value, params, body)
+        return Node("Function", line, nt.value, params, body, needs)
     end
 
     when parse_model(line):
@@ -1184,14 +1304,9 @@ end
 # Returns {stmts, error}. `error` is none on success.
 when parse(tokens):
     p = Parser(tokens, len(tokens))
-    stmts = []
-    p.skip_separators()
-    while not p.is_eof() and p.error is none:
-        s = p.parse_stmt()
-        if p.error is none:
-            stmts.add(s)
-        end
-        p.skip_separators()
+    stmts = p.parse_block_until({})
+    if p.error is not none:
+        stmts = []
     end
     return {stmts: stmts, error: p.error}
 end
@@ -1257,7 +1372,7 @@ model Dumper:
             self.depth += 1
             self.expr(s.b)
             self.depth -= 1
-        elseif k == "Print" or k == "Show" or k == "Expr":
+        elseif k == "Print" or k == "Show" or k == "Expr" or k == "Raise":
             self.emit("{k} {n}")
             self.depth += 1
             self.expr(s.a)
@@ -1281,6 +1396,10 @@ model Dumper:
         elseif k == "Test":
             self.emit("Test {n} {lexer.quote(s.a)}")
             self.depth += 1
+            if s.c is not none and len(s.c) > 0:
+                names = s.c.join(" ")
+                self.emit("Provide {names}")
+            end
             self.block(s.b)
             self.depth -= 1
         elseif k == "Return":
@@ -1348,6 +1467,10 @@ model Dumper:
         elseif k == "Function":
             self.emit("Function {n} {s.a}")
             self.depth += 1
+            if s.d is not none:
+                names = s.d.join(" ")
+                self.emit("Needs {names}")
+            end
             self.params(s.b)
             self.emit("Body")
             self.depth += 1
@@ -1374,6 +1497,17 @@ model Dumper:
                 self.depth -= 2
             end
             self.depth -= 1
+        elseif k == "Defer":
+            self.emit("Defer {n}")
+            self.depth += 1
+            self.emit("Cleanup")
+            self.depth += 1
+            self.block(s.a)
+            self.depth -= 1
+            self.emit("Body")
+            self.depth += 1
+            self.block(s.b)
+            self.depth -= 2
         elseif k == "Try":
             self.emit("Try {n}")
             self.depth += 1

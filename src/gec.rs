@@ -206,6 +206,7 @@ pub fn decode_gec(bytes: &[u8]) -> Result<Program, KError> {
         global_index: HashMap::with_capacity(global_count),
         funcs: Vec::new(),
         tests: Vec::new(),
+        provided: Vec::new(),
         entry_func: 0,
         modules: Vec::new(),
     };
