@@ -143,6 +143,13 @@ pub enum StmtKind {
         message: Option<Expr>,
     },
     Use(UseTarget),
+    /// `defer …` and the rest of its block: `cleanup` runs however `body` exits.
+    Defer {
+        cleanup: Vec<Stmt>,
+        body: Vec<Stmt>,
+    },
+    /// `raise "message"`.
+    Raise(Expr),
     Test {
         name: String,
         /// Services named by `provide {…}`; empty without the clause.

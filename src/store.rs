@@ -440,6 +440,10 @@ fn collect_top_imports(stmts: &[Stmt], imported: &mut u8, caps: &mut Caps) {
             | StmtKind::While { body, .. } => {
                 collect_top_imports(body, imported, caps);
             }
+            StmtKind::Defer { cleanup, body } => {
+                collect_top_imports(body, imported, caps);
+                collect_top_imports(cleanup, imported, caps);
+            }
             StmtKind::TryCatch {
                 try_body,
                 catch_body,
@@ -527,6 +531,10 @@ fn collect_local_shadows(stmts: &[Stmt], shadowed: &mut u8) {
                 if let Some(def) = default_body {
                     collect_local_shadows(std::slice::from_ref(def.as_ref()), shadowed);
                 }
+            }
+            StmtKind::Defer { cleanup, body } => {
+                collect_local_shadows(body, shadowed);
+                collect_local_shadows(cleanup, shadowed);
             }
             StmtKind::TryCatch {
                 try_body,
@@ -669,6 +677,11 @@ impl CapWalker {
                     (self.imported, self.shadowed) = prev;
                 }
             }
+            StmtKind::Defer { cleanup, body } => {
+                self.scan_block(body);
+                self.scan_block(cleanup);
+            }
+            StmtKind::Raise(value) => self.scan_expr(value),
             StmtKind::TryCatch {
                 try_body,
                 catch_body,

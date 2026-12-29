@@ -11,7 +11,7 @@ const MAX_MODULES = 256
 const OP_IMPORT_FILE = 64
 
 when is_valid_op(op):
-    return (op >= 0 and op <= 48) or (op >= 50 and op <= 65)
+    return op >= 0 and op <= 65
 end
 
 when split_path_segments(path):

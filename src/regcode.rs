@@ -59,6 +59,8 @@ pub enum Op {
     LoadUpval = 46,
     StoreUpval = 47,
     CloseUpvals = 48,
+    /// Raise `R[A]`. `B = 1` re-raises a caught message, keeping its line.
+    Raise = 49,
 
     // Two-word instructions (followed by a single `AUX: u32` word).
     Jmp = 50,
@@ -134,6 +136,7 @@ impl Op {
             46 => Self::LoadUpval,
             47 => Self::StoreUpval,
             48 => Self::CloseUpvals,
+            49 => Self::Raise,
             50 => Self::Jmp,
             51 => Self::JmpIfFalse,
             52 => Self::JmpIfTrue,

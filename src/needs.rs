@@ -114,6 +114,10 @@ fn visit(stmts: &[Stmt], f: &mut impl FnMut(&Stmt)) {
             | StmtKind::While { body, .. }
             | StmtKind::Function { body, .. }
             | StmtKind::Test { body, .. } => visit(body, f),
+            StmtKind::Defer { cleanup, body } => {
+                visit(cleanup, f);
+                visit(body, f);
+            }
             StmtKind::Model { methods, .. } => {
                 for m in methods {
                     visit(&m.body, f);
@@ -263,6 +267,7 @@ impl File {
             }
             StmtKind::Const { value, .. }
             | StmtKind::Expr(value)
+            | StmtKind::Raise(value)
             | StmtKind::Return(Some(value)) => ex(value),
             StmtKind::Assert { condition, message } => {
                 ex(condition)?;
@@ -338,6 +343,10 @@ impl File {
                 Some(_) => fail("A 'needs' function cannot contain 'use'", line),
                 None => Ok(()),
             },
+            StmtKind::Defer { cleanup, body } => {
+                self.block(body, scope)?;
+                self.block(cleanup, scope)
+            }
             StmtKind::Test { body, .. } => self.block(body, scope),
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => Ok(()),
         }

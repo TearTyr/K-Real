@@ -2420,6 +2420,20 @@ impl Vm {
                 );
                 host.write_out(&out);
             }
+            Op::Raise => {
+                let text = self
+                    .arena
+                    .display_raw(self.regs[base + a], &self.intern, &self.shapes);
+                // A caught message reads "[line:N] message".
+                let original = (b == 1)
+                    .then(|| text.strip_prefix("[line:")?.split_once("] "))
+                    .flatten()
+                    .and_then(|(n, msg)| Some((n.parse::<usize>().ok()?, msg)));
+                return Err(match original {
+                    Some((at, msg)) => KError::runtime(msg.to_string(), at),
+                    None => KError::runtime(text, line),
+                });
+            }
             Op::Assert if !self.arena.is_truthy(self.regs[base + a], &self.intern) => {
                 let msg = if c == 1 {
                     self.arena

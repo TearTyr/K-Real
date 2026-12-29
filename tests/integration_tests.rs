@@ -2246,3 +2246,69 @@ fn provide_rejects_unknown_services() {
     let src = "test \"x\" provide {net}:\nend\n";
     assert!(check_source(src).is_err());
 }
+
+fn printed(src: &str) -> String {
+    let mut host = BufferHost::new();
+    kreal::run_source(src, &mut host).unwrap();
+    host.output
+}
+
+#[test]
+fn defer_runs_on_every_way_out_in_reverse_order() {
+    let src = r#"
+when f(x):
+    defer print "first"
+    defer print "second"
+    if x:
+        return "early"
+    end
+    print "fell"
+end
+print f(true)
+print f(false)
+for each i in range(3):
+    defer print "end {i}"
+    if i == 0:
+        continue
+    end
+    if i == 1:
+        break
+    end
+end
+"#;
+    assert_eq!(
+        printed(src),
+        "second\nfirst\nearly\nfell\nsecond\nfirst\nnone\nend 0\nend 1\n"
+    );
+}
+
+#[test]
+fn defer_re_raises_with_the_original_line_and_message() {
+    let plain = "try:\n    x = 1 / 0\ncatch e:\n    print e\nend\n";
+    let deferred = "try:\n    defer print \"a\"\n    defer print \"b\"\n    x = 1 / 0\ncatch e:\n    print e\nend\n";
+    assert_eq!(printed(plain), "[line:2] Division by zero\n");
+    assert_eq!(printed(deferred), "b\na\n[line:4] Division by zero\n");
+}
+
+#[test]
+fn defer_cannot_change_a_returned_value() {
+    let src = "when f():\n    v = 1\n    defer v = 2\n    return v\nend\nprint f()\n";
+    assert_eq!(printed(src), "1\n");
+}
+
+#[test]
+fn raise_is_catchable_and_words_stay_usable_as_names() {
+    let src = "defer = 3\nraise = 4\nprint defer + raise\ntry:\n    raise \"no {raise}\"\ncatch e:\n    print e\nend\n";
+    assert_eq!(printed(src), "7\n[line:5] no 4\n");
+}
+
+#[test]
+fn defer_rejects_control_flow_in_its_cleanup() {
+    for bad in [
+        "when f():\n    defer:\n        return 1\n    end\nend\n",
+        "while true:\n    defer:\n        break\n    end\nend\n",
+        "defer:\n    defer print 1\nend\n",
+    ] {
+        assert!(check_source(bad).is_err(), "{bad}");
+    }
+}

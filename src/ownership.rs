@@ -303,6 +303,11 @@ impl State {
                 }
                 self.scan_block(body, true);
             }
+            StmtKind::Defer { cleanup, body } => {
+                self.scan_block(body, in_closure);
+                self.scan_block(cleanup, in_closure);
+            }
+            StmtKind::Raise(value) => self.scan_expr(value, in_closure),
             StmtKind::TryCatch {
                 try_body,
                 err_name,

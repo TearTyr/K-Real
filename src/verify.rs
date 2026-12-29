@@ -271,6 +271,7 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
                 check_reg(b, "b")?;
                 check_reg(c, "c")?;
             }
+            Op::Raise => check_reg(a, "error")?,
             Op::Assert => {
                 check_reg(a, "cond")?;
                 if c == 1 {

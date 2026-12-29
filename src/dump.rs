@@ -245,6 +245,11 @@ impl Dumper {
                 d.nest("Body", |d| d.block(try_body));
                 d.nest(&format!("Catch {err_name}"), |d| d.block(catch_body));
             }),
+            StmtKind::Defer { cleanup, body } => self.nest(&format!("Defer {n}"), |d| {
+                d.nest("Cleanup", |d| d.block(cleanup));
+                d.nest("Body", |d| d.block(body));
+            }),
+            StmtKind::Raise(e) => self.nest(&format!("Raise {n}"), |d| d.expr(e)),
             StmtKind::Expr(e) => self.nest(&format!("Expr {n}"), |d| d.expr(e)),
         }
     }

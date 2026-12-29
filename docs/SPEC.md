@@ -105,3 +105,17 @@ filesystem, so it needs no `--allow-fs` and touches no real file. `clock` stops
 time. Only `fs` and `clock` are supported, and only on `test` blocks. Code
 outside the test, including the file's top level, still uses the real host.
 `.gec` files do not carry `provide`; run tests from source.
+
+## `defer` and `raise`
+
+`defer <statement>`, or `defer:` … `end`, runs when the enclosing block ends:
+falling through, `return`, `break`, `continue` or an error. Several run last
+first. A returned value is computed before cleanup runs. An error raised by
+cleanup replaces the one in flight. Cleanup cannot contain `return`, `break`,
+`continue`, `defer`, `const`, `use`, `model` or `test`. Fuel exhaustion and
+other errors that `try` cannot catch skip cleanup.
+
+`raise "message"` (or `raise name`) raises a runtime error that `try` catches.
+
+Neither word is reserved. Both use the `Raise` instruction, which older binaries
+reject when loading a `.gec` that contains it.

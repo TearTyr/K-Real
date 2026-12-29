@@ -1,0 +1,24 @@
+# `defer` runs when its block ends: by falling through, `return`, `break`,
+# `continue` or an error. The last one declared runs first.
+
+when process(name, items):
+    print "open {name}"
+    defer print "close {name}"
+    total = 0
+    for each n in items:
+        defer print "  seen {n}"
+        if n < 0:
+            raise "negative value {n}"
+        end
+        total += n
+    end
+    return total
+end
+
+print process("good", [1, 2])
+
+try:
+    process("bad", [3, -1])
+catch err:
+    print err
+end

@@ -18,7 +18,7 @@ enum LoopKind {
 struct LoopCtx {
     kind: LoopKind,
     continue_ip: usize,
-    try_depth: usize,
+    cleanup_depth: usize,
     break_patches: Vec<usize>,
 }
 
@@ -158,7 +158,7 @@ fn compile_entry(
         call_metas: Vec::new(),
         model_metas: Vec::new(),
         loop_stack: Vec::new(),
-        try_depth: 0,
+        cleanups: Vec::new(),
     };
 
     let mut returned = false;
@@ -284,6 +284,11 @@ fn collect_top_level_globals(
                 collect_top_level_globals(try_body, program, scope_id, exports)?;
                 ensure_top_slot(program, scope_id, err_name, exports)?;
                 collect_top_level_globals(catch_body, program, scope_id, exports)?;
+            }
+            StmtKind::Defer { cleanup, body } => {
+                ensure_top_slot(program, scope_id, &format!("@defer{}", stmt.line), exports)?;
+                collect_top_level_globals(body, program, scope_id, exports)?;
+                collect_top_level_globals(cleanup, program, scope_id, exports)?;
             }
             _ => {}
         }
@@ -457,6 +462,11 @@ fn scan_block_locals(
                 add_local(err_name)?;
                 scan_block_locals(catch_body, program, scope_id, enclosing, add_local, consts)?;
             }
+            StmtKind::Defer { cleanup, body } => {
+                add_local(&format!("@defer{}", stmt.line))?;
+                scan_block_locals(body, program, scope_id, enclosing, add_local, consts)?;
+                scan_block_locals(cleanup, program, scope_id, enclosing, add_local, consts)?;
+            }
             _ => {}
         }
     }
@@ -547,7 +557,8 @@ struct FnCompiler<'a> {
     call_metas: Vec<CallMeta>,
     model_metas: Vec<ModelMeta>,
     loop_stack: Vec<LoopCtx>,
-    try_depth: usize,
+    /// Open handlers, innermost last: `None` for `try`, else a `defer`.
+    cleanups: Vec<Option<Vec<Stmt>>>,
 }
 
 impl FnCompiler<'_> {
@@ -703,7 +714,7 @@ impl FnCompiler<'_> {
         self.loop_stack.push(LoopCtx {
             kind,
             continue_ip,
-            try_depth: self.try_depth,
+            cleanup_depth: self.cleanups.len(),
             break_patches: Vec::new(),
         });
         self.compile_block(body)?;
@@ -891,7 +902,9 @@ impl FnCompiler<'_> {
                 }
             }
             StmtKind::Return(expr) => {
-                if let Some(val) = expr
+                // Cleanup may change a local, so it cannot be returned in place.
+                if self.cleanups.is_empty()
+                    && let Some(val) = expr
                     && let Some(local) = self.local_reg(val)
                 {
                     self.emit_single(abc(Op::Return, local, 0, 0), line);
@@ -903,17 +916,16 @@ impl FnCompiler<'_> {
                 } else {
                     self.emit_single(abc(Op::LoadNone, r, 0, 0), line);
                 }
+                self.unwind(0, line)?;
                 self.emit_single(abc(Op::Return, r, 0, 0), line);
                 self.free_temp(r);
             }
             StmtKind::Break => {
-                let (try_delta, kind) = match self.loop_stack.last() {
-                    Some(ctx) => (self.try_depth - ctx.try_depth, ctx.kind),
+                let (depth, kind) = match self.loop_stack.last() {
+                    Some(ctx) => (ctx.cleanup_depth, ctx.kind),
                     None => return Err(KError::compile("'break' used outside a loop", line, 1)),
                 };
-                for _ in 0..try_delta {
-                    self.emit_single(abc(Op::PopHandler, 0, 0, 0), line);
-                }
+                self.unwind(depth, line)?;
                 if kind == LoopKind::Managed {
                     self.emit_single(abc(Op::ExitLoop, 0, 0, 0), line);
                 }
@@ -923,15 +935,13 @@ impl FnCompiler<'_> {
                 }
             }
             StmtKind::Continue => {
-                let (try_delta, continue_ip) = match self.loop_stack.last() {
-                    Some(ctx) => (self.try_depth - ctx.try_depth, ctx.continue_ip),
+                let (depth, continue_ip) = match self.loop_stack.last() {
+                    Some(ctx) => (ctx.cleanup_depth, ctx.continue_ip),
                     None => {
                         return Err(KError::compile("'continue' used outside a loop", line, 1));
                     }
                 };
-                for _ in 0..try_delta {
-                    self.emit_single(abc(Op::PopHandler, 0, 0, 0), line);
-                }
+                self.unwind(depth, line)?;
                 self.emit_pair(abc(Op::Jmp, 0, 0, 0), continue_ip as u32, line);
             }
             StmtKind::If {
@@ -1165,9 +1175,9 @@ impl FnCompiler<'_> {
                     }
                 };
                 let push_ip = self.emit_pair(abx(Op::PushHandler, is_global, slot), 0, line);
-                self.try_depth += 1;
+                self.cleanups.push(None);
                 self.compile_block(try_body)?;
-                self.try_depth -= 1;
+                self.cleanups.pop();
                 self.emit_single(abc(Op::PopHandler, 0, 0, 0), line);
                 let end_jmp = self.emit_pair(abc(Op::Jmp, 0, 0, 0), 0, line);
                 let catch_ip = self.code.len();
@@ -1176,6 +1186,13 @@ impl FnCompiler<'_> {
                 let end_ip = self.code.len();
                 self.patch_aux(end_jmp, end_ip)?;
             }
+            StmtKind::Raise(value) => {
+                let r = self.alloc_temp(line)?;
+                self.compile_expr_into(value, r)?;
+                self.emit_single(abc(Op::Raise, r, 0, 0), line);
+                self.free_temp(r);
+            }
+            StmtKind::Defer { cleanup, body } => self.compile_defer(cleanup, body, line)?,
             StmtKind::Expr(expr) => {
                 let r = self.alloc_temp(line)?;
                 self.compile_expr_into(expr, r)?;
@@ -1183,6 +1200,65 @@ impl FnCompiler<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Leaves every handler above `depth`, running its `defer` if it has one.
+    fn unwind(&mut self, depth: usize, line: usize) -> Result<(), KError> {
+        let all = self.cleanups.clone();
+        for (i, entry) in all.iter().enumerate().skip(depth).rev() {
+            self.cleanups.truncate(i);
+            self.emit_single(abc(Op::PopHandler, 0, 0, 0), line);
+            if let Some(cleanup) = entry {
+                self.compile_block(cleanup)?;
+            }
+        }
+        self.cleanups = all;
+        Ok(())
+    }
+
+    /// The body runs under a handler; `cleanup` is emitted once for falling
+    /// through and once for failing, which then re-raises.
+    fn compile_defer(
+        &mut self,
+        cleanup: &[Stmt],
+        body: &[Stmt],
+        line: usize,
+    ) -> Result<(), KError> {
+        let target = self.resolve_var(&format!("@defer{line}"), true, line)?;
+        let (is_global, slot) = match target {
+            VarTarget::Global(s) => (1u8, s),
+            VarTarget::Local(r) => (0u8, u16::from(r)),
+            VarTarget::Upval(_) => {
+                return Err(KError::compile(
+                    "'defer' slot cannot be an upvalue",
+                    line,
+                    1,
+                ));
+            }
+        };
+        let push_ip = self.emit_pair(abx(Op::PushHandler, is_global, slot), 0, line);
+        self.cleanups.push(Some(cleanup.to_vec()));
+        self.compile_block(body)?;
+        self.cleanups.pop();
+        self.emit_single(abc(Op::PopHandler, 0, 0, 0), line);
+        self.compile_block(cleanup)?;
+        let end_jmp = self.emit_pair(abc(Op::Jmp, 0, 0, 0), 0, line);
+        let catch_ip = self.code.len();
+        self.patch_aux(push_ip, catch_ip)?;
+        self.compile_block(cleanup)?;
+        match target {
+            VarTarget::Local(r) => {
+                self.emit_single(abc(Op::Raise, r, 1, 0), line);
+            }
+            _ => {
+                let r = self.alloc_temp(line)?;
+                self.emit_single(abx(Op::LoadG, r, slot), line);
+                self.emit_single(abc(Op::Raise, r, 1, 0), line);
+                self.free_temp(r);
+            }
+        }
+        let end_ip = self.code.len();
+        self.patch_aux(end_jmp, end_ip)
     }
 
     fn compile_compound_rhs(
@@ -1283,7 +1359,7 @@ impl FnCompiler<'_> {
                 call_metas: Vec::new(),
                 model_metas: Vec::new(),
                 loop_stack: Vec::new(),
-                try_depth: 0,
+                cleanups: Vec::new(),
             };
 
             for p in params {

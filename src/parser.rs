@@ -13,13 +13,7 @@ const MAX_OPS: usize = 500;
 
 pub fn parse(tokens: Vec<Token>) -> Result<Vec<Stmt>, KError> {
     let mut parser = Parser::new(tokens);
-    let mut stmts = Vec::new();
-    parser.skip_separators();
-    while !parser.is_eof() {
-        stmts.push(parser.parse_stmt()?);
-        parser.skip_separators();
-    }
-    Ok(stmts)
+    parser.parse_block_until(&[])
 }
 
 struct Parser {
@@ -27,6 +21,8 @@ struct Parser {
     pos: usize,
     depth: usize,
     ops: usize,
+    /// Set while parsing the statements of a `defer`.
+    in_cleanup: bool,
 }
 
 impl Parser {
@@ -36,6 +32,7 @@ impl Parser {
             pos: 0,
             depth: 0,
             ops: 0,
+            in_cleanup: false,
         }
     }
 
@@ -160,10 +157,63 @@ impl Parser {
         let mut stmts = Vec::new();
         self.skip_separators();
         while !self.is_eof() && !stops.contains(&self.current().kind) {
+            if self.at_defer() {
+                stmts.push(self.parse_defer(stops)?);
+                break;
+            }
             stmts.push(self.parse_stmt()?);
             self.skip_separators();
         }
         Ok(stmts)
+    }
+
+    fn peek_kind(&self, ahead: usize) -> Option<&TokenKind> {
+        self.tokens.get(self.pos + ahead).map(|t| &t.kind)
+    }
+
+    /// `defer` is not reserved: it starts a statement only before `:` and a
+    /// new line, or before another statement's first word.
+    fn at_defer(&self) -> bool {
+        if !matches!(&self.current().kind, TokenKind::Ident(n) if n == "defer") {
+            return false;
+        }
+        match self.peek_kind(1) {
+            Some(TokenKind::Colon) => matches!(self.peek_kind(2), Some(TokenKind::Newline)),
+            Some(TokenKind::Ident(_) | TokenKind::Print | TokenKind::Show) => true,
+            _ => false,
+        }
+    }
+
+    /// Parses the cleanup, then the rest of the enclosing block as its body.
+    fn parse_defer(&mut self, stops: &[TokenKind]) -> Result<Stmt, KError> {
+        let line = self.current().line;
+        if self.in_cleanup {
+            return Err(self.not_in_cleanup());
+        }
+        self.enter()?;
+        self.advance();
+        self.in_cleanup = true;
+        let cleanup = if self.current().kind == TokenKind::Colon {
+            self.advance();
+            let block = self.parse_block_until(&[TokenKind::End])?;
+            self.expect(TokenKind::End, "'end'")?;
+            self.consume_stmt_end()?;
+            block
+        } else {
+            vec![self.parse_stmt()?]
+        };
+        self.in_cleanup = false;
+        let body = self.parse_block_until(stops)?;
+        self.depth -= 1;
+        Ok(Stmt {
+            kind: StmtKind::Defer { cleanup, body },
+            line,
+        })
+    }
+
+    fn not_in_cleanup(&self) -> KError {
+        let tok = self.current();
+        KError::parse("Not allowed inside 'defer'", tok.line, tok.col)
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, KError> {
@@ -176,6 +226,34 @@ impl Parser {
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, KError> {
         let line = self.current().line;
+        if self.in_cleanup
+            && matches!(
+                self.current().kind,
+                TokenKind::Return
+                    | TokenKind::Break
+                    | TokenKind::Continue
+                    | TokenKind::Model
+                    | TokenKind::Const
+                    | TokenKind::Use
+                    | TokenKind::Test
+            )
+        {
+            return Err(self.not_in_cleanup());
+        }
+        if matches!(&self.current().kind, TokenKind::Ident(n) if n == "raise")
+            && matches!(
+                self.peek_kind(1),
+                Some(TokenKind::Ident(_) | TokenKind::Text(_) | TokenKind::Template(_))
+            )
+        {
+            self.advance();
+            let value = self.parse_expr()?;
+            self.consume_stmt_end()?;
+            return Ok(Stmt {
+                kind: StmtKind::Raise(value),
+                line,
+            });
+        }
         match self.current().kind {
             TokenKind::Const => self.parse_const(line),
             TokenKind::Print => {
