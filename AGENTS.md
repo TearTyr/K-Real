@@ -3,7 +3,7 @@
 Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 
 ## Project Overview
-- Zero-dependency Rust 2024 crate implementing the K-Real (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles.
+- Zero-dependency Rust 2024 crate implementing the K-Real (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
 - Self-hosted front end in `compiler/*.kr`, checked against Rust by a 3-stage bootstrap (`A == B == C`).
 - Targets native CLI (`src/main.rs`) and embeddable/WASM library (`src/lib.rs`).
 - Trademark principle: *"How you say it is how you code it"* (Python readability + Lua `end` blocks + C#-style clarity).
@@ -13,6 +13,7 @@ Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --verbose
+cargo test --locked --release
 cargo test --locked --release --features gc-stress --test integration_tests
 cargo build --release && python3 benchmarks/crossfuzz.py --bin target/release/kreal
 cargo check --locked --lib --target wasm32-unknown-unknown
@@ -26,8 +27,10 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 5. Preserve `Host` trait portability so `src/lib.rs` continues compiling cleanly on `wasm32-unknown-unknown`.
 6. Use `#` for comments and `end` for blocks in `.kr` specs, tests, and examples, with LF line endings.
 7. Any new recursive parser path must count against the nesting limit in `src/parser.rs`.
-8. Keep `src/kir.rs` and `compiler/*.kr` byte-identical for `.gec` v3 while the v0.4 freeze holds.
-9. A speed change must not change program output. Measure it with `benchmarks/ab.sh`; drop it if the gain is within noise.
+8. Every syntax or bytecode change goes into both compilers (`src/` and `compiler/*.kr`); the bootstrap must stay identical.
+9. The release binary stays within 1,320,000 bytes (CI, x86-64).
+10. A push to `main` with an untagged version publishes a release. Keep `Cargo.lock` in step with `Cargo.toml`.
+11. A speed change must not change program output. Measure it with `benchmarks/ab.sh`; drop it if the gain is within noise.
 
 ## Key Layout
 - `src/error.rs`, `src/token.rs`, `src/lexer.rs` — Front-end scanning & errors.
@@ -35,8 +38,11 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/regcode.rs`, `src/kir.rs`, `src/gec.rs`, `src/verify.rs`, `src/bundle.rs` — Bytecode, compiler, `.gec` codec, verifier, bundler.
 - `src/arena.rs`, `src/intern.rs`, `src/shape.rs`, `src/value.rs`, `src/stdlib.rs`, `src/vm.rs` — GC arena, interner, shapes, stdlib, VM.
 - `src/fuse.rs` — Load-time superinstructions. A new one needs a fallback to the original code and a case in `benchmarks/difftest.py`.
+- `src/needs.rs`, `src/provide.rs` — Clause checks and test stand-ins.
+- `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
+- `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kr` — Self-hosted front end.
 - `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
 
 ## Definition of Done
-All four commands above pass cleanly, new behavior has integration tests in `tests/integration_tests.rs`, and `docs/SPEC.md` matches any changed language behavior.
+All commands above pass cleanly, new behavior has integration tests in `tests/integration_tests.rs`, and `docs/SPEC.md` matches any changed language behavior.

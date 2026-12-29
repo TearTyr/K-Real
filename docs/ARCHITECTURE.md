@@ -27,6 +27,12 @@ Self-hosted front end (`compiler/*.kr`) produces byte-identical `.gec` v3 bundle
 | `src/vm.rs` | Register VM with shape/field/method/map ICs, pure `map`/`filter` kernels, closures, `try/catch`, fuel cap. | Split hot/cold paths carefully; verify with `benchmarks/difftest.py` and `benchmarks/ab.sh`. |
 | `src/lib.rs` | `Host` trait, `NativeHost`, `BufferHost`, `Session`, embedding entry points. | Keep `wasm32-unknown-unknown` compiling cleanly. |
 | `src/main.rs` | CLI (`repl`, `run`, `test`, `build`, `check`, `dump`, `dis`, `version`, `help`). | Keep fs/env sandboxed behind `--allow-fs` / `--allow-env`. |
+| `src/needs.rs` / `src/provide.rs` | `needs`/`fails` checks and `provide` test stand-ins. | Update the visibility rules in `docs/SPEC.md` with the checker. |
+| `src/store.rs` / `src/cache.rs` | Content hashes, capability inference, compile cache. | Never run an untrusted cache. |
+| `src/ownership.rs` / `src/testkit.rs` | Escape analysis; deterministic test host and replay. | Analysis only; it does not change execution. |
+| `src/ssa.rs` / `src/lir.rs` | Flat SSA with folding, GVN and DCE; linear-scan allocation. | Pure integer code only for native output. |
+| `src/wasm_emit.rs` / `src/emit_arm64.rs` / `src/emit_x64.rs` / `src/emit_elf64.rs` | WASM, machine code and ELF64 output. | Compare results against the VM. |
+| `crates/kreal-jit/` | Isolated W^X JIT, standalone. | Not wired into `kreal`. |
 | `compiler/*.kr` | Self-hosted front end (`lexer.kr`, `parser.kr`, `codegen.kr`, `gec.kr`, `bundler.kr`, `build.kr`). | Must pass 3-stage bootstrap (`A == B == C`) and match Rust byte-for-byte. |
 | `crates/kreal-wasm/` | Thin FFI shim keeping core `kreal` `#![forbid(unsafe_code)]`. | Keep `MAX_SRC_BYTES` / `MAX_OUT_BYTES` / `MAX_DOM_OPS` caps intact. |
 | `tests/integration_tests.rs`, `tests/selfhost_tests.rs` | End-to-end, GC-stress, and Rust ↔ K-Real parity tests. | Add tests for every fix and feature. |

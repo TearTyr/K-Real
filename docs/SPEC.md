@@ -77,9 +77,9 @@ Notes:
 - File I/O, `text.replace`, and `list.join` capped at 16 MiB; `fs.list_dir` capped at 10,000 entries; `input()` capped at 64 KiB.
 - `text[i]`, `len(text)` and `text.slice(a, b)` count characters. Long strings build an index once, so later access takes constant time.
 - Self-referential lists and maps are collected, and printing them is cycle-safe (`[1, [...]]`).
-- Planned work is in `docs/PLAN-v0.5.md`.
+- Planned work is in `docs/PLAN.md`.
 
-## `needs` (capability clauses)
+## 9. `needs` (capability clauses)
 
 `when load(path) needs {fs}:` declares what a top-level function may reach:
 `clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`) or `rand`.
@@ -98,7 +98,7 @@ A file that uses `needs` must keep every call visible:
 - model field defaults are literals
 
 
-## `provide` (stand-in services for tests)
+## 10. `provide` (stand-in services for tests)
 
 `test "saves" provide {fs}:` runs that one test against an empty in-memory
 filesystem, so it needs no `--allow-fs` and touches no real file. `clock` stops
@@ -106,7 +106,7 @@ time. Only `fs` and `clock` are supported, and only on `test` blocks. Code
 outside the test, including the file's top level, still uses the real host.
 `.gec` files do not carry `provide`; run tests from source.
 
-## `defer` and `raise`
+## 11. `defer` and `raise`
 
 `defer <statement>`, or `defer:` … `end`, runs when the enclosing block ends:
 falling through, `return`, `break`, `continue` or an error. Several run last
@@ -120,7 +120,7 @@ other errors that `try` cannot catch skip cleanup.
 Neither word is reserved. Both use the `Raise` instruction, which older binaries
 reject when loading a `.gec` that contains it.
 
-## `fails` (error clauses)
+## 12. `fails` (error clauses)
 
 `when f(x) needs {} fails {bad_input}:` lists the tags the function may `raise`.
 A tag is the word before `:` in the raised text, as in `raise "bad_input: {x}"`.
@@ -131,14 +131,14 @@ missing file. The visibility rules listed under `needs` apply.
 
 There is no `?` operator: errors already propagate to the caller.
 
-## `comptime`
+## 13. `comptime`
 
 `comptime 60 * 60 * 24` is computed by the compiler. It takes `+ - * %` over
 whole-number literals, must start with a number, and covers the rest of the
 expression. Overflow and `% 0` are compile errors. It cannot call functions or
 read names.
 
-## `kreal map --caps`
+## 14. `kreal map --caps`
 
 Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
 the capabilities its own body uses directly. Calls are not followed.
