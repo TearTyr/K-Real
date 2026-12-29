@@ -72,7 +72,11 @@ end
 "#;
     let prog = kreal::compile_source(src).expect("compile");
 
-    let f_flags = prog.funcs.iter().find(|f| f.name == "flags").expect("flags");
+    let f_flags = prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "flags")
+        .expect("flags");
     let mut s_flags = lower_func(f_flags, &prog);
     let st_flags = optimize(&mut s_flags);
     verify_ssa(&s_flags).expect("verify flags");
@@ -80,7 +84,11 @@ end
     let got_flags = eval_ssa_pure(&s_flags, &[], 100).expect("eval flags");
     assert!(matches!(got_flags, Value::Int(1)));
 
-    let f_math = prog.funcs.iter().find(|f| f.name == "fmath").expect("fmath");
+    let f_math = prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "fmath")
+        .expect("fmath");
     let mut s_math = lower_func(f_math, &prog);
     let st_math = optimize(&mut s_math);
     verify_ssa(&s_math).expect("verify fmath");
@@ -92,7 +100,11 @@ end
         other => panic!("expected float, got {other:?}"),
     }
 
-    let f_div0 = prog.funcs.iter().find(|f| f.name == "fdiv0").expect("fdiv0");
+    let f_div0 = prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "fdiv0")
+        .expect("fdiv0");
     let mut s_div0 = lower_func(f_div0, &prog);
     let _ = optimize(&mut s_div0);
     verify_ssa(&s_div0).expect("verify fdiv0");
@@ -399,7 +411,10 @@ fn lint_detects_dead_code_after_exhaustive_match() {
         "end\n",
     );
     let rep = kreal::lint::check(&parse_stmts(bad));
-    assert!(rep.warnings.iter().any(|w| w.code == "dead-code"), "{rep:?}");
+    assert!(
+        rep.warnings.iter().any(|w| w.code == "dead-code"),
+        "{rep:?}"
+    );
 
     let ok = concat!(
         "when f(x):\n",

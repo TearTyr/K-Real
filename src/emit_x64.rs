@@ -319,7 +319,13 @@ fn emit_op(
         SsaOp::GtIK(a, k) => emit_cmp_imm(code, lir, local_slots, reg_spill_base, a, k, CC_G, dst),
         SsaOp::GeIK(a, k) => emit_cmp_imm(code, lir, local_slots, reg_spill_base, a, k, CC_GE, dst),
         SsaOp::CallSelf1(x) => {
-            load_val(code, local_slots, reg_spill_base, loc_of(lir, x), ARG_REGS[0]);
+            load_val(
+                code,
+                local_slots,
+                reg_spill_base,
+                loc_of(lir, x),
+                ARG_REGS[0],
+            );
             emit_call_fixup(code, fixups, Label::Entry);
             store_val(code, local_slots, reg_spill_base, dst, RAX);
         }

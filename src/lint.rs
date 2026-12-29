@@ -973,7 +973,7 @@ fn collect_written<'b>(stmts: &'b [Stmt], out: &mut HashSet<&'b str>) {
     }
 }
 
-fn intersect_all<'b>(mut sets: Vec<HashSet<&'b str>>) -> HashSet<&'b str> {
+fn intersect_all(mut sets: Vec<HashSet<&str>>) -> HashSet<&str> {
     let Some(mut first) = sets.pop() else {
         return HashSet::new();
     };

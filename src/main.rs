@@ -287,8 +287,8 @@ fn build_bytes(
     target: &str,
     cache_dir: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let src_hash = (target == "gec" && cache_dir.is_some())
-        .then(|| kreal::store::sha256_hex(src.as_bytes()));
+    let src_hash =
+        (target == "gec" && cache_dir.is_some()).then(|| kreal::store::sha256_hex(src.as_bytes()));
     if let (Some(dir), Some(hash)) = (cache_dir, src_hash.as_deref()) {
         let entry_path = format!("{dir}/{hash}.krs");
         if let Ok(raw) = fs::read(&entry_path)
@@ -652,19 +652,58 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
 
 fn run_explain_cmd(rest: &[String]) -> Result<(), String> {
     const ENTRIES: [(&str, &str); 13] = [
-        ("use-before-set", "A local may be read before assignment. Assign on every path."),
-        ("dead-code", "Code after return/raise/break/continue never runs. Remove it."),
-        ("unused-import", "A top-level 'use' binding is never read. Remove or prefix with '_'."),
-        ("defer-raise", "An uncaught 'raise' inside 'defer' masks the error in flight."),
-        ("empty-test", "A 'test' block has no 'assert' or call. Add an assertion."),
-        ("needs", "Declare host reach on top-level fns: when f() needs {fs}: ... end"),
-        ("fails", "Declare raised tags: when f() fails {bad}: raise \"bad: msg\" end"),
-        ("provide", "Use in-memory services in tests: test \"t\" provide {fs, clock}: ... end"),
-        ("comptime", "Use + - * % on integer literals only (no overflow, no % 0, no names)."),
-        ("defer", "Cleanup cannot use return, break, continue, defer, const, use, model, test."),
-        ("overflow", "Integer math is checked 64-bit signed. Use float or smaller values."),
-        ("fuel", "Execution hit --fuel N. Fix the loop or raise the fuel budget."),
-        ("example", "Top-level test sugar: example f(2) == 4 (runs under kreal test)."),
+        (
+            "use-before-set",
+            "A local may be read before assignment. Assign on every path.",
+        ),
+        (
+            "dead-code",
+            "Code after return/raise/break/continue never runs. Remove it.",
+        ),
+        (
+            "unused-import",
+            "A top-level 'use' binding is never read. Remove or prefix with '_'.",
+        ),
+        (
+            "defer-raise",
+            "An uncaught 'raise' inside 'defer' masks the error in flight.",
+        ),
+        (
+            "empty-test",
+            "A 'test' block has no 'assert' or call. Add an assertion.",
+        ),
+        (
+            "needs",
+            "Declare host reach on top-level fns: when f() needs {fs}: ... end",
+        ),
+        (
+            "fails",
+            "Declare raised tags: when f() fails {bad}: raise \"bad: msg\" end",
+        ),
+        (
+            "provide",
+            "Use in-memory services in tests: test \"t\" provide {fs, clock}: ... end",
+        ),
+        (
+            "comptime",
+            "Use + - * % on integer literals only (no overflow, no % 0, no names).",
+        ),
+        (
+            "defer",
+            "Cleanup cannot use return, break, continue, defer, const, use, model, test.",
+        ),
+        (
+            "overflow",
+            "Integer math is checked 64-bit signed. Use float or smaller values.",
+        ),
+        (
+            "fuel",
+            "Execution hit --fuel N. Fix the loop or raise the fuel budget.",
+        ),
+        (
+            "example",
+            "Top-level test sugar: example f(2) == 4 (runs under kreal test).",
+        ),
     ];
     let Some(code) = rest.first().map(String::as_str) else {
         for (k, msg) in ENTRIES {
@@ -680,7 +719,9 @@ fn run_explain_cmd(rest: &[String]) -> Result<(), String> {
             println!("{k}: {msg}");
             Ok(())
         }
-        None => Err(format!("Unknown code '{code}'. Run 'kreal explain' to list codes.")),
+        None => Err(format!(
+            "Unknown code '{code}'. Run 'kreal explain' to list codes."
+        )),
     }
 }
 

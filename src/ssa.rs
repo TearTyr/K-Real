@@ -698,7 +698,11 @@ pub fn verify_ssa(func: &SsaFunc) -> Result<(), KError> {
                 return Err(KError::compile("SSA instruction id out of bounds", 0, 0));
             }
             if seen_defs[raw] {
-                return Err(KError::compile("Duplicate SSA instruction definition", 0, 0));
+                return Err(KError::compile(
+                    "Duplicate SSA instruction definition",
+                    0,
+                    0,
+                ));
             }
             seen_defs[raw] = true;
             let op = func.insts[raw];
@@ -819,7 +823,9 @@ pub fn reachable_blocks(func: &SsaFunc) -> Vec<bool> {
                     stack.push(t as usize);
                 }
             }
-            SsaTerm::Branch { then_bb, else_bb, .. } => {
+            SsaTerm::Branch {
+                then_bb, else_bb, ..
+            } => {
                 if (then_bb as usize) < seen.len() {
                     stack.push(then_bb as usize);
                 }
@@ -843,7 +849,9 @@ pub fn block_preds(func: &SsaFunc) -> Vec<Vec<u32>> {
                     list.push(bb.id);
                 }
             }
-            SsaTerm::Branch { then_bb, else_bb, .. } => {
+            SsaTerm::Branch {
+                then_bb, else_bb, ..
+            } => {
                 if let Some(list) = preds.get_mut(then_bb as usize) {
                     list.push(bb.id);
                 }
@@ -989,9 +997,7 @@ fn eval_ssa_inner(
                 SsaOp::GeIK(a, k) => {
                     eval_bin(vals[a.0 as usize], Value::Int(i64::from(k)), BinKind::GtEq)?
                 }
-                SsaOp::CallSelf1(x) => {
-                    eval_ssa_inner(func, &[vals[x.0 as usize]], rem, depth + 1)?
-                }
+                SsaOp::CallSelf1(x) => eval_ssa_inner(func, &[vals[x.0 as usize]], rem, depth + 1)?,
                 _ => return Err(KError::runtime("Unsupported op in pure SSA eval", 0)),
             };
             vals[id.0 as usize] = v;

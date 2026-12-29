@@ -1191,7 +1191,11 @@ fn opcode_table_matches_selfhost_and_bundler() {
             _ => {
                 let op = Op::from_u8(val).expect("self-host opcode must exist in Rust Op");
                 let norm = format!("{op:?}").to_ascii_uppercase();
-                assert_eq!(name.replace('_', ""), norm, "OP_{name} ({val}) != Op::{op:?}");
+                assert_eq!(
+                    name.replace('_', ""),
+                    norm,
+                    "OP_{name} ({val}) != Op::{op:?}"
+                );
                 seen.push(val);
             }
         }
