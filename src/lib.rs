@@ -17,6 +17,7 @@ pub mod json;
 pub mod kir;
 pub mod lexer;
 pub mod lir;
+pub mod lint;
 pub mod needs;
 pub mod ownership;
 pub mod parser;

@@ -2413,4 +2413,69 @@ print fib(10)
         .expect("loop_forever");
     let inf_ssa = lower_func(inf_fn, &inf_prog);
     assert!(eval_ssa_pure(&inf_ssa, &[Value::Int(1)], 10_000).is_err());
+fn lint_src(src: &str) -> kreal::lint::LintReport {
+    let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
+    let stmts = kreal::parser::parse(tokens).expect("parse");
+    kreal::lint::check(&stmts)
+}
+
+#[test]
+fn lint_flags_and_accepts_every_provable_check() {
+    // use-before-set (error)
+    let r = lint_src("when f(c):\n    if c:\n        x = 1\n    end\n    return x\nend\n");
+    assert!(r.errors.iter().any(|e| e.code == "use-before-set"));
+    let ok = lint_src(concat!(
+        "when f(c):\n    if c:\n        x = 1\n    else:\n        x = 2\n",
+        "    end\n    return x\nend\n",
+    ));
+    assert!(ok.errors.is_empty(), "{ok:?}");
+
+    // use-before-set must stay quiet for globals and loop-carried writes
+    let g_ok = lint_src("g = 1\nwhen f():\n    return g\nend\n");
+    assert!(g_ok.errors.is_empty(), "{g_ok:?}");
+    let l_ok = lint_src(concat!(
+        "when f(xs):\n    first = true\n    for each x in xs:\n",
+        "        if first:\n            p = x\n            first = false\n",
+        "        else:\n            print p\n        end\n    end\nend\n",
+    ));
+    assert!(l_ok.errors.is_empty(), "{l_ok:?}");
+
+    // use-before-set must catch `a = a` and compound `a += 1`
+    for bad in ["when f():\n    a = a\nend\n", "when f():\n    a += 1\nend\n"] {
+        assert!(lint_src(bad).errors.iter().any(|e| e.code == "use-before-set"));
+    }
+
+    // dead-code (warning)
+    let d_bad = lint_src("when f():\n    return 1\n    print 2\nend\n");
+    assert!(d_bad.warnings.iter().any(|w| w.code == "dead-code"));
+    let d_ok = lint_src("when f(c):\n    if c:\n        return 1\n    end\n    print 2\nend\n");
+    assert!(d_ok.warnings.is_empty(), "{d_ok:?}");
+
+    // unused-import (warning)
+    let u_bad = lint_src("use math\nprint 1\n");
+    assert!(u_bad.warnings.iter().any(|w| w.code == "unused-import"));
+    let u_ok = lint_src("use math\nprint math.sqrt(4)\n");
+    assert!(u_ok.warnings.is_empty(), "{u_ok:?}");
+
+    // defer-raise (warning)
+    let dr_bad = lint_src("when f():\n    defer raise \"boom\"\n    print 1\nend\n");
+    assert!(dr_bad.warnings.iter().any(|w| w.code == "defer-raise"));
+    let dr_ok = lint_src(concat!(
+        "when f():\n    defer:\n        try:\n            raise \"x\"\n",
+        "        catch e:\n            print e\n        end\n    end\n    print 1\nend\n",
+    ));
+    assert!(dr_ok.warnings.is_empty(), "{dr_ok:?}");
+
+    // empty-test (warning)
+    let t_bad = lint_src("test \"noop\":\n    x = 1\nend\n");
+    assert!(t_bad.warnings.iter().any(|w| w.code == "empty-test"));
+    let t_ok = lint_src("test \"ok\":\n    assert 1 == 1\nend\n");
+    assert!(t_ok.warnings.is_empty(), "{t_ok:?}");
+
+    // warnings_json produces valid JSON
+    let wj = kreal::lint::warnings_json(&d_bad.warnings).expect("warnings json");
+    let mut arena = kreal::arena::Arena::new();
+    let mut intern = kreal::intern::Interner::new();
+    let mut shapes = kreal::shape::ShapeTable::new();
+    assert!(kreal::json::parse_json(&wj, &mut arena, &mut intern, &mut shapes, 0).is_ok());
 }
