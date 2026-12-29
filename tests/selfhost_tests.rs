@@ -1171,3 +1171,44 @@ print built.error
     run_source(driver, &mut host).expect("cycle check should run");
     assert!(host.output.contains("Circular import"), "{}", host.output);
 }
+
+#[test]
+fn opcode_table_matches_selfhost_and_bundler() {
+    use kreal::regcode::Op;
+
+    let mut seen = Vec::new();
+    let mut first_aux = None;
+    let mut max_op = None;
+    for line in CODEGEN.lines() {
+        let Some(rest) = line.strip_prefix("const OP_") else {
+            continue;
+        };
+        let (name, raw) = rest.split_once(" = ").expect("const OP_ format");
+        let val: u8 = raw.trim().parse().expect("opcode number");
+        match name {
+            "FIRST_AUX" => first_aux = Some(val),
+            "MAX" => max_op = Some(val),
+            _ => {
+                let op = Op::from_u8(val).expect("self-host opcode must exist in Rust Op");
+                let norm = format!("{op:?}").to_ascii_uppercase();
+                assert_eq!(name.replace('_', ""), norm, "OP_{name} ({val}) != Op::{op:?}");
+                seen.push(val);
+            }
+        }
+    }
+    assert!(!seen.is_empty());
+    assert_eq!(first_aux, Some(Op::FIRST_AUX));
+    let want_max = (0..=u8::MAX)
+        .filter(|&b| Op::from_u8(b).is_some())
+        .max()
+        .expect("max op");
+    assert_eq!(max_op, Some(want_max));
+    for b in 0..=want_max {
+        assert!(Op::from_u8(b).is_some(), "hole in opcode table at {b}");
+    }
+    let bundler = include_str!("../compiler/bundler.kr");
+    assert!(!bundler.contains("const OP_IMPORT_FILE"));
+    assert!(!bundler.contains("op >= 50"));
+    assert!(bundler.contains("codegen.is_valid_op"));
+    assert!(bundler.contains("codegen.OP_IMPORT_FILE"));
+}

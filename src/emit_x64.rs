@@ -3,7 +3,7 @@ use std::fmt::Write;
 use crate::error::KError;
 use crate::lir::{LirFunc, LirLoc};
 use crate::ssa::{SsaId, SsaOp, SsaTerm};
-use crate::wasm_emit::is_wasm_i64_eligible;
+use crate::wasm_emit::is_native_i64_eligible;
 
 // SysV AMD64 ABI: args rdi(7), rsi(6), rdx(2), rcx(1), r8(8), r9(9); ret rax(0).
 // Scratch: rax(0), rcx(1), rdx(2), r10(10), r11(11).
@@ -25,6 +25,7 @@ const CC_G: u8 = 0x0f;
 
 #[derive(Clone, Copy)]
 enum Label {
+    Entry,
     Block(usize),
     Epilogue,
     Trap,
@@ -39,7 +40,7 @@ struct PendingFixup {
 /// Emits position-independent SysV AMD64 (x86-64) machine code for a pure `i64` LIR function.
 /// Uses hardware overflow flags (`add`/`sub`/`imul`/`neg` + `jo`) and terminates traps with `ud2`.
 pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
-    if !is_wasm_i64_eligible(&lir.ssa) {
+    if !is_native_i64_eligible(&lir.ssa) {
         return Err(KError::compile(
             format!("Function '{}' is not pure i64 x86-64-eligible", lir.name),
             0,
@@ -143,6 +144,7 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
 
     for f in fixups {
         let target = match f.label {
+            Label::Entry => 0,
             Label::Block(idx) => bb_offsets.get(idx).copied().unwrap_or(trap_off),
             Label::Epilogue => epilogue_off,
             Label::Trap => trap_off,
@@ -317,6 +319,11 @@ fn emit_op(
         SsaOp::LeIK(a, k) => emit_cmp_imm(code, lir, local_slots, reg_spill_base, a, k, CC_LE, dst),
         SsaOp::GtIK(a, k) => emit_cmp_imm(code, lir, local_slots, reg_spill_base, a, k, CC_G, dst),
         SsaOp::GeIK(a, k) => emit_cmp_imm(code, lir, local_slots, reg_spill_base, a, k, CC_GE, dst),
+        SsaOp::CallSelf1(x) => {
+            load_val(code, local_slots, reg_spill_base, loc_of(lir, x), ARG_REGS[0]);
+            emit_call_fixup(code, fixups, Label::Entry);
+            store_val(code, local_slots, reg_spill_base, dst, RAX);
+        }
         _ => emit_jmp_fixup(code, fixups, Label::Trap),
     }
 }
@@ -470,6 +477,16 @@ fn emit_idiv_r(code: &mut Vec<u8>, r: u8) {
 }
 fn emit_setcc_rax(code: &mut Vec<u8>, cc: u8) {
     code.extend_from_slice(&[0x0f, 0x90 | cc, 0xc0, 0x48, 0x0f, 0xb6, 0xc0]);
+}
+fn emit_call_fixup(code: &mut Vec<u8>, fixups: &mut Vec<PendingFixup>, label: Label) {
+    code.push(0xe8);
+    let disp_off = code.len();
+    code.extend_from_slice(&0i32.to_le_bytes());
+    fixups.push(PendingFixup {
+        disp_off,
+        next_off: code.len(),
+        label,
+    });
 }
 fn emit_jmp_fixup(code: &mut Vec<u8>, fixups: &mut Vec<PendingFixup>, label: Label) {
     code.push(0xe9);

@@ -144,7 +144,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                         let lir = kreal::lir::lower_to_lir(&ssa);
                         if kind == "--lir" {
                             print!("{}", kreal::lir::dump_lir(&lir));
-                        } else if kreal::wasm_emit::is_wasm_i64_eligible(&lir.ssa) {
+                        } else if kreal::wasm_emit::is_native_i64_eligible(&lir.ssa) {
                             if kind == "--asm" {
                                 let mc = kreal::emit_arm64::emit_arm64_func(&lir)
                                     .map_err(|e| e.to_string())?;

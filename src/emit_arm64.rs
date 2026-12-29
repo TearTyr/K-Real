@@ -3,7 +3,7 @@ use std::fmt::Write;
 use crate::error::KError;
 use crate::lir::{LirFunc, LirLoc};
 use crate::ssa::{SsaId, SsaOp, SsaTerm};
-use crate::wasm_emit::is_wasm_i64_eligible;
+use crate::wasm_emit::is_native_i64_eligible;
 
 // AAPCS64 register conventions: X0..X7 args, X0 return, X9..X11 scratch, X19..X28 callee-saved.
 const SCR0: u32 = 9;
@@ -23,6 +23,7 @@ const COND_LE: u32 = 13;
 #[derive(Clone, Copy)]
 enum FixupKind {
     B,
+    Bl,
     BCond(u32),
     Cbz(u32),
     Cbnz(u32),
@@ -36,6 +37,7 @@ struct Fixup {
 
 #[derive(Clone, Copy)]
 enum Label {
+    Entry,
     Block(usize),
     Epilogue,
     Trap,
@@ -51,7 +53,7 @@ struct PendingFixup {
 /// Uses hardware overflow flags (`ADDS`/`SUBS` + `B.VS`, `MUL`/`SMULH` + `CMP`/`B.NE`) and
 /// terminates trap paths with `BRK #1`.
 pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
-    if !is_wasm_i64_eligible(&lir.ssa) {
+    if !is_native_i64_eligible(&lir.ssa) {
         return Err(KError::compile(
             format!("Function '{}' is not pure i64 ARM64-eligible", lir.name),
             0,
@@ -173,6 +175,7 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         .map(|f| Fixup {
             word_idx: f.word_idx,
             target: match f.label {
+                Label::Entry => 0,
                 Label::Block(idx) => bb_offsets.get(idx).copied().unwrap_or(trap_off),
                 Label::Epilogue => epilogue_off,
                 Label::Trap => trap_off,
@@ -188,6 +191,12 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
                     return Err(KError::compile("ARM64 B offset out of range", 0, 0));
                 }
                 enc_b(delta as i32)
+            }
+            FixupKind::Bl => {
+                if !(-33_554_432..=33_554_431).contains(&delta) {
+                    return Err(KError::compile("ARM64 BL offset out of range", 0, 0));
+                }
+                enc_bl(delta as i32)
             }
             FixupKind::BCond(c) => {
                 check_imm19(delta)?;
@@ -419,6 +428,11 @@ fn emit_op(
         SsaOp::LeIK(a, k) => emit_cmp_imm(code, lir, local_slots, a, k, COND_LE, dst),
         SsaOp::GtIK(a, k) => emit_cmp_imm(code, lir, local_slots, a, k, COND_GT, dst),
         SsaOp::GeIK(a, k) => emit_cmp_imm(code, lir, local_slots, a, k, COND_GE, dst),
+        SsaOp::CallSelf1(x) => {
+            load_val(code, local_slots, loc_of(lir, x), 0);
+            push_fixup(code, fixups, Label::Entry, FixupKind::Bl);
+            store_val(code, local_slots, dst, 0);
+        }
         _ => push_fixup(code, fixups, Label::Trap, FixupKind::B),
     }
 }
@@ -512,6 +526,9 @@ const fn enc_cset(rd: u32, cond: u32) -> u32 {
 }
 const fn enc_b(off_words: i32) -> u32 {
     0x1400_0000 | ((off_words as u32) & 0x03ff_ffff)
+}
+const fn enc_bl(off_words: i32) -> u32 {
+    0x9400_0000 | ((off_words as u32) & 0x03ff_ffff)
 }
 const fn enc_b_cond(cond: u32, off_words: i32) -> u32 {
     0x5400_0000 | (((off_words as u32) & 0x0007_ffff) << 5) | cond

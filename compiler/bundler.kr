@@ -8,11 +8,6 @@ use "./codegen.kr"
 use "./gec.kr"
 
 const MAX_MODULES = 256
-const OP_IMPORT_FILE = 64
-
-when is_valid_op(op):
-    return op >= 0 and op <= 65
-end
 
 when split_path_segments(path):
     segs = []
@@ -148,13 +143,13 @@ model Bundler:
             while ip < clen:
                 word = code[ip]
                 op = bit.band(word, 255)
-                if not is_valid_op(op):
+                if not codegen.is_valid_op(op):
                     return compile_err("Invalid opcode while bundling")
                 end
-                if op >= 50 and ip + 1 >= clen:
+                if op >= codegen.OP_FIRST_AUX and ip + 1 >= clen:
                     return compile_err("Truncated instruction while bundling")
                 end
-                if op == OP_IMPORT_FILE:
+                if op == codegen.OP_IMPORT_FILE:
                     aux = code[ip + 1]
                     if aux < 0 or aux >= len(prog.consts):
                         return compile_err("Invalid import while bundling")
@@ -177,7 +172,7 @@ model Bundler:
                     end
                     code[ip + 1] = kres.idx
                 end
-                if op >= 50:
+                if op >= codegen.OP_FIRST_AUX:
                     ip += 2
                 else:
                     ip += 1

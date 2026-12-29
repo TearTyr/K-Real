@@ -5,11 +5,36 @@ use crate::intern::fnv1a_64;
 
 pub const MAX_REGS: usize = 250;
 
-/// Fixed-width 32-bit register instruction opcodes (Lua 5.4 / Luau inspired).
-/// Single-word ops occupy `0..=49`; two-word ops (with trailing AUX `u32`) occupy `50..`.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Op {
+macro_rules! opcodes {
+    ($($(#[$meta:meta])* $name:ident = $val:literal),* $(,)?) => {
+        /// Fixed-width 32-bit register instruction opcodes (Lua 5.4 / Luau inspired).
+        /// Single-word ops occupy `0..=49`; two-word ops (with trailing AUX `u32`) occupy `50..`.
+        #[repr(u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Op {
+            $($(#[$meta])* $name = $val,)*
+        }
+
+        impl Op {
+            pub const FIRST_AUX: u8 = 50;
+
+            #[inline(always)]
+            pub fn from_u8(byte: u8) -> Option<Self> {
+                let op = match byte {
+                    $($val => Self::$name,)*
+                    _ => return None,
+                };
+                Some(op)
+            }
+
+            pub fn has_aux(self) -> bool {
+                (self as u8) >= Self::FIRST_AUX
+            }
+        }
+    };
+}
+
+opcodes! {
     Nop = 0,
     LoadK = 1,
     LoadG = 2,
@@ -81,86 +106,6 @@ pub enum Op {
     /// `for each x in range(..)`: count without building the list. Jumps to AUX
     /// when the callee is the built-in `range`, else falls through to the call.
     EnterRange = 65,
-}
-
-impl Op {
-    #[inline(always)]
-    pub fn from_u8(byte: u8) -> Option<Self> {
-        let op = match byte {
-            0 => Self::Nop,
-            1 => Self::LoadK,
-            2 => Self::LoadG,
-            3 => Self::StoreG,
-            4 => Self::StoreConstG,
-            5 => Self::Move,
-            6 => Self::LoadNone,
-            7 => Self::BuildList,
-            8 => Self::ListAppend,
-            9 => Self::BuildMap,
-            10 => Self::MapSet,
-            11 => Self::Concat,
-            12 => Self::GetIndex,
-            13 => Self::SetIndex,
-            14 => Self::Neg,
-            15 => Self::Not,
-            16 => Self::IsNone,
-            17 => Self::IsNotNone,
-            18 => Self::Add,
-            19 => Self::Sub,
-            20 => Self::Mul,
-            21 => Self::Div,
-            22 => Self::Mod,
-            23 => Self::Pow,
-            24 => Self::Eq,
-            25 => Self::NotEq,
-            26 => Self::Lt,
-            27 => Self::Gt,
-            28 => Self::LtEq,
-            29 => Self::GtEq,
-            30 => Self::In,
-            31 => Self::CallPos,
-            32 => Self::EnterIter,
-            33 => Self::EnterRepeat,
-            34 => Self::ExitLoop,
-            35 => Self::PopHandler,
-            36 => Self::Print,
-            37 => Self::Show,
-            38 => Self::Assert,
-            39 => Self::Return,
-            40 => Self::AddIK,
-            41 => Self::SubIK,
-            42 => Self::LtIK,
-            43 => Self::LeIK,
-            44 => Self::GtIK,
-            45 => Self::GeIK,
-            46 => Self::LoadUpval,
-            47 => Self::StoreUpval,
-            48 => Self::CloseUpvals,
-            49 => Self::Raise,
-            50 => Self::Jmp,
-            51 => Self::JmpIfFalse,
-            52 => Self::JmpIfTrue,
-            53 => Self::JmpIfSet,
-            54 => Self::StepIter,
-            55 => Self::StepRepeat,
-            56 => Self::PushHandler,
-            57 => Self::GetField,
-            58 => Self::SetField,
-            59 => Self::CallNamed,
-            60 => Self::CallMethod,
-            61 => Self::DefineModel,
-            62 => Self::Import,
-            63 => Self::Closure,
-            64 => Self::ImportFile,
-            65 => Self::EnterRange,
-            _ => return None,
-        };
-        Some(op)
-    }
-
-    pub fn has_aux(self) -> bool {
-        (self as u8) >= 50
-    }
 }
 
 #[inline]

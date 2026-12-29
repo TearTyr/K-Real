@@ -104,6 +104,12 @@ const OP_IMPORT = 62
 const OP_CLOSURE = 63
 const OP_IMPORT_FILE = 64
 const OP_ENTER_RANGE = 65
+const OP_FIRST_AUX = 50
+const OP_MAX = 65
+
+when is_valid_op(op):
+    return op >= 0 and op <= OP_MAX
+end
 
 BUILTIN_NAMES = ["len", "type_of", "text", "num", "range", "input"]
 

@@ -183,6 +183,12 @@ end
 when const_exit():
     return 42
 end
+when fib(n):
+    if n < 2:
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
 "#;
         unsafe {
             assert_eq!(compile_jit(src, "add_check").call2(2, 3), 10);
@@ -198,6 +204,11 @@ end
             assert_eq!(compile_jit(src, "branch_max").call2(3, 9), 9);
             assert_eq!(compile_jit(src, "branch_max").call2(12, 4), 12);
             assert_eq!(compile_jit(src, "const_exit").call0(), 42);
+            let fib = compile_jit(src, "fib");
+            assert_eq!(fib.call1(0), 0);
+            assert_eq!(fib.call1(1), 1);
+            assert_eq!(fib.call1(10), 55);
+            assert_eq!(fib.call1(28), 317_811);
         }
     }
 }

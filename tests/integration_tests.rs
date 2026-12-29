@@ -2367,3 +2367,50 @@ fn caps_report_shows_declared_and_direct_use() {
         "load  needs {fs}  fails {}  uses {fs}\nother  needs ?  fails ?  uses {io}\n"
     );
 }
+
+#[test]
+fn ssa_and_native_emitters_handle_self_recursive_fib() {
+    use kreal::emit_arm64::emit_arm64_func;
+    use kreal::emit_x64::emit_x64_func;
+    use kreal::lir::lower_to_lir;
+    use kreal::ssa::{SsaOp, eval_ssa_pure, lower_func, optimize, verify_ssa};
+    use kreal::value::Value;
+    use kreal::wasm_emit::{is_native_i64_eligible, is_wasm_i64_eligible};
+
+    let src = r#"
+when fib(n):
+    if n < 2:
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
+print fib(10)
+"#;
+    let prog = kreal::compile_source(src).expect("compile");
+    let fc = prog.funcs.iter().find(|f| f.name == "fib").expect("fib");
+    let mut ssa = lower_func(fc, &prog);
+    let _ = optimize(&mut ssa);
+    verify_ssa(&ssa).expect("verify ssa");
+
+    assert!(ssa.insts.iter().any(|op| matches!(op, SsaOp::CallSelf1(_))));
+    assert!(is_native_i64_eligible(&ssa));
+    assert!(!is_wasm_i64_eligible(&ssa));
+
+    let got = eval_ssa_pure(&ssa, &[Value::Int(10)], 2_000).expect("eval fib(10)");
+    assert!(matches!(got, Value::Int(55)));
+    assert_eq!(exec(src).expect("vm fib(10)"), "55\n");
+
+    let lir = lower_to_lir(&ssa);
+    assert!(emit_x64_func(&lir).is_ok());
+    assert!(emit_arm64_func(&lir).is_ok());
+
+    let inf_src = "when loop_forever(n):\n    return loop_forever(n)\nend\n";
+    let inf_prog = kreal::compile_source(inf_src).expect("compile inf");
+    let inf_fn = inf_prog
+        .funcs
+        .iter()
+        .find(|f| f.name == "loop_forever")
+        .expect("loop_forever");
+    let inf_ssa = lower_func(inf_fn, &inf_prog);
+    assert!(eval_ssa_pure(&inf_ssa, &[Value::Int(1)], 10_000).is_err());
+}
