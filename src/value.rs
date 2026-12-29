@@ -319,3 +319,22 @@ pub fn builtin_name(id: u16) -> &'static str {
 pub fn module_name(id: u16) -> &'static str {
     MODULE_NAMES.get(id as usize).copied().unwrap_or("unknown")
 }
+
+/// Formats an `i64` into a stack buffer with zero heap allocation.
+pub fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
+    let mut rest = n.unsigned_abs();
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    std::str::from_utf8(&buf[at..]).unwrap_or("")
+}

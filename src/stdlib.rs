@@ -58,7 +58,7 @@ pub fn call_builtin(
             match args[0] {
                 Value::Int(n) => {
                     let mut buf = [0u8; 20];
-                    let s = crate::vm::itoa(n, &mut buf);
+                    let s = crate::value::itoa(n, &mut buf);
                     ctx.arena.alloc_text_str(s, line)
                 }
                 Value::Bool(b) => ctx

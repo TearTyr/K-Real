@@ -41,6 +41,40 @@ pub struct FnOwnership {
     pub vars: Vec<VarOwnership>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnershipSummary {
+    pub functions: usize,
+    pub stack_local: usize,
+    pub borrowed: usize,
+    pub escaping: usize,
+    pub mutated: usize,
+    pub move_candidates: usize,
+}
+
+/// Counts ownership classifications across all analyzed functions.
+pub fn summarize_ownership(report: &[FnOwnership]) -> OwnershipSummary {
+    let mut summary = OwnershipSummary {
+        functions: report.len(),
+        ..OwnershipSummary::default()
+    };
+    for f in report {
+        for v in &f.vars {
+            match v.class {
+                OwnershipClass::StackLocal => summary.stack_local += 1,
+                OwnershipClass::Borrowed => summary.borrowed += 1,
+                OwnershipClass::Escaping => summary.escaping += 1,
+            }
+            if v.mutated {
+                summary.mutated += 1;
+            }
+            if v.move_candidate {
+                summary.move_candidates += 1;
+            }
+        }
+    }
+    summary
+}
+
 /// Runs origin/escape inference across every top-level function and model method.
 pub fn analyze_ownership(stmts: &[Stmt]) -> Vec<FnOwnership> {
     let mut out = Vec::new();
@@ -297,9 +331,17 @@ impl State {
                 self.scan_expr(condition, in_closure);
                 self.scan_block(body, in_closure);
             }
-            StmtKind::Function { name, body, .. } => {
+            StmtKind::Function {
+                name, params, body, ..
+            } => {
                 if !in_closure {
                     self.mark_def(name, false);
+                }
+                for p in params {
+                    if let Some(def) = &p.default {
+                        self.mark_escape(def, false);
+                        self.scan_expr(def, in_closure);
+                    }
                 }
                 self.scan_block(body, true);
             }
@@ -319,9 +361,15 @@ impl State {
                 }
                 self.scan_block(catch_body, in_closure);
             }
-            StmtKind::Model { name, .. } => {
+            StmtKind::Model { name, fields, .. } => {
                 if !in_closure {
                     self.mark_def(name, false);
+                }
+                for f in fields {
+                    if let Some(def) = &f.default {
+                        self.mark_escape(def, false);
+                        self.scan_expr(def, in_closure);
+                    }
                 }
             }
             StmtKind::Use(_)
@@ -358,7 +406,15 @@ impl State {
                     self.scan_expr(v, in_closure);
                 }
             }
-            ExprKind::Lambda { body, .. } => self.scan_block(body, true),
+            ExprKind::Lambda { params, body } => {
+                for p in params {
+                    if let Some(def) = &p.default {
+                        self.mark_escape(def, false);
+                        self.scan_expr(def, in_closure);
+                    }
+                }
+                self.scan_block(body, true);
+            }
             ExprKind::Unary { expr: inner, .. } => self.scan_expr(inner, in_closure),
             ExprKind::Binary { left, right, .. } => {
                 self.scan_expr(left, in_closure);

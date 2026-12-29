@@ -49,9 +49,8 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
   - `scope_id != 0` checks `global_index.contains("mod#<scope>.name")`.
   - Plain assignments skip adding a local if `name` is in any enclosing function's locals or
     is a scoped global; `const`, `model`, `when`, `use`, `for each`, and `catch` always reserve
-    a local slot in the function. *(Parity note: `src/kir.rs` leaves `child_consts` unused and
-    tracks `defined_local_consts` dynamically — treat this as v0.4.3 parity debt to clean up in
-    v0.5, not a permanent IR rule.)*
+    a local slot in the function. Local `const` reassignment is enforced dynamically via
+    `defined_local_consts` in both `src/kir.rs` and `compiler/codegen.kr`.
 - A constant is added on first use and reused if equal (`0.0` equals `-0.0` in Rust `f64`
   equality; `NaN` never equals itself). Preserve raw IEEE-754 bits for floats (from
   `bit.float_bits`) so `-0.0` and literal payloads stay exact.
@@ -193,3 +192,22 @@ To produce identical bytes to Rust, `compiler/codegen.kr` must follow these exac
 - **Inline cache IDs (`ic_id`):** Allocated sequentially from `0` per function on every
   `GetField` and `AssignTarget::Field` (compound `+=` on a field shares **one** `ic_id` and
   `const_idx` between its `GetField` and `SetField`).
+
+## Evaluation: `.gec` v3 vs. potential v4
+
+No `.gec` v4 bump is made in Phase 2 because v3 remains sufficient while the self-hosted
+front end and native/JIT path mature. Concrete reasons to wait until a breaking change is
+justified:
+
+| Candidate change | Benefit | Cost / blocker | Recommendation |
+|---|---|---|---|
+| Per-function chunk headers | Lazy verification & parallel decoding | Touches `gec.rs`, `verify.rs`, `compiler/gec.kr`, and bootstrap fixtures | Defer to v4 once large bundles justify lazy loading |
+| Fused compare-and-branch opcodes | Smaller bytecode, simpler VM dispatch | Currently solved load-time in `src/fuse.rs` without breaking v3 | Keep in `fuse.rs` for v3; consider for v4 |
+| Field superinstructions | Faster monomorphic field reads/writes | Already covered by per-site `IcState` caches | Re-measure after native/JIT loop work |
+| Serializing `provide` masks | Running `test ... provide {fs, clock}` from `.gec` | `kreal test` currently runs from source only | Include if `.gec` test execution becomes a requirement |
+| Opcode `49` (`Raise`) version bump | Older v3 binaries reject `Raise` by version header instead of unknown-opcode error | Version 3 readers already reject opcode 49 during `verify_program` | Bump version on the next breaking opcode addition |
+| Single generated opcode table | Eliminates manual sync between `regcode.rs` and `codegen.kr` | Parity test (`opcode_table_matches_selfhost_and_bundler`) covers all `0..=65` opcodes today | Implement before adding `.gec` v4 opcodes |
+
+Compatibility rule: decoders continue accepting v2 and v3 `.gec` files until v4 is formally
+specified, and any new syntax/opcode must ship simultaneously in `src/` and `compiler/*.kr`
+with byte-identical 3-stage bootstrap (`A == B == C`).

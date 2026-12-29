@@ -1203,6 +1203,7 @@ fn opcode_table_matches_selfhost_and_bundler() {
         .max()
         .expect("max op");
     assert_eq!(max_op, Some(want_max));
+    assert_eq!(seen.len(), usize::from(want_max) + 1);
     for b in 0..=want_max {
         assert!(Op::from_u8(b).is_some(), "hole in opcode table at {b}");
     }

@@ -142,7 +142,6 @@ fn compile_entry(
     let mut fc = FnCompiler {
         program,
         scope_id,
-        func_id,
         is_top_level: true,
         exports,
         enclosing,
@@ -323,8 +322,8 @@ fn use_binding_name(target: &UseTarget, line: usize) -> Result<String, KError> {
     }
 }
 
-/// Local register map, register count, and names declared `const`.
-type FnLocals = (HashMap<String, u8>, u8, HashSet<String>);
+/// Local register map and register count for a compiled function.
+type FnLocals = (HashMap<String, u8>, u8);
 
 fn collect_fn_locals(
     params: &[Param],
@@ -335,7 +334,6 @@ fn collect_fn_locals(
     line: usize,
 ) -> Result<FnLocals, KError> {
     let mut locals: HashMap<String, u8> = HashMap::new();
-    let mut consts: HashSet<String> = HashSet::new();
     let mut next = 0u8;
 
     let mut add_local = |name: &str| -> Result<(), KError> {
@@ -357,15 +355,8 @@ fn collect_fn_locals(
     for p in params {
         add_local(&p.name)?;
     }
-    scan_block_locals(
-        body,
-        program,
-        scope_id,
-        enclosing,
-        &mut add_local,
-        &mut consts,
-    )?;
-    Ok((locals, next, consts))
+    scan_block_locals(body, program, scope_id, enclosing, &mut add_local)?;
+    Ok((locals, next))
 }
 
 fn in_enclosing(enclosing: &[EnclosingScope], name: &str) -> bool {
@@ -388,7 +379,6 @@ fn scan_block_locals(
     scope_id: u32,
     enclosing: &[EnclosingScope],
     add_local: &mut impl FnMut(&str) -> Result<(), KError>,
-    consts: &mut HashSet<String>,
 ) -> Result<(), KError> {
     for stmt in stmts {
         match &stmt.kind {
@@ -401,7 +391,6 @@ fn scan_block_locals(
                 }
             }
             StmtKind::Const { name, .. } => {
-                consts.insert(name.clone());
                 add_local(name)?;
             }
             StmtKind::Model { name, .. } | StmtKind::Function { name, .. } => {
@@ -416,10 +405,10 @@ fn scan_block_locals(
                 else_body,
             } => {
                 for (_, body) in branches {
-                    scan_block_locals(body, program, scope_id, enclosing, add_local, consts)?;
+                    scan_block_locals(body, program, scope_id, enclosing, add_local)?;
                 }
                 if let Some(body) = else_body {
-                    scan_block_locals(body, program, scope_id, enclosing, add_local, consts)?;
+                    scan_block_locals(body, program, scope_id, enclosing, add_local)?;
                 }
             }
             StmtKind::Match {
@@ -432,7 +421,6 @@ fn scan_block_locals(
                         scope_id,
                         enclosing,
                         add_local,
-                        consts,
                     )?;
                 }
                 if let Some(def) = default_body {
@@ -442,30 +430,29 @@ fn scan_block_locals(
                         scope_id,
                         enclosing,
                         add_local,
-                        consts,
                     )?;
                 }
             }
             StmtKind::ForEach { var_name, body, .. } => {
                 add_local(var_name)?;
-                scan_block_locals(body, program, scope_id, enclosing, add_local, consts)?;
+                scan_block_locals(body, program, scope_id, enclosing, add_local)?;
             }
             StmtKind::Repeat { body, .. } | StmtKind::While { body, .. } => {
-                scan_block_locals(body, program, scope_id, enclosing, add_local, consts)?;
+                scan_block_locals(body, program, scope_id, enclosing, add_local)?;
             }
             StmtKind::TryCatch {
                 try_body,
                 err_name,
                 catch_body,
             } => {
-                scan_block_locals(try_body, program, scope_id, enclosing, add_local, consts)?;
+                scan_block_locals(try_body, program, scope_id, enclosing, add_local)?;
                 add_local(err_name)?;
-                scan_block_locals(catch_body, program, scope_id, enclosing, add_local, consts)?;
+                scan_block_locals(catch_body, program, scope_id, enclosing, add_local)?;
             }
             StmtKind::Defer { cleanup, body } => {
                 add_local(&format!("@defer{}", stmt.line))?;
-                scan_block_locals(body, program, scope_id, enclosing, add_local, consts)?;
-                scan_block_locals(cleanup, program, scope_id, enclosing, add_local, consts)?;
+                scan_block_locals(body, program, scope_id, enclosing, add_local)?;
+                scan_block_locals(cleanup, program, scope_id, enclosing, add_local)?;
             }
             _ => {}
         }
@@ -541,7 +528,6 @@ fn resolve_upvalue_chain(
 struct FnCompiler<'a> {
     program: &'a mut Program,
     scope_id: u32,
-    func_id: u32,
     is_top_level: bool,
     exports: &'a mut Vec<(String, u16)>,
     enclosing: &'a mut Vec<EnclosingScope>,
@@ -1308,7 +1294,7 @@ impl FnCompiler<'_> {
             pushed_scope = true;
         }
 
-        let (locals, temp_start, child_consts) = collect_fn_locals(
+        let (locals, temp_start) = collect_fn_locals(
             params,
             body,
             self.program,
@@ -1337,18 +1323,15 @@ impl FnCompiler<'_> {
             model_metas: Vec::new(),
         });
 
-        let mut child_defined_consts = HashSet::new();
-        let _ = &child_consts;
         let res = (|| -> Result<Vec<UpvalueDesc>, KError> {
             let mut child = FnCompiler {
                 program: self.program,
                 scope_id: self.scope_id,
-                func_id,
                 is_top_level: false,
                 exports: self.exports,
                 enclosing: self.enclosing,
                 locals,
-                defined_local_consts: std::mem::take(&mut child_defined_consts),
+                defined_local_consts: HashSet::new(),
                 upvalues: Vec::new(),
                 upval_map: HashMap::new(),
                 temp_top: temp_start,
@@ -1403,7 +1386,6 @@ impl FnCompiler<'_> {
             self.upvalues = scope.upvalues;
             self.upval_map = scope.upval_map;
         }
-        let _ = self.func_id;
         let uvs = res?;
         Ok((func_id, uvs))
     }

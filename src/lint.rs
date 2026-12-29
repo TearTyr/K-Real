@@ -537,6 +537,11 @@ fn always_exits(stmt: &Stmt) -> bool {
             branches,
             else_body: Some(else_body),
         } => branches.iter().all(|(_, b)| block_always_exits(b)) && block_always_exits(else_body),
+        StmtKind::Match {
+            arms,
+            default_body: Some(def),
+            ..
+        } => arms.iter().all(|a| always_exits(&a.body)) && always_exits(def),
         StmtKind::Defer { body, .. } => block_always_exits(body),
         _ => false,
     }

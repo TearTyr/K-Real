@@ -2,8 +2,7 @@ use std::fmt::Write;
 
 use crate::error::KError;
 use crate::lir::{LirFunc, LirLoc};
-use crate::ssa::{SsaId, SsaOp, SsaTerm};
-use crate::wasm_emit::is_native_i64_eligible;
+use crate::ssa::{SsaId, SsaOp, SsaTerm, is_native_i64_eligible};
 
 // SysV AMD64 ABI: args rdi(7), rsi(6), rdx(2), rcx(1), r8(8), r9(9); ret rax(0).
 // Scratch: rax(0), rcx(1), rdx(2), r10(10), r11(11).

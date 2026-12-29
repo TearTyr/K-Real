@@ -174,6 +174,21 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
         }
         Ok(())
     };
+    let check_text_const = |k: usize, what: &str| -> Result<(), KError> {
+        match program.consts.get(k) {
+            Some(ConstVal::Text(_)) => Ok(()),
+            Some(_) => Err(KError::compile(
+                format!("{what} constant {k} must be text"),
+                0,
+                0,
+            )),
+            None => Err(KError::compile(
+                format!("Constant index {k} out of bounds"),
+                0,
+                0,
+            )),
+        }
+    };
     let check_slot = |is_global: u8, slot: u16| -> Result<(), KError> {
         match is_global {
             1 if usize::from(slot) < program.global_names.len() => Ok(()),
@@ -301,7 +316,7 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
                 check_reg(b, "b")?;
                 let const_idx = (aux & 0xffff) as usize;
                 let ic_id = (aux >> 16) as u16;
-                check_const(const_idx)?;
+                check_text_const(const_idx, "Field name")?;
                 if ic_id >= func.ic_count {
                     return Err(KError::compile(
                         format!("Field IC index {ic_id} out of bounds"),
@@ -325,6 +340,9 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
             }
             Op::EnterRange => {
                 check_reg(a, "callee")?;
+                if !(1..=2).contains(&b) {
+                    return Err(KError::compile("EnterRange expects 1 or 2 args", 0, 0));
+                }
                 if usize::from(a) + 1 + usize::from(b) > max_regs {
                     return Err(KError::compile("Range argument window out of bounds", 0, 0));
                 }
@@ -336,7 +354,7 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
                 if usize::from(a) + 1 + usize::from(b) > max_regs {
                     return Err(KError::compile("Method arg window out of bounds", 0, 0));
                 }
-                check_const(aux as usize)?;
+                check_text_const(aux as usize, "Method name")?;
             }
             Op::DefineModel => {
                 check_slot(a, bx)?;
@@ -360,7 +378,7 @@ fn verify_func(func: &FuncCode, program: &Program) -> Result<(), KError> {
             }
             Op::Import | Op::ImportFile => {
                 check_slot(a, bx)?;
-                check_const(aux as usize)?;
+                check_text_const(aux as usize, "Import path")?;
             }
             Op::Closure => {
                 check_reg(a, "closure dst")?;

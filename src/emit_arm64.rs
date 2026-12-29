@@ -2,8 +2,7 @@ use std::fmt::Write;
 
 use crate::error::KError;
 use crate::lir::{LirFunc, LirLoc};
-use crate::ssa::{SsaId, SsaOp, SsaTerm};
-use crate::wasm_emit::is_native_i64_eligible;
+use crate::ssa::{SsaId, SsaOp, SsaTerm, is_native_i64_eligible};
 
 // AAPCS64 register conventions: X0..X7 args, X0 return, X9..X11 scratch, X19..X28 callee-saved.
 const SCR0: u32 = 9;

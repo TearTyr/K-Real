@@ -544,6 +544,9 @@ pub fn lower_func(func: &FuncCode, program: &Program) -> SsaFunc {
                     }
                 }
             }
+            if term.is_some() {
+                break;
+            }
             ip = next_ip;
         }
 
@@ -638,6 +641,7 @@ pub fn optimize(func: &mut SsaFunc) -> OptStats {
         }
     }
 
+    let reachable = reachable_blocks(func);
     let mut live = vec![false; func.insts.len()];
     let mut work = Vec::new();
     let mark = |id: SsaId, live: &mut [bool], work: &mut Vec<SsaId>| {
@@ -649,7 +653,10 @@ pub fn optimize(func: &mut SsaFunc) -> OptStats {
             work.push(id);
         }
     };
-    for bb in &func.blocks {
+    for (idx, bb) in func.blocks.iter().enumerate() {
+        if !reachable[idx] {
+            continue;
+        }
         match bb.term {
             SsaTerm::Return(v) => mark(v, &mut live, &mut work),
             SsaTerm::Branch { cond, .. } => mark(cond, &mut live, &mut work),
@@ -680,19 +687,45 @@ pub fn verify_ssa(func: &SsaFunc) -> Result<(), KError> {
     if n_blocks == 0 || (func.entry_bb as usize) >= n_blocks {
         return Err(KError::compile("Invalid SSA entry block", 0, 0));
     }
-    for bb in &func.blocks {
+    let mut seen_defs = vec![false; n_insts];
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        if bb.id != bb_idx as u32 {
+            return Err(KError::compile("SSA block id does not match index", 0, 0));
+        }
         for &id in &bb.insts {
-            if (id.0 as usize) >= n_insts {
+            let raw = id.0 as usize;
+            if raw >= n_insts {
                 return Err(KError::compile("SSA instruction id out of bounds", 0, 0));
             }
-            let mut bad = false;
-            func.insts[id.0 as usize].for_each_use(|u| {
+            if seen_defs[raw] {
+                return Err(KError::compile("Duplicate SSA instruction definition", 0, 0));
+            }
+            seen_defs[raw] = true;
+            let op = func.insts[raw];
+            match op {
+                SsaOp::Param(i) if i >= func.param_len => {
+                    return Err(KError::compile("SSA param index out of bounds", 0, 0));
+                }
+                SsaOp::LoadLocal(r) | SsaOp::StoreLocal(r, _)
+                    if usize::from(r) >= usize::from(func.max_regs) =>
+                {
+                    return Err(KError::compile("SSA local register out of bounds", 0, 0));
+                }
+                SsaOp::CallSelf1(_) if func.param_len != 1 => {
+                    return Err(KError::compile("SSA CallSelf1 requires 1 param", 0, 0));
+                }
+                _ => {}
+            }
+            let mut bad_use = None;
+            op.for_each_use(|u| {
                 if (u.0 as usize) >= n_insts {
-                    bad = true;
+                    bad_use = Some("SSA operand id out of bounds");
+                } else if u == id {
+                    bad_use = Some("SSA instruction references itself");
                 }
             });
-            if bad {
-                return Err(KError::compile("SSA operand id out of bounds", 0, 0));
+            if let Some(msg) = bad_use {
+                return Err(KError::compile(msg, 0, 0));
             }
         }
         match bb.term {
@@ -716,6 +749,114 @@ pub fn verify_ssa(func: &SsaFunc) -> Result<(), KError> {
         }
     }
     Ok(())
+}
+
+/// Returns `true` when `op` is supported by the pure `i64` WebAssembly backend.
+pub fn is_wasm_i64_op(op: SsaOp) -> bool {
+    matches!(
+        op,
+        SsaOp::Nop
+            | SsaOp::Param(_)
+            | SsaOp::ConstNone
+            | SsaOp::ConstBool(_)
+            | SsaOp::ConstInt(_)
+            | SsaOp::LoadLocal(_)
+            | SsaOp::StoreLocal(_, _)
+            | SsaOp::Neg(_)
+            | SsaOp::Not(_)
+            | SsaOp::IsNone(_)
+            | SsaOp::IsNotNone(_)
+            | SsaOp::Add(_, _)
+            | SsaOp::Sub(_, _)
+            | SsaOp::Mul(_, _)
+            | SsaOp::Div(_, _)
+            | SsaOp::Mod(_, _)
+            | SsaOp::Eq(_, _)
+            | SsaOp::NotEq(_, _)
+            | SsaOp::Lt(_, _)
+            | SsaOp::Gt(_, _)
+            | SsaOp::LtEq(_, _)
+            | SsaOp::GtEq(_, _)
+            | SsaOp::AddIK(_, _)
+            | SsaOp::SubIK(_, _)
+            | SsaOp::LtIK(_, _)
+            | SsaOp::LeIK(_, _)
+            | SsaOp::GtIK(_, _)
+            | SsaOp::GeIK(_, _)
+    )
+}
+
+/// Returns `true` when `func` uses only pure `i64`/`bool`/`none` SSA ops.
+pub fn is_wasm_i64_eligible(func: &SsaFunc) -> bool {
+    !func.blocks.is_empty() && func.insts.iter().all(|&op| is_wasm_i64_op(op))
+}
+
+/// Returns `true` when `func` is eligible for native ARM64/x86-64 codegen.
+pub fn is_native_i64_eligible(func: &SsaFunc) -> bool {
+    !func.blocks.is_empty()
+        && func
+            .insts
+            .iter()
+            .all(|&op| matches!(op, SsaOp::CallSelf1(_)) || is_wasm_i64_op(op))
+}
+
+/// Marks basic blocks reachable from `func.entry_bb`.
+pub fn reachable_blocks(func: &SsaFunc) -> Vec<bool> {
+    let mut seen = vec![false; func.blocks.len()];
+    let start = func.entry_bb as usize;
+    if start >= seen.len() {
+        return seen;
+    }
+    let mut stack = vec![start];
+    while let Some(idx) = stack.pop() {
+        if seen[idx] {
+            continue;
+        }
+        seen[idx] = true;
+        match func.blocks[idx].term {
+            SsaTerm::Jmp(t) => {
+                if (t as usize) < seen.len() {
+                    stack.push(t as usize);
+                }
+            }
+            SsaTerm::Branch { then_bb, else_bb, .. } => {
+                if (then_bb as usize) < seen.len() {
+                    stack.push(then_bb as usize);
+                }
+                if (else_bb as usize) < seen.len() {
+                    stack.push(else_bb as usize);
+                }
+            }
+            SsaTerm::Return(_) | SsaTerm::Unreachable => {}
+        }
+    }
+    seen
+}
+
+/// Computes predecessor block IDs for each basic block in `func`.
+pub fn block_preds(func: &SsaFunc) -> Vec<Vec<u32>> {
+    let mut preds = vec![Vec::new(); func.blocks.len()];
+    for bb in &func.blocks {
+        match bb.term {
+            SsaTerm::Jmp(t) => {
+                if let Some(list) = preds.get_mut(t as usize) {
+                    list.push(bb.id);
+                }
+            }
+            SsaTerm::Branch { then_bb, else_bb, .. } => {
+                if let Some(list) = preds.get_mut(then_bb as usize) {
+                    list.push(bb.id);
+                }
+                if else_bb != then_bb
+                    && let Some(list) = preds.get_mut(else_bb as usize)
+                {
+                    list.push(bb.id);
+                }
+            }
+            SsaTerm::Return(_) | SsaTerm::Unreachable => {}
+        }
+    }
+    preds
 }
 
 /// Deterministic human-readable SSA dump used by `kreal dump --ir`.
@@ -1038,6 +1179,28 @@ enum BinKind {
 
 fn fold_int_bin(a: SsaOp, b: SsaOp, kind: BinKind) -> Option<SsaOp> {
     match (a, b) {
+        (SsaOp::ConstBool(x), SsaOp::ConstBool(y)) => match kind {
+            BinKind::Eq => Some(SsaOp::ConstBool(x == y)),
+            BinKind::NotEq => Some(SsaOp::ConstBool(x != y)),
+            _ => None,
+        },
+        (SsaOp::ConstFloat(xb), SsaOp::ConstFloat(yb)) => {
+            let (x, y) = (f64::from_bits(xb), f64::from_bits(yb));
+            match kind {
+                BinKind::Add => Some(SsaOp::ConstFloat((x + y).to_bits())),
+                BinKind::Sub => Some(SsaOp::ConstFloat((x - y).to_bits())),
+                BinKind::Mul => Some(SsaOp::ConstFloat((x * y).to_bits())),
+                BinKind::Div if y != 0.0 => Some(SsaOp::ConstFloat((x / y).to_bits())),
+                BinKind::Mod if y != 0.0 => Some(SsaOp::ConstFloat((x % y).to_bits())),
+                BinKind::Eq => Some(SsaOp::ConstBool(x == y)),
+                BinKind::NotEq => Some(SsaOp::ConstBool(x != y)),
+                BinKind::Lt => Some(SsaOp::ConstBool(x < y)),
+                BinKind::Gt => Some(SsaOp::ConstBool(x > y)),
+                BinKind::LtEq => Some(SsaOp::ConstBool(x <= y)),
+                BinKind::GtEq => Some(SsaOp::ConstBool(x >= y)),
+                _ => None,
+            }
+        }
         (SsaOp::ConstInt(x), SsaOp::ConstInt(y)) => match kind {
             BinKind::Add => Some(SsaOp::ConstInt(x.checked_add(y)?)),
             BinKind::Sub => Some(SsaOp::ConstInt(x.checked_sub(y)?)),

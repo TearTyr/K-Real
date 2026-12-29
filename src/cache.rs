@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::error::KError;
-use crate::gec::crc32;
+use crate::fasthash::crc32;
 
 pub const CACHE_MAGIC: &[u8; 4] = b"KRS\x01";
 const CACHE_HEADER_BYTES: usize = 12;

@@ -20,24 +20,7 @@ pub fn is_gec_bytes(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && &bytes[..4] == GEC_MAGIC
 }
 
-#[rustfmt::skip]
-const CRC32_NIBBLE: [u32; 16] = [
-    0x0000_0000, 0x1db7_1064, 0x3b6e_20c8, 0x26d9_30ac,
-    0x76dc_4190, 0x6b6b_51f4, 0x4db2_6158, 0x5005_713c,
-    0xedb8_8320, 0xf00f_9344, 0xd6d6_a3e8, 0xcb61_b38c,
-    0x9b64_c2b0, 0x86d3_d2d4, 0xa00a_e278, 0xbdbd_f21c,
-];
-
-pub fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc: u32 = 0xffff_ffff;
-    for &b in bytes {
-        let lo = (crc ^ u32::from(b)) & 0x0f;
-        crc = CRC32_NIBBLE[lo as usize] ^ (crc >> 4);
-        let hi = (crc ^ u32::from(b >> 4)) & 0x0f;
-        crc = CRC32_NIBBLE[hi as usize] ^ (crc >> 4);
-    }
-    !crc
-}
+pub use crate::fasthash::crc32;
 
 /// Encodes a verified `Program` into a versioned `.gec` binary with IEEE CRC32 checksum.
 pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {

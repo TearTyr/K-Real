@@ -19,7 +19,7 @@ use crate::stdlib::{
 };
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
-    MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
+    MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name, itoa,
 };
 use crate::verify::verify_funcs_from;
 
@@ -4753,25 +4753,6 @@ fn branch_after(code: &[u32], ip: usize, reg: usize, cond: bool) -> usize {
         }
     }
     ip
-}
-
-/// Formats an int into a stack buffer, so templates allocate no temporary text.
-pub(crate) fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
-    let mut rest = n.unsigned_abs();
-    let mut at = buf.len();
-    loop {
-        at -= 1;
-        buf[at] = b'0' + (rest % 10) as u8;
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    if n < 0 {
-        at -= 1;
-        buf[at] = b'-';
-    }
-    std::str::from_utf8(&buf[at..]).unwrap_or("")
 }
 
 fn obj_is_dom_on_click(obj: Value, method: &str) -> bool {

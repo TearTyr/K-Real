@@ -40,6 +40,7 @@ const F64_EXP_MASK = 9218868437227405312
 const F64_MAN_MASK = 4503599627370495
 const NEG_ZERO_BITS = -9223372036854775808
 
+const OP_NOP = 0
 const OP_LOAD_K = 1
 const OP_LOAD_G = 2
 const OP_STORE_G = 3
@@ -88,6 +89,7 @@ const OP_GT_IK = 44
 const OP_GE_IK = 45
 const OP_LOAD_UPVAL = 46
 const OP_STORE_UPVAL = 47
+const OP_CLOSE_UPVALS = 48
 const OP_JMP = 50
 const OP_JMP_IF_FALSE = 51
 const OP_JMP_IF_TRUE = 52
