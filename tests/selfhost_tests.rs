@@ -1211,4 +1211,17 @@ fn opcode_table_matches_selfhost_and_bundler() {
     assert!(!bundler.contains("op >= 50"));
     assert!(bundler.contains("codegen.is_valid_op"));
     assert!(bundler.contains("codegen.OP_IMPORT_FILE"));
+fn example_matches_rust_ast_and_gec_bytes() {
+    let cases = [
+        "when double(n):\n    return n * 2\nend\nexample double(2) == 4\n",
+        "example [1, 2] == [1, 2]\nexample not false\n",
+        "example = 1\nprint example\n",
+        "defer example 1 == 1\n",
+    ];
+    for src in cases {
+        assert_eq!(kreal_ast(src), rust_ast(src), "source: {src:?}");
+    }
+    let valid = "when double(n):\n    return n * 2\nend\nexample double(2) == 4\n";
+    let rust_bytes = encode_gec(&kreal::compile_source(valid).expect("rust")).expect("enc");
+    assert_eq!(kreal_compile_slice1(valid), rust_bytes);
 }
