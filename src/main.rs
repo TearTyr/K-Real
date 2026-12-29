@@ -455,10 +455,13 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
 
 fn run_test_cmd(rest: &[String]) -> Result<(), String> {
     let mut json = false;
+    let mut mutate = false;
     let mut forward = Vec::with_capacity(rest.len());
     for arg in rest {
         if arg == "--json" {
             json = true;
+        } else if arg == "--mutate" {
+            mutate = true;
         } else {
             forward.push(arg.clone());
         }
@@ -467,13 +470,41 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
     let src = read_file(cfg.path).map_err(|e| e.to_string())?;
     let mut host =
         NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
-    let program = kreal::compile_source(&src).map_err(|e| e.to_string())?;
+    let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
+    let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
+    let program = kreal::kir::compile_program(&stmts).map_err(|e| e.to_string())?;
+    kreal::verify::verify_program(&program).map_err(|e| e.to_string())?;
     let mut vm = kreal::vm::Vm::new(program);
     vm.set_fuel(cfg.fuel);
     vm.set_entry_path(Some(cfg.path.to_string()));
     let report = vm
         .run_tests(&mut host)
         .map_err(|e| vm.format_diagnostic(&e, Some(&src)))?;
+    if mutate && report.failed.is_empty() {
+        if report.passed == 0 {
+            return Err("No tests found for --mutate".to_string());
+        }
+        let fuel = cfg.fuel.unwrap_or(kreal::mutate::DEFAULT_MUTATE_FUEL);
+        let mrep = kreal::mutate::run_mutations(&stmts, fuel);
+        if json {
+            let out = kreal::mutate::report_json(&mrep).map_err(|e| e.to_string())?;
+            println!("{out}");
+        } else {
+            for m in &mrep.survived {
+                eprintln!("SURVIVED line {}: {} -> {}", m.line, m.from, m.to);
+            }
+            println!(
+                "{}/{} killed, {} survived",
+                mrep.killed,
+                mrep.total(),
+                mrep.survived.len()
+            );
+        }
+        if !mrep.survived.is_empty() {
+            return Err(String::new());
+        }
+        return Ok(());
+    }
     if json {
         let mut out = String::from("{\"failed\":[");
         for (idx, (name, err)) in report.failed.iter().enumerate() {
@@ -610,7 +641,7 @@ fn print_help() {
     println!("Usage:");
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
-    println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] <file.kr>");
+    println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] [--mutate] <file.kr>");
     println!("  kreal build [--target gec|wasm|elf-arm64|elf-x64] [--json] <file> [-o out]");
     println!("  kreal check [--json] <file.kr>");
     println!("  kreal map --sig|--own|--caps <file>   List signatures, ownership or clauses");
