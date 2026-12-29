@@ -42,6 +42,7 @@ model Node:
     b = none
     c = none
     d = none
+    e = none
 end
 
 when tok_debug(tok):
@@ -70,6 +71,38 @@ when tok_debug(tok):
         return "Template([" + items.join(", ") + "])"
     end
     return k
+end
+
+# `+ - * %` and negation over integer literals; none if anything else appears.
+when fold_int(e):
+    if e.kind == "Int":
+        return e.a
+    end
+    if e.kind == "Unary" and e.a == "Neg":
+        v = fold_int(e.b)
+        if v is none:
+            return none
+        end
+        return 0 - v
+    end
+    if e.kind != "Binary":
+        return none
+    end
+    a = fold_int(e.b)
+    b = fold_int(e.c)
+    if a is none or b is none:
+        return none
+    end
+    if e.a == "Add":
+        return a + b
+    elseif e.a == "Sub":
+        return a - b
+    elseif e.a == "Mul":
+        return a * b
+    elseif e.a == "Mod":
+        return a % b
+    end
+    return none
 end
 
 model Parser:
@@ -701,6 +734,10 @@ model Parser:
         if self.error is not none:
             return none
         end
+        fails = self.parse_caps("fails")
+        if self.error is not none:
+            return none
+        end
         if self.expect("Colon", "':'") is none:
             return none
         end
@@ -712,7 +749,7 @@ model Parser:
             return none
         end
         self.consume_stmt_end()
-        return Node("Function", line, nt.value, params, body, needs)
+        return Node("Function", line, nt.value, params, body, needs, fails)
     end
 
     when parse_model(line):
@@ -1268,6 +1305,24 @@ model Parser:
         elseif k == "None":
             self.advance()
             return Node("None", line)
+        elseif k == "Ident" and tok.value == "comptime" and self.peek(1).kind == "Int":
+            # `comptime 60 * 60`: whole-number arithmetic done by the compiler.
+            self.advance()
+            inner = self.parse_expr()
+            if self.error is not none:
+                return none
+            end
+            value = none
+            try:
+                value = fold_int(inner)
+            catch overflow:
+                value = none
+            end
+            if value is none:
+                msg = "'comptime' needs whole-number arithmetic that does not overflow"
+                return self.fail(msg, tok.line, tok.col)
+            end
+            return Node("Int", line, value)
         elseif k == "Ident":
             self.advance()
             return Node("Var", line, tok.value)
@@ -1470,6 +1525,10 @@ model Dumper:
             if s.d is not none:
                 names = s.d.join(" ")
                 self.emit("Needs {names}")
+            end
+            if s.e is not none:
+                tags = s.e.join(" ")
+                self.emit("Fails {tags}")
             end
             self.params(s.b)
             self.emit("Body")

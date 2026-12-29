@@ -1,0 +1,28 @@
+# `fails` lists the error tags a function may raise. `kreal check` rejects the
+# file if anything else can escape. `comptime` is worked out by the compiler.
+
+const DAY = comptime 60 * 60 * 24
+
+when parse_age(n) needs {} fails {bad_age}:
+    if n < 0:
+        raise "bad_age: {n} is negative"
+    end
+    return n
+end
+
+when days_old(n) needs {} fails {bad_age}:
+    return parse_age(n) * 365
+end
+
+# Catching the error means nothing escapes.
+when safe_days(n) needs {io} fails {}:
+    try:
+        print days_old(n)
+    catch err:
+        print err
+    end
+end
+
+safe_days(2)
+safe_days(-1)
+print DAY

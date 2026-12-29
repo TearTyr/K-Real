@@ -385,6 +385,7 @@ impl JsonParser<'_> {
     }
 }
 
+#[inline(always)]
 fn push_checked(out: &mut String, piece: &str, line: usize) -> Result<(), KError> {
     if out.len().saturating_add(piece.len()) > MAX_FS_BYTES {
         return Err(KError::runtime(

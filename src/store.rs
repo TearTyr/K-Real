@@ -196,6 +196,12 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                 {
                     let _ = write!(iface, " needs {}", caps.join(" "));
                 }
+                if let StmtKind::Function {
+                    fails: Some(tags), ..
+                } = &stmt.kind
+                {
+                    let _ = write!(iface, " fails {}", tags.join(" "));
+                }
                 Some(SymbolInfo {
                     name: name.clone(),
                     kind: "fn",

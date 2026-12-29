@@ -489,8 +489,8 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
         rest.first().map(String::as_str),
         rest.get(1).map(String::as_str),
     ) {
-        (Some(f @ ("--sig" | "--own")), Some(p)) if rest.len() == 2 => (f, p),
-        _ => return Err("Usage: kreal map --sig|--own <file.kr>".to_string()),
+        (Some(f @ ("--sig" | "--own" | "--caps")), Some(p)) if rest.len() == 2 => (f, p),
+        _ => return Err("Usage: kreal map --sig|--own|--caps <file.kr>".to_string()),
     };
     let src = read_file(path).map_err(|e| e.to_string())?;
     if flag == "--own" {
@@ -501,6 +501,12 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let summary = kreal::store::analyze_source(&src).map_err(|e| e.to_string())?;
+    if flag == "--caps" {
+        let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
+        let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
+        print!("{}", kreal::needs::report(&stmts, &summary));
+        return Ok(());
+    }
     for sym in &summary.symbols {
         let caps = sym.caps.names();
         let cap_suffix = if caps.is_empty() {
@@ -576,7 +582,9 @@ fn print_guide() {
     println!("Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom");
     println!("Builtins: len type_of text num range input");
     println!("Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB");
-    println!("CLI:     run test(--json) build(--target gec|wasm) check(--json) map(--sig|--own)");
+    println!(
+        "CLI:     run test(--json) build(--target gec|wasm) check(--json) map(--sig|--own|--caps)"
+    );
     println!("         dump(--tokens|--ast|--ir) dis repl version help guide");
 }
 
@@ -589,7 +597,7 @@ fn print_help() {
     println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] <file.kr>");
     println!("  kreal build [--target gec|wasm|elf-arm64|elf-x64] [--json] <file> [-o out]");
     println!("  kreal check [--json] <file.kr>");
-    println!("  kreal map --sig|--own <file.kr>       List signatures or ownership");
+    println!("  kreal map --sig|--own|--caps <file>   List signatures, ownership or clauses");
     println!("  kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");

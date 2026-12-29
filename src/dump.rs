@@ -208,11 +208,15 @@ impl Dumper {
                 name,
                 params,
                 needs,
+                fails,
                 body,
             } => {
                 self.nest(&format!("Function {n} {name}"), |d| {
                     if let Some(caps) = needs {
                         d.nest(&format!("Needs {}", caps.join(" ")), |_| {});
+                    }
+                    if let Some(tags) = fails {
+                        d.nest(&format!("Fails {}", tags.join(" ")), |_| {});
                     }
                     d.params(params);
                     d.nest("Body", |d| d.block(body));
