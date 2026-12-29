@@ -408,7 +408,7 @@ jobs:
           ./target/release/kreal build compiler/build.kr -o "$RUNNER_TEMP/gec_b.gec"
           {
             echo "### Benchmarks (${{ matrix.os }})"
-            BENCH_JSON="$RUNNER_TEMP/bench-results.json" bash benchmarks/run_suite.sh ./target/release/kreal ""
+            BUDGETS_FILE="benchmarks/budgets-$(uname -m).tsv" BENCH_JSON="$RUNNER_TEMP/bench-results.json" bash benchmarks/run_suite.sh ./target/release/kreal ""
             echo ""
             echo "### GEC Front-End & Self-Host Timings (median of 5)"
             for d in compiler/dump_tokens.kr compiler/dump_ast.kr; do
