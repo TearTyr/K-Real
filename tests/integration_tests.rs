@@ -2443,8 +2443,16 @@ fn lint_flags_and_accepts_every_provable_check() {
     assert!(l_ok.errors.is_empty(), "{l_ok:?}");
 
     // use-before-set must catch `a = a` and compound `a += 1`
-    for bad in ["when f():\n    a = a\nend\n", "when f():\n    a += 1\nend\n"] {
-        assert!(lint_src(bad).errors.iter().any(|e| e.code == "use-before-set"));
+    for bad in [
+        "when f():\n    a = a\nend\n",
+        "when f():\n    a += 1\nend\n",
+    ] {
+        assert!(
+            lint_src(bad)
+                .errors
+                .iter()
+                .any(|e| e.code == "use-before-set")
+        );
     }
 
     // dead-code (warning)
@@ -2502,7 +2510,10 @@ print example
 
     assert!(check_source("when f():\n    example 1 == 1\nend\n").is_err());
     assert!(check_source("defer example 1 == 1\n").is_err());
-    assert_eq!(printed("when example():\n    return 5\nend\nprint example()\n"), "5\n");
+    assert_eq!(
+        printed("when example():\n    return 5\nend\nprint example()\n"),
+        "5\n"
+    );
 }
 
 #[test]
@@ -2561,4 +2572,20 @@ fn capability_diff_flags_widening_and_ignores_unchanged() {
     assert!(!w2);
     assert!(d2.contains("~ a  -fs"), "{d2}");
     assert!(d2.contains("- b  {io}"), "{d2}");
+}
+
+#[test]
+fn templates_keep_ascii_and_non_ascii_text_intact() {
+    let src = r#"
+for each n in [-9223372036854775807, 0, 42]:
+    print "n={n}"
+end
+word = "héllo ✓"
+print "{word}!"
+print len("{word}!")
+"#;
+    assert_eq!(
+        exec(src),
+        Ok("n=-9223372036854775807\nn=0\nn=42\nhéllo ✓!\n8\n".to_string())
+    );
 }

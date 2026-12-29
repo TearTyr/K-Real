@@ -20,6 +20,7 @@ use crate::stdlib::{
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
     MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name, itoa,
+    itoa_bytes,
 };
 use crate::verify::verify_funcs_from;
 
@@ -2179,7 +2180,7 @@ impl Vm {
                 }
             } else if let Value::Int(n) = v {
                 let mut ibuf = [0u8; 20];
-                let bytes = itoa(n, &mut ibuf).as_bytes();
+                let bytes = itoa_bytes(n, &mut ibuf);
                 if pos.saturating_add(bytes.len()) <= INLINE_TEXT_MAX {
                     buf[pos..pos + bytes.len()].copy_from_slice(bytes);
                     pos += bytes.len();
