@@ -225,7 +225,8 @@ fn extend_uses(op: SsaOp, pos: usize, end: &mut [usize]) {
         | SsaOp::GeIK(v, _)
         | SsaOp::GetField(v, _)
         | SsaOp::Print(v)
-        | SsaOp::Show(v) => bump(v),
+        | SsaOp::Show(v)
+        | SsaOp::CallSelf1(v) => bump(v),
         SsaOp::Add(a, b)
         | SsaOp::Sub(a, b)
         | SsaOp::Mul(a, b)

@@ -52,6 +52,7 @@ pub enum SsaOp {
     Print(SsaId),
     Show(SsaId),
     Assert(SsaId, Option<SsaId>),
+    CallSelf1(SsaId),
     Opaque(u8),
 }
 
@@ -112,7 +113,8 @@ impl SsaOp {
             | Self::GeIK(v, _)
             | Self::GetField(v, _)
             | Self::Print(v)
-            | Self::Show(v) => r(v),
+            | Self::Show(v)
+            | Self::CallSelf1(v) => r(v),
             Self::Add(a, b)
             | Self::Sub(a, b)
             | Self::Mul(a, b)
@@ -162,7 +164,8 @@ impl SsaOp {
             | Self::GeIK(v, _)
             | Self::GetField(v, _)
             | Self::Print(v)
-            | Self::Show(v) => f(v),
+            | Self::Show(v)
+            | Self::CallSelf1(v) => f(v),
             Self::Add(a, b)
             | Self::Sub(a, b)
             | Self::Mul(a, b)
@@ -289,6 +292,30 @@ pub fn lower_func(func: &FuncCode, program: &Program) -> SsaFunc {
         ip_to_bb.insert(leader, idx as u32);
     }
 
+    let self_global = (!func.name.starts_with('<')
+        && !func.name.contains('.')
+        && func.upvalues.is_empty()
+        && func.params.len() == 1
+        && !func.params[0].has_default
+        && program.funcs.iter().filter(|f| f.name == func.name).count() == 1)
+        .then(|| program.global_index.get(&func.name).copied())
+        .flatten()
+        .filter(|&g| {
+            let mut i = 0;
+            while i < code.len() {
+                let word = code[i];
+                let Some(op) = Op::from_u8(op_of(word)) else {
+                    break;
+                };
+                if matches!(op, Op::StoreG | Op::StoreConstG) && bx_of(word) == g {
+                    return false;
+                }
+                i += if op.has_aux() { 2 } else { 1 };
+            }
+            true
+        });
+    let mut self_loads: Vec<SsaId> = Vec::new();
+
     let mut ssa = SsaFunc {
         name: func.name.clone(),
         max_regs: func.max_regs,
@@ -354,6 +381,17 @@ pub fn lower_func(func: &FuncCode, program: &Program) -> SsaFunc {
                 Op::LoadG => {
                     let v = bb.emit(SsaOp::LoadGlobal(bx));
                     bb.write(a, v);
+                }
+                Op::CallPos
+                    if b == 1
+                        && let Some(sg) = self_global
+                        && let Some(cid) = bb.regs.get(a).copied().flatten()
+                        && bb.ssa.insts[cid.0 as usize] == SsaOp::LoadGlobal(sg) =>
+                {
+                    let arg0 = bb.read(a + 1);
+                    let v = bb.emit(SsaOp::CallSelf1(arg0));
+                    self_loads.push(cid);
+                    bb.write(c, v);
                 }
                 Op::StoreG | Op::StoreConstG => {
                     let v = bb.read(a);
@@ -528,6 +566,25 @@ pub fn lower_func(func: &FuncCode, program: &Program) -> SsaFunc {
         });
     }
 
+    if !self_loads.is_empty() {
+        let mut used = vec![false; ssa.insts.len()];
+        for bb in &ssa.blocks {
+            match bb.term {
+                SsaTerm::Return(v) => used[v.0 as usize] = true,
+                SsaTerm::Branch { cond, .. } => used[cond.0 as usize] = true,
+                SsaTerm::Jmp(_) | SsaTerm::Unreachable => {}
+            }
+            for &id in &bb.insts {
+                ssa.insts[id.0 as usize].for_each_use(|u| used[u.0 as usize] = true);
+            }
+        }
+        for id in self_loads {
+            if !used[id.0 as usize] {
+                ssa.insts[id.0 as usize] = SsaOp::Nop;
+            }
+        }
+    }
+
     ssa
 }
 
@@ -694,8 +751,23 @@ pub fn dump_ir(program: &Program, run_opt: bool) -> String {
     out
 }
 
+const MAX_SSA_CALL_DEPTH: usize = 64;
+
 /// Evaluates pure numeric/boolean/none SSA functions for differential testing against the VM.
 pub fn eval_ssa_pure(func: &SsaFunc, args: &[Value], fuel: u64) -> Result<Value, KError> {
+    let mut rem = fuel;
+    eval_ssa_inner(func, args, &mut rem, 0)
+}
+
+fn eval_ssa_inner(
+    func: &SsaFunc,
+    args: &[Value],
+    rem: &mut u64,
+    depth: usize,
+) -> Result<Value, KError> {
+    if depth >= MAX_SSA_CALL_DEPTH {
+        return Err(KError::runtime("SSA recursion limit exceeded", 0));
+    }
     let mut vals = vec![Value::None; func.insts.len()];
     let mut locals = vec![Value::None; usize::from(func.max_regs)];
     for (i, &arg) in args.iter().enumerate() {
@@ -704,12 +776,11 @@ pub fn eval_ssa_pure(func: &SsaFunc, args: &[Value], fuel: u64) -> Result<Value,
         }
     }
     let mut bb_id = func.entry_bb as usize;
-    let mut rem = fuel;
     loop {
-        if rem == 0 {
+        if *rem == 0 {
             return Err(KError::runtime("SSA fuel budget exhausted", 0));
         }
-        rem -= 1;
+        *rem -= 1;
         let bb = func
             .blocks
             .get(bb_id)
@@ -776,6 +847,9 @@ pub fn eval_ssa_pure(func: &SsaFunc, args: &[Value], fuel: u64) -> Result<Value,
                 }
                 SsaOp::GeIK(a, k) => {
                     eval_bin(vals[a.0 as usize], Value::Int(i64::from(k)), BinKind::GtEq)?
+                }
+                SsaOp::CallSelf1(x) => {
+                    eval_ssa_inner(func, &[vals[x.0 as usize]], rem, depth + 1)?
                 }
                 _ => return Err(KError::runtime("Unsupported op in pure SSA eval", 0)),
             };

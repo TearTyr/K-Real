@@ -40,48 +40,52 @@ const OP_I64_AND: u8 = 0x83;
 const OP_I64_XOR: u8 = 0x85;
 const OP_I64_EXTEND_I32_U: u8 = 0xad;
 
+fn is_wasm_i64_op(op: SsaOp) -> bool {
+    matches!(
+        op,
+        SsaOp::Nop
+            | SsaOp::Param(_)
+            | SsaOp::ConstNone
+            | SsaOp::ConstBool(_)
+            | SsaOp::ConstInt(_)
+            | SsaOp::LoadLocal(_)
+            | SsaOp::StoreLocal(_, _)
+            | SsaOp::Neg(_)
+            | SsaOp::Not(_)
+            | SsaOp::IsNone(_)
+            | SsaOp::IsNotNone(_)
+            | SsaOp::Add(_, _)
+            | SsaOp::Sub(_, _)
+            | SsaOp::Mul(_, _)
+            | SsaOp::Div(_, _)
+            | SsaOp::Mod(_, _)
+            | SsaOp::Eq(_, _)
+            | SsaOp::NotEq(_, _)
+            | SsaOp::Lt(_, _)
+            | SsaOp::Gt(_, _)
+            | SsaOp::LtEq(_, _)
+            | SsaOp::GtEq(_, _)
+            | SsaOp::AddIK(_, _)
+            | SsaOp::SubIK(_, _)
+            | SsaOp::LtIK(_, _)
+            | SsaOp::LeIK(_, _)
+            | SsaOp::GtIK(_, _)
+            | SsaOp::GeIK(_, _)
+    )
+}
+
 /// Returns `true` when `func` uses only pure `i64`/`bool`/`none` SSA ops.
 pub fn is_wasm_i64_eligible(func: &SsaFunc) -> bool {
-    if func.blocks.is_empty() {
-        return false;
-    }
-    for &op in &func.insts {
-        let ok = matches!(
-            op,
-            SsaOp::Nop
-                | SsaOp::Param(_)
-                | SsaOp::ConstNone
-                | SsaOp::ConstBool(_)
-                | SsaOp::ConstInt(_)
-                | SsaOp::LoadLocal(_)
-                | SsaOp::StoreLocal(_, _)
-                | SsaOp::Neg(_)
-                | SsaOp::Not(_)
-                | SsaOp::IsNone(_)
-                | SsaOp::IsNotNone(_)
-                | SsaOp::Add(_, _)
-                | SsaOp::Sub(_, _)
-                | SsaOp::Mul(_, _)
-                | SsaOp::Div(_, _)
-                | SsaOp::Mod(_, _)
-                | SsaOp::Eq(_, _)
-                | SsaOp::NotEq(_, _)
-                | SsaOp::Lt(_, _)
-                | SsaOp::Gt(_, _)
-                | SsaOp::LtEq(_, _)
-                | SsaOp::GtEq(_, _)
-                | SsaOp::AddIK(_, _)
-                | SsaOp::SubIK(_, _)
-                | SsaOp::LtIK(_, _)
-                | SsaOp::LeIK(_, _)
-                | SsaOp::GtIK(_, _)
-                | SsaOp::GeIK(_, _)
-        );
-        if !ok {
-            return false;
-        }
-    }
-    true
+    !func.blocks.is_empty() && func.insts.iter().all(|&op| is_wasm_i64_op(op))
+}
+
+/// Returns `true` when `func` is eligible for native ARM64/x86-64 codegen (including self-calls).
+pub fn is_native_i64_eligible(func: &SsaFunc) -> bool {
+    !func.blocks.is_empty()
+        && func
+            .insts
+            .iter()
+            .all(|&op| matches!(op, SsaOp::CallSelf1(_)) || is_wasm_i64_op(op))
 }
 
 /// Emits a zero-import WebAssembly binary exporting all eligible pure `i64` functions.
