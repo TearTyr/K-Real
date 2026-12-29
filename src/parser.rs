@@ -16,6 +16,28 @@ pub fn parse(tokens: Vec<Token>) -> Result<Vec<Stmt>, KError> {
     parser.parse_block_until(&[])
 }
 
+/// `+ - * %` and negation over integer literals, checked like the VM.
+fn fold_int(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Int(v) => Some(*v),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => fold_int(expr)?.checked_neg(),
+        ExprKind::Binary { op, left, right } => {
+            let (a, b) = (fold_int(left)?, fold_int(right)?);
+            match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Mod => a.checked_rem(b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -581,7 +603,7 @@ impl Parser {
         Ok(params)
     }
 
-    /// `word {fs, clock}` before the colon: `needs` or `provide`.
+    /// `word {a, b}` before the colon: `needs`, `fails` or `provide`.
     fn parse_caps(&mut self, word: &str) -> Result<Option<Vec<String>>, KError> {
         if !matches!(&self.current().kind, TokenKind::Ident(n) if n == word) {
             return Ok(None);
@@ -608,6 +630,7 @@ impl Parser {
         let (name, _, _) = self.expect_ident("function name")?;
         let params = self.parse_params()?;
         let needs = self.parse_caps("needs")?;
+        let fails = self.parse_caps("fails")?;
         self.expect(TokenKind::Colon, "':'")?;
         let body = self.parse_block_until(&[TokenKind::End])?;
         self.expect(TokenKind::End, "'end'")?;
@@ -617,6 +640,7 @@ impl Parser {
                 name,
                 params,
                 needs,
+                fails,
                 body,
             },
             line,
@@ -1049,6 +1073,24 @@ impl Parser {
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::None => ExprKind::None,
+            // `comptime 60 * 60`: whole-number arithmetic done by the compiler.
+            TokenKind::Ident(name)
+                if name == "comptime" && matches!(self.peek_kind(1), Some(TokenKind::Int(_))) =>
+            {
+                self.advance();
+                let inner = self.parse_expr()?;
+                let value = fold_int(&inner).ok_or_else(|| {
+                    KError::parse(
+                        "'comptime' needs whole-number arithmetic that does not overflow",
+                        tok.line,
+                        tok.col,
+                    )
+                })?;
+                return Ok(Expr {
+                    kind: ExprKind::Int(value),
+                    line,
+                });
+            }
             TokenKind::Ident(name) => ExprKind::Var(name),
             TokenKind::When => return self.parse_lambda(line),
             TokenKind::Template(parts) => {

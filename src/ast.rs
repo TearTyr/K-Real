@@ -186,6 +186,8 @@ pub enum StmtKind {
         params: Vec<Param>,
         /// Declared capabilities; `None` means no `needs` clause.
         needs: Option<Vec<String>>,
+        /// Error tags the function may raise; `None` means no `fails` clause.
+        fails: Option<Vec<String>>,
         body: Vec<Stmt>,
     },
     Model {

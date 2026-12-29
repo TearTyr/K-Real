@@ -1,7 +1,9 @@
-//! `when f() needs {fs}:` — a static promise about which host capabilities a
-//! function can reach, enforced by `kreal check`.
+//! `when f() needs {fs} fails {not_found}:` — static promises about which host
+//! capabilities a function can reach and which errors it can `raise`, enforced
+//! by `kreal check`. Errors from the runtime itself (division by zero, a missing
+//! file) are not tracked.
 //!
-//! A file that uses `needs` gives up function values, which makes every call
+//! A file that uses either clause gives up function values, which makes every call
 //! visible in the source. Whatever cannot be followed is rejected.
 
 use std::collections::{HashMap, HashSet};
@@ -18,22 +20,29 @@ pub fn check(stmts: &[Stmt]) -> Result<(), KError> {
     let mut file = File::default();
     let mut declares = false;
     for stmt in stmts {
-        if let StmtKind::Function { name, needs, .. } = &stmt.kind {
-            declares |= needs.is_some();
-            file.top.insert(name.clone(), needs.clone());
+        if let StmtKind::Function {
+            name, needs, fails, ..
+        } = &stmt.kind
+        {
+            declares |= needs.is_some() || fails.is_some();
+            let clauses = Clauses {
+                needs: needs.clone(),
+                fails: fails.clone(),
+            };
+            file.top.insert(name.clone(), clauses);
         }
     }
-    let mut any_nested = false;
+    let mut anywhere = false;
     visit(stmts, &mut |s| {
-        if let StmtKind::Function { needs: Some(_), .. } = &s.kind {
-            any_nested = true;
+        if let StmtKind::Function { needs, fails, .. } = &s.kind {
+            anywhere |= needs.is_some() || fails.is_some();
         }
     });
-    if !any_nested {
+    if !anywhere {
         return Ok(());
     }
     if !declares {
-        return fail("'needs' is only supported on top-level functions", 1);
+        return fail("'needs' and 'fails' are only for top-level functions", 1);
     }
     file.collect(stmts)?;
     for stmt in stmts {
@@ -41,30 +50,47 @@ pub fn check(stmts: &[Stmt]) -> Result<(), KError> {
             StmtKind::Function {
                 name,
                 params,
-                needs: Some(needs),
+                needs,
+                fails,
                 body,
-            } => {
-                if let Some(bad) = needs.iter().find(|n| !CAPS.contains(&n.as_str())) {
+            } if needs.is_some() || fails.is_some() => {
+                let unknown = needs.iter().flatten().find(|n| !CAPS.contains(&n.as_str()));
+                if let Some(bad) = unknown {
                     return fail(format!("Unknown capability '{bad}'"), stmt.line);
                 }
                 let mut locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
                 bound_names(body, &mut locals);
                 let scope = Scope {
                     name,
-                    allowed: needs,
+                    needs: needs.as_deref(),
+                    fails: fails.as_deref(),
                     locals,
+                    caught: false,
                 };
                 file.block(body, Some(&scope))?;
-                for p in params {
-                    if let Some(def) = &p.default {
-                        file.expr(def, Some(&scope), stmt.line)?;
-                    }
+                for def in params.iter().filter_map(|p| p.default.as_ref()) {
+                    file.expr(def, Some(&scope), stmt.line)?;
                 }
             }
             _ => file.stmt(stmt, None)?,
         }
     }
     Ok(())
+}
+
+/// The tag of `raise "tag: detail"`, when it can be read from the source.
+fn raised_tag(value: &Expr) -> Option<&str> {
+    let text = match &value.kind {
+        ExprKind::Text(s) => s,
+        ExprKind::Template(parts) => match parts.first() {
+            Some(TemplateExpr::Literal(s)) => s,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let tag = text.split_once(':')?.0;
+    let word = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    word.then_some(tag)
 }
 
 fn is_literal(e: &Expr) -> bool {
@@ -151,10 +177,16 @@ fn bound_names(stmts: &[Stmt], out: &mut HashSet<String>) {
     });
 }
 
+#[derive(Default, Clone)]
+struct Clauses {
+    needs: Option<Vec<String>>,
+    fails: Option<Vec<String>>,
+}
+
 #[derive(Default)]
 struct File {
     /// Top-level functions and what each declares.
-    top: HashMap<String, Option<Vec<String>>>,
+    top: HashMap<String, Clauses>,
     functions: HashSet<String>,
     models: HashSet<String>,
     methods: HashSet<String>,
@@ -163,13 +195,34 @@ struct File {
 
 struct Scope<'a> {
     name: &'a str,
-    allowed: &'a [String],
+    needs: Option<&'a [String]>,
+    fails: Option<&'a [String]>,
     locals: HashSet<String>,
+    /// Inside a `try` body, where a raised error cannot leave the function.
+    caught: bool,
 }
 
 impl Scope<'_> {
+    /// The tags this code may let escape, if it promises anything.
+    fn escaping(&self) -> Option<&[String]> {
+        self.fails.filter(|_| !self.caught)
+    }
+
+    fn require_tag(&self, tag: &str, line: usize) -> Result<(), KError> {
+        if self.escaping().is_none_or(|f| f.iter().any(|t| t == tag)) {
+            return Ok(());
+        }
+        fail(
+            format!(
+                "'{}' raises '{tag}' but does not declare it in fails",
+                self.name
+            ),
+            line,
+        )
+    }
+
     fn require(&self, cap: &str, line: usize) -> Result<(), KError> {
-        if self.allowed.iter().any(|a| a == cap) {
+        if self.needs.is_none_or(|n| n.iter().any(|a| a == cap)) {
             return Ok(());
         }
         fail(
@@ -188,11 +241,17 @@ impl File {
         bound_names(stmts, &mut self.rebound);
         visit(stmts, &mut |s| match &s.kind {
             StmtKind::Use(UseTarget::File { .. }) => {
-                problem = Some(("A file using 'needs' cannot import other files", s.line));
+                problem = Some((
+                    "A file using 'needs' or 'fails' cannot import other files",
+                    s.line,
+                ));
             }
             StmtKind::Function { name, params, .. } => {
                 if !self.functions.insert(name.clone()) {
-                    problem = Some(("A file using 'needs' cannot redefine a function", s.line));
+                    problem = Some((
+                        "A file using 'needs' or 'fails' cannot redefine a function",
+                        s.line,
+                    ));
                 }
                 self.rebound.extend(params.iter().map(|p| p.name.clone()));
             }
@@ -208,14 +267,14 @@ impl File {
                     .any(|d| !is_literal(d))
                 {
                     problem = Some((
-                        "A file using 'needs' allows only literal field defaults",
+                        "A file using 'needs' or 'fails' allows only literal field defaults",
                         s.line,
                     ));
                 }
                 for m in methods {
                     if m.name == "map" || m.name == "filter" {
                         problem = Some((
-                            "A file using 'needs' cannot define 'map' or 'filter' methods",
+                            "A file using 'needs' or 'fails' cannot define 'map' or 'filter' methods",
                             m.line,
                         ));
                     }
@@ -232,7 +291,10 @@ impl File {
             problem = Some((*name, 1));
         }
         if let Some((name, line)) = problem.filter(|p| HOST_MODULES.contains(&p.0)) {
-            return fail(format!("A file using 'needs' cannot rebind '{name}'"), line);
+            return fail(
+                format!("A file using 'needs' or 'fails' cannot rebind '{name}'"),
+                line,
+            );
         }
         match problem {
             Some((msg, line)) => fail(msg, line),
@@ -267,8 +329,19 @@ impl File {
             }
             StmtKind::Const { value, .. }
             | StmtKind::Expr(value)
-            | StmtKind::Raise(value)
             | StmtKind::Return(Some(value)) => ex(value),
+            StmtKind::Raise(value) => {
+                if let Some(s) = scope.filter(|s| s.escaping().is_some()) {
+                    let Some(tag) = raised_tag(value) else {
+                        return fail(
+                            "In a 'fails' function, raise text that starts with \"tag:\"",
+                            line,
+                        );
+                    };
+                    s.require_tag(tag, line)?;
+                }
+                ex(value)
+            }
             StmtKind::Assert { condition, message } => {
                 ex(condition)?;
                 message.as_ref().map_or(Ok(()), ex)
@@ -313,17 +386,25 @@ impl File {
                 catch_body,
                 ..
             } => {
-                self.block(try_body, scope)?;
+                let inside = scope.map(|s| Scope {
+                    name: s.name,
+                    needs: s.needs,
+                    fails: s.fails,
+                    locals: s.locals.clone(),
+                    caught: true,
+                });
+                self.block(try_body, inside.as_ref())?;
                 self.block(catch_body, scope)
             }
             StmtKind::Function {
                 params,
                 needs,
+                fails,
                 body,
                 ..
             } => {
-                if needs.is_some() {
-                    return fail("'needs' is only supported on top-level functions", line);
+                if needs.is_some() || fails.is_some() {
+                    return fail("'needs' and 'fails' are only for top-level functions", line);
                 }
                 if scope.is_some() {
                     return fail("A 'needs' function cannot define functions", line);
@@ -366,7 +447,7 @@ impl File {
                     || HOST_MODULES.contains(&name.as_str())
                 {
                     return fail(
-                        format!("A file using 'needs' cannot use '{name}' as a value"),
+                        format!("A file using 'needs' or 'fails' cannot use '{name}' as a value"),
                         line,
                     );
                 }
@@ -379,7 +460,7 @@ impl File {
             ExprKind::List(items) => items.iter().try_for_each(go),
             ExprKind::Map(entries) => entries.iter().try_for_each(|(_, v)| go(v)),
             ExprKind::Lambda { .. } => fail(
-                "A file using 'needs' allows lambdas only inside map() and filter()",
+                "A file using 'needs' or 'fails' allows lambdas only inside map() and filter()",
                 line,
             ),
             ExprKind::Unary { expr: inner, .. } => go(inner),
@@ -394,7 +475,9 @@ impl File {
             ExprKind::Field { object, name } => {
                 if self.methods.contains(name) {
                     return fail(
-                        format!("A file using 'needs' cannot use method '{name}' as a value"),
+                        format!(
+                            "A file using 'needs' or 'fails' cannot use method '{name}' as a value"
+                        ),
                         line,
                     );
                 }
@@ -441,9 +524,11 @@ impl File {
                 }
                 if !module.is_some_and(|m| PURE_MODULES.contains(&m)) {
                     go(object)?;
-                    if scope.is_some() && self.methods.contains(method) {
+                    let checked =
+                        scope.is_some_and(|s| s.needs.is_some() || s.escaping().is_some());
+                    if checked && self.methods.contains(method) {
                         return fail(
-                            format!("A 'needs' function cannot call model method '{method}' yet"),
+                            format!("A checked function cannot call model method '{method}' yet"),
                             line,
                         );
                     }
@@ -469,20 +554,35 @@ impl File {
         if scope.locals.contains(name) {
             return fail(format!("Cannot verify call to local '{name}'"), line);
         }
-        if let Some(declared) = self.top.get(name) {
-            let Some(declared) = declared else {
-                return fail(
-                    format!("'{name}' is called here, so it needs a needs {{…}} clause"),
-                    line,
-                );
-            };
-            return declared.iter().try_for_each(|c| scope.require(c, line));
+        if let Some(callee) = self.top.get(name) {
+            if scope.needs.is_some() {
+                let Some(needs) = &callee.needs else {
+                    return fail(
+                        format!("'{name}' is called here, so it needs a needs {{…}} clause"),
+                        line,
+                    );
+                };
+                needs.iter().try_for_each(|c| scope.require(c, line))?;
+            }
+            if scope.escaping().is_some() {
+                let Some(fails) = &callee.fails else {
+                    return fail(
+                        format!("'{name}' is called here, so it needs a fails {{…}} clause"),
+                        line,
+                    );
+                };
+                fails.iter().try_for_each(|t| scope.require_tag(t, line))?;
+            }
+            return Ok(());
         }
         if self.models.contains(name) || PURE_BUILTINS.contains(&name) {
             return Ok(());
         }
         if name == "input" {
             return scope.require("io", line);
+        }
+        if scope.needs.is_none() && scope.caught {
+            return Ok(());
         }
         fail(format!("Cannot verify call to '{name}'"), line)
     }

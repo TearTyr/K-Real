@@ -2312,3 +2312,46 @@ fn defer_rejects_control_flow_in_its_cleanup() {
         assert!(check_source(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn fails_accepts_declared_and_caught_errors() {
+    for src in [
+        "when f(x) fails {bad}:\n    raise \"bad: {x}\"\nend\n",
+        "when f() fails {bad}:\n    raise \"bad: no\"\nend\nwhen g() fails {bad, worse}:\n    f()\nend\n",
+        "when f() fails {bad}:\n    raise \"bad: no\"\nend\nwhen g() fails {}:\n    try:\n        f()\n    catch e:\n        print e\n    end\nend\n",
+    ] {
+        assert_eq!(needs_check(src), Ok(()), "{src}");
+    }
+}
+
+#[test]
+fn fails_rejects_errors_that_can_escape_undeclared() {
+    let f = "when f() fails {bad}:\n    raise \"bad: no\"\nend\n";
+    for src in [
+        "when g() fails {}:\n    raise \"bad: no\"\nend\n".to_string(),
+        "when g(m) fails {bad}:\n    raise m\nend\n".to_string(),
+        "when g() fails {bad}:\n    raise \"no tag\"\nend\n".to_string(),
+        format!("{f}when g() fails {{}}:\n    f()\nend\n"),
+        format!(
+            "{f}when g() fails {{}}:\n    try:\n        f()\n    catch e:\n        f()\n    end\nend\n"
+        ),
+        "when h():\n    return 1\nend\nwhen g() fails {}:\n    h()\nend\n".to_string(),
+        "when g(cb) fails {}:\n    cb()\nend\n".to_string(),
+        "when g() fails {}:\n    defer raise \"bad: late\"\nend\n".to_string(),
+    ] {
+        assert!(needs_check(&src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn comptime_folds_whole_number_arithmetic() {
+    let src = "comptime = 2\nprint comptime 60 * 60 * 24\nprint comptime 7 - 10 % 4\nprint comptime + 1\n";
+    assert_eq!(printed(src), "86400\n5\n3\n");
+    for bad in [
+        "print comptime 9223372036854775807 + 1\n",
+        "print comptime 1 % 0\n",
+        "x = 1\nprint comptime 1 + x\n",
+    ] {
+        assert!(check_source(bad).is_err(), "{bad}");
+    }
+}

@@ -119,3 +119,21 @@ other errors that `try` cannot catch skip cleanup.
 
 Neither word is reserved. Both use the `Raise` instruction, which older binaries
 reject when loading a `.gec` that contains it.
+
+## `fails` (error clauses)
+
+`when f(x) needs {} fails {bad_input}:` lists the tags the function may `raise`.
+A tag is the word before `:` in the raised text, as in `raise "bad_input: {x}"`.
+It comes after `needs` when both are present. `kreal check` rejects a tag that
+can escape undeclared; errors caught by `try` do not escape. It tracks `raise`
+only, not runtime errors such as division by zero, a failed `assert` or a
+missing file. The visibility rules listed under `needs` apply.
+
+There is no `?` operator: errors already propagate to the caller.
+
+## `comptime`
+
+`comptime 60 * 60 * 24` is computed by the compiler. It takes `+ - * %` over
+whole-number literals, must start with a number, and covers the rest of the
+expression. Overflow and `% 0` are compile errors. It cannot call functions or
+read names.
