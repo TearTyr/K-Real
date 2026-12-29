@@ -276,6 +276,46 @@ impl Parser {
                 line,
             });
         }
+        // `example double(2) == 4`: desugars to a `test` block with one `assert`.
+        if matches!(&self.current().kind, TokenKind::Ident(n) if n == "example")
+            && matches!(
+                self.peek_kind(1),
+                Some(
+                    TokenKind::Ident(_)
+                        | TokenKind::Int(_)
+                        | TokenKind::Float(_)
+                        | TokenKind::Text(_)
+                        | TokenKind::Template(_)
+                        | TokenKind::True
+                        | TokenKind::False
+                        | TokenKind::None
+                        | TokenKind::LBracket
+                        | TokenKind::LBrace
+                        | TokenKind::Not
+                )
+            )
+        {
+            if self.in_cleanup {
+                return Err(self.not_in_cleanup());
+            }
+            self.advance();
+            let condition = self.parse_expr()?;
+            self.consume_stmt_end()?;
+            return Ok(Stmt {
+                kind: StmtKind::Test {
+                    name: format!("example line {line}"),
+                    provide: Vec::new(),
+                    body: vec![Stmt {
+                        kind: StmtKind::Assert {
+                            condition,
+                            message: None,
+                        },
+                        line,
+                    }],
+                },
+                line,
+            });
+        }
         match self.current().kind {
             TokenKind::Const => self.parse_const(line),
             TokenKind::Print => {

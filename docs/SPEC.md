@@ -142,3 +142,10 @@ read names.
 
 Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
 the capabilities its own body uses directly. Calls are not followed.
+
+## 15. `example`
+
+`example double(2) == 4` desugars in the parser to a `test` block containing a
+single `assert`. It is skipped by `kreal run`, executed by `kreal test`, and
+must appear at top level (not inside functions or `defer`). The word `example`
+is not reserved, so `example = 1` and `example()` remain valid.

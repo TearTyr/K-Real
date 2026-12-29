@@ -2367,3 +2367,26 @@ fn caps_report_shows_declared_and_direct_use() {
         "load  needs {fs}  fails {}  uses {fs}\nother  needs ?  fails ?  uses {io}\n"
     );
 }
+
+#[test]
+fn example_desugars_to_test_and_stays_unreserved() {
+    let src = r#"
+when double(n):
+    return n * 2
+end
+example double(2) == 4
+example double(3) == 7
+example = 9
+print example
+"#;
+    assert_eq!(printed(src), "9\n");
+    let mut host = BufferHost::new();
+    let report = kreal::run_tests_source(src, &mut host, None).expect("test runner ok");
+    assert_eq!(report.passed, 1, "{:?}", report.failed);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, "example line 6");
+
+    assert!(check_source("when f():\n    example 1 == 1\nend\n").is_err());
+    assert!(check_source("defer example 1 == 1\n").is_err());
+    assert_eq!(printed("when example():\n    return 5\nend\nprint example()\n"), "5\n");
+}

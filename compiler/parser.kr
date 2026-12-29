@@ -35,6 +35,20 @@ STMT_ENDS = {
     "Catch": true
 }
 
+EXAMPLE_STARTS = {
+    "Ident": true,
+    "Int": true,
+    "Float": true,
+    "Text": true,
+    "Template": true,
+    "True": true,
+    "False": true,
+    "None": true,
+    "LBracket": true,
+    "LBrace": true,
+    "Not": true
+}
+
 model Node:
     kind
     line = 0
@@ -315,6 +329,24 @@ model Parser:
             after = self.peek(1).kind
             if after == "Ident" or after == "Text" or after == "Template":
                 return self.parse_unary_stmt("Raise", line)
+            end
+        end
+        # `example double(2) == 4`: desugars to a `test` block with one `assert`.
+        if k == "Ident" and self.current().value == "example":
+            after = self.peek(1).kind
+            if EXAMPLE_STARTS.has(after):
+                if self.in_cleanup:
+                    tok = self.current()
+                    return self.fail("Not allowed inside 'defer'", tok.line, tok.col)
+                end
+                self.advance()
+                cond = self.parse_expr()
+                if self.error is not none:
+                    return none
+                end
+                self.consume_stmt_end()
+                body = [Node("Assert", line, cond, none)]
+                return Node("Test", line, "example line {line}", body, [])
             end
         end
         if k == "Const":
