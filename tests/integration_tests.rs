@@ -2367,3 +2367,34 @@ fn caps_report_shows_declared_and_direct_use() {
         "load  needs {fs}  fails {}  uses {fs}\nother  needs ?  fails ?  uses {io}\n"
     );
 }
+
+#[test]
+fn mutation_testing_kills_weak_ops_and_reports_survivors() {
+    let strong = concat!(
+        "when add(a, b):\n    return a + b\nend\n",
+        "test \"checks add\":\n    assert add(2, 3) == 5\nend\n",
+    );
+    let s_stmts = kreal::parser::parse(kreal::lexer::Lexer::new(strong).tokenize().expect("lex"))
+        .expect("parse");
+    let s_rep = kreal::mutate::run_mutations(&s_stmts, 10_000);
+    assert_eq!(s_rep.killed, 1);
+    assert!(s_rep.survived.is_empty(), "{s_rep:?}");
+
+    let weak = concat!(
+        "when add(a, b):\n    return a + b\nend\n",
+        "test \"weak\":\n    add(2, 3)\n    assert true\nend\n",
+    );
+    let w_stmts = kreal::parser::parse(kreal::lexer::Lexer::new(weak).tokenize().expect("lex"))
+        .expect("parse");
+    let w_rep = kreal::mutate::run_mutations(&w_stmts, 10_000);
+    assert_eq!(w_rep.killed, 0);
+    assert_eq!(w_rep.survived.len(), 1);
+    assert_eq!(w_rep.survived[0].from, "+");
+    assert_eq!(w_rep.survived[0].to, "-");
+
+    let json = kreal::mutate::report_json(&w_rep).expect("json");
+    let mut arena = kreal::arena::Arena::new();
+    let mut intern = kreal::intern::Interner::new();
+    let mut shapes = kreal::shape::ShapeTable::new();
+    assert!(kreal::json::parse_json(&json, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+}
