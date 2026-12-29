@@ -407,22 +407,38 @@ fn parse_check_args(rest: &[String]) -> Result<(&str, bool), KError> {
 
 fn run_check_cmd(rest: &[String]) -> Result<(), String> {
     let (path, json) = parse_check_args(rest).map_err(|e| e.to_string())?;
-    let res = (|| -> Result<kreal::store::ModuleSummary, KError> {
+    let res = (|| -> Result<(kreal::store::ModuleSummary, Vec<kreal::lint::Finding>), KError> {
         let src = read_file(path)?;
         let tokens = Lexer::new(&src).tokenize()?;
         let stmts = parser::parse(tokens)?;
         let program = kreal::kir::compile_program(&stmts)?;
         kreal::verify::verify_program(&program)?;
         kreal::needs::check(&stmts)?;
-        Ok(kreal::store::analyze_stmts(&src, &stmts))
+        let lint = kreal::lint::check(&stmts);
+        if let Some(err) = lint.errors.first() {
+            return Err(KError::compile(
+                format!("{} ({})", err.message, err.code),
+                err.line,
+                1,
+            ));
+        }
+        Ok((kreal::store::analyze_stmts(&src, &stmts), lint.warnings))
     })();
     match res {
-        Ok(summary) => {
+        Ok((summary, warnings)) => {
             if json {
-                let out =
+                let mut out =
                     kreal::store::summary_json(&summary, Some(path)).map_err(|e| e.to_string())?;
+                let wjson = kreal::lint::warnings_json(&warnings).map_err(|e| e.to_string())?;
+                if out.ends_with('}') {
+                    out.pop();
+                    out.push_str(&format!(",\"warnings\":{wjson}}}"));
+                }
                 println!("{out}");
             } else {
+                for w in &warnings {
+                    eprintln!("warning at line {}: {} — {}", w.line, w.code, w.message);
+                }
                 println!("OK: {path}");
             }
             Ok(())
