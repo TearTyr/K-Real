@@ -2367,3 +2367,30 @@ fn caps_report_shows_declared_and_direct_use() {
         "load  needs {fs}  fails {}  uses {fs}\nother  needs ?  fails ?  uses {io}\n"
     );
 }
+
+#[test]
+fn capability_diff_flags_widening_and_ignores_unchanged() {
+    let parse_pair = |src: &str| {
+        let toks = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
+        let stmts = kreal::parser::parse(toks).expect("parse");
+        let sum = kreal::store::analyze_stmts(src, &stmts);
+        (stmts, sum)
+    };
+    let (old_s, old_sum) = parse_pair("when a():\n    return 1\nend\n");
+    let (same_s, same_sum) = parse_pair("when a():\n    return 2\nend\n");
+    let (d0, w0) = kreal::needs::diff_caps(&old_s, &old_sum, &same_s, &same_sum);
+    assert!(!w0 && d0.is_empty(), "{d0}");
+
+    let (wide_s, wide_sum) = parse_pair(
+        "use sys.fs\nwhen a():\n    return fs.read(\"x\")\nend\nwhen b():\n    print 1\nend\n",
+    );
+    let (d1, w1) = kreal::needs::diff_caps(&old_s, &old_sum, &wide_s, &wide_sum);
+    assert!(w1);
+    assert!(d1.contains("~ a  +fs"), "{d1}");
+    assert!(d1.contains("+ b  {io}"), "{d1}");
+
+    let (d2, w2) = kreal::needs::diff_caps(&wide_s, &wide_sum, &old_s, &old_sum);
+    assert!(!w2);
+    assert!(d2.contains("~ a  -fs"), "{d2}");
+    assert!(d2.contains("- b  {io}"), "{d2}");
+}
