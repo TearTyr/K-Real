@@ -7,6 +7,7 @@ PLAIN="${1:-./target/release/kreal}"
 PGO="${2:-./target/pgo/release/kreal}"
 RUNS="${RUNS:-7}"
 BENCH_JSON="${BENCH_JSON:-}"
+BUDGETS_FILE="${BUDGETS_FILE:-}"
 HAS_PGO=0
 [ -n "$PGO" ] && [ -x "$PGO" ] && HAS_PGO=1
 LUA_BIN="$(command -v lua5.4 || command -v lua || true)"
@@ -139,5 +140,31 @@ payload = {
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(payload, f, indent=2)
     f.write("\n")
+PY
+fi
+
+if [ -n "$BUDGETS_FILE" ] && [ -f "$BUDGETS_FILE" ]; then
+  python3 - "$tmp/rows.tsv" "$BUDGETS_FILE" <<'PY'
+import sys
+rows_path, budgets_path = sys.argv[1:]
+warm = {}
+with open(rows_path, encoding="utf-8") as f:
+    for line in f:
+        parts = line.rstrip("\n").split("\t")
+        warm[parts[0]] = float(parts[2])
+bad = []
+with open(budgets_path, encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, limit = line.split()
+        got = warm.get(name)
+        if got is None:
+            bad.append(f"{name}: missing")
+        elif got > float(limit):
+            bad.append(f"{name}: {got}ms > {limit}ms")
+if bad:
+    sys.exit("Budget exceeded: " + ", ".join(bad))
 PY
 fi

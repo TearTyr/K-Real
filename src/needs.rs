@@ -78,28 +78,15 @@ pub fn check(stmts: &[Stmt]) -> Result<(), KError> {
     Ok(())
 }
 
-/// One line per top-level function: what it declares, then what its own body
-/// touches. Calls into other functions are not followed; `check` does that.
-pub fn report(stmts: &[Stmt], direct: &crate::store::ModuleSummary) -> String {
-    let mut out = String::new();
+fn fn_caps(
+    stmts: &[Stmt],
+    direct: &crate::store::ModuleSummary,
+) -> Vec<(String, Vec<&'static str>)> {
+    let mut out = Vec::new();
     for stmt in stmts {
-        let StmtKind::Function {
-            name,
-            needs,
-            fails,
-            body,
-            ..
-        } = &stmt.kind
-        else {
+        let StmtKind::Function { name, body, .. } = &stmt.kind else {
             continue;
         };
-        out.push_str(name);
-        for (word, list) in [("needs", needs), ("fails", fails)] {
-            match list {
-                Some(items) => out.push_str(&format!("  {word} {{{}}}", items.join(", "))),
-                None => out.push_str(&format!("  {word} ?")),
-            }
-        }
         let mut uses = direct
             .symbols
             .iter()
@@ -115,10 +102,84 @@ pub fn report(stmts: &[Stmt], direct: &crate::store::ModuleSummary) -> String {
             uses.push("io");
             uses.sort_unstable();
         }
-        let uses = uses.join(", ");
-        out.push_str(&format!("  uses {{{uses}}}\n"));
+        out.push((name.clone(), uses));
     }
     out
+}
+
+/// One line per top-level function: what it declares, then what its own body
+/// touches. Calls into other functions are not followed; `check` does that.
+pub fn report(stmts: &[Stmt], direct: &crate::store::ModuleSummary) -> String {
+    let caps = fn_caps(stmts, direct);
+    let mut out = String::new();
+    for (stmt, (_, uses)) in stmts
+        .iter()
+        .filter(|s| matches!(s.kind, StmtKind::Function { .. }))
+        .zip(caps)
+    {
+        let StmtKind::Function {
+            name, needs, fails, ..
+        } = &stmt.kind
+        else {
+            continue;
+        };
+        out.push_str(name);
+        for (word, list) in [("needs", needs), ("fails", fails)] {
+            match list {
+                Some(items) => out.push_str(&format!("  {word} {{{}}}", items.join(", "))),
+                None => out.push_str(&format!("  {word} ?")),
+            }
+        }
+        out.push_str(&format!("  uses {{{}}}\n", uses.join(", ")));
+    }
+    out
+}
+
+/// Compares direct capabilities of top-level functions between two revisions.
+/// Returns `(formatted_diff, widened)` where `widened` is true if any function
+/// gained a capability (including a newly added function that uses one).
+pub fn diff_caps(
+    old_stmts: &[Stmt],
+    old_sum: &crate::store::ModuleSummary,
+    new_stmts: &[Stmt],
+    new_sum: &crate::store::ModuleSummary,
+) -> (String, bool) {
+    let old_map: std::collections::BTreeMap<String, Vec<&'static str>> =
+        fn_caps(old_stmts, old_sum).into_iter().collect();
+    let new_map: std::collections::BTreeMap<String, Vec<&'static str>> =
+        fn_caps(new_stmts, new_sum).into_iter().collect();
+    let mut out = String::new();
+    let mut widened = false;
+    for (name, new_uses) in &new_map {
+        match old_map.get(name) {
+            None if !new_uses.is_empty() => {
+                widened = true;
+                out.push_str(&format!("+ {name}  {{{}}}\n", new_uses.join(", ")));
+            }
+            Some(old_uses) if old_uses != new_uses => {
+                let mut parts = Vec::new();
+                for &c in new_uses {
+                    if !old_uses.contains(&c) {
+                        widened = true;
+                        parts.push(format!("+{c}"));
+                    }
+                }
+                for &c in old_uses {
+                    if !new_uses.contains(&c) {
+                        parts.push(format!("-{c}"));
+                    }
+                }
+                out.push_str(&format!("~ {name}  {}\n", parts.join(" ")));
+            }
+            _ => {}
+        }
+    }
+    for (name, old_uses) in &old_map {
+        if !new_map.contains_key(name) && !old_uses.is_empty() {
+            out.push_str(&format!("- {name}  {{{}}}\n", old_uses.join(", ")));
+        }
+    }
+    (out, widened)
 }
 
 /// The tag of `raise "tag: detail"`, when it can be read from the source.
