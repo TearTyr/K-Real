@@ -757,10 +757,6 @@ fn print_help() {
     println!("  kreal map --sig|--own|--caps <file> | --diff <old.kr> <new.kr>");
     println!("  kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>");
     println!("  kreal explain [code]");
-    println!("  kreal check [--json] <file.kr>");
-    println!("  kreal map --sig|--own|--caps <file> | --diff <old.kr> <new.kr>");
-    println!("  kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>");
-    println!("  kreal explain [code]");
     println!("  kreal dis <file.kr|.gec|.krc>");
     println!("  kreal version");
     println!("  kreal guide");

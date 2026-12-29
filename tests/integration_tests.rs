@@ -2413,6 +2413,8 @@ print fib(10)
         .expect("loop_forever");
     let inf_ssa = lower_func(inf_fn, &inf_prog);
     assert!(eval_ssa_pure(&inf_ssa, &[Value::Int(1)], 10_000).is_err());
+}
+
 fn lint_src(src: &str) -> kreal::lint::LintReport {
     let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
     let stmts = kreal::parser::parse(tokens).expect("parse");
@@ -2478,6 +2480,9 @@ fn lint_flags_and_accepts_every_provable_check() {
     let mut intern = kreal::intern::Interner::new();
     let mut shapes = kreal::shape::ShapeTable::new();
     assert!(kreal::json::parse_json(&wj, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+}
+
+#[test]
 fn example_desugars_to_test_and_stays_unreserved() {
     let src = r#"
 when double(n):
@@ -2498,6 +2503,9 @@ print example
     assert!(check_source("when f():\n    example 1 == 1\nend\n").is_err());
     assert!(check_source("defer example 1 == 1\n").is_err());
     assert_eq!(printed("when example():\n    return 5\nend\nprint example()\n"), "5\n");
+}
+
+#[test]
 fn mutation_testing_kills_weak_ops_and_reports_survivors() {
     let strong = concat!(
         "when add(a, b):\n    return a + b\nend\n",
@@ -2526,6 +2534,9 @@ fn mutation_testing_kills_weak_ops_and_reports_survivors() {
     let mut intern = kreal::intern::Interner::new();
     let mut shapes = kreal::shape::ShapeTable::new();
     assert!(kreal::json::parse_json(&json, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+}
+
+#[test]
 fn capability_diff_flags_widening_and_ignores_unchanged() {
     let parse_pair = |src: &str| {
         let toks = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
