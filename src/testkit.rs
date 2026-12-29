@@ -297,6 +297,51 @@ pub fn parse_replay_token(token: &str) -> Result<(u64, Vec<u64>), KError> {
     Ok((seed, tape))
 }
 
+/// Encodes a replay token bound to compiler `version` and source `src_hash`.
+pub fn record_bound_replay_token(version: &str, src_hash: &str, seed: u64, tape: &[u64]) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "kreal-replay-v2:{version}:{src_hash}:{seed:x}:{}:",
+        tape.len()
+    );
+    for (idx, &v) in tape.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{v:x}");
+    }
+    out
+}
+
+/// Decodes a bound replay token, rejecting stale versions or mismatched source hashes.
+pub fn parse_bound_replay_token(
+    token: &str,
+    expected_version: &str,
+    expected_src_hash: &str,
+) -> Result<(u64, Vec<u64>), KError> {
+    let rest = token
+        .strip_prefix("kreal-replay-v2:")
+        .ok_or_else(|| KError::io("Invalid bound replay token prefix"))?;
+    let mut parts = rest.splitn(3, ':');
+    let version = parts
+        .next()
+        .ok_or_else(|| KError::io("Missing version in replay token"))?;
+    let src_hash = parts
+        .next()
+        .ok_or_else(|| KError::io("Missing source hash in replay token"))?;
+    let tail = parts
+        .next()
+        .ok_or_else(|| KError::io("Missing tape payload in replay token"))?;
+    if version != expected_version {
+        return Err(KError::io("Stale replay token compiler version"));
+    }
+    if src_hash != expected_src_hash {
+        return Err(KError::io("Replay token source hash mismatch"));
+    }
+    parse_replay_token(&format!("kreal-replay:{tail}"))
+}
+
 /// Delta-minimization (`ddmin`) shrinker returning a minimal subsequence where `fails` holds.
 pub fn shrink_tape<F>(tape: &[u64], mut fails: F) -> Vec<u64>
 where

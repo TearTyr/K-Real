@@ -14,7 +14,7 @@ def val(): return random.choice(['0','1','7','-3','9223372036854775807','-922337
 def expr():
     return random.choice([val, lambda: f"{val()} {random.choice(['+','-','*','/','%','<','>','<=','>=','==','!='])} {val()}"])()
 def stmt(d):
-    r=random.randrange(14 if d<3 else 7); v=random.choice('xyz'); p='    '*(d+1)
+    r=random.randrange(17 if d<3 else 7); v=random.choice('xyz'); p='    '*(d+1)
     body=lambda: "".join(p+'    '+stmt(d+1)+'\n' for _ in range(random.randint(1,3)))
     if r==0: return f"{v} = {expr()}"
     if r==1: return f"print {v}"
@@ -29,7 +29,10 @@ def stmt(d):
     if r==10: return f"repeat 3 times:\n{body()}{p}end"
     if r==11: return f"o.bump({val()})"
     if r==12: return f"{v} = g({expr()})"
-    return f"for each i in range(3):\n{body()}{p}end"
+    if r==13: return f"for each i in range(3):\n{body()}{p}end"
+    if r==14: return f"defer print {v}\n{p}{stmt(d+1)}"
+    if r==15: return f"raise \"err: {{{v}}}\""
+    return f"{v} = comptime {random.randint(0, 99)} {random.choice(['+', '-', '*', '%'])} {random.randint(1, 17)}"
 head='''model M:
     n = 0
     when get(k):
