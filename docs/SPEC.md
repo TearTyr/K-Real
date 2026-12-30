@@ -149,3 +149,10 @@ the capabilities its own body uses directly. Calls are not followed.
 single `assert`. It is skipped by `kreal run`, executed by `kreal test`, and
 must appear at top level (not inside functions or `defer`). The word `example`
 is not reserved, so `example = 1` and `example()` remain valid.
+
+## Additions: input, output, formatting and Python
+
+- `input(prompt?)` returns the next line, or `none` at end of input.
+- `sys.write(text)` writes without a newline (`io` capability).
+- `kreal fmt [--write | --check] file.kr...` runs `tools/fmt.kr`.
+- `use py` calls Python with `--allow-py` (`py` capability). See [PYTHON.md](PYTHON.md).

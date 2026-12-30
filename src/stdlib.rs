@@ -136,7 +136,10 @@ pub fn call_builtin(
                 .host
                 .read_line(&prompt)
                 .map_err(|e| KError::runtime(e.message, line))?;
-            ctx.arena.alloc_text(line_text, line)
+            match line_text {
+                Some(s) => ctx.arena.alloc_text(s, line),
+                None => Ok(Value::None),
+            }
         }
         other => Err(KError::runtime(format!("Unknown built-in '{other}'"), line)),
     }
@@ -819,6 +822,12 @@ pub fn call_sys(
             ctx.host.write_err(&text);
             Ok(Value::None)
         }
+        "write" => {
+            expect_argc("sys.write", 1, args.len(), line)?;
+            let text = ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes);
+            ctx.host.write_out(&text);
+            Ok(Value::None)
+        }
         "read_line" => {
             expect_argc("sys.read_line", 0, args.len(), line)?;
             match ctx
@@ -1203,6 +1212,62 @@ fn normalize_path_str(raw: &str) -> String {
     }
     let joined = parts.join("/");
     if is_abs { format!("/{joined}") } else { joined }
+}
+
+/// `use py`: `py.call(name, args?, kwargs?)`. Values cross as JSON.
+pub fn call_py(
+    method: &str,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
+    line: usize,
+) -> Result<Value, KError> {
+    if method != "call" {
+        return Err(KError::runtime(
+            format!("py has no function '{method}'"),
+            line,
+        ));
+    }
+    if !(1..=3).contains(&args.len()) {
+        return Err(KError::runtime("py.call expected 1 to 3 arguments", line));
+    }
+    let name = as_text(args[0], ctx.arena, ctx.intern, "py.call", line)?.to_string();
+    let mut request = String::from("[");
+    crate::json::push_json_string(&mut request, &name, line)?;
+    for (slot, empty) in [(1, "[]"), (2, "{}")] {
+        request.push(',');
+        match args.get(slot) {
+            Some(&value) => {
+                let encoded = call_json("stringify", &[value], ctx, line)?;
+                request.push_str(as_text(encoded, ctx.arena, ctx.intern, "py.call", line)?);
+            }
+            None => request.push_str(empty),
+        }
+    }
+    request.push(']');
+    let reply = ctx
+        .host
+        .py_call(&request)
+        .map_err(|e| KError::runtime(e.message, line))?;
+    let reply = ctx.arena.alloc_text(reply, line)?;
+    let parsed = call_json("parse", &[reply], ctx, line)?;
+    let entry = match parsed {
+        Value::Obj(id) => match ctx.arena.get(id) {
+            Some(Obj::Map(map)) => {
+                let read = |key| ctx.intern.lookup(key).and_then(|s| map.get(s, ctx.shapes));
+                (read("ok"), read("err"))
+            }
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+    match entry {
+        (_, Some(message)) => {
+            let message = ctx.arena.display_raw(message, ctx.intern, ctx.shapes);
+            Err(KError::runtime(format!("python: {message}"), line))
+        }
+        (Some(value), None) => Ok(value),
+        _ => Err(KError::runtime("python: unreadable reply", line)),
+    }
 }
 
 pub fn call_dom(

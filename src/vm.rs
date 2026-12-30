@@ -14,12 +14,12 @@ use crate::regcode::{ConstVal, Op, Program, a_of, b_of, bx_of, c_of, op_of};
 use crate::shape::{ShapeId, ShapeTable};
 use crate::stdlib::{
     RtCtx, as_float, call_bit, call_builtin, call_dom, call_fs, call_json, call_list_method,
-    call_map_method, call_math, call_path, call_random, call_sys, call_text_method, expect_argc,
-    resolve_index, resolve_slice_bounds,
+    call_map_method, call_math, call_path, call_py, call_random, call_sys, call_text_method,
+    expect_argc, resolve_index, resolve_slice_bounds,
 };
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
-    MOD_PATH, MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value,
+    MOD_PATH, MOD_PY, MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value,
     builtin_name, itoa, itoa_bytes,
 };
 use crate::verify::verify_funcs_from;
@@ -2439,6 +2439,7 @@ impl Vm {
                     "random" => Value::Module(MOD_RANDOM),
                     "web.dom" => Value::Module(MOD_DOM),
                     "path" => Value::Module(MOD_PATH),
+                    "py" => Value::Module(MOD_PY),
                     _ => return Err(KError::runtime(format!("Unknown module '{joined}'"), line)),
                 };
                 self.store_slot(a == 1, bx_of(word), base, module, line)?;
@@ -3788,6 +3789,7 @@ impl Vm {
             Value::Module(MOD_RANDOM) => call_random(method, args, &mut ctx, line)?,
             Value::Module(MOD_DOM) => call_dom(method, args, &mut ctx, line)?,
             Value::Module(MOD_PATH) => call_path(method, args, &mut ctx, line)?,
+            Value::Module(MOD_PY) => call_py(method, args, &mut ctx, line)?,
             other => {
                 return Err(KError::runtime(
                     format!("{} has no method '{method}'", ctx.arena.type_name(other)),

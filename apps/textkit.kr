@@ -341,4 +341,3 @@ test "commands read files end to end" provide {fs}:
     assert execute(["number", "n.txt"]).body == "1  one two\n2  three\n"
     assert execute(["count", "n.txt"]).body.contains("    2      3     14  n.txt")
 end
-

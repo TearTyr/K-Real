@@ -245,8 +245,7 @@ when repl():
     history = []
     print "calc — 'history', 'vars' or 'quit'"
     while true:
-        # sys.read_line, not input(): only read_line reports end of input.
-        line = sys.read_line()
+        line = input("calc> ")
         if line is none:
             break
         end

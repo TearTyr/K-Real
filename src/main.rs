@@ -19,6 +19,7 @@ struct RunConfig<'a> {
     path: &'a str,
     allow_fs: bool,
     allow_env: bool,
+    allow_py: bool,
     fuel: Option<u64>,
     script_args: Vec<String>,
 }
@@ -44,6 +45,7 @@ fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
             .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
         let mut host =
             NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
+        host.allow_py(cfg.allow_py);
         host.buffer_if_piped();
         let (program, source) =
             if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {
@@ -69,9 +71,27 @@ fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
     dispatch(args).map(|()| ExitCode::SUCCESS)
 }
 
+/// The formatter is `tools/fmt.kr`, built into the binary.
+const FMT_SOURCE: &str = include_str!("../tools/fmt.kr");
+
+fn run_fmt_cmd(rest: &[String]) -> Result<(), String> {
+    if rest.is_empty() {
+        return Err("Usage: kreal fmt [--write | --check] file.kr...".to_string());
+    }
+    let program = kreal::compile_source(FMT_SOURCE).map_err(|e| e.to_string())?;
+    let mut host = NativeHost::configured(true, false, rest.to_vec());
+    host.buffer_if_piped();
+    let entry = program.entry_func;
+    let mut vm = kreal::vm::Vm::new(program);
+    vm.run_func(entry, &mut host)
+        .map(|_| ())
+        .map_err(|e| vm.format_diagnostic(&e, None))
+}
+
 fn dispatch(args: &[String]) -> Result<(), String> {
     match args.get(1).map(String::as_str) {
         Some("test") => run_test_cmd(&args[2..]),
+        Some("fmt") => run_fmt_cmd(&args[2..]),
         Some("new") => new_project(&args[2..]),
         Some("init") => init_project(&args[2..]),
         Some("doctor") => run_doctor(&args[2..]),
@@ -400,6 +420,7 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
     let mut path: Option<&str> = None;
     let mut allow_fs = false;
     let mut allow_env = false;
+    let mut allow_py = false;
     let mut fuel: Option<u64> = None;
     let mut script_args = Vec::new();
     let mut iter = rest.iter();
@@ -412,6 +433,8 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
             allow_fs = true;
         } else if arg == "--allow-env" {
             allow_env = true;
+        } else if arg == "--allow-py" {
+            allow_py = true;
         } else if arg == "--fuel" {
             let raw = iter
                 .next()
@@ -432,6 +455,7 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
         path,
         allow_fs,
         allow_env,
+        allow_py,
         fuel,
         script_args,
     })
@@ -807,6 +831,7 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
     let src = read_file(cfg.path).map_err(|e| e.to_string())?;
     let mut host =
         NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
+    host.allow_py(cfg.allow_py);
     let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
     let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
     let program = kreal::kir::compile_program(&stmts).map_err(|e| e.to_string())?;
@@ -1084,8 +1109,13 @@ fn print_help() {
     println!("  kreal init");
     println!("  kreal doctor");
     println!("  kreal repl [--allow-fs] [--allow-env]");
-    println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] [file.kr|.gec|.krc] [-- args...]");
-    println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] [--mutate] [file.kr]");
+    println!(
+        "  kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [file.kr|.gec|.krc] [-- args...]"
+    );
+    println!(
+        "  kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--json] [--mutate] [file.kr]"
+    );
+    println!("  kreal fmt [--write | --check] <file.kr>...");
     println!(
         "  kreal build [--target gec|wasm|elf-arm64|elf-x64] [--cache dir] [--json] <file> [-o out]"
     );

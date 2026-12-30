@@ -118,11 +118,11 @@ impl Host for OverlayHost {
         Ok(self.env.get(key).cloned())
     }
 
-    fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
+    fn read_line(&mut self, prompt: &str) -> Result<Option<String>, KError> {
         if !prompt.is_empty() {
             self.write_out(prompt);
         }
-        Ok(self.inputs.pop_front().unwrap_or_default())
+        Ok(self.inputs.pop_front())
     }
 
     fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {

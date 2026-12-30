@@ -102,7 +102,11 @@ impl Host for Provided<'_> {
         self.real.env_get(key)
     }
 
-    fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
+    fn py_call(&mut self, request: &str) -> Result<String, KError> {
+        self.real.py_call(request)
+    }
+
+    fn read_line(&mut self, prompt: &str) -> Result<Option<String>, KError> {
         self.real.read_line(prompt)
     }
 

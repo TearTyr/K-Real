@@ -299,8 +299,7 @@ when repl(file):
     book = load_book(file)
     print "todo — type 'help' or 'quit'"
     while true:
-        # sys.read_line, not input(): only read_line reports end of input.
-        line = sys.read_line()
+        line = input("todo> ")
         if line is none:
             break
         end

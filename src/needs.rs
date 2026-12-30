@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{AssignTarget, Expr, ExprKind, Stmt, StmtKind, TemplateExpr, UseTarget};
 use crate::error::KError;
 
-const CAPS: [&str; 6] = ["clock", "dom", "env", "fs", "io", "rand"];
-const HOST_MODULES: [&str; 4] = ["dom", "fs", "random", "sys"];
+const CAPS: [&str; 7] = ["clock", "dom", "env", "fs", "io", "py", "rand"];
+const HOST_MODULES: [&str; 5] = ["dom", "fs", "py", "random", "sys"];
 const PURE_MODULES: [&str; 4] = ["bit", "json", "math", "path"];
 const PURE_BUILTINS: [&str; 5] = ["len", "num", "range", "text", "type_of"];
 
@@ -675,8 +675,9 @@ impl File {
                             ("fs", _) => s.require("fs", line)?,
                             ("dom", _) => s.require("dom", line)?,
                             ("random", _) => s.require("rand", line)?,
+                            ("py", _) => s.require("py", line)?,
                             ("sys", "time_ms" | "monotonic_ms") => s.require("clock", line)?,
-                            ("sys", "eprint" | "read_line") => s.require("io", line)?,
+                            ("sys", "eprint" | "read_line" | "write") => s.require("io", line)?,
                             _ => s.require("env", line)?,
                         }
                     }

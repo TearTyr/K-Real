@@ -142,7 +142,8 @@ fn calc_evaluates_and_stops_at_end_of_input() {
     let s = Scratch::new();
     let app = "apps/calc.kr";
     assert_eq!(s.ok(app, &["eval", "2 + 3 * 4"], ""), "14\n");
-    assert!(s.ok(app, &["repl"], "r = 5\nr * 2\n").ends_with("5\n10\n"));
+    let session = s.ok(app, &["repl"], "r = 5\nr * 2\n");
+    assert!(session.contains("calc> 5\ncalc> 10\n"), "{session}");
     assert_eq!(s.app(app, &["eval", "1 /"], "").status.code(), Some(2));
 }
 

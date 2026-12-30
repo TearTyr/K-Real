@@ -23,6 +23,8 @@ pub mod needs;
 pub mod ownership;
 pub mod parser;
 pub mod provide;
+#[cfg(not(target_arch = "wasm32"))]
+mod pybridge;
 pub mod regcode;
 pub mod shape;
 pub mod ssa;
@@ -78,7 +80,7 @@ pub trait Host {
         Err(KError::runtime("sys.env is not supported on this host", 0))
     }
 
-    fn read_line(&mut self, _prompt: &str) -> Result<String, KError> {
+    fn read_line(&mut self, _prompt: &str) -> Result<Option<String>, KError> {
         Err(KError::runtime("input() is not supported on this host", 0))
     }
 
@@ -87,6 +89,11 @@ pub trait Host {
             "sys.read_line is not supported on this host",
             0,
         ))
+    }
+
+    /// Sends one request line to Python and returns its reply line.
+    fn py_call(&mut self, _request: &str) -> Result<String, KError> {
+        Err(KError::runtime("py is not supported on this host", 0))
     }
 
     fn fs_read(&mut self, _path: &str) -> Result<String, KError> {
@@ -155,6 +162,10 @@ pub struct NativeHost {
     start: std::time::Instant,
     allow_fs: bool,
     allow_env: bool,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    allow_py: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    python: Option<pybridge::PyBridge>,
     args: Vec<String>,
     buffered: Option<std::io::BufWriter<std::io::Stdout>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -198,11 +209,19 @@ impl NativeHost {
             start: std::time::Instant::now(),
             allow_fs,
             allow_env,
+            allow_py: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            python: None,
             args,
             buffered: None,
             #[cfg(not(target_arch = "wasm32"))]
             base_dir,
         }
+    }
+
+    /// Lets scripts run Python. Python is not sandboxed by K-Real.
+    pub fn allow_py(&mut self, allow: bool) {
+        self.allow_py = allow;
     }
 
     /// Batch output when stdout is a pipe or file. Terminals stay line by line.
@@ -310,26 +329,33 @@ impl Host for NativeHost {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
-        use std::io::{BufRead, Read};
+    fn py_call(&mut self, request: &str) -> Result<String, KError> {
+        if !self.allow_py {
+            return Err(KError::runtime(
+                "Python access disabled — pass --allow-py to enable py",
+                0,
+            ));
+        }
         if let Some(buf) = &mut self.buffered {
-            let _ = buf.flush();
+            let _ = std::io::Write::flush(buf);
+        }
+        let bridge = match &mut self.python {
+            Some(bridge) => bridge,
+            slot => slot.insert(pybridge::PyBridge::start().map_err(|e| KError::runtime(e, 0))?),
+        };
+        bridge.request(request).map_err(|e| KError::runtime(e, 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_line(&mut self, prompt: &str) -> Result<Option<String>, KError> {
+        if let Some(buf) = &mut self.buffered {
+            let _ = std::io::Write::flush(buf);
         }
         if !prompt.is_empty() {
             self.write_out(prompt);
-            let _ = std::io::stdout().flush();
+            let _ = std::io::Write::flush(&mut std::io::stdout());
         }
-        let stdin = std::io::stdin();
-        let mut buf = String::new();
-        stdin
-            .lock()
-            .take(MAX_INPUT_BYTES)
-            .read_line(&mut buf)
-            .map_err(|e| KError::runtime(format!("Failed to read input: {e}"), 0))?;
-        while buf.ends_with('\n') || buf.ends_with('\r') {
-            buf.pop();
-        }
-        Ok(buf)
+        self.read_stdin_line()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -633,11 +659,11 @@ impl Host for BufferHost {
         Ok(self.env.get(key).cloned())
     }
 
-    fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
+    fn read_line(&mut self, prompt: &str) -> Result<Option<String>, KError> {
         if !prompt.is_empty() {
             self.output.push_str(prompt);
         }
-        Ok(self.inputs.pop_front().unwrap_or_default())
+        Ok(self.inputs.pop_front())
     }
 
     fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {
