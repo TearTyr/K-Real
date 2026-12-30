@@ -39,12 +39,25 @@ struct PendingFixup {
 /// Emits position-independent SysV AMD64 (x86-64) machine code for a pure `i64` LIR function.
 /// Uses hardware overflow flags (`add`/`sub`/`imul`/`neg` + `jo`) and terminates traps with `ud2`.
 pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
+    emit(lir, false)
+}
+
+/// Like [`emit_x64_func`], but for one-parameter functions that must never crash:
+/// the code takes `(arg, depth)` and returns `(value, trapped)` in `rax:rdx`.
+pub fn emit_x64_checked(lir: &LirFunc) -> Result<Vec<u8>, KError> {
+    emit(lir, true)
+}
+
+fn emit(lir: &LirFunc, checked: bool) -> Result<Vec<u8>, KError> {
     if !is_native_i64_eligible(&lir.ssa) {
         return Err(KError::compile(
             format!("Function '{}' is not pure i64 x86-64-eligible", lir.name),
             0,
             0,
         ));
+    }
+    if checked && lir.param_len != 1 {
+        return Err(KError::compile("checked code takes one parameter", 0, 0));
     }
     if lir.param_len > 6 {
         return Err(KError::compile(
@@ -57,7 +70,8 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     let extra_reg_slots = 5u32;
     let total_slots = local_slots
         .saturating_add(lir.spill_slots)
-        .saturating_add(extra_reg_slots);
+        .saturating_add(extra_reg_slots)
+        .saturating_add(u32::from(checked));
     let frame_bytes = total_slots.saturating_mul(8).next_multiple_of(16);
     if frame_bytes > 65_536 {
         return Err(KError::compile("x86-64 stack frame too large", 0, 0));
@@ -80,6 +94,14 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         }
     }
 
+    // The depth budget lives in the last frame slot.
+    let depth_off = (total_slots.saturating_sub(1) * 8) as i32;
+    if checked {
+        emit_store_rsp(&mut code, depth_off, ARG_REGS[1]);
+        emit_test_rr(&mut code, ARG_REGS[1], ARG_REGS[1]);
+        emit_jcc_fixup(&mut code, &mut fixups, CC_E, Label::Trap);
+    }
+
     if lir.entry_bb != 0 {
         emit_jmp_fixup(&mut code, &mut fixups, Label::Block(lir.entry_bb as usize));
     }
@@ -93,6 +115,17 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
                 continue;
             }
             let dst = loc_of(lir, id);
+            if checked && let SsaOp::CallSelf1(x) = op {
+                let arg = loc_of(lir, x);
+                load_val(&mut code, local_slots, reg_spill_base, arg, ARG_REGS[0]);
+                emit_load_rsp(&mut code, ARG_REGS[1], depth_off);
+                code.extend_from_slice(&[0x48, 0xff, 0xce]); // dec rsi
+                emit_call_fixup(&mut code, &mut fixups, Label::Entry);
+                emit_test_rr(&mut code, RDX, RDX);
+                emit_jcc_fixup(&mut code, &mut fixups, CC_NE, Label::Trap);
+                store_val(&mut code, local_slots, reg_spill_base, dst, RAX);
+                continue;
+            }
             emit_op(
                 &mut code,
                 &mut fixups,
@@ -106,6 +139,9 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         match bb.term {
             SsaTerm::Return(v) => {
                 load_val(&mut code, local_slots, reg_spill_base, loc_of(lir, v), RAX);
+                if checked {
+                    emit_mov_ri64(&mut code, RDX, 0);
+                }
                 emit_jmp_fixup(&mut code, &mut fixups, Label::Epilogue);
             }
             SsaTerm::Jmp(t) => emit_jmp_fixup(&mut code, &mut fixups, Label::Block(t as usize)),
@@ -130,16 +166,15 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     }
 
     let epilogue_off = code.len();
-    if frame_bytes > 0 {
-        emit_add_rsp(&mut code, frame_bytes);
-    }
-    for &r in CALLEE_REGS.iter().rev() {
-        emit_pop(&mut code, r);
-    }
-    code.push(0xc3); // ret
+    emit_epilogue(&mut code, frame_bytes);
 
     let trap_off = code.len();
-    code.extend_from_slice(&[0x0f, 0x0b]); // ud2
+    if checked {
+        emit_mov_ri64(&mut code, RDX, 1);
+        emit_epilogue(&mut code, frame_bytes);
+    } else {
+        code.extend_from_slice(&[0x0f, 0x0b]); // ud2
+    }
 
     for f in fixups {
         let target = match f.label {
@@ -158,6 +193,16 @@ pub fn emit_x64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     }
 
     Ok(code)
+}
+
+fn emit_epilogue(code: &mut Vec<u8>, frame_bytes: u32) {
+    if frame_bytes > 0 {
+        emit_add_rsp(code, frame_bytes);
+    }
+    for &r in CALLEE_REGS.iter().rev() {
+        emit_pop(code, r);
+    }
+    code.push(0xc3); // ret
 }
 
 pub fn dump_x64_hex(name: &str, bytes: &[u8]) -> String {

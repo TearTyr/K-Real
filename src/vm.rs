@@ -312,7 +312,15 @@ pub struct TestReport {
     pub failed: Vec<(String, String)>,
 }
 
+/// Runs some calls outside the interpreter (see the `kreal-jit` crate).
+pub trait NativeCalls {
+    /// Returns `None` to have the VM run the call, for instance when native
+    /// code would overflow or go more than `depth` calls deep.
+    fn call(&mut self, func_id: u32, arg: i64, depth: usize) -> Option<i64>;
+}
+
 pub struct Vm {
+    native: Option<Box<dyn NativeCalls>>,
     program: Program,
     arena: Arena,
     intern: Interner,
@@ -349,6 +357,10 @@ pub struct Vm {
 }
 
 impl Vm {
+    pub fn set_native(&mut self, native: Box<dyn NativeCalls>) {
+        self.native = Some(native);
+    }
+
     pub fn new(program: Program) -> Self {
         let mut intern = Interner::new();
         let method_syms = MethodSyms {
@@ -376,6 +388,7 @@ impl Vm {
             shr: intern.intern("shr", 0).unwrap_or(SymId(0)),
         };
         let mut vm = Self {
+            native: None,
             program,
             arena: Arena::new(),
             intern,
@@ -1224,6 +1237,17 @@ impl Vm {
                 OP_CALL_POS => {
                     self.frames[frame_idx].ip = ip;
                     let callee = self.regs[cur_base + a];
+                    if let Some(native) = self.native.as_mut()
+                        && b == 1
+                        && !has_fuel
+                        && let Value::Fn(id) = callee
+                        && let Value::Int(n) = self.regs[cur_base + a + 1]
+                        && let depth = MAX_CALL_DEPTH.saturating_sub(self.frames.len())
+                        && let Some(out) = native.call(id.0, n, depth)
+                    {
+                        self.regs[cur_base + c] = Value::Int(out);
+                        continue;
+                    }
                     let direct = match callee {
                         Value::Fn(target_id) => Some((target_id.0, None)),
                         Value::Builtin(0) if b == 1 => {

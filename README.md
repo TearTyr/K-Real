@@ -30,7 +30,7 @@ K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-sty
 - **Zero-dependency & portable:** No external crates in core `Cargo.toml`. Built around a swappable `Host` trait targeting Linux, macOS, Windows, Android/Termux, iOS, and WebAssembly (`wasm32-unknown-unknown`).
 - **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in K-Real (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
 
-> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack) and its native and WebAssembly back ends cover pure integer code only, and the JIT crate is not wired into `kreal`. It is not meant to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
+> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack) and its native and WebAssembly back ends cover pure integer code only, and the JIT is a separate `kreal-jit` binary rather than part of `kreal`. It is not meant to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
 
 ---
 
@@ -113,6 +113,19 @@ cargo build --locked --release
 | `kreal guide` / `help` / `version` | Quick reference, usage, version |
 
 ---
+
+### Optional native integers (`kreal-jit`)
+
+On Linux and Android (x86-64 and ARM64), `kreal-jit` runs a `.kr` file with
+integer-only, one-argument functions compiled to native code:
+
+```sh
+cargo build --release --manifest-path crates/kreal-jit/Cargo.toml
+crates/kreal-jit/target/release/kreal-jit benchmarks/suite/fib.kr
+```
+
+Other code runs in the VM, as do calls that overflow, divide by zero, divide
+inexactly or recurse too deeply. It takes no `kreal run` flags.
 
 ## Self-Hosted Compiler
 

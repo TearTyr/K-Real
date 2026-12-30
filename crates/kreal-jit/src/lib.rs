@@ -15,6 +15,13 @@ mod unix {
         fn munmap(addr: *mut u8, len: usize) -> i32;
     }
 
+    /// Two integers come back in `rax:rdx` or `x0:x1`.
+    #[repr(C)]
+    struct Checked {
+        value: i64,
+        trapped: i64,
+    }
+
     pub struct JitCode {
         ptr: *mut u8,
         len: usize,
@@ -57,6 +64,15 @@ mod unix {
                 flush_icache(ptr, bytes.len());
             }
             Ok(Self { ptr, len })
+        }
+
+        /// # Safety
+        /// The code must come from `emit_x64_checked` or `emit_arm64_checked`
+        /// for the running architecture.
+        pub unsafe fn call_checked(&self, a: i64, depth: i64) -> (i64, bool) {
+            let f: extern "C" fn(i64, i64) -> Checked = unsafe { std::mem::transmute(self.ptr) };
+            let out = f(a, depth);
+            (out.value, out.trapped != 0)
         }
 
         /// # Safety
@@ -125,6 +141,12 @@ mod unix {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use unix::JitCode;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod native;
 
 #[cfg(all(
     test,
