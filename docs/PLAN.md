@@ -22,7 +22,7 @@ Phase numbers changed. "Phase 5" and "Phase 6" in branch names and commits use t
 | 0. Repository truth and brand | Partly done | Baseline below | Varia name clearance; no rebrand before it |
 | 1. Core and toolchain gaps | **Done** | One opcode table (`scripts/gen_opcodes.py`), `kreal.toml` in `run`/`test`/`check`/`build`/`doc`, `fmt`, `doc`, `clean`, `build --changed`, multi-file cache, JSON errors, `doctor --json` | |
 | 2. Integration bridge | Started | `use py`: calls, objects, timeouts, `needs {py}` ([PYTHON.md](PYTHON.md)) | Termux and native-wheel tests, C ABI, Android bindings, .NET |
-| 3. UI and renderer | Started | Specification ([UI.md](UI.md)) and prototype in K-Real (`apps/lib/ui.kr`): retained tree, state, layout, focus, taps, semantics, partial repaint | Text fields, scrolling, theming, pixel renderer, GPU backend, tests on a phone |
+| 3. UI and renderer | Paused until the move to Varia | Specification ([UI.md](UI.md)) and prototype in K-Real (`apps/lib/ui.kr`): retained tree, state, layout, focus, taps, semantics, partial repaint | Text fields, scrolling, theming, pixel renderer, GPU backend, tests on a phone |
 | 4. Android vertical slice | Not started | `aarch64-linux-android` compile check in CI | Everything else; needs the Android SDK and a device |
 | 5 to 9 | Not started | | |
 
@@ -37,11 +37,18 @@ Work done under the old numbering: real applications in `apps/` (old Phase 5), t
 
 ### Next
 
+K-Real comes first. The rename, the UI and the Android host wait until the language is further along.
+
+1. Speed: bring the 11 benchmarks above to 15 ms or less. Native code for top-level loops, floats and functions with several arguments.
+2. Memory: cheaper allocation. The unmerged branch `perf/phase2-listrepr` has a nursery collector and typed lists to learn from.
+3. Shrink the binary. The standard library's backtrace code is about 160 KB.
+4. Test `use py` on Termux ARM64.
+
+Later, as Varia:
+
 1. Try the UI prototype on a phone in Termux and settle the open questions in [UI.md](UI.md).
 2. Text fields and scrolling in the prototype, then a pixel renderer behind the same paint step.
 3. Android host (section N, Phase 4).
-4. Test `use py` on Termux ARM64.
-5. Shrink the binary. The standard library's backtrace code is about 160 KB.
 
 ### Branches
 

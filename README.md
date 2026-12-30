@@ -19,6 +19,8 @@ A fast, readable, safe dynamic programming language built in zero-dependency Rus
 
 K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-style `model` clarity** for both software and the web. It is designed to be learnable in a week as a focused, portable alternative—not a replacement for established industry ecosystems.
 
+> **Status:** K-Real is in active development, and the language, its speed and its tools come first. It is planned to become **Varia** later, with app screens and Android support. Until then the name, the `kreal` command and the `.kr` and `.gec` files stay as they are.
+
 ## Highlights
 
 - **Plain-intent syntax:** Readable keywords (`when`, `for each`, `repeat ... times`, `end`) with explicit block closers and no strict whitespace rules.
@@ -104,6 +106,8 @@ Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`
 ```bash
 cargo build --locked --release
 ```
+
+The 0.4.0 download is older than this page. It has `repl`, `run`, `test`, `build`, `check`, `map`, `dump` and `dis`. Build from source for `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `--allow-py` and `kreal.toml`.
 
 | Command | Description |
 |---|---|
@@ -198,17 +202,18 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 
 CI runs the 25 programs in `benchmarks/suite/` on x86-64 and ARM64, fails if any drops below 0.85 times Python's speed, and posts the timings in the job summary.
 
-The goal is every benchmark at or under 15 ms. **It is not met yet.** The last local x86-64 timings over that line (single-core sandbox, about 30% variation between sessions):
+The goal is every benchmark at or under 15 ms. **It is not met yet.** These 11 are over that line (30 December 2026, one run on a shared 4-core x86-64 machine, so expect some variation). None was slower than Python:
 
 | Benchmark | ms |
 |---|---:|
-| `fib` | 35 |
-| `loop_fn` | 33 |
-| `loop_top` | 29 |
-| `map_ops` | 27 |
-| `nbody`, `objects` | 21–22 |
-| `list_ops`, `text_ops` | 20 |
-| `float_math`, `trees` | 18 |
+| `fib` | 36 |
+| `loop_fn` | 34 |
+| `map_ops` | 28 |
+| `loop_top` | 25 |
+| `nbody`, `objects` | 22 |
+| `list_ops`, `trees` | 21 |
+| `text_ops`, `upvalue_hot` | 20 |
+| `float_math` | 19 |
 
 Run the suite with `bash benchmarks/run_suite.sh`. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
@@ -237,7 +242,8 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`.
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
 - [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
-- [ ] **Next:** the UI kit ([draft](docs/UI.md)), then an Android host. The project is planned to become **Varia**; names, commands and file types stay as they are for now.
+- [ ] **Next, in K-Real:** every benchmark at or under 15 ms, native code for top-level loops, floats and functions with several arguments, cheaper memory use, a smaller binary, and `use py` tested on a phone in Termux.
+- [ ] **Later, as Varia:** the new name, app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 
@@ -247,7 +253,7 @@ Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 
 - [`docs/SPEC.md`](docs/SPEC.md): language specification and limits
 - [`docs/PLAN.md`](docs/PLAN.md): master plan and current status
-- [`docs/UI.md`](docs/UI.md): UI kit specification and prototype
+- [`docs/UI.md`](docs/UI.md): early UI experiment, meant for Varia
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): file-by-file contributor guide
 - [`docs/GEC.md`](docs/GEC.md): `.gec` v3 format and opcodes
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): suite and measurement rules
