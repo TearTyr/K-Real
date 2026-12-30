@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::Host;
-use crate::arena::{Arena, GcStats};
+use crate::arena::{Arena, GcStats, grown_bytes};
 use crate::error::{ErrorKind, KError};
 use crate::fasthash::FastMap;
 use crate::fuse;
@@ -430,6 +430,11 @@ impl Vm {
         self.fuel = fuel;
     }
 
+    /// Caps the memory the program's values may use.
+    pub fn set_memory_limit(&mut self, bytes: usize) {
+        self.arena.set_memory_limit(bytes);
+    }
+
     pub fn set_entry_path(&mut self, path: Option<String>) {
         if self.module_paths.is_empty() {
             self.module_paths.push(path);
@@ -796,7 +801,7 @@ impl Vm {
             }};
         }
 
-        loop {
+        'run: loop {
             let code: &[u32] = &cur_code;
             if ip >= code.len() {
                 if !self.open_upvalues.is_empty() {
@@ -905,9 +910,10 @@ impl Vm {
                         });
                         if r.is_ok() && self.arena.should_collect() {
                             self.frames[frame_idx].ip = ip;
-                            self.collect_garbage();
+                            self.collect_garbage()
+                        } else {
+                            r
                         }
-                        r
                     }
                 }
                 OP_SUB => {
@@ -1315,7 +1321,7 @@ impl Vm {
                             continue;
                         }
                     }
-                    let r = if let Some((target_id, closure)) = direct {
+                    let mut r = if let Some((target_id, closure)) = direct {
                         self.push_fn_frame(
                             target_id,
                             closure,
@@ -1345,7 +1351,7 @@ impl Vm {
                         ip = f.ip;
                         cur_closure = f.closure;
                         if direct.is_none() && self.arena.should_collect() {
-                            self.collect_garbage();
+                            r = self.collect_garbage();
                         }
                     }
                     r
@@ -1420,27 +1426,30 @@ impl Vm {
                         .map(|v| self.regs[cur_base + a] = v);
                     if r.is_ok() && self.arena.should_collect() {
                         self.frames[frame_idx].ip = ip;
-                        self.collect_garbage();
+                        self.collect_garbage()
+                    } else {
+                        r
                     }
-                    r
                 }
                 OP_BUILD_MAP => {
                     let line = self.line_of(cur_func, inst_ip);
                     let r = self.exec_build_map(cur_func, inst_ip, cur_base, a, b, c, line);
                     if r.is_ok() && self.arena.should_collect() {
                         self.frames[frame_idx].ip = ip;
-                        self.collect_garbage();
+                        self.collect_garbage()
+                    } else {
+                        r
                     }
-                    r
                 }
                 OP_CONCAT => {
                     let line = self.line_of(cur_func, inst_ip);
                     let r = self.exec_concat(cur_base, a, b, c, line);
                     if r.is_ok() && self.arena.should_collect() {
                         self.frames[frame_idx].ip = ip;
-                        self.collect_garbage();
+                        self.collect_garbage()
+                    } else {
+                        r
                     }
-                    r
                 }
                 OP_IS_NONE => {
                     let is_none = matches!(self.regs[cur_base + b], Value::None);
@@ -1487,9 +1496,10 @@ impl Vm {
                         .map(|v| self.regs[cur_base + a] = v);
                     if r.is_ok() && self.arena.should_collect() {
                         self.frames[frame_idx].ip = ip;
-                        self.collect_garbage();
+                        self.collect_garbage()
+                    } else {
+                        r
                     }
-                    r
                 }
                 OP_SET_INDEX => {
                     let obj = self.regs[cur_base + a];
@@ -1521,7 +1531,7 @@ impl Vm {
                     let line = self.line_of(cur_func, inst_ip);
                     self.set_index(obj, idx, val, line)
                 }
-                OP_CALL_METHOD => {
+                OP_CALL_METHOD => 'call: {
                     self.frames[frame_idx].ip = ip;
                     let obj_reg = cur_base + a;
                     let recv = self.regs[obj_reg];
@@ -1534,9 +1544,13 @@ impl Vm {
                             if let Value::Obj(id) = recv
                                 && let Some(Obj::List(list)) = self.arena.get_mut(id)
                             {
+                                let full = list.len() == list.capacity();
                                 list.push(arg);
                                 self.regs[cur_base + c] = Value::None;
-                                continue;
+                                if !full {
+                                    continue 'run;
+                                }
+                                break 'call self.list_grew(id);
                             }
                         } else if name_sym == syms.contains
                             || name_sym == syms.starts_with
@@ -1553,7 +1567,7 @@ impl Vm {
                                     hay.ends_with(needle)
                                 };
                                 self.regs[cur_base + c] = Value::Bool(hit);
-                                continue;
+                                continue 'run;
                             }
                         } else if let Value::Module(MOD_MATH) = recv {
                             if name_sym == syms.sqrt
@@ -1561,7 +1575,7 @@ impl Vm {
                                 && x >= 0.0
                             {
                                 self.regs[cur_base + c] = Value::Float(x.sqrt());
-                                continue;
+                                continue 'run;
                             }
                             if name_sym == syms.floor
                                 && let Value::Float(x) = arg
@@ -1572,7 +1586,7 @@ impl Vm {
                                         .contains(&f)
                                 {
                                     self.regs[cur_base + c] = Value::Int(f as i64);
-                                    continue;
+                                    continue 'run;
                                 }
                             }
                         } else if let Value::Module(MOD_BIT) = recv
@@ -1580,7 +1594,7 @@ impl Vm {
                             && let Value::Int(x) = arg
                         {
                             self.regs[cur_base + c] = Value::Int(!x);
-                            continue;
+                            continue 'run;
                         }
                     } else if b == 2
                         && let Value::Module(MOD_BIT) = recv
@@ -1604,7 +1618,7 @@ impl Vm {
                         };
                         if let Some(v) = val {
                             self.regs[cur_base + c] = Value::Int(v);
-                            continue;
+                            continue 'run;
                         }
                     } else if b == 0
                         && let Some(&Value::Sym(name_sym)) = self.consts.get(aux as usize)
@@ -1614,7 +1628,7 @@ impl Vm {
                         && let Some(val) = list.pop()
                     {
                         self.regs[cur_base + c] = val;
-                        continue;
+                        continue 'run;
                     }
                     if b == 2
                         && let Value::Obj(id) = recv
@@ -1646,7 +1660,7 @@ impl Vm {
                                 .and_then(|sym| map.get(sym, &self.shapes))
                                 .unwrap_or(self.regs[obj_reg + 2]);
                             self.regs[cur_base + c] = val;
-                            continue;
+                            continue 'run;
                         }
                     }
                     let cached = if let Value::Obj(id) = recv
@@ -1694,10 +1708,10 @@ impl Vm {
                             cur_base = new_base;
                             ip = 0;
                             cur_closure = None;
-                            continue;
+                            continue 'run;
                         }
                     }
-                    let r = if let Some(target_fid) = cached {
+                    let mut r = if let Some(target_fid) = cached {
                         self.push_fn_frame(
                             target_fid,
                             None,
@@ -1719,7 +1733,7 @@ impl Vm {
                         ip = f.ip;
                         cur_closure = f.closure;
                         if cached.is_none() && self.arena.should_collect() {
-                            self.collect_garbage();
+                            r = self.collect_garbage();
                         }
                     }
                     r
@@ -1956,7 +1970,7 @@ impl Vm {
                             self.line_of(cur_func, inst_ip),
                         ));
                     };
-                    let res = self.exec_cold_op(
+                    let mut res = self.exec_cold_op(
                         op,
                         word,
                         aux,
@@ -1974,7 +1988,7 @@ impl Vm {
                         ip = f.ip;
                         cur_closure = f.closure;
                         if self.arena.should_collect() {
-                            self.collect_garbage();
+                            res = self.collect_garbage();
                         }
                     }
                     res
@@ -2310,9 +2324,9 @@ impl Vm {
             Op::ListAppend => {
                 let item = self.regs[base + b];
                 if let Value::Obj(id) = self.regs[base + a]
-                    && let Some(Obj::List(list)) = self.arena.get_mut(id)
+                    && let Some(added) = self.arena.push_item(id, item)
                 {
-                    list.push(item);
+                    self.arena.charge(added);
                 }
             }
             Op::MapSet => {
@@ -2796,7 +2810,7 @@ impl Vm {
 
     #[cold]
     #[inline(never)]
-    fn collect_garbage(&mut self) {
+    fn collect_garbage(&mut self) -> Result<(), KError> {
         let mut roots = std::mem::take(&mut self.gc_roots);
         roots.clear();
         roots.extend_from_slice(&self.consts);
@@ -2824,6 +2838,27 @@ impl Vm {
                 }
             }
         }
+        if self.arena.over_limit(self.intern.bytes()) {
+            let line = self
+                .frames
+                .last()
+                .map_or(0, |f| self.line_of(f.func_id, f.ip.saturating_sub(1)));
+            return Err(self.arena.out_of_memory(line));
+        }
+        Ok(())
+    }
+
+    /// Accounts for a list whose buffer just grew, collecting if that is due.
+    #[cold]
+    #[inline(never)]
+    fn list_grew(&mut self, id: ObjId) -> Result<(), KError> {
+        if let Some(Obj::List(list)) = self.arena.get(id) {
+            self.arena.charge(grown_bytes(list));
+        }
+        if self.arena.should_collect() {
+            return self.collect_garbage();
+        }
+        Ok(())
     }
 
     #[cold]
@@ -4423,6 +4458,7 @@ impl Vm {
             self.arena.bytes_of(b, &self.intern),
         ) {
             let total = bx.len().saturating_add(by.len());
+            self.arena.check_size(total, line)?;
             if total <= INLINE_TEXT_MAX {
                 let mut buf = [0u8; INLINE_TEXT_MAX];
                 buf[..bx.len()].copy_from_slice(bx);

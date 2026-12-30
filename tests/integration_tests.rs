@@ -536,9 +536,13 @@ b = []
 b.add(b)
 print a == a
 print a == b
+c = [1]
+c.add(c)
+print a == c
 "#;
+    // `a` and `b` have the same shape, so no comparison can tell them apart.
     let out = exec(src).expect("cyclic equality must terminate safely");
-    assert_eq!(out, "true\nfalse\n");
+    assert_eq!(out, "true\ntrue\nfalse\n");
 }
 
 #[test]

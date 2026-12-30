@@ -155,8 +155,8 @@ pub fn call_list_method(
     match method {
         "add" => {
             expect_argc(method, 1, args.len(), line)?;
-            if let Some(Obj::List(list)) = ctx.arena.get_mut(list_id) {
-                list.push(args[0]);
+            if let Some(added) = ctx.arena.push_item(list_id, args[0]) {
+                ctx.arena.charge(added);
             }
             Ok(Value::None)
         }

@@ -3,7 +3,10 @@ use std::rc::Rc;
 use crate::error::KError;
 use crate::fasthash::FastMap;
 
-const MAX_SYMBOLS: usize = 1_000_000;
+/// A backstop: the memory limit normally stops a program first.
+const MAX_SYMBOLS: usize = 1 << 26;
+/// What a symbol costs besides its text: handles, hash and bucket.
+const SYMBOL_BYTES: usize = 112;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SymId(pub u32);
@@ -22,6 +25,7 @@ pub struct Interner {
     strings: Vec<Rc<str>>,
     hashes: Vec<u64>,
     buckets: FastMap<u64, Vec<SymId>>,
+    bytes: usize,
 }
 
 impl Default for Interner {
@@ -36,6 +40,7 @@ impl Interner {
             strings: Vec::with_capacity(64),
             hashes: Vec::with_capacity(64),
             buckets: FastMap::with_capacity_and_hasher(64, Default::default()),
+            bytes: 0,
         };
         let _ = this.intern_inner("");
         this
@@ -51,10 +56,7 @@ impl Interner {
             }
         }
         if self.strings.len() >= MAX_SYMBOLS {
-            return Err(KError::runtime(
-                "Interned symbol limit (1,000,000) exceeded",
-                line,
-            ));
+            return Err(KError::runtime("Interned symbol limit exceeded", line));
         }
         Ok(self.push_new(s, hash))
     }
@@ -85,6 +87,11 @@ impl Interner {
         self.hashes.get(id.0 as usize).copied().unwrap_or(0)
     }
 
+    /// Estimated memory held. Symbols live as long as the program.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn len(&self) -> usize {
         self.strings.len()
     }
@@ -100,6 +107,7 @@ impl Interner {
 
     fn push_new(&mut self, s: &str, hash: u64) -> SymId {
         let id = SymId(self.strings.len() as u32);
+        self.bytes += s.len() + SYMBOL_BYTES;
         self.strings.push(Rc::from(s));
         self.hashes.push(hash);
         self.buckets.entry(hash).or_default().push(id);

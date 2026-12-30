@@ -7,11 +7,18 @@ use crate::value::{
     module_name,
 };
 
-const MAX_EQ_DEPTH: usize = 64;
+/// Pairs `values_equal` compares before it starts remembering them.
+const EQ_FREE_STEPS: usize = 256;
 const MAX_FORMAT_DEPTH: usize = 16;
 const MAX_FORMAT_BYTES: usize = 1024 * 1024;
 const MAX_CLONE_DEPTH: usize = 64;
 const INITIAL_GC_THRESHOLD: usize = 24_576;
+/// The heap may reach this size before bytes alone trigger a collection.
+const INITIAL_GC_BYTES: usize = 32 << 20;
+/// Smaller buffers are left to the object count, which already bounds them.
+const CHARGE_MIN: usize = 256;
+/// Default heap limit: 1 GiB.
+pub const DEFAULT_MEMORY_LIMIT: usize = 1 << 30;
 
 /// Strings longer than this get a cached character index.
 const SHORT_TEXT: usize = 64;
@@ -56,6 +63,37 @@ struct Slot {
     color: u8,
 }
 
+/// Bytes an object owns outside its slot.
+#[inline]
+fn owned_bytes(obj: &Obj) -> usize {
+    const VALUE: usize = std::mem::size_of::<Value>();
+    match obj {
+        Obj::Text(s) => s.capacity(),
+        Obj::List(items) => items.capacity() * VALUE,
+        Obj::Map(MapRepr::Shaped { slots, .. }) => slots.capacity() * VALUE,
+        // Entries plus the lookup index.
+        Obj::Map(MapRepr::Dict(dict)) => dict.len() * 3 * VALUE,
+        Obj::Instance(inst) => inst.fields.capacity() * VALUE,
+        _ => 0,
+    }
+}
+
+/// Bytes a list gained when its full buffer last grew. Growing doubles the
+/// buffer, so half of it is new.
+pub fn grown_bytes(list: &Vec<Value>) -> usize {
+    list.capacity() / 2 * std::mem::size_of::<Value>()
+}
+
+fn find_root(parents: &mut FastMap<u32, u32>, mut id: u32) -> u32 {
+    while let Some(&up) = parents.get(&id) {
+        if let Some(&higher) = parents.get(&up) {
+            parents.insert(id, higher);
+        }
+        id = up;
+    }
+    id
+}
+
 /// Flat arena heap with free-list slot reuse and iterative tri-color mark-sweep GC.
 /// Collection runs strictly at VM instruction safepoints (never inside `alloc`).
 pub struct Arena {
@@ -63,6 +101,10 @@ pub struct Arena {
     free_list: Vec<u32>,
     live_count: usize,
     gc_threshold: usize,
+    /// Bytes owned by objects: exact after a collection, then estimated.
+    heap_bytes: usize,
+    byte_threshold: usize,
+    memory_limit: usize,
     collections: u64,
     mark_stack: Vec<ObjId>,
     children: Vec<ObjId>,
@@ -82,6 +124,9 @@ impl Arena {
             free_list: Vec::new(),
             live_count: 0,
             gc_threshold: INITIAL_GC_THRESHOLD,
+            heap_bytes: 0,
+            byte_threshold: INITIAL_GC_BYTES,
+            memory_limit: DEFAULT_MEMORY_LIMIT,
             collections: 0,
             mark_stack: Vec::new(),
             children: Vec::new(),
@@ -102,13 +147,69 @@ impl Arena {
         cfg!(feature = "gc-stress") || self.live_count >= self.gc_threshold
     }
 
+    pub fn set_memory_limit(&mut self, bytes: usize) {
+        self.memory_limit = bytes;
+        self.byte_threshold = self.byte_threshold.min(bytes);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn out_of_memory(&self, line: usize) -> KError {
+        let mb = self.memory_limit >> 20;
+        KError::runtime(
+            format!("Memory limit ({mb} MB) exceeded — raise it with --max-memory"),
+            line,
+        )
+    }
+
+    /// Records `bytes` of new heap. Enough of them bring the next collection forward.
+    #[inline]
+    pub fn charge(&mut self, bytes: usize) {
+        self.heap_bytes = self.heap_bytes.saturating_add(bytes);
+        if self.heap_bytes >= self.byte_threshold {
+            self.gc_threshold = 0;
+        }
+    }
+
+    /// Fails when a single new object of `bytes` could never fit.
+    pub fn check_size(&self, bytes: usize, line: usize) -> Result<(), KError> {
+        if bytes > self.memory_limit {
+            return Err(self.out_of_memory(line));
+        }
+        Ok(())
+    }
+
+    /// Whether the last collection left more than the limit alive. `extra` is
+    /// memory held outside the arena.
+    pub fn over_limit(&self, extra: usize) -> bool {
+        self.heap_bytes.saturating_add(extra) > self.memory_limit
+    }
+
     pub fn alloc(&mut self, obj: Obj, line: usize) -> Result<ObjId, KError> {
+        let bytes = owned_bytes(&obj);
+        if bytes >= CHARGE_MIN {
+            self.charge(bytes);
+            // Garbage may take the heap past the limit until the next safepoint,
+            // but a single built-in must not run away.
+            if self.heap_bytes / 2 > self.memory_limit {
+                return Err(self.out_of_memory(line));
+            }
+        }
         if let Some(idx) = self.free_list.pop() {
             let slot = &mut self.slots[idx as usize];
             slot.obj = Some(obj);
             slot.color = COLOR_WHITE;
             self.live_count += 1;
             return Ok(ObjId(idx));
+        }
+        if self.slots.len() == self.slots.capacity() {
+            // Double as usual, but never past what the limit allows.
+            let most = self.memory_limit / std::mem::size_of::<Slot>();
+            let room = most.saturating_sub(self.slots.len());
+            if room == 0 {
+                return Err(self.out_of_memory(line));
+            }
+            self.slots.reserve_exact(self.slots.len().clamp(1, room));
         }
         let idx = u32::try_from(self.slots.len())
             .map_err(|_| KError::runtime("Arena object limit exceeded", line))?;
@@ -286,6 +387,16 @@ impl Arena {
         }
     }
 
+    /// Appends to a list. Returns the bytes to charge when its buffer grew.
+    pub fn push_item(&mut self, id: ObjId, item: Value) -> Option<usize> {
+        let Some(Obj::List(list)) = self.get_mut(id) else {
+            return None;
+        };
+        let full = list.len() == list.capacity();
+        list.push(item);
+        full.then(|| grown_bytes(list))
+    }
+
     pub fn take_list(&mut self, id: ObjId, line: usize) -> Result<Vec<Value>, KError> {
         match self.get_mut(id) {
             Some(Obj::List(v)) => Ok(std::mem::take(v)),
@@ -443,10 +554,22 @@ impl Arena {
             }
             _ => {}
         }
-        let mut stack = vec![(a, b, 0usize)];
-        while let Some((x, y, depth)) = stack.pop() {
-            if depth > MAX_EQ_DEPTH {
-                return false;
+        let mut stack = vec![(a, b)];
+        let mut steps = 0usize;
+        // Containers already compared with each other share a root here. Shared
+        // or cyclic parts are then visited once instead of once per path.
+        let mut same: FastMap<u32, u32> = FastMap::default();
+        while let Some((x, y)) = stack.pop() {
+            steps += 1;
+            if steps > EQ_FREE_STEPS
+                && let (Value::Obj(i), Value::Obj(j)) = (x, y)
+                && matches!(self.get(i), Some(Obj::List(_) | Obj::Map(_)))
+            {
+                let (i, j) = (find_root(&mut same, i.0), find_root(&mut same, j.0));
+                if i == j {
+                    continue;
+                }
+                same.insert(i, j);
             }
             match (x, y) {
                 (Value::Int(i), Value::Int(j)) if i == j => {}
@@ -478,7 +601,7 @@ impl Arena {
                         if s1.as_bytes() == s2.as_bytes() => {}
                     (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
                         for (&v1, &v2) in l1.iter().zip(l2.iter()) {
-                            stack.push((v1, v2, depth + 1));
+                            stack.push((v1, v2));
                         }
                     }
                     (Some(Obj::Map(m1)), Some(Obj::Map(m2))) if m1.len() == m2.len() => {
@@ -495,14 +618,14 @@ impl Arena {
                             && s1 == s2
                         {
                             for (&v1, &v2) in sl1.iter().zip(sl2.iter()) {
-                                stack.push((v1, v2, depth + 1));
+                                stack.push((v1, v2));
                             }
                         } else {
                             for (k, v1) in m1.entries_vec(shapes) {
                                 let Some(v2) = m2.get(k, shapes) else {
                                     return false;
                                 };
-                                stack.push((v1, v2, depth + 1));
+                                stack.push((v1, v2));
                             }
                         }
                     }
@@ -665,6 +788,7 @@ impl Arena {
         mark_stack.clear();
         // Values this collection has to look at. It sets how soon the next one runs.
         let mut scanned = 0usize;
+        let mut bytes = 0usize;
         for root in roots {
             scanned += 1;
             if let Value::Obj(id) = root {
@@ -683,6 +807,7 @@ impl Arena {
             let Some(obj) = slot.obj.as_ref() else {
                 continue;
             };
+            bytes += owned_bytes(obj);
             match obj {
                 Obj::Text(_) | Obj::InlineText(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
                 Obj::Upvalue(UpvalueState::Closed(v)) => {
@@ -769,6 +894,13 @@ impl Arena {
             .saturating_mul(2)
             .max(live.saturating_add(scanned / 4))
             .max(INITIAL_GC_THRESHOLD);
+        // Slots are reused but never given back, so they all count.
+        self.heap_bytes = bytes + self.slots.len() * std::mem::size_of::<Slot>();
+        // Near the limit, still leave some room so that collections do not repeat.
+        self.byte_threshold = self.heap_bytes.saturating_mul(2).max(INITIAL_GC_BYTES).min(
+            self.memory_limit
+                .max(self.heap_bytes + self.memory_limit / 16),
+        );
         freed_model
     }
 

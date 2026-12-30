@@ -21,6 +21,7 @@ struct RunConfig<'a> {
     allow_env: bool,
     allow_py: bool,
     fuel: Option<u64>,
+    max_memory: usize,
     script_args: Vec<String>,
 }
 
@@ -59,6 +60,7 @@ fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
         let entry = program.entry_func;
         let mut vm = kreal::vm::Vm::new(program);
         vm.set_fuel(cfg.fuel);
+        vm.set_memory_limit(cfg.max_memory);
         vm.set_entry_path(Some(cfg.path.to_string()));
         return match vm.run_func(entry, &mut host) {
             Ok(_) => Ok(ExitCode::SUCCESS),
@@ -416,12 +418,21 @@ fn run_doctor(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn number_after(iter: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<u64, KError> {
+    let raw = iter
+        .next()
+        .ok_or_else(|| KError::io(format!("Missing numeric value after '{flag}'")))?;
+    raw.parse::<u64>()
+        .map_err(|_| KError::io(format!("Invalid {flag} value '{raw}'")))
+}
+
 fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
     let mut path: Option<&str> = None;
     let mut allow_fs = false;
     let mut allow_env = false;
     let mut allow_py = false;
     let mut fuel: Option<u64> = None;
+    let mut max_memory = kreal::arena::DEFAULT_MEMORY_LIMIT;
     let mut script_args = Vec::new();
     let mut iter = rest.iter();
 
@@ -436,13 +447,10 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
         } else if arg == "--allow-py" {
             allow_py = true;
         } else if arg == "--fuel" {
-            let raw = iter
-                .next()
-                .ok_or_else(|| KError::io("Missing numeric value after '--fuel'"))?;
-            let parsed = raw
-                .parse::<u64>()
-                .map_err(|_| KError::io(format!("Invalid fuel value '{raw}'")))?;
-            fuel = Some(parsed);
+            fuel = Some(number_after(&mut iter, "--fuel")?);
+        } else if arg == "--max-memory" {
+            let mb = number_after(&mut iter, "--max-memory")?;
+            max_memory = usize::try_from(mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
         } else if path.is_none() {
             path = Some(arg.as_str());
         } else {
@@ -457,6 +465,7 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
         allow_env,
         allow_py,
         fuel,
+        max_memory,
         script_args,
     })
 }
@@ -838,6 +847,7 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
     kreal::verify::verify_program(&program).map_err(|e| e.to_string())?;
     let mut vm = kreal::vm::Vm::new(program);
     vm.set_fuel(cfg.fuel);
+    vm.set_memory_limit(cfg.max_memory);
     vm.set_entry_path(Some(cfg.path.to_string()));
     let report = vm
         .run_tests(&mut host)
@@ -1110,10 +1120,10 @@ fn print_help() {
     println!("  kreal doctor");
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!(
-        "  kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [file.kr|.gec|.krc] [-- args...]"
+        "  kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [file.kr|.gec|.krc] [-- args...]"
     );
     println!(
-        "  kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--json] [--mutate] [file.kr]"
+        "  kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [--json] [--mutate] [file.kr]"
     );
     println!("  kreal fmt [--write | --check] <file.kr>...");
     println!(
