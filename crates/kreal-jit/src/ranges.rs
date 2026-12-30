@@ -111,11 +111,7 @@ pub fn lower_ranges(func: &FuncCode, program: &mut Program) -> Option<FuncCode> 
         }
         let op = op_at(&code, ip)?;
         let word = code[ip];
-        let aux = if op.has_aux() {
-            *code.get(ip + 1)?
-        } else {
-            0
-        };
+        let aux = if op.has_aux() { *code.get(ip + 1)? } else { 0 };
         let width = if op.has_aux() { 2 } else { 1 };
         if op == Op::LoadG && bx_of(word) == range && !is_target[ip] {
             callee_load[usize::from(a_of(word))] = Some(ip);

@@ -29,9 +29,9 @@ Working rules are in [`../AGENTS.md`](../AGENTS.md).
 Target: every micro-benchmark at or under 15 ms on CI x86-64 and ARM64. The interpreter alone is unlikely to close the gap, so native code is the route:
 
 1. ~~Add self-recursive calls to the SSA backend and test `fib` through `kreal-jit` against the VM.~~ (Done for single-arg `CallSelf1`.)
-2. Add loops over ranges and top-level variables, then deoptimization back to the VM.
-3. Decide how `kreal` calls the JIT: an off-by-default feature with an updated policy gate, or a separate binary. A plain dependency breaks the zero-dependency gate.
-4. Add homogeneous list storage and string scan kernels.
+2. Range loops hardened in `crates/kreal-jit/src/ranges.rs` (register-clobber/target reset + trampoline removal) and positive-const div/mod guards skipped in `emit_arm64.rs`/`emit_x64.rs`. Still open: top-level global integer loop outlining (`loop_top.kr`) and register-resident locals.
+3. **Decision:** Keep `kreal` zero-dependency and `#![forbid(unsafe_code)]`; keep `kreal-jit` as a separate binary until native coverage spans loops, `f64`, and calls.
+4. String scan kernel prefilter (`bytes_contains`), `K_SUB`/`G_K_LT` superinstructions, GC `scanned` accounting for maps/instances, and inline map index fast paths landed. Still open: homogeneous integer lists (`IntList`).
 5. Add hot counters only once there is native code to switch to.
 
 Baseline ceilings are tracked in `benchmarks/budgets-aarch64.tsv` and `benchmarks/budgets-x86_64.tsv` (~1.25x CI baseline; 15 ms goal not met yet).
