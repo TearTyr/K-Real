@@ -2,8 +2,7 @@ use std::fmt::Write;
 
 use crate::error::KError;
 use crate::lir::{LirFunc, LirLoc};
-use crate::ssa::{SsaId, SsaOp, SsaTerm};
-use crate::wasm_emit::is_native_i64_eligible;
+use crate::ssa::{SsaId, SsaOp, SsaTerm, is_native_i64_eligible};
 
 // AAPCS64 register conventions: X0..X7 args, X0 return, X9..X11 scratch, X19..X28 callee-saved.
 const SCR0: u32 = 9;
@@ -53,9 +52,26 @@ struct PendingFixup {
 /// Uses hardware overflow flags (`ADDS`/`SUBS` + `B.VS`, `MUL`/`SMULH` + `CMP`/`B.NE`) and
 /// terminates trap paths with `BRK #1`.
 pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
+    emit(lir, false)
+}
+
+/// Like [`emit_arm64_func`], but for functions of at most one parameter that must never crash:
+/// the code takes `(arg, depth)` and returns `(value, trapped)` in `x0:x1`.
+pub fn emit_arm64_checked(lir: &LirFunc) -> Result<Vec<u8>, KError> {
+    emit(lir, true)
+}
+
+fn emit(lir: &LirFunc, checked: bool) -> Result<Vec<u8>, KError> {
     if !is_native_i64_eligible(&lir.ssa) {
         return Err(KError::compile(
             format!("Function '{}' is not pure i64 ARM64-eligible", lir.name),
+            0,
+            0,
+        ));
+    }
+    if checked && lir.param_len > 1 {
+        return Err(KError::compile(
+            "checked code takes at most one parameter",
             0,
             0,
         ));
@@ -68,7 +84,9 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         ));
     }
     let local_slots = u32::from(lir.max_regs);
-    let total_slots = local_slots.saturating_add(lir.spill_slots);
+    let total_slots = local_slots
+        .saturating_add(lir.spill_slots)
+        .saturating_add(u32::from(checked));
     let frame_bytes = total_slots.saturating_mul(8).next_multiple_of(16);
     if frame_bytes > 4080 {
         return Err(KError::compile(
@@ -98,6 +116,13 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         }
     }
 
+    // The depth budget lives in the last frame slot.
+    let depth_off = total_slots.saturating_sub(1) * 8;
+    if checked {
+        code.push(enc_str_uimm(1, SP, depth_off));
+        push_fixup(&mut code, &mut fixups, Label::Trap, FixupKind::Cbz(1));
+    }
+
     if lir.entry_bb != 0 {
         push_fixup(
             &mut code,
@@ -115,11 +140,23 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
                 continue;
             }
             let dst = loc_of(lir, id);
+            if checked && let SsaOp::CallSelf1(x) = op {
+                load_val(&mut code, local_slots, loc_of(lir, x), 0);
+                code.push(enc_ldr_uimm(1, SP, depth_off));
+                code.push(0xD100_0421); // sub x1, x1, #1
+                push_fixup(&mut code, &mut fixups, Label::Entry, FixupKind::Bl);
+                push_fixup(&mut code, &mut fixups, Label::Trap, FixupKind::Cbnz(1));
+                store_val(&mut code, local_slots, dst, 0);
+                continue;
+            }
             emit_op(&mut code, &mut fixups, lir, local_slots, op, dst);
         }
         match bb.term {
             SsaTerm::Return(v) => {
                 load_val(&mut code, local_slots, loc_of(lir, v), 0);
+                if checked {
+                    emit_imm64(&mut code, 1, 0);
+                }
                 push_fixup(&mut code, &mut fixups, Label::Epilogue, FixupKind::B);
             }
             SsaTerm::Jmp(t) => {
@@ -156,19 +193,15 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     }
 
     let epilogue_off = code.len();
-    if frame_bytes > 0 {
-        code.push(enc_add_sp_imm(frame_bytes));
-    }
-    code.push(enc_ldp_post(27, 28, SP, 16));
-    code.push(enc_ldp_post(25, 26, SP, 16));
-    code.push(enc_ldp_post(23, 24, SP, 16));
-    code.push(enc_ldp_post(21, 22, SP, 16));
-    code.push(enc_ldp_post(19, 20, SP, 16));
-    code.push(enc_ldp_post(29, 30, SP, 16));
-    code.push(enc_ret());
+    emit_epilogue(&mut code, frame_bytes);
 
     let trap_off = code.len();
-    code.push(enc_brk(1));
+    if checked {
+        emit_imm64(&mut code, 1, 1);
+        emit_epilogue(&mut code, frame_bytes);
+    } else {
+        code.push(enc_brk(1));
+    }
 
     let resolved: Vec<Fixup> = fixups
         .into_iter()
@@ -218,6 +251,16 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
         out.extend_from_slice(&w.to_le_bytes());
     }
     Ok(out)
+}
+
+fn emit_epilogue(code: &mut Vec<u32>, frame_bytes: u32) {
+    if frame_bytes > 0 {
+        code.push(enc_add_sp_imm(frame_bytes));
+    }
+    for pair in [27, 25, 23, 21, 19, 29] {
+        code.push(enc_ldp_post(pair, pair + 1, SP, 16));
+    }
+    code.push(enc_ret());
 }
 
 pub fn dump_arm64_hex(name: &str, bytes: &[u8]) -> String {
@@ -404,7 +447,9 @@ fn emit_op(
         SsaOp::Div(a, b) => {
             load_val(code, local_slots, loc_of(lir, a), SCR0);
             load_val(code, local_slots, loc_of(lir, b), SCR1);
-            emit_div_guards(code, fixups);
+            if !is_const_pos_int(lir, b) {
+                emit_div_guards(code, fixups);
+            }
             code.push(enc_sdiv(SCR2, SCR0, SCR1));
             code.push(enc_msub(SCR0, SCR2, SCR1, SCR0));
             push_fixup(code, fixups, Label::Trap, FixupKind::Cbnz(SCR0));
@@ -413,7 +458,9 @@ fn emit_op(
         SsaOp::Mod(a, b) => {
             load_val(code, local_slots, loc_of(lir, a), SCR0);
             load_val(code, local_slots, loc_of(lir, b), SCR1);
-            emit_div_guards(code, fixups);
+            if !is_const_pos_int(lir, b) {
+                emit_div_guards(code, fixups);
+            }
             code.push(enc_sdiv(SCR2, SCR0, SCR1));
             code.push(enc_msub(SCR0, SCR2, SCR1, SCR0));
             store_val(code, local_slots, dst, SCR0);
@@ -435,6 +482,10 @@ fn emit_op(
         }
         _ => push_fixup(code, fixups, Label::Trap, FixupKind::B),
     }
+}
+
+fn is_const_pos_int(lir: &LirFunc, id: SsaId) -> bool {
+    matches!(lir.ssa.insts.get(id.0 as usize), Some(SsaOp::ConstInt(k)) if *k > 0)
 }
 
 fn emit_div_guards(code: &mut Vec<u32>, fixups: &mut Vec<PendingFixup>) {

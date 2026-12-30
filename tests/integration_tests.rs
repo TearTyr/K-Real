@@ -2413,6 +2413,8 @@ print fib(10)
         .expect("loop_forever");
     let inf_ssa = lower_func(inf_fn, &inf_prog);
     assert!(eval_ssa_pure(&inf_ssa, &[Value::Int(1)], 10_000).is_err());
+}
+
 fn lint_src(src: &str) -> kreal::lint::LintReport {
     let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
     let stmts = kreal::parser::parse(tokens).expect("parse");
@@ -2441,8 +2443,16 @@ fn lint_flags_and_accepts_every_provable_check() {
     assert!(l_ok.errors.is_empty(), "{l_ok:?}");
 
     // use-before-set must catch `a = a` and compound `a += 1`
-    for bad in ["when f():\n    a = a\nend\n", "when f():\n    a += 1\nend\n"] {
-        assert!(lint_src(bad).errors.iter().any(|e| e.code == "use-before-set"));
+    for bad in [
+        "when f():\n    a = a\nend\n",
+        "when f():\n    a += 1\nend\n",
+    ] {
+        assert!(
+            lint_src(bad)
+                .errors
+                .iter()
+                .any(|e| e.code == "use-before-set")
+        );
     }
 
     // dead-code (warning)
@@ -2478,6 +2488,9 @@ fn lint_flags_and_accepts_every_provable_check() {
     let mut intern = kreal::intern::Interner::new();
     let mut shapes = kreal::shape::ShapeTable::new();
     assert!(kreal::json::parse_json(&wj, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+}
+
+#[test]
 fn example_desugars_to_test_and_stays_unreserved() {
     let src = r#"
 when double(n):
@@ -2497,7 +2510,13 @@ print example
 
     assert!(check_source("when f():\n    example 1 == 1\nend\n").is_err());
     assert!(check_source("defer example 1 == 1\n").is_err());
-    assert_eq!(printed("when example():\n    return 5\nend\nprint example()\n"), "5\n");
+    assert_eq!(
+        printed("when example():\n    return 5\nend\nprint example()\n"),
+        "5\n"
+    );
+}
+
+#[test]
 fn mutation_testing_kills_weak_ops_and_reports_survivors() {
     let strong = concat!(
         "when add(a, b):\n    return a + b\nend\n",
@@ -2526,6 +2545,9 @@ fn mutation_testing_kills_weak_ops_and_reports_survivors() {
     let mut intern = kreal::intern::Interner::new();
     let mut shapes = kreal::shape::ShapeTable::new();
     assert!(kreal::json::parse_json(&json, &mut arena, &mut intern, &mut shapes, 0).is_ok());
+}
+
+#[test]
 fn capability_diff_flags_widening_and_ignores_unchanged() {
     let parse_pair = |src: &str| {
         let toks = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
@@ -2550,4 +2572,50 @@ fn capability_diff_flags_widening_and_ignores_unchanged() {
     assert!(!w2);
     assert!(d2.contains("~ a  -fs"), "{d2}");
     assert!(d2.contains("- b  {io}"), "{d2}");
+}
+
+#[test]
+fn templates_keep_ascii_and_non_ascii_text_intact() {
+    let src = r#"
+for each n in [-9223372036854775807, 0, 42]:
+    print "n={n}"
+end
+word = "héllo ✓"
+print "{word}!"
+print len("{word}!")
+"#;
+    assert_eq!(
+        exec(src),
+        Ok("n=-9223372036854775807\nn=0\nn=42\nhéllo ✓!\n8\n".to_string())
+    );
+}
+
+#[test]
+fn phase3_fused_k_sub_g_k_lt_and_bytes_contains_edges() {
+    let src = r#"
+i = 0
+acc = 0
+while i < 300:
+    acc += (i - 10) % 7
+    i += 1
+end
+print "{i}|{acc}"
+print 10.5 - 300
+print "" in "abc"
+print "a" in "abc"
+print "ab" in "abc"
+print "bc" in "abc"
+print "ax" in "abc"
+print "é✓" in "hé✓!"
+"#;
+    assert_eq!(
+        exec(src).expect("fused and scan ok"),
+        "300|837\n-289.5\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n"
+    );
+    let err = exec("a = -9223372036854775807\nb = a - 300\n")
+        .expect_err("K_SUB overflow must fall back");
+    assert!(err.contains("overflow") && err.contains("line 2"), "{err}");
+    let uninit = exec("while nope < 300:\n    break\nend\n")
+        .expect_err("G_K_LT uninit global must fall back");
+    assert!(uninit.contains("nope") && uninit.contains("line 1"), "{uninit}");
 }

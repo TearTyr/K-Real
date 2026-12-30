@@ -537,6 +537,11 @@ fn always_exits(stmt: &Stmt) -> bool {
             branches,
             else_body: Some(else_body),
         } => branches.iter().all(|(_, b)| block_always_exits(b)) && block_always_exits(else_body),
+        StmtKind::Match {
+            arms,
+            default_body: Some(def),
+            ..
+        } => arms.iter().all(|a| always_exits(&a.body)) && always_exits(def),
         StmtKind::Defer { body, .. } => block_always_exits(body),
         _ => false,
     }
@@ -968,7 +973,7 @@ fn collect_written<'b>(stmts: &'b [Stmt], out: &mut HashSet<&'b str>) {
     }
 }
 
-fn intersect_all<'b>(mut sets: Vec<HashSet<&'b str>>) -> HashSet<&'b str> {
+fn intersect_all(mut sets: Vec<HashSet<&str>>) -> HashSet<&str> {
     let Some(mut first) = sets.pop() else {
         return HashSet::new();
     };

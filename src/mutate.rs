@@ -132,18 +132,14 @@ fn visit_stmt(stmt: &mut Stmt, cursor: &mut usize, target: usize) -> Option<Muta
         StmtKind::Return(Some(e)) => visit_expr(e, cursor, target),
         StmtKind::Return(None) => None,
         StmtKind::Assert { condition, message } => visit_expr(condition, cursor, target)
-            .or_else(|| {
-                message
-                    .as_mut()
-                    .and_then(|m| visit_expr(m, cursor, target))
-            }),
+            .or_else(|| message.as_mut().and_then(|m| visit_expr(m, cursor, target))),
         StmtKind::If {
             branches,
             else_body,
         } => {
             for (cond, body) in branches {
-                if let Some(info) = visit_expr(cond, cursor, target)
-                    .or_else(|| apply_site(body, cursor, target))
+                if let Some(info) =
+                    visit_expr(cond, cursor, target).or_else(|| apply_site(body, cursor, target))
                 {
                     return Some(info);
                 }

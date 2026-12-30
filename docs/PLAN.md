@@ -16,8 +16,11 @@ Working rules are in [`../AGENTS.md`](../AGENTS.md).
 - SSA, register allocation, WASM, ARM64, x86-64 and ELF64 backends for pure integer code.
 - An isolated JIT crate, not wired into `kreal`.
 - Faster dispatch: about 11 to 15% less time on loop and call heavy code.
-- `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `kreal map --caps` (see [`SPEC.md`](SPEC.md)).
-- CI speed floor (0.85 times Python) and binary size limit (1,320,000 bytes; 1,212,752 on Rust 1.97, x86-64).
+- `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`, `kreal map --caps` and `--diff` (see [`SPEC.md`](SPEC.md)).
+- `kreal check` lints (`use-before-set`, `dead-code`, `unused-import`, `defer-raise`, `empty-test`), `kreal test --mutate`, `kreal build --cache`, and `kreal explain`.
+- Self-recursive calls (`CallSelf1`) in SSA, ARM64, x86-64, and `kreal-jit` (tested on `fib`).
+- Opcode table parity check between `src/regcode.rs`, `compiler/codegen.kr`, and `compiler/bundler.kr`.
+- CI speed floor (0.85 times Python), per-benchmark budgets (`benchmarks/budgets-*.tsv`), and binary size limit (1,320,000 bytes; 1,212,752 on Rust 1.97, x86-64).
 
 `defer` and `raise` use instruction `Raise` (49) without a `.gec` version bump. Older binaries should reject it as unknown; this is not tested.
 
@@ -25,13 +28,13 @@ Working rules are in [`../AGENTS.md`](../AGENTS.md).
 
 Target: every micro-benchmark at or under 15 ms on CI x86-64 and ARM64. The interpreter alone is unlikely to close the gap, so native code is the route:
 
-1. Add self-recursive calls to the SSA backend and test `fib` through `kreal-jit` against the VM.
-2. Add loops over ranges and top-level variables, then deoptimization back to the VM.
-3. Decide how `kreal` calls the JIT: an off-by-default feature with an updated policy gate, or a separate binary. A plain dependency breaks the zero-dependency gate.
-4. Add homogeneous list storage and string scan kernels.
+1. ~~Add self-recursive calls to the SSA backend and test `fib` through `kreal-jit` against the VM.~~ (Done for single-arg `CallSelf1`.)
+2. Range loops hardened in `crates/kreal-jit/src/ranges.rs` (register-clobber/target reset + trampoline removal) and positive-const div/mod guards skipped in `emit_arm64.rs`/`emit_x64.rs`. Still open: top-level global integer loop outlining (`loop_top.kr`) and register-resident locals.
+3. **Decision:** Keep `kreal` zero-dependency and `#![forbid(unsafe_code)]`; keep `kreal-jit` as a separate binary until native coverage spans loops, `f64`, and calls.
+4. String scan kernel prefilter (`bytes_contains`), `K_SUB`/`G_K_LT` superinstructions, GC `scanned` accounting for maps/instances, and inline map index fast paths landed. Still open: homogeneous integer lists (`IntList`).
 5. Add hot counters only once there is native code to switch to.
 
-ARM64 has not been timed.
+Baseline ceilings are tracked in `benchmarks/budgets-aarch64.tsv` and `benchmarks/budgets-x86_64.tsv` (~1.25x CI baseline; 15 ms goal not met yet).
 
 ## Language fusion
 
@@ -55,15 +58,15 @@ Ruled out: lifetime syntax and hidden GC pauses. Skipped: explicit allocators, A
 
 ## Next actions
 
-1. Extend the fuzzers to `defer`, `raise`, `comptime` and the clauses.
-2. Set per-benchmark budgets from CI numbers.
-3. Generate one opcode table for the VM, verifier, disassembler and bundler.
-4. Self-recursive calls in SSA, proven with `fib` through the JIT.
+1. Keep fuzzers updated with new syntax (`example` added alongside `defer`, `raise`, `comptime`, clauses).
+2. Tighten `benchmarks/budgets-*.tsv` toward the 15 ms target.
+3. Generate one opcode table for the VM, verifier, disassembler and bundler (parity test exists; generation not started).
+4. Extend native/JIT coverage from `fib` to loops over ranges and top-level variables, with VM deopt.
 5. Linear resources.
 
 ## Backlog
 
-- **Tooling:** `--cache` in the CLI (never run untrusted caches), `kreald` warm daemon, `--changed`, `@budget`, property tests, a small model checker, `SKILL.md`, seeded hashing, `kreal fmt`.
+- **Tooling:** `kreald` warm daemon, `--changed`, `@budget`, property tests, a small model checker, seeded hashing, `kreal fmt` (`--cache` and `SKILL.md` exist).
 - **`.gec` v4:** per-function chunks, fused compare-and-branch, field superinstructions, carry `provide`.
 - **Hardening:** escape checks on every call, capability capture, overflow fuzzing, cache re-verification, daemon isolation, replay tokens bound to source and compiler version.
 - **Runtime:** two-generation nursery collector, typed lists.
@@ -77,15 +80,15 @@ Ruled out: lifetime syntax and hidden GC pauses. Skipped: explicit allocators, A
 - Real error values with a tag and a message; clauses on model methods.
 - Function-level `comptime` with a step limit.
 - Shrink the binary: the standard library's backtrace code is about 160 KB.
-- Language: `example` lines on functions, `expect`/`promise` contracts, `unreachable`, unit warnings from names, `within N steps`, capability diff between commits, `kreal explain`.
+- Language: `expect`/`promise` contracts, `unreachable`, unit warnings from names, `within N steps` (`example`, `map --diff`, and `explain` exist).
 
 ### Checks for `kreal check`
 
-None are built. A check that cannot prove its finding stays quiet, ships with a program it must flag and a near-identical one it must accept, and never applies a fix on its own.
+`src/lint.rs` implements `use-before-set`, `dead-code`, `unused-import`, `defer-raise`, and `empty-test`. A check that cannot prove its finding stays quiet, ships with a program it must flag and a near-identical one it must accept, and never applies a fix on its own.
 
 - **Errors:** use before set.
 - **Warnings:** redundancy, dead code, shadowing, raising cleanup, loops that cannot end, recursion without a base case, tests that assert nothing.
 - **CI:** both compilers agree, optimized and plain builds agree, size and speed budgets hold.
-- **On demand:** mutation testing, once a step limit exists.
+- **On demand:** mutation testing (`kreal test --mutate`, fuel-capped in `src/mutate.rs`).
 
 Where possible, write lints in `compiler/*.kr` over one shared fact table.

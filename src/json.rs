@@ -453,7 +453,7 @@ fn write_json(
     match value {
         Value::None => push_checked(out, "null", line),
         Value::Bool(b) => push_checked(out, if b { "true" } else { "false" }, line),
-        Value::Int(n) => push_checked(out, crate::vm::itoa(n, &mut [0; 20]), line),
+        Value::Int(n) => push_checked(out, crate::value::itoa(n, &mut [0; 20]), line),
         Value::Float(f) => {
             if !f.is_finite() {
                 return Err(KError::runtime(

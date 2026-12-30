@@ -1191,7 +1191,11 @@ fn opcode_table_matches_selfhost_and_bundler() {
             _ => {
                 let op = Op::from_u8(val).expect("self-host opcode must exist in Rust Op");
                 let norm = format!("{op:?}").to_ascii_uppercase();
-                assert_eq!(name.replace('_', ""), norm, "OP_{name} ({val}) != Op::{op:?}");
+                assert_eq!(
+                    name.replace('_', ""),
+                    norm,
+                    "OP_{name} ({val}) != Op::{op:?}"
+                );
                 seen.push(val);
             }
         }
@@ -1203,6 +1207,7 @@ fn opcode_table_matches_selfhost_and_bundler() {
         .max()
         .expect("max op");
     assert_eq!(max_op, Some(want_max));
+    assert_eq!(seen.len(), usize::from(want_max) + 1);
     for b in 0..=want_max {
         assert!(Op::from_u8(b).is_some(), "hole in opcode table at {b}");
     }
@@ -1211,6 +1216,9 @@ fn opcode_table_matches_selfhost_and_bundler() {
     assert!(!bundler.contains("op >= 50"));
     assert!(bundler.contains("codegen.is_valid_op"));
     assert!(bundler.contains("codegen.OP_IMPORT_FILE"));
+}
+
+#[test]
 fn example_matches_rust_ast_and_gec_bytes() {
     let cases = [
         "when double(n):\n    return n * 2\nend\nexample double(2) == 4\n",

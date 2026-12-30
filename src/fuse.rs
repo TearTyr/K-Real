@@ -23,6 +23,8 @@ pub const K_EQ: u8 = 203; //  LoadK r,k ; Eq a,b,r
 pub const K_LT: u8 = 204; //  LoadK r,k ; Lt a,b,r
 pub const INC_G: u8 = 205; // LoadG r,g ; AddIK s,r,imm ; StoreG s,g
 pub const G2: u8 = 206; //    LoadG a,g ; LoadG c,h
+pub const K_SUB: u8 = 207; // LoadK r,k ; Sub a,b,r
+pub const G_K_LT: u8 = 208; // LoadG a,g ; LoadK r,k ; Lt d,a,r
 
 /// Return `code` with combined opcodes written over sequence heads.
 pub fn fuse(code: &Rc<[u32]>, consts: &[ConstVal]) -> Rc<[u32]> {
@@ -44,6 +46,7 @@ pub fn fuse(code: &Rc<[u32]>, consts: &[ConstVal]) -> Rc<[u32]> {
             {
                 head = match Op::from_u8(op_of(next)) {
                     Some(Op::Add) => Some(K_ADD),
+                    Some(Op::Sub) => Some(K_SUB),
                     Some(Op::Mul) => Some(K_MUL),
                     Some(Op::Mod) => Some(K_MOD),
                     Some(Op::Eq) => Some(K_EQ),
@@ -62,6 +65,16 @@ pub fn fuse(code: &Rc<[u32]>, consts: &[ConstVal]) -> Rc<[u32]> {
                     && bx_of(store) == bx_of(word)
                 {
                     head = Some(INC_G);
+                    len = 3;
+                } else if op_of(next) == Op::LoadK as u8
+                    && a_of(next) != a_of(word)
+                    && matches!(consts.get(usize::from(bx_of(next))), Some(ConstVal::Int(_)))
+                    && let Some(&cmp) = code.get(i + 2)
+                    && op_of(cmp) == Op::Lt as u8
+                    && b_of(cmp) == a_of(word)
+                    && c_of(cmp) == a_of(next)
+                {
+                    head = Some(G_K_LT);
                     len = 3;
                 } else if op_of(next) == Op::LoadG as u8 {
                     head = Some(G2);

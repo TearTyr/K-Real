@@ -1,0 +1,229 @@
+# Formats K-Real source: four-space indents, no trailing spaces, one final
+# newline. Only whitespace outside strings ever changes.
+#
+#   kreal run --allow-fs tools/fmt.kr -- [--write | --check] file.kr...
+use sys
+use sys.fs
+
+CODE = 0
+STRING = 1
+INTERP = 2
+INNER = 3
+WORD = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+
+# Reads one line, starting from the string state left by the one before.
+# `lead` counts closers before anything else; `net` is the change in depth.
+when scan(line, state):
+    mode = state.mode
+    braces = state.braces
+    lead = 0
+    net = 0
+    first = ""
+    last = ""
+    word = ""
+    leading = true
+    escaped = false
+    ends = 0
+    # The added space finishes a word at the end of the line.
+    for each c in (line + " ").split(""):
+        if mode == CODE and WORD.contains(c):
+            word = word + c
+            last = c
+            continue
+        end
+        if word != "":
+            if first == "":
+                first = word
+            end
+            if word == "end":
+                ends += 1
+                if leading:
+                    lead += 1
+                    net -= 1
+                end
+            else:
+                leading = false
+            end
+            word = ""
+        end
+        if escaped:
+            escaped = false
+        elseif mode == STRING or mode == INNER:
+            if c == "\\":
+                escaped = true
+            elseif c == "\"":
+                if mode == STRING:
+                    mode = CODE
+                else:
+                    mode = INTERP
+                end
+            elseif c == "\{" and mode == STRING:
+                mode = INTERP
+                braces = 1
+            end
+        elseif mode == INTERP:
+            if c == "\"":
+                mode = INNER
+            elseif c == "\{":
+                braces += 1
+            elseif c == "\}":
+                braces -= 1
+                if braces == 0:
+                    mode = STRING
+                end
+            end
+        elseif c == "#":
+            break
+        elseif c != " " and c != "\t" and c != "\r":
+            last = c
+            if c == ")" or c == "]" or c == "\}":
+                net -= 1
+                if leading:
+                    lead += 1
+                end
+            else:
+                leading = false
+                if c == "(" or c == "[" or c == "\{":
+                    net += 1
+                elseif c == "\"":
+                    mode = STRING
+                end
+            end
+        end
+    end
+    middle = first == "else" or first == "elseif" or first == "catch"
+    if middle:
+        # `else: x end` closes the block on the same line.
+        if ends > 0 and last != ":":
+            net -= 1
+        end
+    elseif last == ":" and mode == CODE:
+        net += 1
+    end
+    return {mode: mode, braces: braces, lead: lead, net: net, middle: middle}
+end
+
+# Removes leading spaces and tabs only.
+when strip_start(line):
+    i = 0
+    for each c in line.split(""):
+        if c != " " and c != "\t":
+            return line.slice(i, len(line))
+        end
+        i += 1
+    end
+    return ""
+end
+
+# Removes trailing spaces, tabs and carriage returns.
+when strip_end(line):
+    n = len(line)
+    while n > 0 and " \t\r".contains(line[n - 1]):
+        n -= 1
+    end
+    return line.slice(0, n)
+end
+
+# Takes `count` levels off the stack; each entry is what one line opened.
+when close(stack, count):
+    while count > 0:
+        if len(stack) == 0:
+            raise "unbalanced blocks or brackets"
+        end
+        top = stack.pop()
+        if top > count:
+            stack.add(top - count)
+            count = 0
+        else:
+            count -= top
+        end
+    end
+end
+
+when depth_after(stack, closers):
+    copy = []
+    for each n in stack:
+        copy.add(n)
+    end
+    close(copy, closers)
+    return len(copy)
+end
+
+when format(source):
+    out = []
+    stack = []
+    state = {mode: CODE, braces: 0}
+    for each raw in source.split("\n"):
+        in_string = state.mode != CODE
+        info = scan(raw, state)
+        line = raw
+        if info.mode == CODE:
+            line = strip_end(line)
+        end
+        if not in_string:
+            line = strip_start(line)
+            if line != "":
+                closers = info.lead
+                if info.middle:
+                    closers = 1
+                end
+                for each i in range(depth_after(stack, closers)):
+                    line = "    " + line
+                end
+            end
+        end
+        out.add(line)
+        if info.net > 0:
+            stack.add(info.net)
+        else:
+            close(stack, -info.net)
+        end
+        state = info
+    end
+    if state.mode != CODE or len(stack) != 0:
+        raise "unclosed string, block or bracket"
+    end
+    while len(out) > 0 and out[len(out) - 1] == "":
+        out.pop()
+    end
+    return out.join("\n") + "\n"
+end
+
+write = false
+check = false
+files = []
+for each arg in sys.args():
+    if arg == "--write":
+        write = true
+    elseif arg == "--check":
+        check = true
+    else:
+        files.add(arg)
+    end
+end
+if len(files) == 0:
+    raise "usage: fmt.kr [--write | --check] file.kr..."
+end
+
+unformatted = 0
+for each path in files:
+    source = fs.read(path)
+    result = format(source)
+    if check:
+        if result != source:
+            print "needs formatting: {path}"
+            unformatted += 1
+        end
+    elseif write:
+        if result != source:
+            fs.write(path, result)
+            print "formatted {path}"
+        end
+    else:
+        # `print` adds the final newline back.
+        print result.slice(0, len(result) - 1)
+    end
+end
+if unformatted > 0:
+    raise "{unformatted} file(s) need formatting"
+end

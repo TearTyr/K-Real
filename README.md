@@ -30,7 +30,7 @@ K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-sty
 - **Zero-dependency & portable:** No external crates in core `Cargo.toml`. Built around a swappable `Host` trait targeting Linux, macOS, Windows, Android/Termux, iOS, and WebAssembly (`wasm32-unknown-unknown`).
 - **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in K-Real (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
 
-> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack) and its native and WebAssembly back ends cover pure integer code only, and the JIT crate is not wired into `kreal`. It is not meant to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
+> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack) and its native and WebAssembly back ends cover pure integer code only, and the JIT is a separate `kreal-jit` binary rather than part of `kreal`. It is not meant to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
 
 ---
 
@@ -90,6 +90,15 @@ end
 
 ## Install & CLI Usage
 
+Start a project (`run` and `test` use `main.kr` when no file is given):
+
+```sh
+kreal new hello
+cd hello
+kreal run
+kreal test
+```
+
 Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`, `kreal_wasm.wasm`, `SHA256SUMS.txt`) from [Releases](https://github.com/TearTyr/K-Real/releases), or build from source (Rust 1.88+, edition 2024):
 
 ```bash
@@ -102,16 +111,41 @@ cargo build --locked --release
 | `kreal run app.kr` | Run sandboxed (no filesystem or env access) |
 | `kreal run --allow-fs --allow-env --fuel 100000 app.kr -- a b` | Run with permissions, a fuel cap and arguments |
 | `kreal run app.gec` | Run a compiled `.gec` (or legacy `.krc`) bundle |
-| `kreal test [--json] app.kr` | Run `test "...": ... end` blocks |
-| `kreal check [--json] app.kr` | Compile, verify and check clauses without running |
-| `kreal build app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 |
+| `kreal test [--json] [--mutate] app.kr` | Run `test` blocks and `example` assertions (with optional mutation testing) |
+| `kreal check [--json] app.kr` | Compile, verify, check clauses, and run provable lints |
+| `kreal build [--cache dir] app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 (optional cache) |
 | `kreal build --target wasm\|elf-arm64\|elf-x64 app.kr` | Emit WebAssembly or ELF64 (pure integer code) |
-| `kreal map --sig\|--own\|--caps app.kr` | List signatures, ownership or clauses |
+| `kreal map --sig\|--own\|--caps app.kr \| --diff old.kr new.kr` | List signatures, ownership, clauses, or capability diffs |
 | `kreal dump --tokens\|--ast\|--ir\|--lir\|--asm\|--x64 app.kr` | Print compiler stages |
+| `kreal explain [code]` | Explain lint codes and language features |
 | `kreal dis app.kr\|app.gec` | Disassemble bytecode |
 | `kreal guide` / `help` / `version` | Quick reference, usage, version |
 
 ---
+
+### Formatting
+
+The formatter is written in K-Real. It changes only indentation, trailing
+spaces and the final newline, and leaves a file alone if its blocks or
+brackets do not balance:
+
+```sh
+kreal run --allow-fs tools/fmt.kr -- --write main.kr   # or --check
+```
+
+### Optional native integers (`kreal-jit`)
+
+On Linux and Android (x86-64 and ARM64), `kreal-jit` runs a `.kr` file with
+integer-only functions of at most one argument (including `range` loops)
+compiled to native code:
+
+```sh
+cargo build --release --manifest-path crates/kreal-jit/Cargo.toml
+crates/kreal-jit/target/release/kreal-jit benchmarks/suite/fib.kr
+```
+
+Other code runs in the VM, as do calls that overflow, divide by zero, divide
+inexactly or recurse too deeply. It takes no `kreal run` flags.
 
 ## Self-Hosted Compiler
 
@@ -184,8 +218,9 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 
 - [x] **v0.1–v0.3:** Language, standard library, REPL, browser playground, register VM and `.gec` bundles.
 - [x] **v0.4:** Self-hosted front end with a 3-stage bootstrap (`A == B == C`).
-- [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`.
-- [ ] **Next:** fuzz the new features, per-benchmark budgets, native code for `fib` and loops, linear resources.
+- [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`.
+- [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
+- [ ] **Next:** native/JIT loops and deopt, binary/runtime hardening, real `.kr` apps, Python interop prototype, linear resources.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 

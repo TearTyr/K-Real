@@ -643,7 +643,18 @@ impl File {
                         if params.iter().any(|p| p.default.is_some()) {
                             return fail("Lambda defaults are not allowed here", line);
                         }
-                        self.block(body, scope)
+                        let inner = scope.map(|s| {
+                            let mut locals = s.locals.clone();
+                            locals.extend(params.iter().map(|p| p.name.clone()));
+                            Scope {
+                                name: s.name,
+                                needs: s.needs,
+                                fails: s.fails,
+                                locals,
+                                caught: s.caught,
+                            }
+                        });
+                        self.block(body, inner.as_ref())
                     }
                     ExprKind::Var(name) if higher_order && self.top.contains_key(name) => {
                         scope.map_or(Ok(()), |s| self.call(name, s, line))

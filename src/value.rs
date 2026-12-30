@@ -273,7 +273,10 @@ impl InlineText {
 
     #[inline]
     pub fn from_utf8_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > INLINE_TEXT_MAX || std::str::from_utf8(bytes).is_err() {
+        // Most text is ASCII, which is valid UTF-8 and far cheaper to check.
+        if bytes.len() > INLINE_TEXT_MAX
+            || (!bytes.is_ascii() && std::str::from_utf8(bytes).is_err())
+        {
             return None;
         }
         let mut buf = [0u8; INLINE_TEXT_MAX];
@@ -318,4 +321,28 @@ pub fn builtin_name(id: u16) -> &'static str {
 
 pub fn module_name(id: u16) -> &'static str {
     MODULE_NAMES.get(id as usize).copied().unwrap_or("unknown")
+}
+
+/// Formats an `i64` into a stack buffer with zero heap allocation.
+pub fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
+    std::str::from_utf8(itoa_bytes(n, buf)).unwrap_or("")
+}
+
+/// `itoa` for callers that only need bytes, skipping the UTF-8 check.
+pub fn itoa_bytes(n: i64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut rest = n.unsigned_abs();
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    &buf[at..]
 }

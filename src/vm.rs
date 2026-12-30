@@ -19,7 +19,8 @@ use crate::stdlib::{
 };
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
-    MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
+    MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name, itoa,
+    itoa_bytes,
 };
 use crate::verify::verify_funcs_from;
 
@@ -311,7 +312,15 @@ pub struct TestReport {
     pub failed: Vec<(String, String)>,
 }
 
+/// Runs some calls outside the interpreter (see the `kreal-jit` crate).
+pub trait NativeCalls {
+    /// Returns `None` to have the VM run the call, for instance when native
+    /// code would overflow or go more than `depth` calls deep.
+    fn call(&mut self, func_id: u32, arg: Option<i64>, depth: usize) -> Option<i64>;
+}
+
 pub struct Vm {
+    native: Option<Box<dyn NativeCalls>>,
     program: Program,
     arena: Arena,
     intern: Interner,
@@ -348,6 +357,10 @@ pub struct Vm {
 }
 
 impl Vm {
+    pub fn set_native(&mut self, native: Box<dyn NativeCalls>) {
+        self.native = Some(native);
+    }
+
     pub fn new(program: Program) -> Self {
         let mut intern = Interner::new();
         let method_syms = MethodSyms {
@@ -375,6 +388,7 @@ impl Vm {
             shr: intern.intern("shr", 0).unwrap_or(SymId(0)),
         };
         let mut vm = Self {
+            native: None,
             program,
             arena: Arena::new(),
             intern,
@@ -1223,6 +1237,20 @@ impl Vm {
                 OP_CALL_POS => {
                     self.frames[frame_idx].ip = ip;
                     let callee = self.regs[cur_base + a];
+                    if let Some(native) = self.native.as_mut()
+                        && !has_fuel
+                        && let Value::Fn(id) = callee
+                        && let Some(arg) = match (b, self.regs.get(cur_base + a + 1)) {
+                            (0, _) => Some(None),
+                            (1, Some(&Value::Int(n))) => Some(Some(n)),
+                            _ => None,
+                        }
+                        && let depth = MAX_CALL_DEPTH.saturating_sub(self.frames.len())
+                        && let Some(out) = native.call(id.0, arg, depth)
+                    {
+                        self.regs[cur_base + c] = Value::Int(out);
+                        continue;
+                    }
                     let direct = match callee {
                         Value::Fn(target_id) => Some((target_id.0, None)),
                         Value::Builtin(0) if b == 1 => {
@@ -1373,7 +1401,7 @@ impl Vm {
                     let ic_id = (aux >> 16) as usize;
                     let const_idx = (aux & 0xffff) as usize;
                     if self.set_field_fast(cur_func, ic_id, obj, val) {
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.set_field_slow(cur_func, ic_id, const_idx, obj, val, line)
@@ -1429,40 +1457,69 @@ impl Vm {
                 OP_GET_INDEX => {
                     let obj = self.regs[cur_base + b];
                     let idx = self.regs[cur_base + c];
-                    if let (Value::Obj(id), Value::Int(i)) = (obj, idx)
-                        && i >= 0
-                        && let Some(Obj::List(list)) = self.arena.get(id)
-                        && let Some(&val) = list.get(i as usize)
-                    {
-                        self.regs[cur_base + a] = val;
-                        continue;
-                    } else {
-                        let line = self.line_of(cur_func, inst_ip);
-                        let r = self
-                            .get_index(obj, idx, line)
-                            .map(|v| self.regs[cur_base + a] = v);
-                        if r.is_ok() && self.arena.should_collect() {
-                            self.frames[frame_idx].ip = ip;
-                            self.collect_garbage();
+                    if let Value::Obj(id) = obj {
+                        if let Value::Int(i) = idx
+                            && i >= 0
+                            && let Some(Obj::List(list)) = self.arena.get(id)
+                            && let Some(&val) = list.get(i as usize)
+                        {
+                            self.regs[cur_base + a] = val;
+                            continue;
                         }
-                        r
+                        let map_sym = match idx {
+                            Value::Sym(sym) => Some(sym),
+                            Value::Obj(kid) if kid.0 == self.last_key_obj => {
+                                Some(self.last_key_sym)
+                            }
+                            _ => None,
+                        };
+                        if let Some(sym) = map_sym
+                            && let Some(Obj::Map(map)) = self.arena.get(id)
+                            && let Some(val) = map.get(sym, &self.shapes)
+                        {
+                            self.regs[cur_base + a] = val;
+                            continue;
+                        }
                     }
+                    let line = self.line_of(cur_func, inst_ip);
+                    let r = self
+                        .get_index(obj, idx, line)
+                        .map(|v| self.regs[cur_base + a] = v);
+                    if r.is_ok() && self.arena.should_collect() {
+                        self.frames[frame_idx].ip = ip;
+                        self.collect_garbage();
+                    }
+                    r
                 }
                 OP_SET_INDEX => {
                     let obj = self.regs[cur_base + a];
                     let idx = self.regs[cur_base + b];
                     let val = self.regs[cur_base + c];
-                    if let (Value::Obj(id), Value::Int(i)) = (obj, idx)
-                        && i >= 0
-                        && let Some(Obj::List(list)) = self.arena.get_mut(id)
-                        && let Some(slot) = list.get_mut(i as usize)
-                    {
-                        *slot = val;
-                        Ok(())
-                    } else {
-                        let line = self.line_of(cur_func, inst_ip);
-                        self.set_index(obj, idx, val, line)
+                    if let Value::Obj(id) = obj {
+                        if let Value::Int(i) = idx
+                            && i >= 0
+                            && let Some(Obj::List(list)) = self.arena.get_mut(id)
+                            && let Some(slot) = list.get_mut(i as usize)
+                        {
+                            *slot = val;
+                            continue;
+                        }
+                        let map_sym = match idx {
+                            Value::Sym(sym) => Some(sym),
+                            Value::Obj(kid) if kid.0 == self.last_key_obj => {
+                                Some(self.last_key_sym)
+                            }
+                            _ => None,
+                        };
+                        if let Some(sym) = map_sym
+                            && let Some(Obj::Map(map)) = self.arena.get_mut(id)
+                        {
+                            map.insert(sym, val, &mut self.shapes);
+                            continue;
+                        }
                     }
+                    let line = self.line_of(cur_func, inst_ip);
+                    self.set_index(obj, idx, val, line)
                 }
                 OP_CALL_METHOD => {
                     self.frames[frame_idx].ip = ip;
@@ -1675,7 +1732,7 @@ impl Vm {
                 OP_STORE_UPVAL => {
                     let val = self.regs[cur_base + a];
                     self.write_upvalue(cur_closure, b, val);
-                    Ok(())
+                    continue;
                 }
                 OP_CLOSE_UPVALS => {
                     self.close_upvalues(cur_base + a);
@@ -1778,6 +1835,7 @@ impl Vm {
                     {
                         self.loops.push(LoopState::Range { next, end });
                         ip = aux as usize;
+                        continue;
                     }
                     Ok(())
                 }
@@ -1809,7 +1867,7 @@ impl Vm {
                 }
                 // Combined opcodes written by `fuse`. When the plain case does not
                 // apply, rerun this position from the original code.
-                fuse::K_ADD | fuse::K_MUL | fuse::K_MOD | fuse::K_EQ | fuse::K_LT => {
+                fuse::K_ADD | fuse::K_SUB | fuse::K_MUL | fuse::K_MOD | fuse::K_EQ | fuse::K_LT => {
                     let k = self.consts[usize::from(bx_of(word))];
                     let next = code[ip];
                     // Load first: the other operand may be this same register.
@@ -1819,6 +1877,7 @@ impl Vm {
                     let done = match (x, k) {
                         (Value::Int(i), Value::Int(j)) => match op_byte {
                             fuse::K_ADD => i.checked_add(j).map(Value::Int),
+                            fuse::K_SUB => i.checked_sub(j).map(Value::Int),
                             fuse::K_MUL => i.checked_mul(j).map(Value::Int),
                             fuse::K_MOD => (j > 0).then(|| Value::Int(fast_mod_pos(i, j))),
                             fuse::K_EQ => Some(Value::Bool(i == j)),
@@ -1852,6 +1911,23 @@ impl Vm {
                         self.regs[cur_base + usize::from(a_of(step))] = Value::Int(sum);
                         self.globals[g] = Value::Int(sum);
                         ip += 2;
+                    } else {
+                        cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                        ip = inst_ip;
+                    }
+                    continue;
+                }
+                fuse::G_K_LT => {
+                    let next = code[ip];
+                    let cmp = code[ip + 1];
+                    let x = self.globals[usize::from(bx_of(word))];
+                    let k = self.consts[usize::from(bx_of(next))];
+                    if let (Value::Int(i), Value::Int(j)) = (x, k) {
+                        self.regs[cur_base + a] = x;
+                        self.regs[cur_base + usize::from(a_of(next))] = k;
+                        let cond = i < j;
+                        self.regs[cur_base + usize::from(a_of(cmp))] = Value::Bool(cond);
+                        ip = branch_after(code, ip + 2, usize::from(a_of(cmp)), cond);
                     } else {
                         cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
                         ip = inst_ip;
@@ -2179,7 +2255,7 @@ impl Vm {
                 }
             } else if let Value::Int(n) = v {
                 let mut ibuf = [0u8; 20];
-                let bytes = itoa(n, &mut ibuf).as_bytes();
+                let bytes = itoa_bytes(n, &mut ibuf);
                 if pos.saturating_add(bytes.len()) <= INLINE_TEXT_MAX {
                     buf[pos..pos + bytes.len()].copy_from_slice(bytes);
                     pos += bytes.len();
@@ -4702,13 +4778,27 @@ fn run_pure_callback(
 
 #[inline(always)]
 fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
+    let n = needle.len();
+    if n == 0 {
         return true;
     }
-    if needle.len() > hay.len() {
+    if n > hay.len() {
         return false;
     }
-    hay.windows(needle.len()).any(|w| w == needle)
+    let first = needle[0];
+    if n == 1 {
+        return hay.contains(&first);
+    }
+    let last = needle[n - 1];
+    let limit = hay.len() - n;
+    let mut i = 0;
+    while i <= limit {
+        if hay[i] == first && hay[i + n - 1] == last && hay[i + 1..i + n - 1] == needle[1..n - 1] {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 #[inline(always)]
@@ -4753,25 +4843,6 @@ fn branch_after(code: &[u32], ip: usize, reg: usize, cond: bool) -> usize {
         }
     }
     ip
-}
-
-/// Formats an int into a stack buffer, so templates allocate no temporary text.
-pub(crate) fn itoa(n: i64, buf: &mut [u8; 20]) -> &str {
-    let mut rest = n.unsigned_abs();
-    let mut at = buf.len();
-    loop {
-        at -= 1;
-        buf[at] = b'0' + (rest % 10) as u8;
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    if n < 0 {
-        at -= 1;
-        buf[at] = b'-';
-    }
-    std::str::from_utf8(&buf[at..]).unwrap_or("")
 }
 
 fn obj_is_dom_on_click(obj: Value, method: &str) -> bool {

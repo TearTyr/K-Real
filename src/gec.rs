@@ -11,6 +11,7 @@ pub const GEC_MAGIC: &[u8; 4] = b"KRL\x03";
 const GEC_VERSION: u16 = 3;
 /// Version 2 files have no module table but are otherwise the same.
 const GEC_OLDEST_VERSION: u16 = 2;
+const GEC_HEADER_BYTES: usize = 14;
 const MAX_GEC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TABLE_LEN: usize = 65_535;
 const MAX_CODE_LEN: usize = 1_000_000;
@@ -19,24 +20,7 @@ pub fn is_gec_bytes(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && &bytes[..4] == GEC_MAGIC
 }
 
-#[rustfmt::skip]
-const CRC32_NIBBLE: [u32; 16] = [
-    0x0000_0000, 0x1db7_1064, 0x3b6e_20c8, 0x26d9_30ac,
-    0x76dc_4190, 0x6b6b_51f4, 0x4db2_6158, 0x5005_713c,
-    0xedb8_8320, 0xf00f_9344, 0xd6d6_a3e8, 0xcb61_b38c,
-    0x9b64_c2b0, 0x86d3_d2d4, 0xa00a_e278, 0xbdbd_f21c,
-];
-
-pub fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc: u32 = 0xffff_ffff;
-    for &b in bytes {
-        let lo = (crc ^ u32::from(b)) & 0x0f;
-        crc = CRC32_NIBBLE[lo as usize] ^ (crc >> 4);
-        let hi = (crc ^ u32::from(b >> 4)) & 0x0f;
-        crc = CRC32_NIBBLE[hi as usize] ^ (crc >> 4);
-    }
-    !crc
-}
+pub use crate::fasthash::crc32;
 
 /// Encodes a verified `Program` into a versioned `.gec` binary with IEEE CRC32 checksum.
 pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
@@ -156,7 +140,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
         return Err(KError::compile("Encoded .gec exceeds 16 MiB limit", 0, 0));
     }
     let checksum = crc32(&payload);
-    let mut out = Vec::with_capacity(14 + payload.len());
+    let mut out = Vec::with_capacity(GEC_HEADER_BYTES + payload.len());
     out.extend_from_slice(GEC_MAGIC);
     write_u16(&mut out, GEC_VERSION);
     write_u32(&mut out, payload.len() as u32);
@@ -167,7 +151,7 @@ pub fn encode_gec(program: &Program) -> Result<Vec<u8>, KError> {
 
 /// Decodes, CRC-checks, and verifies a `.gec` bytecode binary before execution.
 pub fn decode_gec(bytes: &[u8]) -> Result<Program, KError> {
-    if bytes.len() < 14 || bytes.len() > MAX_GEC_BYTES {
+    if bytes.len() < GEC_HEADER_BYTES || bytes.len() > MAX_GEC_BYTES + GEC_HEADER_BYTES {
         return Err(KError::io("Invalid .gec file size"));
     }
     if &bytes[..4] != GEC_MAGIC {

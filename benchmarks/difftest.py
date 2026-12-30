@@ -77,7 +77,7 @@ def loop_program(seed):
 
     def line(indent):
         v, w = rng.choice("abc"), rng.choice("abcK" if rng.random() < 0.95 else "q")
-        op = rng.choice(["+", "*", "%", "==", "<"])
+        op = rng.choice(["+", "-", "*", "%", "==", "<"])
         return indent + rng.choice(
             [
                 f"{v} = {w} {op} {pick()}",
