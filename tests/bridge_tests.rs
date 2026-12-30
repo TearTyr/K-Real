@@ -106,6 +106,55 @@ print py.call("len", [[1]])
 }
 
 #[test]
+fn py_objects_stay_in_python_behind_handles() {
+    if !has_python() {
+        return;
+    }
+    let s = Script::new(
+        "handles",
+        r#"use py
+d = py.call("datetime.date", [2026, 12, 31])
+print [d.type, py.method(d, "isoformat"), py.get(d, "year")]
+first = py.method(d, "replace", [], {day: 1})
+print py.call("str", [py.call("operator.sub", [d, first])])
+print py.call("str", [py.call("pow", [2, 100])])
+py.release(d)
+try:
+    py.get(d, "year")
+catch err:
+    print err.contains("released")
+end
+"#,
+    );
+    assert_eq!(
+        s.ok(&["run", "--allow-py"], ""),
+        "[\"date\", \"2026-12-31\", 2026]\n30 days, 0:00:00\n\
+         1267650600228229401496703205376\ntrue\n"
+    );
+}
+
+#[test]
+fn python_cannot_disturb_the_protocol() {
+    if !has_python() {
+        return;
+    }
+    // `input` must see an empty stdin, not the bridge's own requests.
+    let s = Script::new(
+        "stdio",
+        r#"use py
+try:
+    py.call("input")
+catch err:
+    print err.contains("EOFError")
+end
+py.call("os.system", ["echo noise"])
+print py.call("len", ["still fine"])
+"#,
+    );
+    assert_eq!(s.ok(&["run", "--allow-py"], ""), "true\n10\n");
+}
+
+#[test]
 fn a_dead_python_is_an_error_not_a_hang() {
     if !has_python() {
         return;

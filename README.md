@@ -110,6 +110,8 @@ cargo build --locked --release
 | `kreal repl [--allow-fs] [--allow-env]` | Start an interactive session |
 | `kreal run app.kr` | Run sandboxed (no filesystem or env access) |
 | `kreal run --allow-fs --allow-env --fuel 100000 app.kr -- a b` | Run with permissions, a fuel cap and arguments |
+| `kreal run --allow-py app.kr` | Let the program call Python with `use py` ([guide](docs/PYTHON.md)) |
+| `kreal fmt [--write \| --check] app.kr` | Format source files |
 | `kreal run app.gec` | Run a compiled `.gec` (or legacy `.krc`) bundle |
 | `kreal test [--json] [--mutate] app.kr` | Run `test` blocks and `example` assertions (with optional mutation testing) |
 | `kreal check [--json] app.kr` | Compile, verify, check clauses, and run provable lints |
@@ -130,7 +132,7 @@ spaces and the final newline, and leaves a file alone if its blocks or
 brackets do not balance:
 
 ```sh
-kreal run --allow-fs tools/fmt.kr -- --write main.kr   # or --check
+kreal fmt --write main.kr   # or --check
 ```
 
 ### Optional native integers (`kreal-jit`)
@@ -171,8 +173,9 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 | `use math` | `math` | `PI`, `E`, `abs`, `sqrt`, `sin`, `cos`, `tan`, `log`, `exp`, `clamp`, `floor`, `ceil`, `round`, `min`, `max`, `pow` |
 | `use bit` | `bit` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr`, `float_bits`, `float_from_bits` |
 | `use json` | `json` | `parse`, `stringify` (depth-, cycle-, and 16 MiB-capped) |
-| `use sys` | `sys` | `args()`, `time_ms()`, gated `env(key)` (`--allow-env`) |
+| `use sys` | `sys` | `args()`, `read_line()`, `write(text)`, `time_ms()`, gated `env(key)` (`--allow-env`) |
 | `use sys.fs` | `fs` | Gated `--allow-fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes` |
+| `use py` | `py` | Calls Python packages with `--allow-py`: `call`, `method`, `get`, `release` |
 | `use random` | `random` | Deterministic seedable PRNG: `seed`, `int`, `float` |
 | `use web.dom` | `dom` | Browser/WASM host: `set_text`, `get_text`, `create`, `set_style`, `clear`, `alert`, `on_click` |
 

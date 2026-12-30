@@ -66,7 +66,7 @@ Ruled out: lifetime syntax and hidden GC pauses. Skipped: explicit allocators, A
 
 ## Backlog
 
-- **Tooling:** `kreald` warm daemon, `--changed`, `@budget`, property tests, a small model checker, seeded hashing, `kreal fmt` (`--cache` and `SKILL.md` exist).
+- **Tooling:** `kreald` warm daemon, `--changed`, `@budget`, property tests, a small model checker, seeded hashing, a Python timeout (`--cache`, `SKILL.md`, `kreal fmt` and the `use py` bridge exist).
 - **`.gec` v4:** per-function chunks, fused compare-and-branch, field superinstructions, carry `provide`.
 - **Hardening:** escape checks on every call, capability capture, overflow fuzzing, cache re-verification, daemon isolation, replay tokens bound to source and compiler version.
 - **Runtime:** two-generation nursery collector, typed lists.

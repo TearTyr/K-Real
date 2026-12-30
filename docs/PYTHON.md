@@ -6,23 +6,60 @@ use py
 print py.call("math.sqrt", [16])                      # 4.0
 print py.call("json.dumps", [{a: 1}], {indent: 2})    # keyword arguments
 print py.call("math.pi")                              # read a value
+
+day = py.call("datetime.date", [2026, 12, 31])        # an object
+print py.method(day, "isoformat")                     # 2026-12-31
+print py.get(day, "year")                             # 2026
+py.release(day)
 ```
 
 ```bash
 kreal run --allow-py script.kr
 ```
 
-`py.call(name, args?, kwargs?)` imports the module part of `name`, then calls the
-result, or returns it when it is not callable. Built-ins need no prefix (`len`).
+| Function | Does |
+|---|---|
+| `py.call(target, args?, kwargs?)` | Imports the module part of a name like `"json.dumps"` and calls the result, or returns it when it is not callable. Built-ins need no prefix (`"len"`). `target` can also be an object. |
+| `py.method(object, name, args?, kwargs?)` | Calls a method |
+| `py.get(object, name)` | Reads an attribute |
+| `py.release(object)` | Lets Python free the object |
 
-- **Security:** Python is not sandboxed. `--allow-py` grants files, network and
-  subprocesses, whatever the other flags say. A `needs` function declares `py`.
-- **Process:** one `python3` child per run, started on first use.
-  `KREAL_PYTHON` picks the interpreter, for example a virtualenv's.
-- **Values:** they cross as JSON: none, bool, numbers, text, lists and maps.
-  Objects, bytes, `inf` and `nan` are errors. There are no object handles yet.
-- **Errors:** Python exceptions arrive as catchable `python: Type: message`.
-  Python's own `print` goes to stderr.
-- **Limits:** replies up to 16 MiB. There is no timeout, and `--fuel` does not
-  stop a long Python call.
-- **Packages:** K-Real never runs `pip`. Install packages yourself.
+## Packages
+
+Install packages yourself with `pip`; K-Real never runs it. `KREAL_PYTHON` picks
+the interpreter, which is how you use a virtual environment that is not active:
+
+```bash
+KREAL_PYTHON=.venv/bin/python kreal run --allow-py script.kr
+```
+
+Tried so far on x86-64 Linux: `tabulate`, `Markdown`, `python-dateutil` and
+`requests` (creating a session). Termux and packages with native code are untested.
+
+## Values
+
+None, bool, float, text, lists and text-keyed maps are copied, and so are
+integers that fit in 64 bits. Tuples become lists. Everything else (objects,
+bytes, big integers, maps with other keys) stays in Python, and K-Real gets a
+map such as `{__py__: 1, type: "date"}` to pass back. `inf` and `nan` are errors.
+
+Useful calls on objects: `py.call("str", [x])`, `py.call("list", [x])`,
+`py.call("operator.getitem", [x, key])`.
+
+Objects are kept until `py.release` or the end of the run, so release them in
+long loops.
+
+## Errors and limits
+
+- Python exceptions arrive as catchable `python: Type: message (file.py:line)`.
+- Python's own output goes to stderr, and its stdin is empty.
+- A call costs roughly 0.1 ms, so pass one big list instead of making many calls.
+- Replies are limited to 16 MiB.
+- There is no timeout, and `--fuel` does not stop a long Python call.
+- If the Python process dies, later calls in that run fail too.
+
+## Security
+
+Python is not sandboxed. `--allow-py` grants files, network and subprocesses,
+whatever the other flags say. Modules in the current folder can be imported. A
+`needs` function that uses `py` must declare it: `needs {py}`.

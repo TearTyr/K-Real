@@ -1214,34 +1214,25 @@ fn normalize_path_str(raw: &str) -> String {
     if is_abs { format!("/{joined}") } else { joined }
 }
 
-/// `use py`: `py.call(name, args?, kwargs?)`. Values cross as JSON.
+/// `use py`: `call`, `method`, `get` and `release` run in `pybridge.py`.
+/// Values cross as JSON; anything else stays in Python behind a handle map.
 pub fn call_py(
     method: &str,
     args: &[Value],
     ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
-    if method != "call" {
+    if !matches!(method, "call" | "method" | "get" | "release") {
         return Err(KError::runtime(
             format!("py has no function '{method}'"),
             line,
         ));
     }
-    if !(1..=3).contains(&args.len()) {
-        return Err(KError::runtime("py.call expected 1 to 3 arguments", line));
-    }
-    let name = as_text(args[0], ctx.arena, ctx.intern, "py.call", line)?.to_string();
-    let mut request = String::from("[");
-    crate::json::push_json_string(&mut request, &name, line)?;
-    for (slot, empty) in [(1, "[]"), (2, "{}")] {
+    let mut request = format!("[\"{method}\"");
+    for &arg in args {
+        let encoded = call_json("stringify", &[arg], ctx, line)?;
         request.push(',');
-        match args.get(slot) {
-            Some(&value) => {
-                let encoded = call_json("stringify", &[value], ctx, line)?;
-                request.push_str(as_text(encoded, ctx.arena, ctx.intern, "py.call", line)?);
-            }
-            None => request.push_str(empty),
-        }
+        request.push_str(as_text(encoded, ctx.arena, ctx.intern, "py", line)?);
     }
     request.push(']');
     let reply = ctx

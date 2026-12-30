@@ -14,11 +14,12 @@ verified by a 3-stage bootstrap (`A == B == C`) in CI.
 ## Logical Layers & Module Dependency Map
 
 Phase 2 removed the four unnecessary cross-layer couplings (`stdlib <-> vm`, `json -> vm`,
-`cache -> gec`, and `emit_arm64`/`emit_x64 -> wasm_emit`). All 36 modules in `src/` now
+`cache -> gec`, and `emit_arm64`/`emit_x64 -> wasm_emit`). All 38 modules in `src/` now
 follow a strict DAG:
 
 ```text
-Leaves:     ast, error, fasthash (incl. crc32), token, provide, testkit, emit_elf64
+Leaves:     ast, error, fasthash (incl. crc32), token, provide, testkit, emit_elf64,
+            sorting, pybridge (native hosts only)
 Front-end:  lexer -> error, token
             parser -> ast, error, lexer, token
             dump -> ast, token
@@ -63,6 +64,8 @@ Remaining intentional cross-layer edges:
 | File | Responsibility | Notes / How to Extend |
 |---|---|---|
 | `src/error.rs` | `KError` (`Lex`, `Parse`, `Compile`, `Runtime`, `Io`), `line:col`. | Return `KError`; never panic on untrusted input. |
+| `src/sorting.rs` | The one stable sort. | Use it instead of `slice::sort*`, which adds 5-20 KB per type. |
+| `src/pybridge.rs`, `src/pybridge.py` | Child process and protocol behind `use py`. | Add operations in `pybridge.py`; see [PYTHON.md](PYTHON.md). |
 | `src/token.rs` | `TokenKind`, `TemplatePart`, keyword lookup. | Add new keywords/operators here first. |
 | `src/lexer.rs` | UTF-8 text -> `Token`s with `line:col`, `#` comments, `{expr}`. | Mirror changes in `compiler/lexer.kr`. |
 | `src/ast.rs` | AST nodes (`Stmt`, `Expr`, `BinOp`, `UnaryOp`, `MatchArm`). | Mirror changes in `compiler/parser.kr`. |
@@ -97,7 +100,7 @@ Remaining intentional cross-layer edges:
 | `src/emit_x64.rs` | SysV AMD64 machine code emitter (incl. `CallSelf1`). | Hardware overflow checks + `ud2` traps. |
 | `src/emit_elf64.rs` | Standalone W^X ELF64 wrapper (zero libc/clang). | Direct exit syscall stub for pure `i64` `main`. |
 | `src/lib.rs` | `Host` trait, `NativeHost`, `BufferHost`, `Session`. | Compiles cleanly on `wasm32-unknown-unknown`. |
-| `src/main.rs` | CLI (`repl`, `run`, `test`, `build`, `check`, `map`, `dump`, `explain`, `dis`). | Sandboxed by default (`--allow-fs`, `--allow-env`). |
+| `src/main.rs` | CLI (`repl`, `run`, `test`, `fmt`, `build`, `check`, `map`, `dump`, `explain`, `dis`). | Sandboxed by default (`--allow-fs`, `--allow-env`, `--allow-py`). |
 | `compiler/*.kr` | Self-hosted lexer, parser, codegen, `.gec` writer, bundler. | Must match Rust byte-for-byte (`A == B == C`). |
 | `crates/kreal-wasm/` | Isolated `cdylib` FFI shim for browser playground. | Enforces 1 MiB source/output and 4,096 DOM op caps. |
 | `crates/kreal-jit/` | Isolated W^X `mmap`/`mprotect` JIT shim (`unsafe` lives here). | Standalone; not yet wired into `kreal` CLI. |

@@ -25,7 +25,7 @@ impl PyBridge {
         };
         for name in names {
             let spawned = Command::new(name)
-                .args(["-X", "utf8", "-u", "-c", SERVER])
+                .args(["-X", "utf8", "-c", SERVER])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn();
@@ -42,7 +42,7 @@ impl PyBridge {
         Err("Python was not found (set KREAL_PYTHON)".to_string())
     }
 
-    /// Sends `[name, args, kwargs]` as one line and reads one reply line.
+    /// Sends one request line and reads one reply line.
     pub fn request(&mut self, line: &str) -> Result<String, String> {
         let lost = || "The Python process stopped".to_string();
         let stdin = self.stdin.as_mut().ok_or_else(lost)?;

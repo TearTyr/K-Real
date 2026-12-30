@@ -1,8 +1,54 @@
-# The Python side of `use py`. Reads [name, args, kwargs] lines, writes {"ok"} or {"err"}.
-import sys, json, importlib
+# The Python side of `use py`. Each request line is ["op", ...args]; each reply
+# line is {"ok": value} or {"err": message}.
+import importlib, json, math, os, sys, traceback
 
-out = sys.stdout
-sys.stdout = sys.stderr
+# Keep the protocol on private descriptors, so Python code that prints or reads
+# stdin (even from C or a subprocess) cannot disturb it.
+requests = os.fdopen(os.dup(0), encoding="utf-8", newline="\n")
+replies = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+null = os.open(os.devnull, os.O_RDONLY)
+os.dup2(null, 0)
+os.dup2(2, 1)
+
+held = {}
+serial = 0
+
+
+def encode(v):
+    global serial
+    if v is None or isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, int) and -(2**63) <= v < 2**63:
+        return int(v)
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            raise ValueError(f"{v} cannot cross to K-Real")
+        return float(v)
+    if isinstance(v, (list, tuple)):
+        return [encode(x) for x in v]
+    if isinstance(v, dict) and all(isinstance(k, str) for k in v):
+        return {k: encode(x) for k, x in v.items()}
+    serial += 1
+    held[serial] = v
+    return {"__py__": serial, "type": type(v).__name__}
+
+
+def decode(v):
+    if isinstance(v, list):
+        return [decode(x) for x in v]
+    if isinstance(v, dict):
+        if "__py__" in v:
+            if v["__py__"] not in held:
+                raise LookupError("this Python object was released")
+            return held[v["__py__"]]
+        return {k: decode(x) for k, x in v.items()}
+    return v
+
+
+def walk(obj, names):
+    for n in names:
+        obj = getattr(obj, n)
+    return obj
 
 
 def resolve(name):
@@ -10,25 +56,43 @@ def resolve(name):
     for i in range(len(parts), 0, -1):
         mod = ".".join(parts[:i])
         try:
-            obj = importlib.import_module(mod)
+            found = importlib.import_module(mod)
         except ModuleNotFoundError as e:
             if e.name is None or not (mod == e.name or mod.startswith(e.name + ".")):
                 raise
             continue
-        for p in parts[i:]:
-            obj = getattr(obj, p)
-        return obj
+        return walk(found, parts[i:])
+    if len(parts) > 1:
+        raise ModuleNotFoundError(f"No module named '{parts[0]}'")
     return getattr(importlib.import_module("builtins"), name)
 
 
-for line in sys.stdin:
+def call(target, args=(), kwargs={}):
+    value = resolve(target) if isinstance(target, str) else target
+    return value(*args, **kwargs) if callable(value) else value
+
+
+def method(obj, name, args=(), kwargs={}):
+    return walk(obj, name.split("."))(*args, **kwargs)
+
+
+def get(obj, name):
+    return walk(obj, name.split("."))
+
+
+def release(obj):
+    for k in [k for k, v in held.items() if v is obj]:
+        del held[k]
+
+
+ops = {"call": call, "method": method, "get": get, "release": release}
+for line in requests:
     try:
-        name, args, kwargs = json.loads(line)
-        value = resolve(name)
-        if callable(value):
-            value = value(*args, **kwargs)
-        reply = json.dumps({"ok": value}, allow_nan=False)
+        op, *args = json.loads(line)
+        reply = {"ok": encode(ops[op](*map(decode, args)))}
     except BaseException as e:
-        reply = json.dumps({"err": type(e).__name__ + ": " + str(e)})
-    out.write(reply + "\n")
-    out.flush()
+        where = traceback.extract_tb(e.__traceback__)[-1]
+        at = "" if where.filename == "<string>" else f" ({os.path.basename(where.filename)}:{where.lineno})"
+        reply = {"err": f"{type(e).__name__}: {e}{at}"}
+    replies.write(json.dumps(reply) + "\n")
+    replies.flush()
