@@ -11,7 +11,14 @@ fi
 branch="${1:-$(git rev-parse --abbrev-ref HEAD)}"
 gh run list --branch "$branch" --limit 5
 
-run_id="$(gh run list --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId')"
+run_id=""
+for _ in 1 2 3 4 5 6; do
+  run_id="$(gh run list --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId' || true)"
+  if [ -n "$run_id" ] && [ "$run_id" != "null" ]; then
+    break
+  fi
+  sleep 5
+done
 if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
   echo "No workflow run found yet for branch '$branch'." >&2
   exit 1

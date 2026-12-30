@@ -2612,10 +2612,13 @@ print "é✓" in "hé✓!"
         exec(src).expect("fused and scan ok"),
         "300|837\n-289.5\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n"
     );
-    let err = exec("a = -9223372036854775807\nb = a - 300\n")
-        .expect_err("K_SUB overflow must fall back");
+    let err =
+        exec("a = -9223372036854775807\nb = a - 300\n").expect_err("K_SUB overflow must fall back");
     assert!(err.contains("overflow") && err.contains("line 2"), "{err}");
     let uninit = exec("while nope < 300:\n    break\nend\n")
         .expect_err("G_K_LT uninit global must fall back");
-    assert!(uninit.contains("nope") && uninit.contains("line 1"), "{uninit}");
+    assert!(
+        uninit.contains("nope") && uninit.contains("line 1"),
+        "{uninit}"
+    );
 }

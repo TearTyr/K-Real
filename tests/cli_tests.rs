@@ -81,18 +81,30 @@ fn init_templates_and_doctor_work() {
     let kept = std::fs::read_to_string(init_dir.join("main.kr")).expect("read");
     assert_eq!(kept, "print 42\n", "kreal init must not overwrite");
 
-    assert!(kreal(&base, &["new", "--template", "cli", "demo_cli"]).status.success());
+    assert!(
+        kreal(&base, &["new", "--template", "cli", "demo_cli"])
+            .status
+            .success()
+    );
     let cli_dir = base.join("demo_cli");
     assert!(kreal(&cli_dir, &["check", "main.kr"]).status.success());
     assert!(kreal(&cli_dir, &["test"]).status.success());
     let greet = kreal(&cli_dir, &["run", "--", "Kai"]);
     assert_eq!(String::from_utf8_lossy(&greet.stdout), "Hello, Kai!\n");
 
-    assert!(kreal(&base, &["new", "--template", "lib", "demo_lib"]).status.success());
+    assert!(
+        kreal(&base, &["new", "--template", "lib", "demo_lib"])
+            .status
+            .success()
+    );
     let lib_dir = base.join("demo_lib");
     assert!(kreal(&lib_dir, &["check", "lib.kr"]).status.success());
     assert!(kreal(&lib_dir, &["test", "lib.kr"]).status.success());
-    assert!(!kreal(&base, &["new", "--template", "bad", "demo_bad"]).status.success());
+    assert!(
+        !kreal(&base, &["new", "--template", "bad", "demo_bad"])
+            .status
+            .success()
+    );
 
     let doc = kreal(&base, &["doctor"]);
     assert!(doc.status.success());

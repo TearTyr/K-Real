@@ -342,7 +342,11 @@ fn run_doctor(rest: &[String]) -> Result<(), String> {
         return Err("Usage: kreal doctor".to_string());
     }
     println!("K-Real doctor v{VERSION}");
-    println!("  [ok] platform: {}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    println!(
+        "  [ok] platform: {}-{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
     let is_termux = std::env::var_os("TERMUX_VERSION").is_some()
         || std::env::var("PREFIX").is_ok_and(|p| p.contains("/com.termux/"));
     if is_termux {
@@ -366,7 +370,15 @@ fn run_doctor(rest: &[String]) -> Result<(), String> {
         if has_manifest { "yes" } else { "no" },
         if has_main { "yes" } else { "no" }
     );
-    for tool in ["git", "python3", "pip3", "cargo", "node", "ffmpeg", "kreal-jit"] {
+    for tool in [
+        "git",
+        "python3",
+        "pip3",
+        "cargo",
+        "node",
+        "ffmpeg",
+        "kreal-jit",
+    ] {
         match find_on_path(tool) {
             Some(path) => println!("  [ok] {tool}: {}", path.display()),
             None => println!("  [missing] {tool}: not found on PATH"),
