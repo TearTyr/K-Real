@@ -90,6 +90,15 @@ end
 
 ## Install & CLI Usage
 
+Start a project (`run` and `test` use `main.kr` when no file is given):
+
+```sh
+kreal new hello
+cd hello
+kreal run
+kreal test
+```
+
 Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`, `kreal_wasm.wasm`, `SHA256SUMS.txt`) from [Releases](https://github.com/TearTyr/K-Real/releases), or build from source (Rust 1.88+, edition 2024):
 
 ```bash

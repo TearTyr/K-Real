@@ -63,6 +63,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("test") => run_test_cmd(&args[2..]),
+        Some("new") => new_project(&args[2..]),
         Some("build") => {
             let (input, output, target, json, cache_dir) =
                 parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
@@ -190,6 +191,35 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     }
 }
 
+const NEW_MAIN: &str = r#"when greet(name):
+    return "Hello, {name}!"
+end
+
+print greet("world")
+
+test "greet uses the name":
+    assert greet("Ada") == "Hello, Ada!"
+end
+"#;
+
+/// `kreal new <dir>`: a project that runs and tests straight away.
+fn new_project(rest: &[String]) -> Result<(), String> {
+    let [dir] = rest else {
+        return Err("Usage: kreal new <dir>".to_string());
+    };
+    if dir.starts_with('-') {
+        return Err("Usage: kreal new <dir>".to_string());
+    }
+    let fail = |e: std::io::Error| format!("IoError — Could not create '{dir}': {e}");
+    let root = std::path::Path::new(dir);
+    // `create_dir` refuses an existing path, so nothing is ever overwritten.
+    fs::create_dir(root).map_err(fail)?;
+    fs::write(root.join("main.kr"), NEW_MAIN).map_err(fail)?;
+    fs::write(root.join(".gitignore"), "*.gec\n*.wasm\n").map_err(fail)?;
+    println!("Created {dir}. Next: cd {dir}, then kreal run or kreal test");
+    Ok(())
+}
+
 fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
     let mut path: Option<&str> = None;
     let mut allow_fs = false;
@@ -220,9 +250,8 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let path = path.ok_or_else(|| {
-        KError::io("Missing file path for 'kreal run [--allow-fs] [--allow-env] [--fuel N] <file>'")
-    })?;
+    // With no file, `run` and `test` use the project's entry point.
+    let path = path.unwrap_or("main.kr");
     Ok(RunConfig {
         path,
         allow_fs,
@@ -779,7 +808,7 @@ fn print_guide() {
     println!("Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom");
     println!("Builtins: len type_of text num range input");
     println!("Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB");
-    println!("CLI:     run test(--json|--mutate) build(--target ...|--cache dir|--json)");
+    println!("CLI:     new run test(--json|--mutate) build(--target ...|--cache dir|--json)");
     println!("         check(--json) map(--sig|--own|--caps|--diff) explain dis repl");
     println!("         dump(--tokens|--ast|--ir|--lir|--asm|--x64) version help guide");
 }
@@ -788,9 +817,10 @@ fn print_help() {
     println!("K-Real (kreal) v{VERSION} — \"How you say it is how you code it.\"");
     println!();
     println!("Usage:");
+    println!("  kreal new <dir>");
     println!("  kreal repl [--allow-fs] [--allow-env]");
-    println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] <file.kr|.gec|.krc> [-- args...]");
-    println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] [--mutate] <file.kr>");
+    println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] [file.kr|.gec|.krc] [-- args...]");
+    println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] [--mutate] [file.kr]");
     println!(
         "  kreal build [--target gec|wasm|elf-arm64|elf-x64] [--cache dir] [--json] <file> [-o out]"
     );
