@@ -3027,7 +3027,6 @@ impl Vm {
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
     fn call_named(
         &mut self,
         callee: Value,
