@@ -540,7 +540,7 @@ impl Host for RecordingHost {
 
 fn combined_bundle_hash(entry_hash: &str, deps: &[(String, String)]) -> String {
     let mut sorted = deps.to_vec();
-    sorted.sort();
+    kreal::sorting::sort_by(&mut sorted, |a, b| a < b);
     let mut buf = format!("{entry_hash}\n");
     for (path, hash) in sorted {
         buf.push_str(&hash);
@@ -626,7 +626,7 @@ fn build_bytes(
             let _ = fs::write(format!("{dir}/{key}.krs"), encoded);
             if !recorder.deps.is_empty() {
                 let mut sorted = recorder.deps;
-                sorted.sort();
+                kreal::sorting::sort_by(&mut sorted, |a, b| a < b);
                 let mut deps_buf = format!("{key}\n");
                 for (path, dhash) in sorted {
                     deps_buf.push_str(&dhash);

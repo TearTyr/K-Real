@@ -250,7 +250,7 @@ impl Host for Provided<'_> {
                 0,
             ));
         }
-        names.sort();
+        crate::sorting::sort_names(&mut names);
         names.dedup();
         Ok(names)
     }

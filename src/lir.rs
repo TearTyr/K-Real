@@ -100,7 +100,8 @@ pub fn lower_to_lir(ssa: &SsaFunc) -> LirFunc {
             });
         }
     }
-    intervals.sort_by_key(|iv| (iv.start, iv.id.0));
+    // Built in id order, so a stable sort by start also orders equal starts by id.
+    crate::sorting::sort_by(&mut intervals, |a, b| a.start < b.start);
 
     let mut locs = vec![LirLoc::Spill(0); n];
     let mut free_regs: Vec<u8> = (0..LIR_NUM_REGS).rev().collect();
@@ -124,8 +125,7 @@ pub fn lower_to_lir(ssa: &SsaFunc) -> LirFunc {
             if reg + 1 > max_reg_used {
                 max_reg_used = reg + 1;
             }
-            active.push((idx, reg));
-            active.sort_by_key(|&(aidx, _)| intervals[aidx].end);
+            insert_by_end(&mut active, &intervals, (idx, reg));
         } else if let Some(&(last_aidx, last_reg)) = active.last()
             && intervals[last_aidx].end > cur.end
         {
@@ -135,8 +135,7 @@ pub fn lower_to_lir(ssa: &SsaFunc) -> LirFunc {
             locs[intervals[last_aidx].id.0 as usize] = LirLoc::Spill(spill_id);
             locs[cur.id.0 as usize] = LirLoc::Reg(last_reg);
             active.pop();
-            active.push((idx, last_reg));
-            active.sort_by_key(|&(aidx, _)| intervals[aidx].end);
+            insert_by_end(&mut active, &intervals, (idx, last_reg));
         } else {
             let spill_id = spill_slots;
             spill_slots += 1;
@@ -174,6 +173,13 @@ pub fn lower_to_lir(ssa: &SsaFunc) -> LirFunc {
         deopt_snapshots,
         ssa: ssa.clone(),
     }
+}
+
+/// Keeps `active` ordered by where each interval ends.
+fn insert_by_end(active: &mut Vec<(usize, u8)>, intervals: &[LiveInterval], item: (usize, u8)) {
+    let end = intervals[item.0].end;
+    let at = active.partition_point(|&(aidx, _)| intervals[aidx].end <= end);
+    active.insert(at, item);
 }
 
 pub fn dump_lir(func: &LirFunc) -> String {

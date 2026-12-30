@@ -189,7 +189,7 @@ impl Host for OverlayHost {
             })
             .cloned()
             .collect();
-        names.sort();
+        crate::sorting::sort_names(&mut names);
         Ok(names)
     }
 

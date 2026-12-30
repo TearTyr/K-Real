@@ -27,6 +27,7 @@ pub mod provide;
 mod pybridge;
 pub mod regcode;
 pub mod shape;
+pub mod sorting;
 pub mod ssa;
 pub mod stdlib;
 pub mod store;
@@ -479,7 +480,7 @@ impl Host for NativeHost {
                 entry.map_err(|e| KError::runtime(format!("Directory read error: {e}"), 0))?;
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
-        names.sort();
+        sorting::sort_names(&mut names);
         Ok(names)
     }
 
@@ -800,7 +801,7 @@ impl Host for BufferHost {
             })
             .cloned()
             .collect();
-        names.sort();
+        sorting::sort_names(&mut names);
         Ok(names)
     }
 

@@ -1452,22 +1452,29 @@ fn sort_values(
         {
             return Err(KError::runtime("Cannot sort list containing NaN", line));
         }
-        // Equal integers are indistinguishable, so an all-integer list can use
-        // the faster unstable sort. Mixed lists stay stable: `1` and `1.0` differ.
-        if items.iter().all(|v| matches!(v, Value::Int(_))) {
+        // Equal keys mean equal values, so these lists can use the faster
+        // unstable sort. Mixed lists stay stable (`1` and `1.0` differ), and so
+        // do lists with `-0.0`, which equals `0.0` but prints differently.
+        let ints = items.iter().all(|v| matches!(v, Value::Int(_)));
+        let floats = items
+            .iter()
+            .all(|v| matches!(v, Value::Float(f) if f.to_bits() != (-0.0_f64).to_bits()));
+        if ints || floats {
             items.sort_unstable_by_key(|v| match v {
                 Value::Int(i) => *i,
+                Value::Float(f) => float_sort_key(*f),
                 _ => 0,
             });
-        } else {
-            items.sort_by(|&a, &b| cmp_numbers_exact(a, b));
+            return Ok(());
         }
-        Ok(())
-    } else if all_text {
-        items.sort_by(|&a, &b| {
-            let sa = arena.str_of(a, intern).unwrap_or("");
-            let sb = arena.str_of(b, intern).unwrap_or("");
-            sa.cmp(sb)
+    }
+    if all_num || all_text {
+        crate::sorting::merge_sort(items, |a, b| {
+            if all_text {
+                arena.str_of(a, intern) < arena.str_of(b, intern)
+            } else {
+                cmp_numbers_exact(a, b) == Ordering::Less
+            }
         });
         Ok(())
     } else {
@@ -1476,6 +1483,12 @@ fn sort_values(
             line,
         ))
     }
+}
+
+/// Orders non-NaN floats like `f64::total_cmp`.
+fn float_sort_key(f: f64) -> i64 {
+    let bits = f.to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
 }
 
 fn cmp_numbers_exact(a: Value, b: Value) -> Ordering {

@@ -123,7 +123,7 @@ fn fn_caps(
         });
         if writes && !uses.contains(&"io") {
             uses.push("io");
-            uses.sort_unstable();
+            crate::sorting::merge_sort(&mut uses, |a, b| a < b);
         }
         out.push((name.clone(), uses));
     }
@@ -158,6 +158,13 @@ pub fn report(stmts: &[Stmt], direct: &crate::store::ModuleSummary) -> String {
     out
 }
 
+type FnCaps = (String, Vec<&'static str>);
+
+fn find_caps<'a>(caps: &'a [FnCaps], name: &str) -> Option<&'a Vec<&'static str>> {
+    let at = caps.binary_search_by(|c| c.0.as_str().cmp(name)).ok()?;
+    Some(&caps[at].1)
+}
+
 /// Compares direct capabilities of top-level functions between two revisions.
 /// Returns `(formatted_diff, widened)` where `widened` is true if any function
 /// gained a capability (including a newly added function that uses one).
@@ -167,14 +174,20 @@ pub fn diff_caps(
     new_stmts: &[Stmt],
     new_sum: &crate::store::ModuleSummary,
 ) -> (String, bool) {
-    let old_map: std::collections::BTreeMap<String, Vec<&'static str>> =
-        fn_caps(old_stmts, old_sum).into_iter().collect();
-    let new_map: std::collections::BTreeMap<String, Vec<&'static str>> =
-        fn_caps(new_stmts, new_sum).into_iter().collect();
+    // Sorted by name; a redefined function keeps its last definition.
+    let by_name = |stmts, sum| {
+        let mut caps = fn_caps(stmts, sum);
+        caps.reverse();
+        crate::sorting::sort_by(&mut caps, |a, b| a.0 < b.0);
+        caps.dedup_by(|b, a| a.0 == b.0);
+        caps
+    };
+    let old_caps = by_name(old_stmts, old_sum);
+    let new_caps = by_name(new_stmts, new_sum);
     let mut out = String::new();
     let mut widened = false;
-    for (name, new_uses) in &new_map {
-        match old_map.get(name) {
+    for (name, new_uses) in &new_caps {
+        match find_caps(&old_caps, name) {
             None if !new_uses.is_empty() => {
                 widened = true;
                 out.push_str(&format!("+ {name}  {{{}}}\n", new_uses.join(", ")));
@@ -197,8 +210,8 @@ pub fn diff_caps(
             _ => {}
         }
     }
-    for (name, old_uses) in &old_map {
-        if !new_map.contains_key(name) && !old_uses.is_empty() {
+    for (name, old_uses) in &old_caps {
+        if find_caps(&new_caps, name).is_none() && !old_uses.is_empty() {
             out.push_str(&format!("- {name}  {{{}}}\n", old_uses.join(", ")));
         }
     }

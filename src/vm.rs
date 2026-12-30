@@ -497,7 +497,7 @@ impl Vm {
                 ));
             }
         }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        crate::sorting::sort_by(&mut entries, |a, b| a.0 < b.0);
         entries
     }
 

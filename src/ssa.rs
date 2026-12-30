@@ -1065,7 +1065,7 @@ fn collect_leaders(code: &[u32]) -> Vec<usize> {
         }
         ip = next;
     }
-    leaders.sort_unstable();
+    crate::sorting::merge_sort(&mut leaders, |a, b| a < b);
     leaders.dedup();
     leaders
 }

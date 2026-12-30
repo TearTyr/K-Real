@@ -3,6 +3,7 @@ use std::fmt::Write;
 
 use crate::ast::{AssignTarget, Expr, ExprKind, Param, Stmt, StmtKind, TemplateExpr};
 use crate::error::KError;
+use crate::fasthash::FastMap;
 use crate::json::push_json_string;
 
 /// Inferred escape/ownership classification without user-written lifetime syntax.
@@ -75,8 +76,8 @@ pub fn summarize_ownership(report: &[FnOwnership]) -> OwnershipSummary {
     summary
 }
 
-fn collect_fn_params(stmts: &[Stmt]) -> BTreeMap<String, Vec<String>> {
-    let mut params_map = BTreeMap::new();
+fn collect_fn_params(stmts: &[Stmt]) -> FastMap<String, Vec<String>> {
+    let mut params_map = FastMap::default();
     for stmt in stmts {
         if let StmtKind::Function { name, params, .. } = &stmt.kind {
             params_map.insert(
@@ -90,9 +91,9 @@ fn collect_fn_params(stmts: &[Stmt]) -> BTreeMap<String, Vec<String>> {
 
 /// Computes fixed-point parameter-escape summaries for top-level functions.
 /// Entry `i` is `true` if parameter `i` may escape (returned, stored, captured, or forwarded).
-pub fn analyze_ownership_summaries(stmts: &[Stmt]) -> BTreeMap<String, Vec<bool>> {
+pub fn analyze_ownership_summaries(stmts: &[Stmt]) -> FastMap<String, Vec<bool>> {
     let fn_params = collect_fn_params(stmts);
-    let mut summaries: BTreeMap<String, Vec<bool>> = fn_params
+    let mut summaries: FastMap<String, Vec<bool>> = fn_params
         .iter()
         .map(|(n, ps)| (n.clone(), vec![false; ps.len()]))
         .collect();
@@ -151,7 +152,7 @@ pub fn analyze_ownership(stmts: &[Stmt]) -> Vec<FnOwnership> {
             _ => {}
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    crate::sorting::sort_by(&mut out, |a, b| a.name < b.name);
     out
 }
 
@@ -212,8 +213,8 @@ fn analyze_fn(
     name: &str,
     params: &[Param],
     body: &[Stmt],
-    fn_params: &BTreeMap<String, Vec<String>>,
-    summaries: &BTreeMap<String, Vec<bool>>,
+    fn_params: &FastMap<String, Vec<String>>,
+    summaries: &FastMap<String, Vec<bool>>,
 ) -> FnOwnership {
     let mut st = State {
         vars: BTreeMap::new(),
@@ -254,8 +255,8 @@ fn analyze_fn(
 
 struct State<'a> {
     vars: BTreeMap<String, Flags>,
-    fn_params: &'a BTreeMap<String, Vec<String>>,
-    summaries: &'a BTreeMap<String, Vec<bool>>,
+    fn_params: &'a FastMap<String, Vec<String>>,
+    summaries: &'a FastMap<String, Vec<bool>>,
 }
 
 impl State<'_> {

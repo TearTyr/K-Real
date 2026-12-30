@@ -254,7 +254,7 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                     }
                     mparts.push(msig);
                 }
-                mparts.sort();
+                crate::sorting::sort_names(&mut mparts);
                 let iface = format!("model {name}({}) [{}]", fparts.join(","), mparts.join(";"));
                 Some(SymbolInfo {
                     name: name.clone(),
@@ -307,7 +307,9 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
         }
     }
 
-    symbols.sort_by(|a, b| (a.kind, a.name.as_str()).cmp(&(b.kind, b.name.as_str())));
+    crate::sorting::sort_by(&mut symbols, |a, b| {
+        (a.kind, a.name.as_str()) < (b.kind, b.name.as_str())
+    });
     let mut iface_buf = String::new();
     for s in &symbols {
         let _ = writeln!(iface_buf, "{} {} {}", s.kind, s.name, s.iface_hash);
