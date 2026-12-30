@@ -343,7 +343,9 @@ fn emit_op(
         }
         SsaOp::Div(a, b) => {
             load_pair(code, lir, local_slots, reg_spill_base, a, b);
-            emit_div_guards(code, fixups);
+            if !is_const_pos_int(lir, b) {
+                emit_div_guards(code, fixups);
+            }
             code.extend_from_slice(&[0x48, 0x99]);
             emit_idiv_r(code, R10);
             emit_test_rr(code, RDX, RDX);
@@ -352,7 +354,9 @@ fn emit_op(
         }
         SsaOp::Mod(a, b) => {
             load_pair(code, lir, local_slots, reg_spill_base, a, b);
-            emit_div_guards(code, fixups);
+            if !is_const_pos_int(lir, b) {
+                emit_div_guards(code, fixups);
+            }
             code.extend_from_slice(&[0x48, 0x99]);
             emit_idiv_r(code, R10);
             store_val(code, local_slots, reg_spill_base, dst, RDX);
@@ -392,6 +396,10 @@ fn load_pair(
 ) {
     load_val(code, local_slots, reg_spill_base, loc_of(lir, a), RAX);
     load_val(code, local_slots, reg_spill_base, loc_of(lir, b), R10);
+}
+
+fn is_const_pos_int(lir: &LirFunc, id: SsaId) -> bool {
+    matches!(lir.ssa.insts.get(id.0 as usize), Some(SsaOp::ConstInt(k)) if *k > 0)
 }
 
 fn emit_div_guards(code: &mut Vec<u8>, fixups: &mut Vec<PendingFixup>) {

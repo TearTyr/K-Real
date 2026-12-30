@@ -1401,7 +1401,7 @@ impl Vm {
                     let ic_id = (aux >> 16) as usize;
                     let const_idx = (aux & 0xffff) as usize;
                     if self.set_field_fast(cur_func, ic_id, obj, val) {
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.set_field_slow(cur_func, ic_id, const_idx, obj, val, line)
@@ -1486,7 +1486,7 @@ impl Vm {
                         && let Some(slot) = list.get_mut(i as usize)
                     {
                         *slot = val;
-                        Ok(())
+                        continue;
                     } else {
                         let line = self.line_of(cur_func, inst_ip);
                         self.set_index(obj, idx, val, line)
@@ -1703,7 +1703,7 @@ impl Vm {
                 OP_STORE_UPVAL => {
                     let val = self.regs[cur_base + a];
                     self.write_upvalue(cur_closure, b, val);
-                    Ok(())
+                    continue;
                 }
                 OP_CLOSE_UPVALS => {
                     self.close_upvalues(cur_base + a);
@@ -1806,6 +1806,7 @@ impl Vm {
                     {
                         self.loops.push(LoopState::Range { next, end });
                         ip = aux as usize;
+                        continue;
                     }
                     Ok(())
                 }
