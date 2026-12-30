@@ -117,7 +117,8 @@ cargo build --locked --release
 ### Optional native integers (`kreal-jit`)
 
 On Linux and Android (x86-64 and ARM64), `kreal-jit` runs a `.kr` file with
-integer-only, one-argument functions compiled to native code:
+integer-only functions of at most one argument (including `range` loops)
+compiled to native code:
 
 ```sh
 cargo build --release --manifest-path crates/kreal-jit/Cargo.toml

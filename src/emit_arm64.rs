@@ -55,7 +55,7 @@ pub fn emit_arm64_func(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     emit(lir, false)
 }
 
-/// Like [`emit_arm64_func`], but for one-parameter functions that must never crash:
+/// Like [`emit_arm64_func`], but for functions of at most one parameter that must never crash:
 /// the code takes `(arg, depth)` and returns `(value, trapped)` in `x0:x1`.
 pub fn emit_arm64_checked(lir: &LirFunc) -> Result<Vec<u8>, KError> {
     emit(lir, true)
@@ -69,8 +69,12 @@ fn emit(lir: &LirFunc, checked: bool) -> Result<Vec<u8>, KError> {
             0,
         ));
     }
-    if checked && lir.param_len != 1 {
-        return Err(KError::compile("checked code takes one parameter", 0, 0));
+    if checked && lir.param_len > 1 {
+        return Err(KError::compile(
+            "checked code takes at most one parameter",
+            0,
+            0,
+        ));
     }
     if lir.param_len > 8 {
         return Err(KError::compile(

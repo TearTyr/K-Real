@@ -316,7 +316,7 @@ pub struct TestReport {
 pub trait NativeCalls {
     /// Returns `None` to have the VM run the call, for instance when native
     /// code would overflow or go more than `depth` calls deep.
-    fn call(&mut self, func_id: u32, arg: i64, depth: usize) -> Option<i64>;
+    fn call(&mut self, func_id: u32, arg: Option<i64>, depth: usize) -> Option<i64>;
 }
 
 pub struct Vm {
@@ -1238,12 +1238,15 @@ impl Vm {
                     self.frames[frame_idx].ip = ip;
                     let callee = self.regs[cur_base + a];
                     if let Some(native) = self.native.as_mut()
-                        && b == 1
                         && !has_fuel
                         && let Value::Fn(id) = callee
-                        && let Value::Int(n) = self.regs[cur_base + a + 1]
+                        && let Some(arg) = match (b, self.regs.get(cur_base + a + 1)) {
+                            (0, _) => Some(None),
+                            (1, Some(&Value::Int(n))) => Some(Some(n)),
+                            _ => None,
+                        }
                         && let depth = MAX_CALL_DEPTH.saturating_sub(self.frames.len())
-                        && let Some(out) = native.call(id.0, n, depth)
+                        && let Some(out) = native.call(id.0, arg, depth)
                     {
                         self.regs[cur_base + c] = Value::Int(out);
                         continue;
