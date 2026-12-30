@@ -2622,3 +2622,120 @@ print "é✓" in "hé✓!"
         "{uninit}"
     );
 }
+
+#[test]
+fn track3_sys_io_exit_monotonic_and_path_module() {
+    let mut host = BufferHost::new();
+    host.inputs.push_back("first".to_string());
+    let src = r#"
+use sys
+use path
+print sys.read_line()
+print sys.read_line()
+print sys.monotonic_ms()
+sys.eprint("err line")
+print path.normalize("a/b/../c\\d")
+print path.join("a/b", "c.kr")
+print path.join("a/b", "/root.kr")
+print path.dirname("a/b/c.kr")
+print path.dirname("/c.kr")
+print path.basename("a/b/")
+print path.ext("a/b/c.kr")
+print path.ext(".gitignore")
+"#;
+    run_source(src, &mut host).expect("sys and path ok");
+    assert_eq!(
+        host.output,
+        "first\nnone\n0.0\na/c/d\na/b/c.kr\n/root.kr\na/b\n/\nb\nkr\n\n"
+    );
+    assert_eq!(host.stderr, "err line\n");
+
+    let exit_src = r#"
+use sys
+try:
+    defer print "skip"
+    sys.exit(7)
+catch e:
+    print "caught"
+end
+"#;
+    let mut ehost = BufferHost::new();
+    let err = run_source(exit_src, &mut ehost).expect_err("exit must unwind");
+    assert_eq!(err.exit_code(), Some(7));
+    assert_eq!(ehost.output, "");
+
+    assert_eq!(
+        needs_check("use path\nwhen f(a, b) needs {}:\n    return path.join(a, b)\nend\n"),
+        Ok(())
+    );
+}
+
+#[test]
+fn track3_fs_metadata_mkdir_remove_and_read_lines() {
+    let src = r#"
+use sys.fs
+
+test "fs helpers work under provide {fs}" provide {fs}:
+    fs.mkdir("sub")
+    assert fs.is_dir("sub")
+    fs.write("sub/data.txt", "alpha\r\nbeta\ngamma\n")
+    assert fs.size("sub/data.txt") == 17
+    assert fs.read_lines("sub/data.txt") == ["alpha", "beta", "gamma"]
+    fs.remove("sub/data.txt")
+    assert not fs.exists("sub/data.txt")
+    fs.remove("sub")
+    assert not fs.is_dir("sub")
+end
+"#;
+    let mut host = BufferHost::new();
+    let report = kreal::run_tests_source(src, &mut host, None).expect("tests run");
+    assert_eq!(report.passed, 1, "{:?}", report.failed);
+
+    let mut locked = BufferHost::new();
+    locked.allow_fs = false;
+    let err = run_source("use sys.fs\nfs.mkdir(\"x\")\n", &mut locked).expect_err("blocked");
+    assert!(err.to_string().contains("--allow-fs"));
+}
+
+#[test]
+fn track4_model_method_needs_and_fails_clauses() {
+    let ok = concat!(
+        "use sys.fs\n",
+        "model Store:\n",
+        "    path\n",
+        "    when load() needs {fs} fails {missing}:\n",
+        "        if not fs.exists(self.path):\n",
+        "            raise \"missing: gone\"\n",
+        "        end\n",
+        "        return fs.read(self.path)\n",
+        "    end\n",
+        "end\n",
+        "when read_it(s) needs {fs} fails {missing}:\n",
+        "    return s.load()\n",
+        "end\n",
+    );
+    assert_eq!(needs_check(ok), Ok(()));
+
+    let missing_cap = concat!(
+        "use sys.fs\n",
+        "model Store:\n",
+        "    when load() needs {fs} fails {}:\n",
+        "        return fs.read(\"a\")\n",
+        "    end\n",
+        "end\n",
+        "when read_it(s) needs {} fails {}:\n",
+        "    return s.load()\n",
+        "end\n",
+    );
+    assert!(needs_check(missing_cap).is_err());
+
+    let multi_partial = concat!(
+        "model A:\n    when go() needs {fs}:\n        return 1\n    end\nend\n",
+        "model B:\n    when go() needs {io}:\n        print 2\n    end\nend\n",
+        "when run(x) needs {fs}:\n    return x.go()\nend\n",
+    );
+    assert!(needs_check(multi_partial).is_err());
+
+    let bad_body = "model Bad:\n    when say() needs {}:\n        print 1\n    end\nend\n";
+    assert!(needs_check(bad_body).is_err());
+}

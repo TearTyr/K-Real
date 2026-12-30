@@ -808,6 +808,49 @@ pub fn call_sys(
             expect_argc("sys.time_ms", 0, args.len(), line)?;
             Ok(Value::Float(ctx.host.time_ms()))
         }
+        "monotonic_ms" => {
+            expect_argc("sys.monotonic_ms", 0, args.len(), line)?;
+            Ok(Value::Float(ctx.host.monotonic_ms()))
+        }
+        "eprint" => {
+            expect_argc("sys.eprint", 1, args.len(), line)?;
+            let mut text = ctx.arena.display_raw(args[0], ctx.intern, ctx.shapes);
+            text.push('\n');
+            ctx.host.write_err(&text);
+            Ok(Value::None)
+        }
+        "read_line" => {
+            expect_argc("sys.read_line", 0, args.len(), line)?;
+            match ctx
+                .host
+                .read_stdin_line()
+                .map_err(|e| KError::runtime(e.message, line))?
+            {
+                Some(s) => ctx.arena.alloc_text(s, line),
+                None => Ok(Value::None),
+            }
+        }
+        "exit" => {
+            let code = match args.len() {
+                0 => 0,
+                1 => {
+                    let n = as_int(args[0], ctx.arena, "sys.exit", line)?;
+                    i32::try_from(n)
+                        .ok()
+                        .filter(|&c| (0..=255).contains(&c))
+                        .ok_or_else(|| {
+                            KError::runtime("sys.exit code must be between 0 and 255", line)
+                        })?
+                }
+                got => {
+                    return Err(KError::runtime(
+                        format!("sys.exit expected 0 or 1 argument(s), got {got}"),
+                        line,
+                    ));
+                }
+            };
+            Err(KError::exit(code, line))
+        }
         _ => Err(KError::runtime(
             format!("sys has no function '{method}'"),
             line,
@@ -1010,10 +1053,159 @@ pub fn call_fs(
             }
             ctx.arena.alloc_list(list, line)
         }
+        "read_lines" => {
+            expect_argc("fs.read_lines", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.read_lines", line)?;
+            let raw = ctx
+                .host
+                .fs_read(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            let mut out = Vec::new();
+            for l in raw.lines() {
+                out.push(ctx.arena.alloc_text_str(l, line)?);
+            }
+            ctx.arena.alloc_list(out, line)
+        }
+        "is_dir" => {
+            expect_argc("fs.is_dir", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.is_dir", line)?;
+            let is_dir = ctx
+                .host
+                .fs_is_dir(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            Ok(Value::Bool(is_dir))
+        }
+        "size" => {
+            expect_argc("fs.size", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.size", line)?;
+            let sz = ctx
+                .host
+                .fs_size(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            let sz_i64 = i64::try_from(sz)
+                .map_err(|_| KError::runtime("File size exceeds int range", line))?;
+            Ok(Value::Int(sz_i64))
+        }
+        "mkdir" => {
+            expect_argc("fs.mkdir", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.mkdir", line)?;
+            ctx.host
+                .fs_mkdir(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            Ok(Value::None)
+        }
+        "remove" => {
+            expect_argc("fs.remove", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.remove", line)?;
+            ctx.host
+                .fs_remove(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            Ok(Value::None)
+        }
         _ => Err(KError::runtime(
             format!("fs has no function '{method}'"),
             line,
         )),
+    }
+}
+
+/// `use path`: pure cross-platform path helpers (no host access).
+pub fn call_path(
+    method: &str,
+    args: &[Value],
+    ctx: &mut RtCtx<'_>,
+    line: usize,
+) -> Result<Value, KError> {
+    match method {
+        "normalize" => {
+            expect_argc("path.normalize", 1, args.len(), line)?;
+            let raw = as_text(args[0], ctx.arena, ctx.intern, "path.normalize", line)?;
+            let out = normalize_path_str(raw);
+            ctx.arena.alloc_text(out, line)
+        }
+        "join" => {
+            expect_argc("path.join", 2, args.len(), line)?;
+            let a = as_text(args[0], ctx.arena, ctx.intern, "path.join", line)?;
+            let b = as_text(args[1], ctx.arena, ctx.intern, "path.join", line)?;
+            let out = if a.is_empty() || b.starts_with(['/', '\\']) {
+                normalize_path_str(b)
+            } else {
+                normalize_path_str(&format!("{a}/{b}"))
+            };
+            ctx.arena.alloc_text(out, line)
+        }
+        "dirname" => {
+            expect_argc("path.dirname", 1, args.len(), line)?;
+            let raw = as_text(args[0], ctx.arena, ctx.intern, "path.dirname", line)?;
+            let norm = raw.replace('\\', "/");
+            let trimmed = if norm == "/" {
+                "/"
+            } else {
+                norm.trim_end_matches('/')
+            };
+            let dir = match trimmed.rsplit_once('/') {
+                Some(("", _)) => "/",
+                Some((parent, _)) => parent,
+                None => "",
+            };
+            ctx.arena.alloc_text_str(dir, line)
+        }
+        "basename" => {
+            expect_argc("path.basename", 1, args.len(), line)?;
+            let raw = as_text(args[0], ctx.arena, ctx.intern, "path.basename", line)?;
+            let norm = raw.replace('\\', "/");
+            let trimmed = if norm == "/" {
+                "/"
+            } else {
+                norm.trim_end_matches('/')
+            };
+            let base = trimmed.rsplit_once('/').map_or(trimmed, |(_, name)| name);
+            ctx.arena.alloc_text_str(base, line)
+        }
+        "ext" => {
+            expect_argc("path.ext", 1, args.len(), line)?;
+            let raw = as_text(args[0], ctx.arena, ctx.intern, "path.ext", line)?;
+            let norm = raw.replace('\\', "/");
+            let trimmed = norm.trim_end_matches('/');
+            let base = trimmed.rsplit_once('/').map_or(trimmed, |(_, name)| name);
+            let ext = match base.rsplit_once('.') {
+                Some(("", _)) | None => "",
+                Some((_, e)) => e,
+            };
+            ctx.arena.alloc_text_str(ext, line)
+        }
+        _ => Err(KError::runtime(
+            format!("path has no function '{method}'"),
+            line,
+        )),
+    }
+}
+
+fn normalize_path_str(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let is_abs = norm.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in norm.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|&s| s != "..") {
+                    parts.pop();
+                } else if !is_abs {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return if is_abs { "/" } else { "." }.to_string();
+    }
+    let joined = parts.join("/");
+    if is_abs {
+        format!("/{joined}")
+    } else {
+        joined
     }
 }
 

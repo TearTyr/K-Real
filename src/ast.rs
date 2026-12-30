@@ -102,6 +102,10 @@ pub struct ModelField {
 pub struct ModelMethod {
     pub name: String,
     pub params: Vec<Param>,
+    /// Declared capabilities; `None` means no `needs` clause.
+    pub needs: Option<Vec<String>>,
+    /// Error tags the method may raise; `None` means no `fails` clause.
+    pub fails: Option<Vec<String>>,
     pub body: Vec<Stmt>,
     pub line: usize,
 }

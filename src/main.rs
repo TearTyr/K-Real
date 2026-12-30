@@ -10,7 +10,7 @@ use kreal::gec::{decode_gec, encode_gec, is_gec_bytes};
 use kreal::lexer::Lexer;
 use kreal::token::TokenKind;
 use kreal::value::Value;
-use kreal::{NativeHost, Session, disassemble_source, run_file_source};
+use kreal::{Host, NativeHost, Session, disassemble_source};
 use kreal::{dump, parser};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -25,43 +25,56 @@ struct RunConfig<'a> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if let Err(msg) = dispatch(&args) {
-        eprint!("{msg}");
-        if !msg.ends_with('\n') {
-            eprintln!();
+    match dispatch_exit(&args) {
+        Ok(code) => code,
+        Err(msg) => {
+            eprint!("{msg}");
+            if !msg.ends_with('\n') {
+                eprintln!();
+            }
+            ExitCode::FAILURE
         }
-        return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
+}
+
+fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
+    if args.get(1).map(String::as_str) == Some("run") {
+        let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
+        let bytes = fs::read(cfg.path)
+            .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
+        let mut host = NativeHost::with_entry(
+            cfg.allow_fs,
+            cfg.allow_env,
+            cfg.script_args,
+            Some(cfg.path),
+        );
+        host.buffer_if_piped();
+        let (program, source) =
+            if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {
+                (decode_gec(&bytes).map_err(|e| e.to_string())?, None)
+            } else {
+                let src = String::from_utf8(bytes)
+                    .map_err(|_| format!("IoError — '{}' is not valid UTF-8", cfg.path))?;
+                let prog = kreal::compile_source(&src).map_err(|e| e.to_string())?;
+                (prog, Some(src))
+            };
+        let entry = program.entry_func;
+        let mut vm = kreal::vm::Vm::new(program);
+        vm.set_fuel(cfg.fuel);
+        vm.set_entry_path(Some(cfg.path.to_string()));
+        return match vm.run_func(entry, &mut host) {
+            Ok(_) => Ok(ExitCode::SUCCESS),
+            Err(err) => match err.exit_code() {
+                Some(code) => Ok(ExitCode::from(code as u8)),
+                None => Err(vm.format_diagnostic(&err, source.as_deref())),
+            },
+        };
+    }
+    dispatch(args).map(|()| ExitCode::SUCCESS)
 }
 
 fn dispatch(args: &[String]) -> Result<(), String> {
     match args.get(1).map(String::as_str) {
-        Some("run") => {
-            let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
-            let bytes = fs::read(cfg.path)
-                .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
-            let mut host = NativeHost::with_entry(
-                cfg.allow_fs,
-                cfg.allow_env,
-                cfg.script_args,
-                Some(cfg.path),
-            );
-            host.buffer_if_piped();
-            if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {
-                let program = decode_gec(&bytes).map_err(|e| e.to_string())?;
-                let entry = program.entry_func;
-                let mut vm = kreal::vm::Vm::new(program);
-                vm.set_fuel(cfg.fuel);
-                vm.run_func(entry, &mut host)
-                    .map_err(|e| vm.format_diagnostic(&e, None))?;
-            } else {
-                let src = String::from_utf8(bytes)
-                    .map_err(|_| format!("IoError — '{}' is not valid UTF-8", cfg.path))?;
-                run_file_source(&src, &mut host, cfg.fuel, Some(cfg.path))?;
-            }
-            Ok(())
-        }
         Some("test") => run_test_cmd(&args[2..]),
         Some("new") => new_project(&args[2..]),
         Some("init") => init_project(&args[2..]),
@@ -477,6 +490,78 @@ fn parse_build_args(rest: &[String]) -> Result<BuildArgs<'_>, KError> {
     Ok((input, out_path, target, json, cache_dir))
 }
 
+struct RecordingHost {
+    inner: NativeHost,
+    deps: Vec<(String, String)>,
+}
+
+impl Host for RecordingHost {
+    fn write_out(&mut self, text: &str) {
+        self.inner.write_out(text);
+    }
+
+    fn elapsed_ms(&self) -> f64 {
+        self.inner.elapsed_ms()
+    }
+
+    fn read_module(
+        &mut self,
+        from_path: Option<&str>,
+        spec: &str,
+    ) -> Result<(String, String), KError> {
+        let (canonical, source) = self.inner.read_module(from_path, spec)?;
+        let hash = kreal::store::sha256_hex(source.as_bytes());
+        if !self.deps.iter().any(|(p, _)| p == &canonical) {
+            self.deps.push((canonical.clone(), hash));
+        }
+        Ok((canonical, source))
+    }
+}
+
+fn combined_bundle_hash(entry_hash: &str, deps: &[(String, String)]) -> String {
+    let mut sorted = deps.to_vec();
+    sorted.sort();
+    let mut buf = format!("{entry_hash}\n");
+    for (path, hash) in sorted {
+        buf.push_str(&hash);
+        buf.push('\t');
+        buf.push_str(&path);
+        buf.push('\n');
+    }
+    kreal::store::sha256_hex(buf.as_bytes())
+}
+
+fn load_cached_bundle(dir: &str, entry_hash: &str) -> Option<Vec<u8>> {
+    let single_path = format!("{dir}/{entry_hash}.krs");
+    if let Ok(raw) = fs::read(&single_path)
+        && let Ok(entry) = kreal::cache::decode_entry(&raw, entry_hash, VERSION)
+        && let Ok(prog) = decode_gec(&entry.gec_bytes)
+        && prog.modules.is_empty()
+    {
+        return Some(entry.gec_bytes);
+    }
+    let deps_text = fs::read_to_string(format!("{dir}/{entry_hash}.deps")).ok()?;
+    let mut lines = deps_text.lines();
+    let want_key = lines.next()?;
+    let mut deps = Vec::new();
+    for line in lines {
+        let (want_hash, path) = line.split_once('\t')?;
+        let raw = fs::read(path).ok()?;
+        let got_hash = kreal::store::sha256_hex(&raw);
+        if got_hash != want_hash {
+            return None;
+        }
+        deps.push((path.to_string(), got_hash));
+    }
+    if combined_bundle_hash(entry_hash, &deps) != want_key {
+        return None;
+    }
+    let raw = fs::read(format!("{dir}/{want_key}.krs")).ok()?;
+    let entry = kreal::cache::decode_entry(&raw, want_key, VERSION).ok()?;
+    decode_gec(&entry.gec_bytes).ok()?;
+    Some(entry.gec_bytes)
+}
+
 fn build_bytes(
     input: &str,
     src: &str,
@@ -485,30 +570,32 @@ fn build_bytes(
 ) -> Result<Vec<u8>, String> {
     let src_hash =
         (target == "gec" && cache_dir.is_some()).then(|| kreal::store::sha256_hex(src.as_bytes()));
-    if let (Some(dir), Some(hash)) = (cache_dir, src_hash.as_deref()) {
-        let entry_path = format!("{dir}/{hash}.krs");
-        if let Ok(raw) = fs::read(&entry_path)
-            && let Ok(entry) = kreal::cache::decode_entry(&raw, hash, VERSION)
-            && let Ok(prog) = decode_gec(&entry.gec_bytes)
-            && prog.modules.is_empty()
-        {
-            return Ok(entry.gec_bytes);
-        }
+    if let (Some(dir), Some(hash)) = (cache_dir, src_hash.as_deref())
+        && let Some(cached) = load_cached_bundle(dir, hash)
+    {
+        return Ok(cached);
     }
-    let mut host = NativeHost::with_entry(false, false, Vec::new(), Some(input));
-    let program = compile_bundle(src, input, &mut host).map_err(|e| e.to_string())?;
+    let mut recorder = RecordingHost {
+        inner: NativeHost::with_entry(false, false, Vec::new(), Some(input)),
+        deps: Vec::new(),
+    };
+    let program = compile_bundle(src, input, &mut recorder).map_err(|e| e.to_string())?;
     let bytes = match target {
         "wasm" => kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?,
         "elf-arm64" | "elf-x64" => emit_elf_target(&program, target)?,
         _ => encode_gec(&program).map_err(|e| e.to_string())?,
     };
     if let (Some(dir), Some(hash)) = (cache_dir, src_hash)
-        && program.modules.is_empty()
         && let Ok(summary) = kreal::store::analyze_source(src)
     {
+        let key = if recorder.deps.is_empty() {
+            hash.clone()
+        } else {
+            combined_bundle_hash(&hash, &recorder.deps)
+        };
         let entry = kreal::cache::StoreEntry {
             compiler_version: VERSION.to_string(),
-            source_hash: hash.clone(),
+            source_hash: key.clone(),
             iface_hash: summary.iface_hash,
             body_hash: summary.body_hash,
             caps: summary.caps.0,
@@ -516,7 +603,19 @@ fn build_bytes(
         };
         if let Ok(encoded) = kreal::cache::encode_entry(&entry) {
             let _ = fs::create_dir_all(dir);
-            let _ = fs::write(format!("{dir}/{hash}.krs"), encoded);
+            let _ = fs::write(format!("{dir}/{key}.krs"), encoded);
+            if !recorder.deps.is_empty() {
+                let mut sorted = recorder.deps;
+                sorted.sort();
+                let mut deps_buf = format!("{key}\n");
+                for (path, dhash) in sorted {
+                    deps_buf.push_str(&dhash);
+                    deps_buf.push('\t');
+                    deps_buf.push_str(&path);
+                    deps_buf.push('\n');
+                }
+                let _ = fs::write(format!("{dir}/{hash}.deps"), deps_buf);
+            }
         }
     }
     Ok(bytes)

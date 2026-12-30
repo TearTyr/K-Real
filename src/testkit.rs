@@ -125,6 +125,10 @@ impl Host for OverlayHost {
         Ok(self.inputs.pop_front().unwrap_or_default())
     }
 
+    fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {
+        Ok(self.inputs.pop_front())
+    }
+
     fn fs_read(&mut self, path: &str) -> Result<String, KError> {
         self.require_fs()?;
         self.files

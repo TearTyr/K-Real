@@ -228,3 +228,69 @@ fn ndjson_tool_validates_filters_selects_and_reports_stats() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sys_exit_code_and_multifile_build_cache() {
+    let dir = std::env::temp_dir().join(format!("kreal-ab-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+
+    let exit_kr = dir.join("exit.kr");
+    std::fs::write(
+        &exit_kr,
+        "use sys\nprint \"out\"\nsys.eprint(\"err\")\nsys.exit(42)\n",
+    )
+    .expect("write exit");
+    let erun = Command::new(env!("CARGO_BIN_EXE_kreal"))
+        .args(["run", exit_kr.to_str().expect("utf8")])
+        .output()
+        .expect("run exit");
+    assert_eq!(erun.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&erun.stdout), "out\n");
+    assert_eq!(String::from_utf8_lossy(&erun.stderr), "err\n");
+
+    let helper = dir.join("helper.kr");
+    let main_kr = dir.join("main.kr");
+    let cache = dir.join("cache");
+    let out1 = dir.join("out1.gec");
+    let out2 = dir.join("out2.gec");
+    let out3 = dir.join("out3.gec");
+    std::fs::write(&helper, "when val():\n    return 1\nend\n").expect("write helper");
+    std::fs::write(&main_kr, "use \"./helper.kr\"\nprint helper.val()\n").expect("write main");
+
+    let run_build = |out: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_kreal"))
+            .args([
+                "build",
+                "--cache",
+                cache.to_str().expect("utf8"),
+                main_kr.to_str().expect("utf8"),
+                "-o",
+                out.to_str().expect("utf8"),
+            ])
+            .output()
+            .expect("build")
+    };
+    assert!(run_build(&out1).status.success());
+    assert!(run_build(&out2).status.success());
+    assert_eq!(
+        std::fs::read(&out1).expect("read1"),
+        std::fs::read(&out2).expect("read2")
+    );
+    let has_deps = std::fs::read_dir(&cache)
+        .expect("read cache")
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("deps"));
+    assert!(has_deps, "expected .deps manifest in cache");
+
+    std::fs::write(&helper, "when val():\n    return 9\nend\n").expect("update helper");
+    assert!(run_build(&out3).status.success());
+    let run3 = Command::new(env!("CARGO_BIN_EXE_kreal"))
+        .args(["run", out3.to_str().expect("utf8")])
+        .output()
+        .expect("run out3");
+    assert!(run3.status.success());
+    assert_eq!(String::from_utf8_lossy(&run3.stdout), "9\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

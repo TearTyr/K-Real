@@ -1233,3 +1233,18 @@ fn example_matches_rust_ast_and_gec_bytes() {
     let rust_bytes = encode_gec(&kreal::compile_source(valid).expect("rust")).expect("enc");
     assert_eq!(kreal_compile_slice1(valid), rust_bytes);
 }
+
+#[test]
+fn model_method_clauses_match_rust_ast_and_gec() {
+    let src = concat!(
+        "model Store:\n",
+        "    path\n",
+        "    when load() needs {fs} fails {bad}:\n",
+        "        return 1\n",
+        "    end\n",
+        "end\n",
+    );
+    assert_eq!(kreal_ast(src), rust_ast(src));
+    let rust_bytes = encode_gec(&kreal::compile_source(src).expect("rust")).expect("enc");
+    assert_eq!(kreal_compile_slice1(src), rust_bytes);
+}

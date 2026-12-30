@@ -13,36 +13,59 @@ use crate::error::KError;
 
 const CAPS: [&str; 6] = ["clock", "dom", "env", "fs", "io", "rand"];
 const HOST_MODULES: [&str; 4] = ["dom", "fs", "random", "sys"];
-const PURE_MODULES: [&str; 3] = ["bit", "json", "math"];
+const PURE_MODULES: [&str; 4] = ["bit", "json", "math", "path"];
 const PURE_BUILTINS: [&str; 5] = ["len", "num", "range", "text", "type_of"];
 
 pub fn check(stmts: &[Stmt]) -> Result<(), KError> {
     let mut file = File::default();
     let mut declares = false;
     for stmt in stmts {
-        if let StmtKind::Function {
-            name, needs, fails, ..
-        } = &stmt.kind
-        {
-            declares |= needs.is_some() || fails.is_some();
-            let clauses = Clauses {
-                needs: needs.clone(),
-                fails: fails.clone(),
-            };
-            file.top.insert(name.clone(), clauses);
+        match &stmt.kind {
+            StmtKind::Function {
+                name, needs, fails, ..
+            } => {
+                declares |= needs.is_some() || fails.is_some();
+                let clauses = Clauses {
+                    needs: needs.clone(),
+                    fails: fails.clone(),
+                };
+                file.top.insert(name.clone(), clauses);
+            }
+            StmtKind::Model { methods, .. } => {
+                for m in methods {
+                    declares |= m.needs.is_some() || m.fails.is_some();
+                    file.method_clauses
+                        .entry(m.name.clone())
+                        .or_default()
+                        .push(Clauses {
+                            needs: m.needs.clone(),
+                            fails: m.fails.clone(),
+                        });
+                }
+            }
+            _ => {}
         }
     }
     let mut anywhere = false;
-    visit(stmts, &mut |s| {
-        if let StmtKind::Function { needs, fails, .. } = &s.kind {
+    visit(stmts, &mut |s| match &s.kind {
+        StmtKind::Function { needs, fails, .. } => {
             anywhere |= needs.is_some() || fails.is_some();
         }
+        StmtKind::Model { methods, .. } => {
+            anywhere |= methods
+                .iter()
+                .any(|m| m.needs.is_some() || m.fails.is_some());
+        }
+        _ => {}
     });
     if !anywhere {
         return Ok(());
     }
     if !declares {
-        return fail("'needs' and 'fails' are only for top-level functions", 1);
+        return fail(
+            "'needs' and 'fails' are only for top-level functions and model methods",
+            1,
+        );
     }
     file.collect(stmts)?;
     for stmt in stmts {
@@ -291,6 +314,8 @@ struct Clauses {
 struct File {
     /// Top-level functions and what each declares.
     top: HashMap<String, Clauses>,
+    /// Model methods by name; calling `x.m()` must satisfy every definition.
+    method_clauses: HashMap<String, Vec<Clauses>>,
     functions: HashSet<String>,
     models: HashSet<String>,
     methods: HashSet<String>,
@@ -518,11 +543,41 @@ impl File {
                 }
                 self.block(body, None)
             }
-            StmtKind::Model { methods, .. } => {
+            StmtKind::Model { name, methods, .. } => {
                 if scope.is_some() {
                     return fail("A 'needs' function cannot define models", line);
                 }
-                methods.iter().try_for_each(|m| self.block(&m.body, None))
+                for m in methods {
+                    if m.needs.is_some() || m.fails.is_some() {
+                        let unknown = m
+                            .needs
+                            .iter()
+                            .flatten()
+                            .find(|n| !CAPS.contains(&n.as_str()));
+                        if let Some(bad) = unknown {
+                            return fail(format!("Unknown capability '{bad}'"), m.line);
+                        }
+                        let mut locals: HashSet<String> =
+                            m.params.iter().map(|p| p.name.clone()).collect();
+                        locals.insert("self".to_string());
+                        bound_names(&m.body, &mut locals);
+                        let mname = format!("{name}.{}", m.name);
+                        let mscope = Scope {
+                            name: &mname,
+                            needs: m.needs.as_deref(),
+                            fails: m.fails.as_deref(),
+                            locals,
+                            caught: false,
+                        };
+                        self.block(&m.body, Some(&mscope))?;
+                        for def in m.params.iter().filter_map(|p| p.default.as_ref()) {
+                            self.expr(def, Some(&mscope), m.line)?;
+                        }
+                    } else {
+                        self.block(&m.body, None)?;
+                    }
+                }
+                Ok(())
             }
             StmtKind::Use(_) => match scope {
                 Some(_) => fail("A 'needs' function cannot contain 'use'", line),
@@ -620,7 +675,8 @@ impl File {
                             ("fs", _) => s.require("fs", line)?,
                             ("dom", _) => s.require("dom", line)?,
                             ("random", _) => s.require("rand", line)?,
-                            ("sys", "time_ms") => s.require("clock", line)?,
+                            ("sys", "time_ms" | "monotonic_ms") => s.require("clock", line)?,
+                            ("sys", "eprint" | "read_line") => s.require("io", line)?,
                             _ => s.require("env", line)?,
                         }
                     }
@@ -630,11 +686,11 @@ impl File {
                     go(object)?;
                     let checked =
                         scope.is_some_and(|s| s.needs.is_some() || s.escaping().is_some());
-                    if checked && self.methods.contains(method) {
-                        return fail(
-                            format!("A checked function cannot call model method '{method}' yet"),
-                            line,
-                        );
+                    if checked
+                        && self.methods.contains(method)
+                        && let Some(s) = scope
+                    {
+                        self.check_method_call(method, s, line)?;
                     }
                 }
                 let higher_order = method == "map" || method == "filter";
@@ -663,6 +719,45 @@ impl File {
                 })
             }
         }
+    }
+
+    fn check_method_call(
+        &self,
+        method: &str,
+        scope: &Scope,
+        line: usize,
+    ) -> Result<(), KError> {
+        let Some(defs) = self.method_clauses.get(method) else {
+            return fail(
+                format!("Cannot verify call to model method '{method}'"),
+                line,
+            );
+        };
+        for callee in defs {
+            if scope.needs.is_some() {
+                let Some(needs) = &callee.needs else {
+                    return fail(
+                        format!(
+                            "Model method '{method}' is called here, so it needs a needs {{…}} clause"
+                        ),
+                        line,
+                    );
+                };
+                needs.iter().try_for_each(|c| scope.require(c, line))?;
+            }
+            if scope.escaping().is_some() {
+                let Some(fails) = &callee.fails else {
+                    return fail(
+                        format!(
+                            "Model method '{method}' is called here, so it needs a fails {{…}} clause"
+                        ),
+                        line,
+                    );
+                };
+                fails.iter().try_for_each(|t| scope.require_tag(t, line))?;
+            }
+        }
+        Ok(())
     }
 
     fn call(&self, name: &str, scope: &Scope, line: usize) -> Result<(), KError> {

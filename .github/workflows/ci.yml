@@ -57,7 +57,8 @@ jobs:
             exit 1
           fi
           bash -n benchmarks/*.sh scripts/*.sh
-          python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py
+          python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py scripts/*.py
+          python3 scripts/gen_opcodes.py --check
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

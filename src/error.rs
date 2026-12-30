@@ -7,6 +7,7 @@ pub enum ErrorKind {
     Compile,
     Runtime,
     Io,
+    Exit,
 }
 
 impl fmt::Display for ErrorKind {
@@ -17,6 +18,7 @@ impl fmt::Display for ErrorKind {
             Self::Compile => "CompileError",
             Self::Runtime => "RuntimeError",
             Self::Io => "IoError",
+            Self::Exit => "Exit",
         };
         write!(f, "{label}")
     }
@@ -74,6 +76,21 @@ impl KError {
             line: 0,
             col: 0,
         }
+    }
+
+    pub fn exit(code: i32, line: usize) -> Self {
+        Self {
+            kind: ErrorKind::Exit,
+            message: code.to_string(),
+            line,
+            col: 0,
+        }
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        (self.kind == ErrorKind::Exit)
+            .then(|| self.message.parse::<i32>().ok())
+            .flatten()
     }
 }
 

@@ -236,6 +236,12 @@ impl Dumper {
                 }
                 for m in methods {
                     d.nest(&format!("Method {} {}", m.line, m.name), |d| {
+                        if let Some(caps) = &m.needs {
+                            d.nest(&format!("Needs {}", caps.join(" ")), |_| {});
+                        }
+                        if let Some(tags) = &m.fails {
+                            d.nest(&format!("Fails {}", tags.join(" ")), |_| {});
+                        }
                         d.params(&m.params);
                         d.nest("Body", |d| d.block(&m.body));
                     });

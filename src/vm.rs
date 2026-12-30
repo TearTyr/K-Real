@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::Host;
 use crate::arena::{Arena, GcStats};
-use crate::error::KError;
+use crate::error::{ErrorKind, KError};
 use crate::fasthash::FastMap;
 use crate::fuse;
 use crate::intern::{Interner, SymId};
@@ -14,12 +14,13 @@ use crate::regcode::{ConstVal, Op, Program, a_of, b_of, bx_of, c_of, op_of};
 use crate::shape::{ShapeId, ShapeTable};
 use crate::stdlib::{
     RtCtx, as_float, call_bit, call_builtin, call_dom, call_fs, call_json, call_list_method,
-    call_map_method, call_math, call_random, call_sys, call_text_method, expect_argc,
+    call_map_method, call_math, call_path, call_random, call_sys, call_text_method, expect_argc,
     resolve_index, resolve_slice_bounds,
 };
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
-    MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name, itoa,
+    MOD_PATH, MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value,
+    builtin_name, itoa,
     itoa_bytes,
 };
 use crate::verify::verify_funcs_from;
@@ -1983,7 +1984,8 @@ impl Vm {
 
             if let Err(err) = step_res {
                 self.frames[frame_idx].ip = ip;
-                if let Some(top) = self.handlers.last()
+                if err.kind != ErrorKind::Exit
+                    && let Some(top) = self.handlers.last()
                     && top.frame_depth > stop_depth
                 {
                     self.recover(err)?;
@@ -2437,6 +2439,7 @@ impl Vm {
                     "sys.fs" => Value::Module(MOD_FS),
                     "random" => Value::Module(MOD_RANDOM),
                     "web.dom" => Value::Module(MOD_DOM),
+                    "path" => Value::Module(MOD_PATH),
                     _ => return Err(KError::runtime(format!("Unknown module '{joined}'"), line)),
                 };
                 self.store_slot(a == 1, bx_of(word), base, module, line)?;
@@ -2712,6 +2715,15 @@ impl Vm {
     #[inline(never)]
     fn fail_with_trace(&mut self, err: KError) -> KError {
         self.last_trace.clear();
+        if err.kind == ErrorKind::Exit {
+            self.frames.clear();
+            self.loops.clear();
+            self.handlers.clear();
+            self.open_upvalues.clear();
+            self.pinned_roots.clear();
+            self.reg_top = 0;
+            return err;
+        }
         for frame in &self.frames {
             let func = &self.program.funcs[frame.func_id as usize];
             let prev_ip = frame.ip.saturating_sub(1);
@@ -3776,6 +3788,7 @@ impl Vm {
             Value::Module(MOD_FS) => call_fs(method, args, &mut ctx, line)?,
             Value::Module(MOD_RANDOM) => call_random(method, args, &mut ctx, line)?,
             Value::Module(MOD_DOM) => call_dom(method, args, &mut ctx, line)?,
+            Value::Module(MOD_PATH) => call_path(method, args, &mut ctx, line)?,
             other => {
                 return Err(KError::runtime(
                     format!("{} has no method '{method}'", ctx.arena.type_name(other)),

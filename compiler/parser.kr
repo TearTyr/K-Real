@@ -807,6 +807,14 @@ model Parser:
                 if self.error is not none:
                     return none
                 end
+                needs = self.parse_caps("needs")
+                if self.error is not none:
+                    return none
+                end
+                fails = self.parse_caps("fails")
+                if self.error is not none:
+                    return none
+                end
                 if self.expect("Colon", "':'") is none:
                     return none
                 end
@@ -817,7 +825,7 @@ model Parser:
                 if self.expect("End", "'end'") is none:
                     return none
                 end
-                methods.add(Node("Method", mline, mt.value, params, body))
+                methods.add(Node("Method", mline, mt.value, params, body, needs, fails))
             else:
                 ft = self.expect_ident("field name")
                 if ft is none:
@@ -1581,6 +1589,14 @@ model Dumper:
             for each m in s.c:
                 self.emit("Method {m.line} {m.a}")
                 self.depth += 1
+                if m.d is not none:
+                    names = m.d.join(" ")
+                    self.emit("Needs {names}")
+                end
+                if m.e is not none:
+                    tags = m.e.join(" ")
+                    self.emit("Fails {tags}")
+                end
                 self.params(m.b)
                 self.emit("Body")
                 self.depth += 1

@@ -23,7 +23,12 @@ fi
 
 bash -n benchmarks/*.sh scripts/*.sh
 if command -v python3 > /dev/null 2>&1; then
-  python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py
+  python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py scripts/*.py
+  python3 scripts/gen_opcodes.py --check
+fi
+
+if [ -f scripts/ai-dump.py ] && command -v python3 > /dev/null 2>&1; then
+  python3 scripts/ai-dump.py --preset session --diff
 fi
 
 echo "Termux lightweight checks passed on '$branch' (no local cargo run)."

@@ -700,12 +700,16 @@ impl Parser {
                 let mline = self.advance().line;
                 let (mname, _, _) = self.expect_ident("method name")?;
                 let params = self.parse_params()?;
+                let needs = self.parse_caps("needs")?;
+                let fails = self.parse_caps("fails")?;
                 self.expect(TokenKind::Colon, "':'")?;
                 let body = self.parse_block_until(&[TokenKind::End])?;
                 self.expect(TokenKind::End, "'end'")?;
                 methods.push(ModelMethod {
                     name: mname,
                     params,
+                    needs,
+                    fails,
                     body,
                     line: mline,
                 });

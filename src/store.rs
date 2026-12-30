@@ -245,7 +245,14 @@ pub fn analyze_stmts(source: &str, stmts: &[Stmt]) -> ModuleSummary {
                     collect_local_shadows(&m.body, &mut mw.shadowed);
                     mw.scan_block(&m.body);
                     mcaps = mcaps.union(mw.caps);
-                    mparts.push(format!("{}({})", m.name, format_params(&m.params)));
+                    let mut msig = format!("{}({})", m.name, format_params(&m.params));
+                    if let Some(caps) = &m.needs {
+                        let _ = write!(msig, " needs {}", caps.join(" "));
+                    }
+                    if let Some(tags) = &m.fails {
+                        let _ = write!(msig, " fails {}", tags.join(" "));
+                    }
+                    mparts.push(msig);
                 }
                 mparts.sort();
                 let iface = format!("model {name}({}) [{}]", fparts.join(","), mparts.join(";"));
@@ -578,8 +585,9 @@ impl CapWalker {
                 self.caps.0 |= CAP_DOM;
             }
             "sys" if self.imported & SH_SYS != 0 && self.shadowed & SH_SYS == 0 => match member {
-                "env" | "args" => self.caps.0 |= CAP_ENV,
-                "time_ms" => self.caps.0 |= CAP_CLOCK,
+                "env" | "args" | "exit" => self.caps.0 |= CAP_ENV,
+                "time_ms" | "monotonic_ms" => self.caps.0 |= CAP_CLOCK,
+                "eprint" | "read_line" => self.caps.0 |= CAP_IO,
                 _ => {}
             },
             _ => {}

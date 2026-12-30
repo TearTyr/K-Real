@@ -452,3 +452,47 @@ fn gec_and_cache_enforce_payload_plus_header_upper_bound() {
     let too_big_gec = vec![0u8; 16 * 1024 * 1024 + 15];
     assert!(decode_gec(&too_big_gec).is_err());
 }
+
+#[test]
+fn ownership_interprocedural_summaries_and_list_add() {
+    use kreal::ownership::analyze_ownership_summaries;
+
+    let src = r#"
+when sink(x):
+    box = []
+    box.add(x)
+end
+when read_only(x):
+    return len(x)
+end
+when caller(keep, fwd, named, sh):
+    sink(fwd)
+    sink(x: named)
+    print read_only(keep)
+    bag = []
+    item = 42
+    bag.add(item)
+    return sh
+end
+"#;
+    let stmts = parse_stmts(src);
+    let sums = analyze_ownership_summaries(&stmts);
+    assert_eq!(sums.get("sink"), Some(&vec![true]));
+    assert_eq!(sums.get("read_only"), Some(&vec![false]));
+
+    let rep = analyze_ownership(&stmts);
+    let caller = rep.iter().find(|f| f.name == "caller").expect("caller");
+    let cls = |n: &str| caller.vars.iter().find(|v| v.name == n).expect(n).class;
+    assert_eq!(cls("fwd"), OwnershipClass::Escaping);
+    assert_eq!(cls("named"), OwnershipClass::Escaping);
+    assert_eq!(cls("keep"), OwnershipClass::Borrowed);
+    assert_eq!(cls("item"), OwnershipClass::Escaping);
+    assert!(
+        caller
+            .vars
+            .iter()
+            .find(|v| v.name == "bag")
+            .expect("bag")
+            .mutated
+    );
+}

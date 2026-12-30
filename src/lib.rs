@@ -35,7 +35,7 @@ pub mod verify;
 pub mod vm;
 pub mod wasm_emit;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 
 pub use crate::arena::GcStats;
@@ -57,9 +57,16 @@ const MAX_DIR_ENTRIES: usize = 10_000;
 /// Platform bridge so K-Real runs cleanly on native OS, tests, and WebAssembly.
 pub trait Host {
     fn write_out(&mut self, text: &str);
+    fn write_err(&mut self, text: &str) {
+        self.write_out(text);
+    }
     fn elapsed_ms(&self) -> f64;
 
     fn time_ms(&self) -> f64 {
+        self.elapsed_ms()
+    }
+
+    fn monotonic_ms(&self) -> f64 {
         self.elapsed_ms()
     }
 
@@ -73,6 +80,13 @@ pub trait Host {
 
     fn read_line(&mut self, _prompt: &str) -> Result<String, KError> {
         Err(KError::runtime("input() is not supported on this host", 0))
+    }
+
+    fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {
+        Err(KError::runtime(
+            "sys.read_line is not supported on this host",
+            0,
+        ))
     }
 
     fn fs_read(&mut self, _path: &str) -> Result<String, KError> {
@@ -100,6 +114,22 @@ pub trait Host {
     }
 
     fn fs_list_dir(&self, _path: &str) -> Result<Vec<String>, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_is_dir(&self, _path: &str) -> Result<bool, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_size(&self, _path: &str) -> Result<u64, KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_mkdir(&mut self, _path: &str) -> Result<(), KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
+    fn fs_remove(&mut self, _path: &str) -> Result<(), KError> {
         Err(KError::runtime("sys.fs is not supported on this host", 0))
     }
 
@@ -215,6 +245,14 @@ impl Host for NativeHost {
         let _ = out.write_all(text.as_bytes());
     }
 
+    fn write_err(&mut self, text: &str) {
+        if let Some(buf) = &mut self.buffered {
+            let _ = buf.flush();
+        }
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(text.as_bytes());
+    }
+
     fn elapsed_ms(&self) -> f64 {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -292,6 +330,28 @@ impl Host for NativeHost {
             buf.pop();
         }
         Ok(buf)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {
+        use std::io::{BufRead, Read};
+        if let Some(buf) = &mut self.buffered {
+            let _ = buf.flush();
+        }
+        let stdin = std::io::stdin();
+        let mut buf = String::new();
+        let read = stdin
+            .lock()
+            .take(MAX_INPUT_BYTES)
+            .read_line(&mut buf)
+            .map_err(|e| KError::runtime(format!("Failed to read stdin: {e}"), 0))?;
+        if read == 0 {
+            return Ok(None);
+        }
+        while buf.ends_with('\n') || buf.ends_with('\r') {
+            buf.pop();
+        }
+        Ok(Some(buf))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -398,6 +458,40 @@ impl Host for NativeHost {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn fs_is_dir(&self, path: &str) -> Result<bool, KError> {
+        self.require_fs()?;
+        Ok(std::path::Path::new(path).is_dir())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_size(&self, path: &str) -> Result<u64, KError> {
+        self.require_fs()?;
+        std::fs::metadata(path)
+            .map(|m| m.len())
+            .map_err(|e| KError::runtime(format!("Cannot stat '{path}': {e}"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_mkdir(&mut self, path: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        std::fs::create_dir_all(path)
+            .map_err(|e| KError::runtime(format!("Cannot create directory '{path}': {e}"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fs_remove(&mut self, path: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        let p = std::path::Path::new(path);
+        if p.is_dir() {
+            std::fs::remove_dir(p)
+                .map_err(|e| KError::runtime(format!("Cannot remove directory '{path}': {e}"), 0))
+        } else {
+            std::fs::remove_file(p)
+                .map_err(|e| KError::runtime(format!("Cannot remove '{path}': {e}"), 0))
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn read_module(
         &mut self,
         from_path: Option<&str>,
@@ -454,6 +548,7 @@ impl Host for NativeHost {
 /// Deterministic in-memory host used by tests and embedders (never touches disk).
 pub struct BufferHost {
     pub output: String,
+    pub stderr: String,
     pub clock_ms: f64,
     pub unix_time_ms: f64,
     pub args: Vec<String>,
@@ -462,6 +557,7 @@ pub struct BufferHost {
     pub inputs: VecDeque<String>,
     pub files: HashMap<String, String>,
     pub byte_files: HashMap<String, Vec<u8>>,
+    pub dirs: HashSet<String>,
     pub modules: HashMap<String, String>,
     pub allow_fs: bool,
     pub dom_text: HashMap<String, String>,
@@ -478,6 +574,7 @@ impl BufferHost {
     pub fn new() -> Self {
         Self {
             output: String::new(),
+            stderr: String::new(),
             clock_ms: 0.0,
             unix_time_ms: 1_700_000_000_000.0,
             args: Vec::new(),
@@ -486,6 +583,7 @@ impl BufferHost {
             inputs: VecDeque::new(),
             files: HashMap::new(),
             byte_files: HashMap::new(),
+            dirs: HashSet::new(),
             modules: HashMap::new(),
             allow_fs: true,
             dom_text: HashMap::new(),
@@ -507,6 +605,10 @@ impl BufferHost {
 impl Host for BufferHost {
     fn write_out(&mut self, text: &str) {
         self.output.push_str(text);
+    }
+
+    fn write_err(&mut self, text: &str) {
+        self.stderr.push_str(text);
     }
 
     fn elapsed_ms(&self) -> f64 {
@@ -536,6 +638,10 @@ impl Host for BufferHost {
             self.output.push_str(prompt);
         }
         Ok(self.inputs.pop_front().unwrap_or_default())
+    }
+
+    fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {
+        Ok(self.inputs.pop_front())
     }
 
     fn fs_read(&mut self, path: &str) -> Result<String, KError> {
@@ -584,7 +690,67 @@ impl Host for BufferHost {
 
     fn fs_exists(&self, path: &str) -> Result<bool, KError> {
         self.require_fs()?;
-        Ok(self.files.contains_key(path))
+        Ok(self.files.contains_key(path)
+            || self.byte_files.contains_key(path)
+            || self.dirs.contains(path)
+            || self.fs_is_dir(path)?)
+    }
+
+    fn fs_is_dir(&self, path: &str) -> Result<bool, KError> {
+        self.require_fs()?;
+        let clean = path.trim_end_matches('/');
+        if clean.is_empty() || clean == "." || self.dirs.contains(clean) {
+            return Ok(true);
+        }
+        let prefix = format!("{clean}/");
+        Ok(self.files.keys().any(|k| k.starts_with(&prefix))
+            || self.byte_files.keys().any(|k| k.starts_with(&prefix))
+            || self.dirs.iter().any(|k| k.starts_with(&prefix)))
+    }
+
+    fn fs_size(&self, path: &str) -> Result<u64, KError> {
+        self.require_fs()?;
+        if let Some(s) = self.files.get(path) {
+            return Ok(s.len() as u64);
+        }
+        if let Some(b) = self.byte_files.get(path) {
+            return Ok(b.len() as u64);
+        }
+        Err(KError::runtime(format!("Cannot stat '{path}': not found"), 0))
+    }
+
+    fn fs_mkdir(&mut self, path: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        let clean = path.trim_end_matches('/');
+        if !clean.is_empty() && clean != "." {
+            self.dirs.insert(clean.to_string());
+        }
+        Ok(())
+    }
+
+    fn fs_remove(&mut self, path: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        if self.files.remove(path).is_some() || self.byte_files.remove(path).is_some() {
+            return Ok(());
+        }
+        let clean = path.trim_end_matches('/');
+        let prefix = format!("{clean}/");
+        if self.files.keys().any(|k| k.starts_with(&prefix))
+            || self.byte_files.keys().any(|k| k.starts_with(&prefix))
+            || self.dirs.iter().any(|k| k.starts_with(&prefix))
+        {
+            return Err(KError::runtime(
+                format!("Cannot remove directory '{path}': not empty"),
+                0,
+            ));
+        }
+        if self.dirs.remove(clean) {
+            return Ok(());
+        }
+        Err(KError::runtime(
+            format!("Cannot remove '{path}': not found"),
+            0,
+        ))
     }
 
     fn fs_list_dir(&self, path: &str) -> Result<Vec<String>, KError> {

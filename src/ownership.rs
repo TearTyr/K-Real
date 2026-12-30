@@ -75,20 +75,72 @@ pub fn summarize_ownership(report: &[FnOwnership]) -> OwnershipSummary {
     summary
 }
 
-/// Runs origin/escape inference across every top-level function and model method.
+fn collect_fn_params(stmts: &[Stmt]) -> BTreeMap<String, Vec<String>> {
+    let mut params_map = BTreeMap::new();
+    for stmt in stmts {
+        if let StmtKind::Function { name, params, .. } = &stmt.kind {
+            params_map.insert(name.clone(), params.iter().map(|p| p.name.clone()).collect());
+        }
+    }
+    params_map
+}
+
+/// Computes fixed-point parameter-escape summaries for top-level functions.
+/// Entry `i` is `true` if parameter `i` may escape (returned, stored, captured, or forwarded).
+pub fn analyze_ownership_summaries(stmts: &[Stmt]) -> BTreeMap<String, Vec<bool>> {
+    let fn_params = collect_fn_params(stmts);
+    let mut summaries: BTreeMap<String, Vec<bool>> = fn_params
+        .iter()
+        .map(|(n, ps)| (n.clone(), vec![false; ps.len()]))
+        .collect();
+    let max_iters = fn_params.len().saturating_add(4);
+    for _ in 0..max_iters {
+        let mut changed = false;
+        for stmt in stmts {
+            let StmtKind::Function {
+                name, params, body, ..
+            } = &stmt.kind
+            else {
+                continue;
+            };
+            let rep = analyze_fn(name, params, body, &fn_params, &summaries);
+            if let Some(esc) = summaries.get_mut(name) {
+                for (idx, p) in params.iter().enumerate() {
+                    if !esc[idx]
+                        && rep
+                            .vars
+                            .iter()
+                            .any(|v| v.name == p.name && v.class == OwnershipClass::Escaping)
+                    {
+                        esc[idx] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summaries
+}
+
+/// Runs inter-procedural escape/ownership inference across top-level functions and model methods.
 pub fn analyze_ownership(stmts: &[Stmt]) -> Vec<FnOwnership> {
+    let fn_params = collect_fn_params(stmts);
+    let summaries = analyze_ownership_summaries(stmts);
     let mut out = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Function {
                 name, params, body, ..
             } => {
-                out.push(analyze_fn(name, params, body));
+                out.push(analyze_fn(name, params, body, &fn_params, &summaries));
             }
             StmtKind::Model { name, methods, .. } => {
                 for m in methods {
                     let label = format!("{name}.{}", m.name);
-                    out.push(analyze_fn(&label, &m.params, &m.body));
+                    out.push(analyze_fn(&label, &m.params, &m.body, &fn_params, &summaries));
                 }
             }
             _ => {}
@@ -151,9 +203,17 @@ struct Flags {
     passed: bool,
 }
 
-fn analyze_fn(name: &str, params: &[Param], body: &[Stmt]) -> FnOwnership {
+fn analyze_fn(
+    name: &str,
+    params: &[Param],
+    body: &[Stmt],
+    fn_params: &BTreeMap<String, Vec<String>>,
+    summaries: &BTreeMap<String, Vec<bool>>,
+) -> FnOwnership {
     let mut st = State {
         vars: BTreeMap::new(),
+        fn_params,
+        summaries,
     };
     for p in params {
         let entry = st.vars.entry(p.name.clone()).or_default();
@@ -187,11 +247,13 @@ fn analyze_fn(name: &str, params: &[Param], body: &[Stmt]) -> FnOwnership {
     }
 }
 
-struct State {
+struct State<'a> {
     vars: BTreeMap<String, Flags>,
+    fn_params: &'a BTreeMap<String, Vec<String>>,
+    summaries: &'a BTreeMap<String, Vec<bool>>,
 }
 
-impl State {
+impl State<'_> {
     fn mark_def(&mut self, name: &str, is_compound: bool) {
         let entry = self.vars.entry(name.to_string()).or_default();
         if entry.defined || is_compound {
@@ -421,24 +483,58 @@ impl State {
                 self.scan_expr(right, in_closure);
             }
             ExprKind::Call { callee, args } => {
+                let callee_summary = match &callee.kind {
+                    ExprKind::Var(cname) if !self.vars.get(cname).is_some_and(|f| f.is_param) => {
+                        self.fn_params.get(cname).zip(self.summaries.get(cname))
+                    }
+                    _ => None,
+                };
                 self.scan_expr(callee, in_closure);
+                let mut pos_idx = 0usize;
                 for a in args {
                     if let ExprKind::Var(name) = &a.value.kind
                         && let Some(entry) = self.vars.get_mut(name)
                     {
                         entry.passed = true;
                     }
+                    if let Some((param_names, esc_flags)) = callee_summary {
+                        let pidx = if let Some(aname) = &a.name {
+                            param_names.iter().position(|p| p == aname)
+                        } else {
+                            let p = pos_idx;
+                            pos_idx += 1;
+                            Some(p)
+                        };
+                        if let Some(i) = pidx
+                            && esc_flags.get(i).copied().unwrap_or(false)
+                        {
+                            self.mark_escape(&a.value, false);
+                        }
+                    }
                     self.scan_expr(&a.value, in_closure);
                 }
             }
             ExprKind::Field { object, .. } => self.scan_expr(object, in_closure),
-            ExprKind::MethodCall { object, args, .. } => {
+            ExprKind::MethodCall {
+                object,
+                method,
+                args,
+            } => {
                 self.scan_expr(object, in_closure);
+                if method == "add"
+                    && let ExprKind::Var(name) = &object.kind
+                    && let Some(entry) = self.vars.get_mut(name)
+                {
+                    entry.mutated = true;
+                }
                 for a in args {
                     if let ExprKind::Var(name) = &a.kind
                         && let Some(entry) = self.vars.get_mut(name)
                     {
                         entry.passed = true;
+                    }
+                    if method == "add" {
+                        self.mark_escape(a, false);
                     }
                     self.scan_expr(a, in_closure);
                 }

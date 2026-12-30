@@ -3,7 +3,7 @@
 //! `fs` is an empty in-memory filesystem that lasts for that test only, and
 //! `clock` is stopped. Everything else still goes to the real host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Host;
 use crate::error::KError;
@@ -26,6 +26,7 @@ pub(crate) struct Provided<'a> {
     real: &'a mut dyn Host,
     mask: u8,
     files: BTreeMap<String, Vec<u8>>,
+    dirs: BTreeSet<String>,
     used: usize,
 }
 
@@ -35,6 +36,7 @@ impl<'a> Provided<'a> {
             real,
             mask,
             files: BTreeMap::new(),
+            dirs: BTreeSet::new(),
             used: 0,
         }
     }
@@ -72,6 +74,10 @@ impl Host for Provided<'_> {
         self.real.write_out(text);
     }
 
+    fn write_err(&mut self, text: &str) {
+        self.real.write_err(text);
+    }
+
     fn elapsed_ms(&self) -> f64 {
         if self.fake(CLOCK) {
             0.0
@@ -98,6 +104,10 @@ impl Host for Provided<'_> {
 
     fn read_line(&mut self, prompt: &str) -> Result<String, KError> {
         self.real.read_line(prompt)
+    }
+
+    fn read_stdin_line(&mut self) -> Result<Option<String>, KError> {
+        self.real.read_stdin_line()
     }
 
     fn fs_read(&mut self, path: &str) -> Result<String, KError> {
@@ -142,11 +152,76 @@ impl Host for Provided<'_> {
         if !self.fake(FS) {
             return self.real.fs_exists(path);
         }
-        let path = clean(path);
-        let dir = format!("{}/", path.trim_end_matches('/'));
+        let path = clean(path).trim_end_matches('/');
+        let dir = format!("{path}/");
         Ok(path == "."
+            || path.is_empty()
             || self.files.contains_key(path)
-            || self.files.keys().any(|k| k.starts_with(&dir)))
+            || self.dirs.contains(path)
+            || self.files.keys().any(|k| k.starts_with(&dir))
+            || self.dirs.iter().any(|k| k.starts_with(&dir)))
+    }
+
+    fn fs_is_dir(&self, path: &str) -> Result<bool, KError> {
+        if !self.fake(FS) {
+            return self.real.fs_is_dir(path);
+        }
+        let path = clean(path).trim_end_matches('/');
+        if path == "." || path.is_empty() || self.dirs.contains(path) {
+            return Ok(true);
+        }
+        let dir = format!("{path}/");
+        Ok(self.files.keys().any(|k| k.starts_with(&dir))
+            || self.dirs.iter().any(|k| k.starts_with(&dir)))
+    }
+
+    fn fs_size(&self, path: &str) -> Result<u64, KError> {
+        if !self.fake(FS) {
+            return self.real.fs_size(path);
+        }
+        let path = clean(path);
+        self.files
+            .get(path)
+            .map(|b| b.len() as u64)
+            .ok_or_else(|| KError::runtime(format!("Cannot stat '{path}': not found"), 0))
+    }
+
+    fn fs_mkdir(&mut self, path: &str) -> Result<(), KError> {
+        if !self.fake(FS) {
+            return self.real.fs_mkdir(path);
+        }
+        let path = clean(path).trim_end_matches('/');
+        if !path.is_empty() && path != "." {
+            self.dirs.insert(path.to_string());
+        }
+        Ok(())
+    }
+
+    fn fs_remove(&mut self, path: &str) -> Result<(), KError> {
+        if !self.fake(FS) {
+            return self.real.fs_remove(path);
+        }
+        let path = clean(path).trim_end_matches('/');
+        if let Some(old) = self.files.remove(path) {
+            self.used = self.used.saturating_sub(old.len());
+            return Ok(());
+        }
+        let dir = format!("{path}/");
+        if self.files.keys().any(|k| k.starts_with(&dir))
+            || self.dirs.iter().any(|k| k.starts_with(&dir))
+        {
+            return Err(KError::runtime(
+                format!("Cannot remove directory '{path}': not empty"),
+                0,
+            ));
+        }
+        if self.dirs.remove(path) {
+            return Ok(());
+        }
+        Err(KError::runtime(
+            format!("Cannot remove '{path}': not found"),
+            0,
+        ))
     }
 
     fn fs_list_dir(&self, path: &str) -> Result<Vec<String>, KError> {
