@@ -1468,14 +1468,28 @@ fn sort_values(
             return Ok(());
         }
     }
-    if all_num || all_text {
-        crate::sorting::merge_sort(items, |a, b| {
-            if all_text {
-                arena.str_of(a, intern) < arena.str_of(b, intern)
-            } else {
-                cmp_numbers_exact(a, b) == Ordering::Less
-            }
+    if all_num {
+        crate::sorting::merge_sort(items, |a, b| cmp_numbers_exact(a, b) == Ordering::Less);
+        Ok(())
+    } else if all_text {
+        // Eight bytes, taken after the prefix every item shares, settle most
+        // comparisons without a lookup.
+        let text = |v| arena.str_of(v, intern).unwrap_or("");
+        let first = text(items[0]).as_bytes();
+        let shared = items.iter().fold(first.len(), |n, &v| {
+            let same = first[..n].iter().zip(text(v).as_bytes());
+            same.take_while(|(a, b)| a == b).count()
         });
+        let mut keyed: Vec<(u64, Value)> = items
+            .iter()
+            .map(|&v| (text_key(text(v), shared), v))
+            .collect();
+        crate::sorting::merge_sort(&mut keyed, |a, b| {
+            a.0 < b.0 || (a.0 == b.0 && text(a.1) < text(b.1))
+        });
+        for (slot, (_, v)) in items.iter_mut().zip(keyed) {
+            *slot = v;
+        }
         Ok(())
     } else {
         Err(KError::runtime(
@@ -1483,6 +1497,15 @@ fn sort_values(
             line,
         ))
     }
+}
+
+/// Eight bytes from `skip` on, as a number that orders the same way the text does.
+fn text_key(s: &str, skip: usize) -> u64 {
+    let mut head = [0u8; 8];
+    for (slot, &b) in head.iter_mut().zip(s.as_bytes().iter().skip(skip)) {
+        *slot = b;
+    }
+    u64::from_be_bytes(head)
 }
 
 /// Orders non-NaN floats like `f64::total_cmp`.

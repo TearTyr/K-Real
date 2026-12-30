@@ -100,6 +100,7 @@ impl Parser {
         self.current().kind == TokenKind::Eof
     }
 
+    #[inline(never)]
     fn advance(&mut self) -> Token {
         let tok = self.current().clone();
         if self.pos + 1 < self.tokens.len() {

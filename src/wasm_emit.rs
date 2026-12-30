@@ -132,6 +132,12 @@ pub fn emit_wasm_module(funcs: &[SsaFunc]) -> Result<Vec<u8>, KError> {
     Ok(out)
 }
 
+// These run once per instruction emitted, so one shared copy of each is enough.
+#[inline(never)]
+fn put(buf: &mut Vec<u8>, byte: u8) {
+    buf.push(byte);
+}
+
 fn emit_func_body(func: &SsaFunc) -> Vec<u8> {
     let param_count = u32::from(func.param_len);
     let reg_count = u32::from(func.max_regs);
@@ -147,9 +153,9 @@ fn emit_func_body(func: &SsaFunc) -> Vec<u8> {
     let mut buf = Vec::new();
     push_uleb(&mut buf, 2);
     push_uleb(&mut buf, u64::from(extra_i64));
-    buf.push(TY_I64);
+    put(&mut buf, TY_I64);
     push_uleb(&mut buf, 1);
-    buf.push(TY_I32);
+    put(&mut buf, TY_I32);
 
     for p in 0..param_count {
         if p < reg_count {
@@ -158,22 +164,22 @@ fn emit_func_body(func: &SsaFunc) -> Vec<u8> {
         }
     }
 
-    buf.push(OP_I32_CONST);
+    put(&mut buf, OP_I32_CONST);
     push_sleb(&mut buf, i64::from(func.entry_bb));
     emit_local_op(&mut buf, OP_LOCAL_SET, pc);
 
     let n = func.blocks.len();
-    buf.push(OP_BLOCK);
-    buf.push(BLOCK_EMPTY);
-    buf.push(OP_LOOP);
-    buf.push(BLOCK_EMPTY);
+    put(&mut buf, OP_BLOCK);
+    put(&mut buf, BLOCK_EMPTY);
+    put(&mut buf, OP_LOOP);
+    put(&mut buf, BLOCK_EMPTY);
     for _ in 0..n {
-        buf.push(OP_BLOCK);
-        buf.push(BLOCK_EMPTY);
+        put(&mut buf, OP_BLOCK);
+        put(&mut buf, BLOCK_EMPTY);
     }
 
     emit_local_op(&mut buf, OP_LOCAL_GET, pc);
-    buf.push(OP_BR_TABLE);
+    put(&mut buf, OP_BR_TABLE);
     push_uleb(&mut buf, n as u64);
     for k in 0..n {
         push_uleb(&mut buf, k as u64);
@@ -181,7 +187,7 @@ fn emit_func_body(func: &SsaFunc) -> Vec<u8> {
     push_uleb(&mut buf, (n + 1) as u64);
 
     for (k, bb) in func.blocks.iter().enumerate() {
-        buf.push(OP_END);
+        put(&mut buf, OP_END);
         let dispatch_depth = (n - 1 - k) as u64;
         for &id in &bb.insts {
             emit_inst(
@@ -198,13 +204,13 @@ fn emit_func_body(func: &SsaFunc) -> Vec<u8> {
         match bb.term {
             SsaTerm::Return(v) => {
                 emit_local_op(&mut buf, OP_LOCAL_GET, ssa_base + v.0);
-                buf.push(OP_RETURN);
+                put(&mut buf, OP_RETURN);
             }
             SsaTerm::Jmp(target) => {
-                buf.push(OP_I32_CONST);
+                put(&mut buf, OP_I32_CONST);
                 push_sleb(&mut buf, i64::from(target));
                 emit_local_op(&mut buf, OP_LOCAL_SET, pc);
-                buf.push(OP_BR);
+                put(&mut buf, OP_BR);
                 push_uleb(&mut buf, dispatch_depth);
             }
             SsaTerm::Branch {
@@ -213,30 +219,30 @@ fn emit_func_body(func: &SsaFunc) -> Vec<u8> {
                 else_bb,
             } => {
                 emit_local_op(&mut buf, OP_LOCAL_GET, ssa_base + cond.0);
-                buf.push(OP_I64_EQZ);
-                buf.push(OP_IF);
-                buf.push(BLOCK_EMPTY);
-                buf.push(OP_I32_CONST);
+                put(&mut buf, OP_I64_EQZ);
+                put(&mut buf, OP_IF);
+                put(&mut buf, BLOCK_EMPTY);
+                put(&mut buf, OP_I32_CONST);
                 push_sleb(&mut buf, i64::from(else_bb));
                 emit_local_op(&mut buf, OP_LOCAL_SET, pc);
-                buf.push(OP_ELSE);
-                buf.push(OP_I32_CONST);
+                put(&mut buf, OP_ELSE);
+                put(&mut buf, OP_I32_CONST);
                 push_sleb(&mut buf, i64::from(then_bb));
                 emit_local_op(&mut buf, OP_LOCAL_SET, pc);
-                buf.push(OP_END);
-                buf.push(OP_BR);
+                put(&mut buf, OP_END);
+                put(&mut buf, OP_BR);
                 push_uleb(&mut buf, dispatch_depth);
             }
-            SsaTerm::Unreachable => buf.push(OP_UNREACHABLE),
+            SsaTerm::Unreachable => put(&mut buf, OP_UNREACHABLE),
         }
     }
 
-    buf.push(OP_UNREACHABLE);
-    buf.push(OP_END);
-    buf.push(OP_END);
-    buf.push(OP_I64_CONST);
+    put(&mut buf, OP_UNREACHABLE);
+    put(&mut buf, OP_END);
+    put(&mut buf, OP_END);
+    put(&mut buf, OP_I64_CONST);
     push_sleb(&mut buf, 0);
-    buf.push(OP_END);
+    put(&mut buf, OP_END);
     buf
 }
 
@@ -260,17 +266,17 @@ fn emit_inst(
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::ConstNone => {
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, 0);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::ConstBool(b) => {
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, i64::from(b));
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::ConstInt(n) => {
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, n);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
@@ -285,28 +291,28 @@ fn emit_inst(
         SsaOp::Neg(x) => {
             load_ssa(buf, x);
             emit_local_op(buf, OP_LOCAL_TEE, tmp_a);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, i64::MIN);
-            buf.push(OP_I64_EQ);
+            put(buf, OP_I64_EQ);
             emit_trap_if(buf);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, 0);
             emit_local_op(buf, OP_LOCAL_GET, tmp_a);
-            buf.push(OP_I64_SUB);
+            put(buf, OP_I64_SUB);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::Not(x) | SsaOp::IsNone(x) => {
             load_ssa(buf, x);
-            buf.push(OP_I64_EQZ);
-            buf.push(OP_I64_EXTEND_I32_U);
+            put(buf, OP_I64_EQZ);
+            put(buf, OP_I64_EXTEND_I32_U);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::IsNotNone(x) => {
             load_ssa(buf, x);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, 0);
-            buf.push(OP_I64_NE);
-            buf.push(OP_I64_EXTEND_I32_U);
+            put(buf, OP_I64_NE);
+            put(buf, OP_I64_EXTEND_I32_U);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::Add(a, b) => {
@@ -316,7 +322,7 @@ fn emit_inst(
         SsaOp::AddIK(a, k) => {
             load_ssa(buf, a);
             emit_local_op(buf, OP_LOCAL_SET, tmp_a);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, i64::from(k));
             emit_local_op(buf, OP_LOCAL_SET, tmp_b);
             emit_checked_add(buf, tmp_a, tmp_b, tmp_r, dst);
@@ -328,7 +334,7 @@ fn emit_inst(
         SsaOp::SubIK(a, k) => {
             load_ssa(buf, a);
             emit_local_op(buf, OP_LOCAL_SET, tmp_a);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, i64::from(k));
             emit_local_op(buf, OP_LOCAL_SET, tmp_b);
             emit_checked_sub(buf, tmp_a, tmp_b, tmp_r, dst);
@@ -337,21 +343,21 @@ fn emit_inst(
             load_pair(buf, a, b, ssa_base, tmp_a, tmp_b);
             emit_local_op(buf, OP_LOCAL_GET, tmp_a);
             emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-            buf.push(OP_I64_MUL);
+            put(buf, OP_I64_MUL);
             emit_local_op(buf, OP_LOCAL_SET, tmp_r);
             emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, 0);
-            buf.push(OP_I64_NE);
-            buf.push(OP_IF);
-            buf.push(BLOCK_EMPTY);
+            put(buf, OP_I64_NE);
+            put(buf, OP_IF);
+            put(buf, BLOCK_EMPTY);
             emit_local_op(buf, OP_LOCAL_GET, tmp_r);
             emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-            buf.push(OP_I64_DIV_S);
+            put(buf, OP_I64_DIV_S);
             emit_local_op(buf, OP_LOCAL_GET, tmp_a);
-            buf.push(OP_I64_NE);
+            put(buf, OP_I64_NE);
             emit_trap_if(buf);
-            buf.push(OP_END);
+            put(buf, OP_END);
             emit_local_op(buf, OP_LOCAL_GET, tmp_r);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
@@ -360,14 +366,14 @@ fn emit_inst(
             emit_div_mod_guards(buf, tmp_a, tmp_b);
             emit_local_op(buf, OP_LOCAL_GET, tmp_a);
             emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-            buf.push(OP_I64_REM_S);
-            buf.push(OP_I64_CONST);
+            put(buf, OP_I64_REM_S);
+            put(buf, OP_I64_CONST);
             push_sleb(buf, 0);
-            buf.push(OP_I64_NE);
+            put(buf, OP_I64_NE);
             emit_trap_if(buf);
             emit_local_op(buf, OP_LOCAL_GET, tmp_a);
             emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-            buf.push(OP_I64_DIV_S);
+            put(buf, OP_I64_DIV_S);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::Mod(a, b) => {
@@ -375,7 +381,7 @@ fn emit_inst(
             emit_div_mod_guards(buf, tmp_a, tmp_b);
             emit_local_op(buf, OP_LOCAL_GET, tmp_a);
             emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-            buf.push(OP_I64_REM_S);
+            put(buf, OP_I64_REM_S);
             emit_local_op(buf, OP_LOCAL_SET, dst);
         }
         SsaOp::Eq(a, b) => emit_cmp(buf, ssa_base, a, b, OP_I64_EQ, dst),
@@ -388,7 +394,7 @@ fn emit_inst(
         SsaOp::LeIK(a, k) => emit_cmp_imm(buf, ssa_base, a, k, OP_I64_LE_S, dst),
         SsaOp::GtIK(a, k) => emit_cmp_imm(buf, ssa_base, a, k, OP_I64_GT_S, dst),
         SsaOp::GeIK(a, k) => emit_cmp_imm(buf, ssa_base, a, k, OP_I64_GE_S, dst),
-        _ => buf.push(OP_UNREACHABLE),
+        _ => put(buf, OP_UNREACHABLE),
     }
 }
 
@@ -402,18 +408,18 @@ fn load_pair(buf: &mut Vec<u8>, a: SsaId, b: SsaId, ssa_base: u32, tmp_a: u32, t
 fn emit_checked_add(buf: &mut Vec<u8>, tmp_a: u32, tmp_b: u32, tmp_r: u32, dst: u32) {
     emit_local_op(buf, OP_LOCAL_GET, tmp_a);
     emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-    buf.push(OP_I64_ADD);
+    put(buf, OP_I64_ADD);
     emit_local_op(buf, OP_LOCAL_SET, tmp_r);
     emit_local_op(buf, OP_LOCAL_GET, tmp_a);
     emit_local_op(buf, OP_LOCAL_GET, tmp_r);
-    buf.push(OP_I64_XOR);
+    put(buf, OP_I64_XOR);
     emit_local_op(buf, OP_LOCAL_GET, tmp_b);
     emit_local_op(buf, OP_LOCAL_GET, tmp_r);
-    buf.push(OP_I64_XOR);
-    buf.push(OP_I64_AND);
-    buf.push(OP_I64_CONST);
+    put(buf, OP_I64_XOR);
+    put(buf, OP_I64_AND);
+    put(buf, OP_I64_CONST);
     push_sleb(buf, 0);
-    buf.push(OP_I64_LT_S);
+    put(buf, OP_I64_LT_S);
     emit_trap_if(buf);
     emit_local_op(buf, OP_LOCAL_GET, tmp_r);
     emit_local_op(buf, OP_LOCAL_SET, dst);
@@ -422,18 +428,18 @@ fn emit_checked_add(buf: &mut Vec<u8>, tmp_a: u32, tmp_b: u32, tmp_r: u32, dst: 
 fn emit_checked_sub(buf: &mut Vec<u8>, tmp_a: u32, tmp_b: u32, tmp_r: u32, dst: u32) {
     emit_local_op(buf, OP_LOCAL_GET, tmp_a);
     emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-    buf.push(OP_I64_SUB);
+    put(buf, OP_I64_SUB);
     emit_local_op(buf, OP_LOCAL_SET, tmp_r);
     emit_local_op(buf, OP_LOCAL_GET, tmp_a);
     emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-    buf.push(OP_I64_XOR);
+    put(buf, OP_I64_XOR);
     emit_local_op(buf, OP_LOCAL_GET, tmp_a);
     emit_local_op(buf, OP_LOCAL_GET, tmp_r);
-    buf.push(OP_I64_XOR);
-    buf.push(OP_I64_AND);
-    buf.push(OP_I64_CONST);
+    put(buf, OP_I64_XOR);
+    put(buf, OP_I64_AND);
+    put(buf, OP_I64_CONST);
     push_sleb(buf, 0);
-    buf.push(OP_I64_LT_S);
+    put(buf, OP_I64_LT_S);
     emit_trap_if(buf);
     emit_local_op(buf, OP_LOCAL_GET, tmp_r);
     emit_local_op(buf, OP_LOCAL_SET, dst);
@@ -441,46 +447,47 @@ fn emit_checked_sub(buf: &mut Vec<u8>, tmp_a: u32, tmp_b: u32, tmp_r: u32, dst: 
 
 fn emit_div_mod_guards(buf: &mut Vec<u8>, tmp_a: u32, tmp_b: u32) {
     emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-    buf.push(OP_I64_EQZ);
+    put(buf, OP_I64_EQZ);
     emit_trap_if(buf);
     emit_local_op(buf, OP_LOCAL_GET, tmp_a);
-    buf.push(OP_I64_CONST);
+    put(buf, OP_I64_CONST);
     push_sleb(buf, i64::MIN);
-    buf.push(OP_I64_EQ);
+    put(buf, OP_I64_EQ);
     emit_local_op(buf, OP_LOCAL_GET, tmp_b);
-    buf.push(OP_I64_CONST);
+    put(buf, OP_I64_CONST);
     push_sleb(buf, -1);
-    buf.push(OP_I64_EQ);
-    buf.push(OP_I32_AND);
+    put(buf, OP_I64_EQ);
+    put(buf, OP_I32_AND);
     emit_trap_if(buf);
 }
 
 fn emit_cmp(buf: &mut Vec<u8>, ssa_base: u32, a: SsaId, b: SsaId, cmp_op: u8, dst: u32) {
     emit_local_op(buf, OP_LOCAL_GET, ssa_base + a.0);
     emit_local_op(buf, OP_LOCAL_GET, ssa_base + b.0);
-    buf.push(cmp_op);
-    buf.push(OP_I64_EXTEND_I32_U);
+    put(buf, cmp_op);
+    put(buf, OP_I64_EXTEND_I32_U);
     emit_local_op(buf, OP_LOCAL_SET, dst);
 }
 
 fn emit_cmp_imm(buf: &mut Vec<u8>, ssa_base: u32, a: SsaId, k: u8, cmp_op: u8, dst: u32) {
     emit_local_op(buf, OP_LOCAL_GET, ssa_base + a.0);
-    buf.push(OP_I64_CONST);
+    put(buf, OP_I64_CONST);
     push_sleb(buf, i64::from(k));
-    buf.push(cmp_op);
-    buf.push(OP_I64_EXTEND_I32_U);
+    put(buf, cmp_op);
+    put(buf, OP_I64_EXTEND_I32_U);
     emit_local_op(buf, OP_LOCAL_SET, dst);
 }
 
 fn emit_trap_if(buf: &mut Vec<u8>) {
-    buf.push(OP_IF);
-    buf.push(BLOCK_EMPTY);
-    buf.push(OP_UNREACHABLE);
-    buf.push(OP_END);
+    put(buf, OP_IF);
+    put(buf, BLOCK_EMPTY);
+    put(buf, OP_UNREACHABLE);
+    put(buf, OP_END);
 }
 
+#[inline(never)]
 fn emit_local_op(buf: &mut Vec<u8>, op: u8, idx: u32) {
-    buf.push(op);
+    put(buf, op);
     push_uleb(buf, u64::from(idx));
 }
 
@@ -495,6 +502,7 @@ fn push_name(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+#[inline(never)]
 fn push_uleb(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let mut b = (v & 0x7f) as u8;
@@ -509,6 +517,7 @@ fn push_uleb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
+#[inline(never)]
 fn push_sleb(out: &mut Vec<u8>, mut v: i64) {
     loop {
         let mut b = (v & 0x7f) as u8;

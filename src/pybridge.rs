@@ -25,8 +25,7 @@ impl PyBridge {
         };
         for name in names {
             let spawned = Command::new(name)
-                .args(["-u", "-c", SERVER])
-                .env("PYTHONIOENCODING", "utf-8")
+                .args(["-X", "utf8", "-u", "-c", SERVER])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn();

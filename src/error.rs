@@ -32,7 +32,10 @@ pub struct KError {
     pub col: usize,
 }
 
+// Marked cold so error text is built out of line, away from the code that runs.
 impl KError {
+    #[cold]
+    #[inline(never)]
     pub fn lex(message: impl Into<String>, line: usize, col: usize) -> Self {
         Self {
             kind: ErrorKind::Lex,
@@ -42,6 +45,8 @@ impl KError {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn parse(message: impl Into<String>, line: usize, col: usize) -> Self {
         Self {
             kind: ErrorKind::Parse,
@@ -51,6 +56,8 @@ impl KError {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn compile(message: impl Into<String>, line: usize, col: usize) -> Self {
         Self {
             kind: ErrorKind::Compile,
@@ -60,6 +67,8 @@ impl KError {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn runtime(message: impl Into<String>, line: usize) -> Self {
         Self {
             kind: ErrorKind::Runtime,
@@ -69,6 +78,8 @@ impl KError {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn io(message: impl Into<String>) -> Self {
         Self {
             kind: ErrorKind::Io,
