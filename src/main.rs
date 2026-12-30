@@ -4,19 +4,22 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
+use kreal::ast::Stmt;
 use kreal::bundle::compile_bundle;
 use kreal::error::KError;
 use kreal::gec::{decode_gec, encode_gec, is_gec_bytes};
 use kreal::lexer::Lexer;
+use kreal::project::{Manifest, api_markdown, parse_manifest};
+use kreal::regcode::Program;
 use kreal::token::TokenKind;
 use kreal::value::Value;
-use kreal::{Host, NativeHost, Session, disassemble_source};
+use kreal::{Host, NativeHost, Session};
 use kreal::{dump, parser};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-struct RunConfig<'a> {
-    path: &'a str,
+struct RunConfig {
+    path: String,
     allow_fs: bool,
     allow_env: bool,
     allow_py: bool,
@@ -39,29 +42,47 @@ fn main() -> ExitCode {
     }
 }
 
+/// Error text for stderr. Shared, so each use costs a call and not a copy.
+#[cold]
+#[inline(never)]
+fn text(err: KError) -> String {
+    err.to_string()
+}
+
+/// Reads and parses a source file.
+#[inline(never)]
+fn parse_file(path: &str) -> Result<(String, Vec<Stmt>), KError> {
+    let src = read_file(path)?;
+    let stmts = parser::parse(Lexer::new(&src).tokenize()?)?;
+    Ok((src, stmts))
+}
+
+/// Loads a bundle, or compiles a source file and returns its text too.
+#[inline(never)]
+fn load_program(path: &str) -> Result<(Program, Option<String>), KError> {
+    let bytes = fs::read(path).map_err(|e| KError::io(format!("Could not read '{path}': {e}")))?;
+    if is_gec_bytes(&bytes) || path.ends_with(".gec") || path.ends_with(".krc") {
+        return Ok((decode_gec(&bytes)?, None));
+    }
+    let src =
+        String::from_utf8(bytes).map_err(|_| KError::io(format!("'{path}' is not valid UTF-8")))?;
+    Ok((kreal::compile_source(&src)?, Some(src)))
+}
+
 fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
     if args.get(1).map(String::as_str) == Some("run") {
-        let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
-        let bytes = fs::read(cfg.path)
-            .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
+        let cfg = parse_run_args(&args[2..]).map_err(text)?;
+        let path = cfg.path.as_str();
+        let (program, source) = load_program(path).map_err(text)?;
         let mut host =
-            NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
+            NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(path));
         host.allow_py(cfg.allow_py);
         host.buffer_if_piped();
-        let (program, source) =
-            if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {
-                (decode_gec(&bytes).map_err(|e| e.to_string())?, None)
-            } else {
-                let src = String::from_utf8(bytes)
-                    .map_err(|_| format!("IoError — '{}' is not valid UTF-8", cfg.path))?;
-                let prog = kreal::compile_source(&src).map_err(|e| e.to_string())?;
-                (prog, Some(src))
-            };
         let entry = program.entry_func;
         let mut vm = kreal::vm::Vm::new(program);
         vm.set_fuel(cfg.fuel);
         vm.set_memory_limit(cfg.max_memory);
-        vm.set_entry_path(Some(cfg.path.to_string()));
+        vm.set_entry_path(Some(path.to_string()));
         return match vm.run_func(entry, &mut host) {
             Ok(_) => Ok(ExitCode::SUCCESS),
             Err(err) => match err.exit_code() {
@@ -80,7 +101,7 @@ fn run_fmt_cmd(rest: &[String]) -> Result<(), String> {
     if rest.is_empty() {
         return Err("Usage: kreal fmt [--write | --check] file.kr...".to_string());
     }
-    let program = kreal::compile_source(FMT_SOURCE).map_err(|e| e.to_string())?;
+    let program = kreal::compile_source(FMT_SOURCE).map_err(text)?;
     let mut host = NativeHost::configured(true, false, rest.to_vec());
     host.buffer_if_piped();
     let entry = program.entry_func;
@@ -97,37 +118,16 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         Some("new") => new_project(&args[2..]),
         Some("init") => init_project(&args[2..]),
         Some("doctor") => run_doctor(&args[2..]),
-        Some("build") => {
-            let (input, output, target, json, cache_dir) =
-                parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
-            let src = read_file(input).map_err(|e| e.to_string())?;
-            let bytes = build_bytes(input, &src, target, cache_dir)?;
-            let nbytes = bytes.len();
-            fs::write(&output, bytes)
-                .map_err(|e| format!("IoError — Could not write '{output}': {e}"))?;
-            #[cfg(unix)]
-            if matches!(target, "elf-arm64" | "elf-x64") {
-                use std::os::unix::fs::PermissionsExt;
-                let perms = fs::Permissions::from_mode(0o755);
-                fs::set_permissions(&output, perms)
-                    .map_err(|e| format!("IoError — Could not chmod '{output}': {e}"))?;
-            }
-            if json {
-                let mut out = format!("{{\"bytes\":{nbytes},\"ok\":true,\"output\":");
-                kreal::json::push_json_string(&mut out, &output, 0).map_err(|e| e.to_string())?;
-                println!("{out},\"target\":\"{target}\"}}");
-            } else {
-                println!("Built {output}");
-            }
-            Ok(())
-        }
+        Some("clean") => run_clean_cmd(&args[2..]),
+        Some("doc") => run_doc_cmd(&args[2..]),
+        Some("build") => run_build_cmd(&args[2..]),
         Some("guide") => {
             print_guide();
             Ok(())
         }
         Some("repl") => {
-            let (allow_fs, allow_env) = parse_repl_args(&args[2..]).map_err(|e| e.to_string())?;
-            run_repl(allow_fs, allow_env).map_err(|e| e.to_string())
+            let (allow_fs, allow_env) = parse_repl_args(&args[2..]).map_err(text)?;
+            run_repl(allow_fs, allow_env).map_err(text)
         }
         Some("check") => run_check_cmd(&args[2..]),
         Some("map") => run_map_cmd(&args[2..]),
@@ -145,16 +145,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 "Usage: kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>".to_string()
             })?;
             if matches!(kind, "--ir" | "--lir" | "--asm" | "--x64") {
-                let bytes = fs::read(path)
-                    .map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
-                let program =
-                    if is_gec_bytes(&bytes) || path.ends_with(".gec") || path.ends_with(".krc") {
-                        decode_gec(&bytes).map_err(|e| e.to_string())?
-                    } else {
-                        let src = String::from_utf8(bytes)
-                            .map_err(|_| format!("IoError — '{path}' is not valid UTF-8"))?;
-                        kreal::compile_source(&src).map_err(|e| e.to_string())?
-                    };
+                let (program, _) = load_program(path).map_err(text)?;
                 if kind == "--ir" {
                     print!("{}", kreal::ssa::dump_ir(&program, true));
                 } else {
@@ -166,18 +157,16 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                         }
                         let mut ssa = kreal::ssa::lower_func(fc, &program);
                         let _ = kreal::ssa::optimize(&mut ssa);
-                        kreal::ssa::verify_ssa(&ssa).map_err(|e| e.to_string())?;
+                        kreal::ssa::verify_ssa(&ssa).map_err(text)?;
                         let lir = kreal::lir::lower_to_lir(&ssa);
                         if kind == "--lir" {
                             print!("{}", kreal::lir::dump_lir(&lir));
                         } else if kreal::ssa::is_native_i64_eligible(&lir.ssa) {
                             if kind == "--asm" {
-                                let mc = kreal::emit_arm64::emit_arm64_func(&lir)
-                                    .map_err(|e| e.to_string())?;
+                                let mc = kreal::emit_arm64::emit_arm64_func(&lir).map_err(text)?;
                                 print!("{}", kreal::emit_arm64::dump_arm64_hex(&lir.name, &mc));
                             } else {
-                                let mc = kreal::emit_x64::emit_x64_func(&lir)
-                                    .map_err(|e| e.to_string())?;
+                                let mc = kreal::emit_x64::emit_x64_func(&lir).map_err(text)?;
                                 print!("{}", kreal::emit_x64::dump_x64_hex(&lir.name, &mc));
                             }
                         }
@@ -185,29 +174,21 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let src = read_file(path).map_err(|e| e.to_string())?;
-            let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
+            let src = read_file(path).map_err(text)?;
+            let tokens = Lexer::new(&src).tokenize().map_err(text)?;
             if kind == "--tokens" {
                 print!("{}", dump::tokens(&tokens));
             } else {
-                let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
+                let stmts = parser::parse(tokens).map_err(text)?;
                 print!("{}", dump::ast(&stmts));
             }
             Ok(())
         }
         Some("explain") => run_explain_cmd(&args[2..]),
         Some("dis") => {
-            let path = require_path(args, "dis").map_err(|e| e.to_string())?;
-            let bytes =
-                fs::read(path).map_err(|e| format!("IoError — Could not read '{path}': {e}"))?;
-            if is_gec_bytes(&bytes) || path.ends_with(".gec") || path.ends_with(".krc") {
-                let program = decode_gec(&bytes).map_err(|e| e.to_string())?;
-                print!("{}", program.disassemble());
-            } else {
-                let src = String::from_utf8(bytes)
-                    .map_err(|_| format!("IoError — '{path}' is not valid UTF-8"))?;
-                print!("{}", disassemble_source(&src).map_err(|e| e.to_string())?);
-            }
+            let path = require_path(args, "dis").map_err(text)?;
+            let (program, _) = load_program(path).map_err(text)?;
+            print!("{}", program.disassemble());
             Ok(())
         }
         Some("version") | Some("--version") | Some("-V") => {
@@ -267,12 +248,34 @@ fn manifest_text(name: &str, entry: &str) -> String {
     format!("name = \"{name}\"\nversion = \"0.1.0\"\nentry = \"{entry}\"\n")
 }
 
+const GITIGNORE: &str = "*.gec\n*.wasm\n*.elf\n.kreal/\n";
+
+/// Where `build --changed` keeps its cache and `clean` looks for it.
+const PROJECT_CACHE: &str = ".kreal/cache";
+
 fn dir_project_name(root: &std::path::Path) -> String {
-    root.file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("kreal-app")
-        .replace('"', "")
+    let name = root.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let name = name.replace(['"', '\\'], "");
+    if name.trim().is_empty() {
+        "kreal-app".to_string()
+    } else {
+        name
+    }
+}
+
+/// The current directory's `kreal.toml`, if there is one.
+fn load_manifest() -> Result<Option<Manifest>, KError> {
+    match fs::read_to_string("kreal.toml") {
+        Ok(text) => parse_manifest(&text).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(KError::io(format!("Could not read 'kreal.toml': {e}"))),
+    }
+}
+
+/// The file to use when a command names none.
+fn project_entry() -> Result<String, KError> {
+    let entry = load_manifest()?.and_then(|m| m.entry);
+    Ok(entry.unwrap_or_else(|| "main.kr".to_string()))
 }
 
 /// `kreal new [--template app|cli|lib] <dir>`: create a runnable starter project.
@@ -311,9 +314,9 @@ fn new_project(rest: &[String]) -> Result<(), String> {
     let name = dir_project_name(root);
     fs::write(root.join(entry), content).map_err(fail)?;
     fs::write(root.join("kreal.toml"), manifest_text(&name, entry)).map_err(fail)?;
-    fs::write(root.join(".gitignore"), "*.gec\n*.wasm\n").map_err(fail)?;
+    fs::write(root.join(".gitignore"), GITIGNORE).map_err(fail)?;
     if entry == "lib.kr" {
-        println!("Created {dir} ({template}). Next: cd {dir}, then kreal test lib.kr");
+        println!("Created {dir} ({template}). Next: cd {dir}, then kreal test");
     } else {
         println!("Created {dir} ({template}). Next: cd {dir}, then kreal run or kreal test");
     }
@@ -332,7 +335,7 @@ fn init_project(rest: &[String]) -> Result<(), String> {
     let mut created = Vec::new();
     let files: [(&str, String); 3] = [
         ("kreal.toml", manifest_text(&name, "main.kr")),
-        (".gitignore", "*.gec\n*.wasm\n".to_string()),
+        (".gitignore", GITIGNORE.to_string()),
         ("main.kr", NEW_MAIN.to_string()),
     ];
     for (file, body) in files {
@@ -368,39 +371,54 @@ fn find_on_path(tool: &str) -> Option<std::path::PathBuf> {
 }
 
 /// `kreal doctor`: inspect local K-Real, Termux, project, and optional ecosystem tools.
+/// Fails only on a project it cannot use; missing optional tools are not errors.
 fn run_doctor(rest: &[String]) -> Result<(), String> {
-    if !rest.is_empty() {
-        return Err("Usage: kreal doctor".to_string());
-    }
-    println!("K-Real doctor v{VERSION}");
-    println!(
-        "  [ok] platform: {}-{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
+    let json = match rest {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err("Usage: kreal doctor [--json]".to_string()),
+    };
+    // (status, name, detail)
+    let mut checks: Vec<(&str, &str, String)> = vec![(
+        "ok",
+        "platform",
+        format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+    )];
     let is_termux = std::env::var_os("TERMUX_VERSION").is_some()
         || std::env::var("PREFIX").is_ok_and(|p| p.contains("/com.termux/"));
-    if is_termux {
-        println!("  [ok] environment: Termux");
+    checks.push(if is_termux {
+        ("ok", "environment", "Termux".to_string())
     } else {
-        println!("  [info] environment: standard");
-    }
+        ("info", "environment", "standard".to_string())
+    });
     if let Ok(exe) = std::env::current_exe() {
-        println!("  [ok] binary: {}", exe.display());
+        checks.push(("ok", "binary", exe.display().to_string()));
     }
-    let tmp_ok = std::env::temp_dir().is_dir();
-    println!(
-        "  [{}] temp dir: {}",
-        if tmp_ok { "ok" } else { "missing" },
-        std::env::temp_dir().display()
-    );
-    let has_manifest = std::path::Path::new("kreal.toml").exists();
-    let has_main = std::path::Path::new("main.kr").exists();
-    println!(
-        "  [info] project: kreal.toml={} main.kr={}",
-        if has_manifest { "yes" } else { "no" },
-        if has_main { "yes" } else { "no" }
-    );
+    let tmp = std::env::temp_dir();
+    let status = if tmp.is_dir() { "ok" } else { "missing" };
+    checks.push((status, "temp dir", tmp.display().to_string()));
+    match load_manifest() {
+        Ok(None) => checks.push(("info", "project", "no kreal.toml here".to_string())),
+        Ok(Some(m)) => {
+            let name = m.name.as_deref().unwrap_or("unnamed");
+            let version = m.version.as_deref().unwrap_or("without a version");
+            checks.push(("ok", "project", format!("{name} {version}")));
+            let entry = m.entry.as_deref().unwrap_or("main.kr");
+            if std::path::Path::new(entry).is_file() {
+                checks.push(("ok", "entry", entry.to_string()));
+            } else {
+                checks.push(("error", "entry", format!("'{entry}' does not exist")));
+            }
+            for (key, line) in &m.unknown {
+                checks.push((
+                    "info",
+                    "project",
+                    format!("line {line}: '{key}' is not used"),
+                ));
+            }
+        }
+        Err(e) => checks.push(("error", "project", e.to_string())),
+    }
     for tool in [
         "git",
         "python3",
@@ -410,12 +428,115 @@ fn run_doctor(rest: &[String]) -> Result<(), String> {
         "ffmpeg",
         "kreal-jit",
     ] {
-        match find_on_path(tool) {
-            Some(path) => println!("  [ok] {tool}: {}", path.display()),
-            None => println!("  [missing] {tool}: not found on PATH"),
+        checks.push(match find_on_path(tool) {
+            Some(path) => ("ok", tool, path.display().to_string()),
+            None => ("missing", tool, "not found on PATH".to_string()),
+        });
+    }
+    let ok = checks.iter().all(|c| c.0 != "error");
+    if json {
+        let mut out = String::from("{\"checks\":[");
+        for (idx, (status, name, detail)) in checks.iter().enumerate() {
+            out.push_str(if idx > 0 {
+                ",{\"detail\":"
+            } else {
+                "{\"detail\":"
+            });
+            kreal::json::push_json_string(&mut out, detail, 0).map_err(text)?;
+            out.push_str(&format!(",\"name\":\"{name}\",\"status\":\"{status}\"}}"));
+        }
+        println!("{out}],\"ok\":{ok},\"version\":\"{VERSION}\"}}");
+    } else {
+        println!("K-Real doctor v{VERSION}");
+        for (status, name, detail) in &checks {
+            println!("  [{status}] {name}: {detail}");
         }
     }
+    if ok { Ok(()) } else { Err(String::new()) }
+}
+
+/// `kreal clean`: delete what `kreal build` made for this project, and nothing else.
+fn run_clean_cmd(rest: &[String]) -> Result<(), String> {
+    let dry_run = match rest {
+        [] => false,
+        [flag] if flag == "--dry-run" => true,
+        _ => return Err("Usage: kreal clean [--dry-run]".to_string()),
+    };
+    if load_manifest().map_err(text)?.is_none() {
+        return Err("IoError — 'kreal clean' needs a kreal.toml in this directory".to_string());
+    }
+    let entry = project_entry().map_err(text)?;
+    let mut found: Vec<String> = Vec::new();
+    for ext in ["gec", "wasm", "elf"] {
+        found.push(output_path(&entry, ext));
+    }
+    for file in fs::read_dir(PROJECT_CACHE).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".krs") || name.ends_with(".deps") {
+            found.push(format!("{PROJECT_CACHE}/{name}"));
+        }
+    }
+    found.retain(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+    kreal::sorting::sort_names(&mut found);
+    let verb = if dry_run { "Would remove" } else { "Removed" };
+    for path in &found {
+        if !dry_run {
+            fs::remove_file(path)
+                .map_err(|e| format!("IoError — Could not remove '{path}': {e}"))?;
+        }
+        println!("{verb} {path}");
+    }
+    if found.is_empty() {
+        println!("Nothing to clean.");
+    }
+    if !dry_run {
+        // These fail, harmlessly, when something else is inside.
+        let _ = fs::remove_dir(PROJECT_CACHE);
+        let _ = fs::remove_dir(".kreal");
+    }
     Ok(())
+}
+
+/// `kreal doc [file.kr] [-o out.md]`: Markdown from signatures and the comments above them.
+fn run_doc_cmd(rest: &[String]) -> Result<(), String> {
+    let mut input: Option<&str> = None;
+    let mut output: Option<&str> = None;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-o" && output.is_none() {
+            output = iter.next().map(String::as_str);
+            if output.is_some() {
+                continue;
+            }
+        } else if !arg.starts_with('-') && input.is_none() {
+            input = Some(arg.as_str());
+            continue;
+        }
+        return Err("Usage: kreal doc [file.kr] [-o out.md]".to_string());
+    }
+    let text = (|| -> Result<String, KError> {
+        let path = input.map_or_else(project_entry, |p| Ok(p.to_string()))?;
+        let (src, stmts) = parse_file(&path)?;
+        Ok(api_markdown(&path, &src, &stmts))
+    })()
+    .map_err(text)?;
+    match output {
+        Some(out) => {
+            fs::write(out, text).map_err(|e| format!("IoError — Could not write '{out}': {e}"))?;
+            println!("Wrote {out}");
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
+}
+
+/// Under `--json`, prints `err` as JSON on stdout and returns an empty message.
+fn report(err: KError, json: bool, path: &str) -> String {
+    if json && let Ok(out) = kreal::store::error_json(&err, Some(path)) {
+        println!("{out}");
+        return String::new();
+    }
+    err.to_string()
 }
 
 fn number_after(iter: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<u64, KError> {
@@ -426,7 +547,7 @@ fn number_after(iter: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<u
         .map_err(|_| KError::io(format!("Invalid {flag} value '{raw}'")))
 }
 
-fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
+fn parse_run_args(rest: &[String]) -> Result<RunConfig, KError> {
     let mut path: Option<&str> = None;
     let mut allow_fs = false;
     let mut allow_env = false;
@@ -457,8 +578,7 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    // With no file, `run` and `test` use the project's entry point.
-    let path = path.unwrap_or("main.kr");
+    let path = path.map_or_else(project_entry, |p| Ok(p.to_string()))?;
     Ok(RunConfig {
         path,
         allow_fs,
@@ -470,13 +590,21 @@ fn parse_run_args(rest: &[String]) -> Result<RunConfig<'_>, KError> {
     })
 }
 
-type BuildArgs<'a> = (&'a str, String, &'a str, bool, Option<&'a str>);
+struct BuildConfig<'a> {
+    input: String,
+    output: Option<String>,
+    target: &'a str,
+    json: bool,
+    changed: bool,
+    cache_dir: Option<&'a str>,
+}
 
-fn parse_build_args(rest: &[String]) -> Result<BuildArgs<'_>, KError> {
+fn parse_build_args(rest: &[String]) -> Result<BuildConfig<'_>, KError> {
     let mut input: Option<&str> = None;
     let mut output: Option<String> = None;
     let mut target = "gec";
     let mut json = false;
+    let mut changed = false;
     let mut cache_dir: Option<&str> = None;
     let mut iter = rest.iter();
     while let Some(arg) = iter.next() {
@@ -487,6 +615,8 @@ fn parse_build_args(rest: &[String]) -> Result<BuildArgs<'_>, KError> {
             output = Some(out.clone());
         } else if arg == "--json" {
             json = true;
+        } else if arg == "--changed" {
+            changed = true;
         } else if arg == "--cache" {
             let dir = iter
                 .next()
@@ -500,23 +630,69 @@ fn parse_build_args(rest: &[String]) -> Result<BuildArgs<'_>, KError> {
                 "gec" | "wasm" | "elf-arm64" | "elf-x64" => target = t.as_str(),
                 other => return Err(KError::io(format!("Unsupported build target '{other}'"))),
             }
-        } else if input.is_none() {
+        } else if !arg.starts_with('-') && input.is_none() {
             input = Some(arg.as_str());
         } else {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let input = input.ok_or_else(|| KError::io("Missing file path for 'kreal build <file.kr>'"))?;
-    let ext = match target {
-        "wasm" => "wasm",
-        "elf-arm64" | "elf-x64" => "elf",
-        _ => "gec",
-    };
-    let out_path = output.unwrap_or_else(|| match input.strip_suffix(".kr") {
-        Some(stem) => format!("{stem}.{ext}"),
-        None => format!("{input}.{ext}"),
+    Ok(BuildConfig {
+        input: input.map_or_else(project_entry, |p| Ok(p.to_string()))?,
+        output,
+        target,
+        json,
+        changed,
+        cache_dir: cache_dir.or(changed.then_some(PROJECT_CACHE)),
+    })
+}
+
+fn output_path(input: &str, ext: &str) -> String {
+    format!("{}.{ext}", input.strip_suffix(".kr").unwrap_or(input))
+}
+
+fn run_build_cmd(rest: &[String]) -> Result<(), String> {
+    let cfg = parse_build_args(rest).map_err(text)?;
+    let target = cfg.target;
+    let output = cfg.output.unwrap_or_else(|| {
+        let ext = match target {
+            "elf-arm64" | "elf-x64" => "elf",
+            other => other,
+        };
+        output_path(&cfg.input, ext)
     });
-    Ok((input, out_path, target, json, cache_dir))
+    let bytes = read_file(&cfg.input)
+        .and_then(|src| build_bytes(&cfg.input, &src, target, cfg.cache_dir))
+        .map_err(|e| report(e, cfg.json, &cfg.input))?;
+    let nbytes = bytes.len();
+    // `--changed` leaves an identical output alone, so its timestamp still
+    // says when the program last changed.
+    let fresh = cfg.changed && fs::read(&output).is_ok_and(|old| old == bytes);
+    if !fresh {
+        fs::write(&output, bytes).map_err(|e| {
+            let err = KError::io(format!("Could not write '{output}': {e}"));
+            report(err, cfg.json, &cfg.input)
+        })?;
+    }
+    #[cfg(unix)]
+    if matches!(target, "elf-arm64" | "elf-x64") {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(&output, perms)
+            .map_err(|e| format!("IoError — Could not chmod '{output}': {e}"))?;
+    }
+    if cfg.json {
+        let mut out = format!(
+            "{{\"bytes\":{nbytes},\"changed\":{},\"ok\":true,\"output\":",
+            !fresh
+        );
+        kreal::json::push_json_string(&mut out, &output, 0).map_err(text)?;
+        println!("{out},\"target\":\"{target}\"}}");
+    } else if fresh {
+        println!("Up to date: {output}");
+    } else {
+        println!("Built {output}");
+    }
+    Ok(())
 }
 
 struct RecordingHost {
@@ -547,17 +723,21 @@ impl Host for RecordingHost {
     }
 }
 
+/// The key of a multi-file build. `deps` must be sorted.
 fn combined_bundle_hash(entry_hash: &str, deps: &[(String, String)]) -> String {
-    let mut sorted = deps.to_vec();
-    kreal::sorting::sort_by(&mut sorted, |a, b| a < b);
     let mut buf = format!("{entry_hash}\n");
-    for (path, hash) in sorted {
-        buf.push_str(&hash);
+    push_deps(&mut buf, deps);
+    kreal::store::sha256_hex(buf.as_bytes())
+}
+
+/// One `hash<tab>path` line per imported file.
+fn push_deps(buf: &mut String, deps: &[(String, String)]) {
+    for (path, hash) in deps {
+        buf.push_str(hash);
         buf.push('\t');
-        buf.push_str(&path);
+        buf.push_str(path);
         buf.push('\n');
     }
-    kreal::store::sha256_hex(buf.as_bytes())
 }
 
 fn load_cached_bundle(dir: &str, entry_hash: &str) -> Option<Vec<u8>> {
@@ -596,7 +776,7 @@ fn build_bytes(
     src: &str,
     target: &str,
     cache_dir: Option<&str>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, KError> {
     let src_hash =
         (target == "gec" && cache_dir.is_some()).then(|| kreal::store::sha256_hex(src.as_bytes()));
     if let (Some(dir), Some(hash)) = (cache_dir, src_hash.as_deref())
@@ -608,19 +788,21 @@ fn build_bytes(
         inner: NativeHost::with_entry(false, false, Vec::new(), Some(input)),
         deps: Vec::new(),
     };
-    let program = compile_bundle(src, input, &mut recorder).map_err(|e| e.to_string())?;
+    let program = compile_bundle(src, input, &mut recorder)?;
     let bytes = match target {
-        "wasm" => kreal::wasm_emit::emit_wasm_program(&program).map_err(|e| e.to_string())?,
+        "wasm" => kreal::wasm_emit::emit_wasm_program(&program)?,
         "elf-arm64" | "elf-x64" => emit_elf_target(&program, target)?,
-        _ => encode_gec(&program).map_err(|e| e.to_string())?,
+        _ => encode_gec(&program)?,
     };
     if let (Some(dir), Some(hash)) = (cache_dir, src_hash)
         && let Ok(summary) = kreal::store::analyze_source(src)
     {
-        let key = if recorder.deps.is_empty() {
+        let mut deps = recorder.deps;
+        kreal::sorting::sort_by(&mut deps, |a, b| a < b);
+        let key = if deps.is_empty() {
             hash.clone()
         } else {
-            combined_bundle_hash(&hash, &recorder.deps)
+            combined_bundle_hash(&hash, &deps)
         };
         let entry = kreal::cache::StoreEntry {
             compiler_version: VERSION.to_string(),
@@ -633,16 +815,9 @@ fn build_bytes(
         if let Ok(encoded) = kreal::cache::encode_entry(&entry) {
             let _ = fs::create_dir_all(dir);
             let _ = fs::write(format!("{dir}/{key}.krs"), encoded);
-            if !recorder.deps.is_empty() {
-                let mut sorted = recorder.deps;
-                kreal::sorting::sort_by(&mut sorted, |a, b| a < b);
+            if !deps.is_empty() {
                 let mut deps_buf = format!("{key}\n");
-                for (path, dhash) in sorted {
-                    deps_buf.push_str(&dhash);
-                    deps_buf.push('\t');
-                    deps_buf.push_str(&path);
-                    deps_buf.push('\n');
-                }
+                push_deps(&mut deps_buf, &deps);
                 let _ = fs::write(format!("{dir}/{hash}.deps"), deps_buf);
             }
         }
@@ -758,7 +933,7 @@ fn needs_more_lines(source: &str) -> bool {
     depth > 0
 }
 
-fn parse_check_args(rest: &[String]) -> Result<(&str, bool), KError> {
+fn parse_check_args(rest: &[String]) -> Result<(String, bool), KError> {
     let mut path: Option<&str> = None;
     let mut json = false;
     for arg in rest {
@@ -770,17 +945,17 @@ fn parse_check_args(rest: &[String]) -> Result<(&str, bool), KError> {
             return Err(KError::io(format!("Unexpected argument '{arg}'")));
         }
     }
-    let path =
-        path.ok_or_else(|| KError::io("Missing file path for 'kreal check [--json] <file.kr>'"))?;
-    Ok((path, json))
+    Ok((
+        path.map_or_else(project_entry, |p| Ok(p.to_string()))?,
+        json,
+    ))
 }
 
 fn run_check_cmd(rest: &[String]) -> Result<(), String> {
-    let (path, json) = parse_check_args(rest).map_err(|e| e.to_string())?;
+    let (path, json) = parse_check_args(rest).map_err(text)?;
+    let path = path.as_str();
     let res = (|| -> Result<(kreal::store::ModuleSummary, Vec<kreal::lint::Finding>), KError> {
-        let src = read_file(path)?;
-        let tokens = Lexer::new(&src).tokenize()?;
-        let stmts = parser::parse(tokens)?;
+        let (src, stmts) = parse_file(path)?;
         let program = kreal::kir::compile_program(&stmts)?;
         kreal::verify::verify_program(&program)?;
         kreal::needs::check(&stmts)?;
@@ -797,9 +972,8 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
     match res {
         Ok((summary, warnings)) => {
             if json {
-                let mut out =
-                    kreal::store::summary_json(&summary, Some(path)).map_err(|e| e.to_string())?;
-                let wjson = kreal::lint::warnings_json(&warnings).map_err(|e| e.to_string())?;
+                let mut out = kreal::store::summary_json(&summary, Some(path)).map_err(text)?;
+                let wjson = kreal::lint::warnings_json(&warnings).map_err(text)?;
                 if out.ends_with('}') {
                     out.pop();
                     out.push_str(&format!(",\"warnings\":{wjson}}}"));
@@ -813,13 +987,7 @@ fn run_check_cmd(rest: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Err(err) => {
-            if json && let Ok(out) = kreal::store::error_json(&err, Some(path)) {
-                println!("{out}");
-                return Err(String::new());
-            }
-            Err(err.to_string())
-        }
+        Err(err) => Err(report(err, json, path)),
     }
 }
 
@@ -836,30 +1004,36 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
             forward.push(arg.clone());
         }
     }
-    let cfg = parse_run_args(&forward).map_err(|e| e.to_string())?;
-    let src = read_file(cfg.path).map_err(|e| e.to_string())?;
-    let mut host =
-        NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
+    let cfg = parse_run_args(&forward).map_err(text)?;
+    let path = cfg.path.as_str();
+    let (src, stmts, program) = (|| {
+        let (src, stmts) = parse_file(path)?;
+        let program = kreal::kir::compile_program(&stmts)?;
+        kreal::verify::verify_program(&program)?;
+        Ok((src, stmts, program))
+    })()
+    .map_err(|e| report(e, json, path))?;
+    let mut host = NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(path));
     host.allow_py(cfg.allow_py);
-    let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
-    let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
-    let program = kreal::kir::compile_program(&stmts).map_err(|e| e.to_string())?;
-    kreal::verify::verify_program(&program).map_err(|e| e.to_string())?;
     let mut vm = kreal::vm::Vm::new(program);
     vm.set_fuel(cfg.fuel);
     vm.set_memory_limit(cfg.max_memory);
-    vm.set_entry_path(Some(cfg.path.to_string()));
-    let report = vm
-        .run_tests(&mut host)
-        .map_err(|e| vm.format_diagnostic(&e, Some(&src)))?;
-    if mutate && report.failed.is_empty() {
-        if report.passed == 0 {
+    vm.set_entry_path(Some(path.to_string()));
+    let results = vm.run_tests(&mut host).map_err(|e| {
+        if json {
+            report(e, json, path)
+        } else {
+            vm.format_diagnostic(&e, Some(&src))
+        }
+    })?;
+    if mutate && results.failed.is_empty() {
+        if results.passed == 0 {
             return Err("No tests found for --mutate".to_string());
         }
         let fuel = cfg.fuel.unwrap_or(kreal::mutate::DEFAULT_MUTATE_FUEL);
         let mrep = kreal::mutate::run_mutations(&stmts, fuel);
         if json {
-            let out = kreal::mutate::report_json(&mrep).map_err(|e| e.to_string())?;
+            let out = kreal::mutate::report_json(&mrep).map_err(text)?;
             println!("{out}");
         } else {
             for m in &mrep.survived {
@@ -879,25 +1053,25 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
     }
     if json {
         let mut out = String::from("{\"failed\":[");
-        for (idx, (name, err)) in report.failed.iter().enumerate() {
+        for (idx, (name, err)) in results.failed.iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
             out.push('[');
-            kreal::json::push_json_string(&mut out, name, 0).map_err(|e| e.to_string())?;
+            kreal::json::push_json_string(&mut out, name, 0).map_err(text)?;
             out.push(',');
-            kreal::json::push_json_string(&mut out, err, 0).map_err(|e| e.to_string())?;
+            kreal::json::push_json_string(&mut out, err, 0).map_err(text)?;
             out.push(']');
         }
-        let ok = report.failed.is_empty();
-        println!("{out}],\"ok\":{ok},\"passed\":{}}}", report.passed);
+        let ok = results.failed.is_empty();
+        println!("{out}],\"ok\":{ok},\"passed\":{}}}", results.passed);
     } else {
-        for (name, err) in &report.failed {
+        for (name, err) in &results.failed {
             eprintln!("FAIL {name}: {err}");
         }
-        println!("{} passed, {} failed", report.passed, report.failed.len());
+        println!("{} passed, {} failed", results.passed, results.failed.len());
     }
-    if !report.failed.is_empty() {
+    if !results.failed.is_empty() {
         return Err(String::new());
     }
     Ok(())
@@ -911,12 +1085,8 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
         if rest.len() != 3 {
             return Err("Usage: kreal map --diff <old.kr> <new.kr>".to_string());
         }
-        let old_src = read_file(old_p).map_err(|e| e.to_string())?;
-        let new_src = read_file(new_p).map_err(|e| e.to_string())?;
-        let old_toks = Lexer::new(&old_src).tokenize().map_err(|e| e.to_string())?;
-        let new_toks = Lexer::new(&new_src).tokenize().map_err(|e| e.to_string())?;
-        let old_stmts = parser::parse(old_toks).map_err(|e| e.to_string())?;
-        let new_stmts = parser::parse(new_toks).map_err(|e| e.to_string())?;
+        let (old_src, old_stmts) = parse_file(old_p).map_err(text)?;
+        let (new_src, new_stmts) = parse_file(new_p).map_err(text)?;
         let old_sum = kreal::store::analyze_stmts(&old_src, &old_stmts);
         let new_sum = kreal::store::analyze_stmts(&new_src, &new_stmts);
         let (diff, widened) = kreal::needs::diff_caps(&old_stmts, &old_sum, &new_stmts, &new_sum);
@@ -940,18 +1110,14 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
             );
         }
     };
-    let src = read_file(path).map_err(|e| e.to_string())?;
+    let (src, stmts) = parse_file(path).map_err(text)?;
     if flag == "--own" {
-        let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
-        let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
         let report = kreal::ownership::analyze_ownership(&stmts);
         print!("{}", kreal::ownership::format_ownership(&report));
         return Ok(());
     }
-    let summary = kreal::store::analyze_source(&src).map_err(|e| e.to_string())?;
+    let summary = kreal::store::analyze_stmts(&src, &stmts);
     if flag == "--caps" {
-        let tokens = Lexer::new(&src).tokenize().map_err(|e| e.to_string())?;
-        let stmts = parser::parse(tokens).map_err(|e| e.to_string())?;
         print!("{}", kreal::needs::report(&stmts, &summary));
         return Ok(());
     }
@@ -1061,7 +1227,7 @@ fn read_file(path: &str) -> Result<String, KError> {
     fs::read_to_string(path).map_err(|e| KError::io(format!("Could not read '{path}': {e}")))
 }
 
-fn emit_elf_target(program: &kreal::regcode::Program, target: &str) -> Result<Vec<u8>, String> {
+fn emit_elf_target(program: &Program, target: &str) -> Result<Vec<u8>, KError> {
     let fc = program
         .funcs
         .iter()
@@ -1074,67 +1240,71 @@ fn emit_elf_target(program: &kreal::regcode::Program, target: &str) -> Result<Ve
                 .then_some(f)
             })
         })
-        .ok_or_else(|| "No zero-arg pure i64 'main' function found for ELF target".to_string())?;
+        .ok_or_else(|| KError::io("No zero-arg pure i64 'main' function found for ELF target"))?;
     let mut ssa = kreal::ssa::lower_func(fc, program);
     let _ = kreal::ssa::optimize(&mut ssa);
-    kreal::ssa::verify_ssa(&ssa).map_err(|e| e.to_string())?;
+    kreal::ssa::verify_ssa(&ssa)?;
     let lir = kreal::lir::lower_to_lir(&ssa);
     let (arch, mc) = if target == "elf-arm64" {
         (
             kreal::emit_elf64::ElfArch::Arm64,
-            kreal::emit_arm64::emit_arm64_func(&lir).map_err(|e| e.to_string())?,
+            kreal::emit_arm64::emit_arm64_func(&lir)?,
         )
     } else {
         (
             kreal::emit_elf64::ElfArch::X86_64,
-            kreal::emit_x64::emit_x64_func(&lir).map_err(|e| e.to_string())?,
+            kreal::emit_x64::emit_x64_func(&lir)?,
         )
     };
-    kreal::emit_elf64::wrap_elf64_exit(arch, &mc).map_err(|e| e.to_string())
+    kreal::emit_elf64::wrap_elf64_exit(arch, &mc)
 }
+
+const GUIDE: &str = "\
+Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)\n\
+Values:  int float text bool none list map model fn module\n\
+Output:  print expr (raw/fast) | show expr (diagnostic)\n\
+Funcs:   when f(a, b = 1): return a + b end | lambdas: when(x): ... end\n\
+Flow:    if/elseif/else/end | match v: p -> s default -> s end | try/catch/end\n\
+Loops:   for each x in xs: | repeat n times: | while cond: | break | continue\n\
+Models:  model M: field; status = \"open\"; when m(): self.field end end\n\
+Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom\n\
+Builtins: len type_of text num range input\n\
+Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB\n\
+CLI:     new(--template) init doctor(--json) run test(--json|--mutate) doc clean\n\
+\x20        build(--target|--cache|--changed|--json) check(--json) fmt\n\
+\x20        map(--sig|--own|--caps|--diff) explain dis repl\n\
+\x20        dump(--tokens|--ast|--ir|--lir|--asm|--x64) version help guide\n\
+";
 
 fn print_guide() {
-    println!("K-Real (kreal) v{VERSION} — Quick Reference");
-    println!("Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)");
-    println!("Values:  int float text bool none list map model fn module");
-    println!("Output:  print expr (raw/fast) | show expr (diagnostic)");
-    println!("Funcs:   when f(a, b = 1): return a + b end | lambdas: when(x): ... end");
-    println!("Flow:    if/elseif/else/end | match v: p -> s default -> s end | try/catch/end");
-    println!("Loops:   for each x in xs: | repeat n times: | while cond: | break | continue");
-    println!("Models:  model M: field; status = \"open\"; when m(): self.field end end");
-    println!("Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom");
-    println!("Builtins: len type_of text num range input");
-    println!("Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB");
-    println!("CLI:     new(--template) init doctor run test(--json|--mutate)");
-    println!("         build(--target|--cache|--json) check(--json)");
-    println!("         map(--sig|--own|--caps|--diff) explain dis repl");
-    println!("         dump(--tokens|--ast|--ir|--lir|--asm|--x64) version help guide");
+    print!("K-Real (kreal) v{VERSION} — Quick Reference\n{GUIDE}");
 }
 
+const HELP: &str = "\
+\n\
+Usage:\n\
+\x20 kreal new [--template app|cli|lib] <dir>\n\
+\x20 kreal init\n\
+\x20 kreal doctor [--json]\n\
+\x20 kreal repl [--allow-fs] [--allow-env]\n\
+\x20 kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [file.kr|.gec|.krc] [-- args...]\n\
+\x20 kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [--json] [--mutate] [file.kr]\n\
+\x20 kreal fmt [--write | --check] <file.kr>...\n\
+\x20 kreal build [--target gec|wasm|elf-arm64|elf-x64] [--cache dir] [--changed] [--json] [file] [-o out]\n\
+\x20 kreal check [--json] [file.kr]\n\
+\x20 kreal doc [file.kr] [-o out.md]\n\
+\x20 kreal clean [--dry-run]\n\
+\x20 kreal map --sig|--own|--caps <file> | --diff <old.kr> <new.kr>\n\
+\x20 kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>\n\
+\x20 kreal explain [code]\n\
+\x20 kreal dis <file.kr|.gec|.krc>\n\
+\x20 kreal version\n\
+\x20 kreal guide\n\
+\x20 kreal help\n\
+\n\
+With no file, run, test, check, build and doc use 'entry' from kreal.toml, or main.kr.\n\
+";
+
 fn print_help() {
-    println!("K-Real (kreal) v{VERSION} — \"How you say it is how you code it.\"");
-    println!();
-    println!("Usage:");
-    println!("  kreal new [--template app|cli|lib] <dir>");
-    println!("  kreal init");
-    println!("  kreal doctor");
-    println!("  kreal repl [--allow-fs] [--allow-env]");
-    println!(
-        "  kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [file.kr|.gec|.krc] [-- args...]"
-    );
-    println!(
-        "  kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [--json] [--mutate] [file.kr]"
-    );
-    println!("  kreal fmt [--write | --check] <file.kr>...");
-    println!(
-        "  kreal build [--target gec|wasm|elf-arm64|elf-x64] [--cache dir] [--json] <file> [-o out]"
-    );
-    println!("  kreal check [--json] <file.kr>");
-    println!("  kreal map --sig|--own|--caps <file> | --diff <old.kr> <new.kr>");
-    println!("  kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>");
-    println!("  kreal explain [code]");
-    println!("  kreal dis <file.kr|.gec|.krc>");
-    println!("  kreal version");
-    println!("  kreal guide");
-    println!("  kreal help");
+    print!("K-Real (kreal) v{VERSION} — \"How you say it is how you code it.\"\n{HELP}");
 }
