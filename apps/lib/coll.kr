@@ -1,0 +1,346 @@
+# apps/lib/coll.kr — sets, queues, heaps and grouping written in K-Real.
+# Candidates for a future `collections` standard module.
+
+# ---- sets (a map from text(item) to item) ----
+
+when set_of(items):
+    s = {}
+    for each item in items:
+        s[text(item)] = item
+    end
+    return s
+end
+
+when set_has(s, item):
+    return s.has(text(item))
+end
+
+when set_union(a, b):
+    out = {}
+    for each k in a:
+        out[k] = a[k]
+    end
+    for each k in b:
+        out[k] = b[k]
+    end
+    return out
+end
+
+when set_intersect(a, b):
+    out = {}
+    for each k in a:
+        if b.has(k):
+            out[k] = a[k]
+        end
+    end
+    return out
+end
+
+when set_difference(a, b):
+    out = {}
+    for each k in a:
+        if not b.has(k):
+            out[k] = a[k]
+        end
+    end
+    return out
+end
+
+# First occurrence wins; order is kept.
+when unique(items):
+    return set_of_ordered(items).values()
+end
+
+when set_of_ordered(items):
+    s = {}
+    for each item in items:
+        k = text(item)
+        if not s.has(k):
+            s[k] = item
+        end
+    end
+    return s
+end
+
+# ---- sorting ----
+
+# Stable merge sort by key(item). Keys must be all numbers or all text.
+# Bottom-up, so long inputs do not recurse.
+when sort_by(items, key):
+    src = []
+    for each item in items:
+        src.add([key(item), item])
+    end
+    n = len(src)
+    width = 1
+    while width < n:
+        dst = []
+        lo = 0
+        while lo < n:
+            mid = lo + width
+            if mid > n:
+                mid = n
+            end
+            hi = mid + width
+            if hi > n:
+                hi = n
+            end
+            i = lo
+            j = mid
+            while i < mid and j < hi:
+                if src[j][0] < src[i][0]:
+                    dst.add(src[j])
+                    j += 1
+                else:
+                    dst.add(src[i])
+                    i += 1
+                end
+            end
+            while i < mid:
+                dst.add(src[i])
+                i += 1
+            end
+            while j < hi:
+                dst.add(src[j])
+                j += 1
+            end
+            lo = hi
+        end
+        src = dst
+        width = width * 2
+    end
+    out = []
+    for each pair in src:
+        out.add(pair[1])
+    end
+    return out
+end
+
+# ---- counting and grouping ----
+
+when tally(items):
+    out = {}
+    for each item in items:
+        k = text(item)
+        out[k] = out.get(k, 0) + 1
+    end
+    return out
+end
+
+# [{ key, count }] with the largest counts first; ties sort by key.
+when top_counts(counts, limit):
+    names = counts.keys()
+    names.sort()
+    rows = []
+    for each k in names:
+        rows.add({ key: k, count: counts[k] })
+    end
+    ranked = sort_by(rows, when(r): return 0 - r.count end)
+    if limit > 0:
+        return ranked.slice(0, limit)
+    end
+    return ranked
+end
+
+when group_by(items, key):
+    out = {}
+    for each item in items:
+        k = text(key(item))
+        if not out.has(k):
+            out[k] = []
+        end
+        out[k].add(item)
+    end
+    return out
+end
+
+when chunk(items, size):
+    if size < 1:
+        raise "bad_args: chunk size must be at least 1"
+    end
+    out = []
+    i = 0
+    while i < len(items):
+        out.add(items.slice(i, i + size))
+        i += size
+    end
+    return out
+end
+
+when total(numbers):
+    acc = 0
+    for each n in numbers:
+        acc += n
+    end
+    return acc
+end
+
+when smallest(numbers):
+    if len(numbers) == 0:
+        return none
+    end
+    best = numbers[0]
+    for each n in numbers:
+        if n < best:
+            best = n
+        end
+    end
+    return best
+end
+
+when largest(numbers):
+    if len(numbers) == 0:
+        return none
+    end
+    best = numbers[0]
+    for each n in numbers:
+        if n > best:
+            best = n
+        end
+    end
+    return best
+end
+
+when median(numbers):
+    if len(numbers) == 0:
+        return none
+    end
+    ordered = numbers.slice(0)
+    ordered.sort()
+    n = len(ordered)
+    mid = (n - n % 2) / 2
+    if n % 2 == 1:
+        return ordered[mid]
+    end
+    return (ordered[mid - 1] + ordered[mid]) / 2
+end
+
+# ---- queue (two lists, amortised O(1)) ----
+
+when queue_new():
+    return { inbox: [], outbox: [] }
+end
+
+when queue_push(q, item):
+    q.inbox.add(item)
+end
+
+when queue_size(q):
+    return len(q.inbox) + len(q.outbox)
+end
+
+when queue_pop(q):
+    if len(q.outbox) == 0:
+        while len(q.inbox) > 0:
+            q.outbox.add(q.inbox.pop())
+        end
+    end
+    if len(q.outbox) == 0:
+        raise "empty: queue_pop on an empty queue"
+    end
+    return q.outbox.pop()
+end
+
+# ---- binary min-heap of [priority, item] ----
+
+when heap_push(heap, priority, item):
+    heap.add([priority, item])
+    i = len(heap) - 1
+    while i > 0:
+        up = (i - 1 - (i - 1) % 2) / 2
+        if heap[up][0] <= heap[i][0]:
+            break
+        end
+        tmp = heap[up]
+        heap[up] = heap[i]
+        heap[i] = tmp
+        i = up
+    end
+end
+
+when heap_pop(heap):
+    if len(heap) == 0:
+        raise "empty: heap_pop on an empty heap"
+    end
+    top = heap[0]
+    last = heap.pop()
+    if len(heap) > 0:
+        heap[0] = last
+        sift_down(heap, 0)
+    end
+    return top[1]
+end
+
+when sift_down(heap, i):
+    n = len(heap)
+    while true:
+        best = i
+        left = i * 2 + 1
+        right = left + 1
+        if left < n and heap[left][0] < heap[best][0]:
+            best = left
+        end
+        if right < n and heap[right][0] < heap[best][0]:
+            best = right
+        end
+        if best == i:
+            return none
+        end
+        tmp = heap[best]
+        heap[best] = heap[i]
+        heap[i] = tmp
+        i = best
+    end
+end
+
+test "set operations":
+    a = set_of([1, 2, 3])
+    b = set_of([2, 3, 4])
+    assert set_has(a, 1)
+    assert set_union(a, b).values() == [1, 2, 3, 4]
+    assert set_intersect(a, b).values() == [2, 3]
+    assert set_difference(a, b).values() == [1]
+    assert unique([3, 1, 3, 2, 1]) == [3, 1, 2]
+end
+
+test "sort_by is stable":
+    rows = [[2, "a"], [1, "b"], [2, "c"], [1, "d"], [0, "e"]]
+    got = sort_by(rows, when(r): return r[0] end).map(when(r): return r[1] end)
+    assert got == ["e", "b", "d", "a", "c"]
+    assert sort_by([], when(x): return x end) == []
+end
+
+test "counting, grouping and statistics":
+    top = top_counts(tally(["b", "a", "b", "c", "a", "b"]), 2)
+    assert top[0].key == "b" and top[0].count == 3
+    assert top[1].key == "a" and len(top) == 2
+    g = group_by([1, 2, 3, 4], when(x): return x % 2 end)
+    assert g["0"] == [2, 4]
+    assert chunk([1, 2, 3], 2) == [[1, 2], [3]]
+    assert total([1, 2, 3]) == 6
+    assert smallest([3, 1, 2]) == 1
+    assert largest([3, 1, 2]) == 3
+    assert median([3, 1, 2]) == 2
+    assert median([4, 1, 3, 2]) == 2.5
+    assert median([]) is none
+end
+
+test "queue and heap ordering":
+    q = queue_new()
+    queue_push(q, 1)
+    queue_push(q, 2)
+    assert queue_pop(q) == 1
+    queue_push(q, 3)
+    assert queue_size(q) == 2
+    assert queue_pop(q) == 2
+    assert queue_pop(q) == 3
+    h = []
+    for each n in [5, 1, 4, 2, 3]:
+        heap_push(h, n, n * 10)
+    end
+    got = []
+    while len(h) > 0:
+        got.add(heap_pop(h))
+    end
+    assert got == [10, 20, 30, 40, 50]
+end

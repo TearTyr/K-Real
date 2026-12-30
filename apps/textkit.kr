@@ -1,0 +1,344 @@
+# apps/textkit.kr — a file and text processor.
+#
+#   kreal run --allow-fs apps/textkit.kr -- <command> [options] <file|->
+#
+# Commands:
+#   count <file...>                  lines, words and characters
+#   grep <pattern> <file> [-i] [-v] [-n] [--glob] [--count]
+#   head <file> [-n N]               first N lines (default 10)
+#   tail <file> [-n N]               last N lines
+#   sort <file> [--numeric] [--reverse] [--unique]
+#   uniq <file> [--count]            collapse adjacent duplicates
+#   freq <file> [-n N]               most common words
+#   replace <from> <to> <file>       literal replacement
+#   number <file>                    prefix line numbers
+# Every command accepts --out <dest>.
+
+use sys
+use sys.fs
+use "./lib/cli.kr" as cli
+use "./lib/str.kr" as str
+use "./lib/coll.kr" as coll
+use "./lib/io.kr" as io
+use "./lib/table.kr" as table
+
+const SPEC = { flags: ["-i", "-v", "--glob", "--count", "--numeric", "--reverse", "--unique"], values: ["-n", "--out"] }
+
+when usage_text():
+    return str.join_lines([
+        "Usage: textkit <command> [options] <file|->",
+        "  count <file...>                  lines, words, characters",
+        "  grep <pattern> <file>            -i ignore case, -v invert, --glob, --count, -n (line numbers)",
+        "  head|tail <file> [-n N]          first or last N lines",
+        "  sort <file>                      --numeric, --reverse, --unique",
+        "  uniq <file> [--count]            collapse adjacent duplicates",
+        "  freq <file> [-n N]               most common words",
+        "  replace <from> <to> <file>       literal replacement",
+        "  number <file>                    add line numbers",
+    ])
+end
+
+# ---- pure transforms (each takes and returns lists of lines) ----
+
+when grep_lines(lines, pattern, opts):
+    needle = pattern
+    if opts.fold:
+        needle = needle.lower()
+    end
+    if opts.glob:
+        needle = "*" + needle + "*"
+    end
+    hits = []
+    for each i in range(len(lines)):
+        hay = lines[i]
+        if opts.fold:
+            hay = hay.lower()
+        end
+        found = false
+        if opts.glob:
+            found = str.glob_match(needle, hay)
+        else:
+            found = hay.contains(needle)
+        end
+        if found != opts.invert:
+            hits.add({ no: i + 1, line: lines[i] })
+        end
+    end
+    return hits
+end
+
+when head_lines(lines, n):
+    if n < 0:
+        raise "bad_args: -n cannot be negative"
+    end
+    return lines.slice(0, n)
+end
+
+when tail_lines(lines, n):
+    if n < 0:
+        raise "bad_args: -n cannot be negative"
+    end
+    start = len(lines) - n
+    if start < 0:
+        start = 0
+    end
+    return lines.slice(start)
+end
+
+when leading_number(line):
+    parts = str.words(line)
+    if len(parts) == 0:
+        return 0
+    end
+    n = str.to_number(parts[0])
+    if n is none:
+        return 0
+    end
+    return n
+end
+
+when sort_lines(lines, numeric, reverse, only_unique):
+    items = lines.slice(0)
+    if only_unique:
+        items = coll.unique(items)
+    end
+    if numeric:
+        items = coll.sort_by(items, leading_number)
+    else:
+        items.sort()
+    end
+    if reverse:
+        items.reverse()
+    end
+    return items
+end
+
+when uniq_runs(lines):
+    runs = []
+    for each line in lines:
+        last = len(runs) - 1
+        if last >= 0 and runs[last].line == line:
+            runs[last].n = runs[last].n + 1
+        else:
+            runs.add({ line: line, n: 1 })
+        end
+    end
+    return runs
+end
+
+when strip_punctuation(word):
+    marks = ".,;:!?\"'()[]<>"
+    lo = 0
+    hi = len(word)
+    while lo < hi and word[lo] in marks:
+        lo += 1
+    end
+    while hi > lo and word[hi - 1] in marks:
+        hi -= 1
+    end
+    return word.slice(lo, hi)
+end
+
+when word_counts(lines, limit):
+    seen = {}
+    for each line in lines:
+        for each w in str.words(line):
+            clean = strip_punctuation(w).lower()
+            if clean != "":
+                seen[clean] = seen.get(clean, 0) + 1
+            end
+        end
+    end
+    return coll.top_counts(seen, limit)
+end
+
+when measure(raw):
+    lines = str.lines_of(raw)
+    return { lines: len(lines), words: len(str.words(raw)), chars: len(raw) }
+end
+
+# ---- commands ----
+
+when load_lines(name):
+    return str.lines_of(io.read_source(name))
+end
+
+when cmd_count(opts):
+    cli.need(opts, 1, "count <file...>")
+    rows = []
+    sums = { lines: 0, words: 0, chars: 0 }
+    for each name in opts.pos:
+        m = measure(io.read_source(name))
+        rows.add([m.lines, m.words, m.chars, name])
+        sums.lines = sums.lines + m.lines
+        sums.words = sums.words + m.words
+        sums.chars = sums.chars + m.chars
+    end
+    if len(rows) > 1:
+        rows.add([sums.lines, sums.words, sums.chars, "total"])
+    end
+    return table.render(["lines", "words", "chars", "file"], rows, [0, 1, 2])
+end
+
+when cmd_grep(opts):
+    cli.need(opts, 2, "grep <pattern> <file>")
+    settings = {
+        fold: cli.flag(opts, "-i"),
+        invert: cli.flag(opts, "-v"),
+        glob: cli.flag(opts, "--glob"),
+    }
+    hits = grep_lines(load_lines(opts.pos[1]), opts.pos[0], settings)
+    if cli.flag(opts, "--count"):
+        return "{len(hits)}\n"
+    end
+    out = []
+    for each hit in hits:
+        if cli.flag(opts, "-n"):
+            out.add("{hit.no}:{hit.line}")
+        else:
+            out.add(hit.line)
+        end
+    end
+    return str.join_lines(out)
+end
+
+when cmd_slice(opts, from_end):
+    cli.need(opts, 1, "head|tail <file> [-n N]")
+    n = cli.int_value(opts, "-n", 10)
+    lines = load_lines(opts.pos[0])
+    if from_end:
+        return str.join_lines(tail_lines(lines, n))
+    end
+    return str.join_lines(head_lines(lines, n))
+end
+
+when cmd_sort(opts):
+    cli.need(opts, 1, "sort <file>")
+    lines = load_lines(opts.pos[0])
+    return str.join_lines(sort_lines(lines, cli.flag(opts, "--numeric"), cli.flag(opts, "--reverse"), cli.flag(opts, "--unique")))
+end
+
+when cmd_uniq(opts):
+    cli.need(opts, 1, "uniq <file>")
+    out = []
+    for each r in uniq_runs(load_lines(opts.pos[0])):
+        if cli.flag(opts, "--count"):
+            out.add("{r.n}\t{r.line}")
+        else:
+            out.add(r.line)
+        end
+    end
+    return str.join_lines(out)
+end
+
+when cmd_freq(opts):
+    cli.need(opts, 1, "freq <file>")
+    limit = cli.int_value(opts, "-n", 10)
+    rows = []
+    for each entry in word_counts(load_lines(opts.pos[0]), limit):
+        rows.add([entry.count, entry.key])
+    end
+    return table.render(["count", "word"], rows, [0])
+end
+
+when cmd_replace(opts):
+    cli.need(opts, 3, "replace <from> <to> <file>")
+    if opts.pos[0] == "":
+        raise "bad_args: <from> cannot be empty"
+    end
+    raw = io.read_source(opts.pos[2])
+    return raw.replace(opts.pos[0], opts.pos[1])
+end
+
+when cmd_number(opts):
+    cli.need(opts, 1, "number <file>")
+    lines = load_lines(opts.pos[0])
+    width = len(text(len(lines)))
+    out = []
+    for each i in range(len(lines)):
+        label = str.pad_left(text(i + 1), width)
+        out.add("{label}  {lines[i]}")
+    end
+    return str.join_lines(out)
+end
+
+when execute(argv):
+    if len(argv) == 0 or argv[0] in ["help", "--help", "-h"]:
+        return { body: usage_text(), out: "" }
+    end
+    name = argv[0]
+    rest = argv.slice(1)
+    # `-n` is a switch for grep and a value everywhere else.
+    spec = SPEC
+    if name == "grep":
+        spec = { flags: ["-i", "-v", "-n", "--glob", "--count"], values: ["--out"] }
+    end
+    opts = cli.parse(rest, spec)
+    body = ""
+    if name == "count":
+        body = cmd_count(opts)
+    elseif name == "grep":
+        body = cmd_grep(opts)
+    elseif name == "head":
+        body = cmd_slice(opts, false)
+    elseif name == "tail":
+        body = cmd_slice(opts, true)
+    elseif name == "sort":
+        body = cmd_sort(opts)
+    elseif name == "uniq":
+        body = cmd_uniq(opts)
+    elseif name == "freq":
+        body = cmd_freq(opts)
+    elseif name == "replace":
+        body = cmd_replace(opts)
+    elseif name == "number":
+        body = cmd_number(opts)
+    else:
+        raise "bad_args: Unknown command '{name}'. Run 'help' for usage."
+    end
+    return { body: body, out: cli.value(opts, "--out", "") }
+end
+
+if len(sys.args()) > 0:
+    try:
+        result = execute(sys.args())
+        io.emit(result.body, result.out)
+    catch err:
+        sys.eprint("textkit: " + io.clean_error(err))
+        sys.exit(2)
+    end
+end
+
+test "grep supports fold, invert and glob":
+    lines = ["Alpha", "beta", "alphabet"]
+    plain = grep_lines(lines, "alpha", { fold: false, invert: false, glob: false })
+    assert len(plain) == 1 and plain[0].no == 3
+    assert len(grep_lines(lines, "alpha", { fold: true, invert: false, glob: false })) == 2
+    assert grep_lines(lines, "alpha", { fold: true, invert: true, glob: false })[0].line == "beta"
+    assert len(grep_lines(lines, "a?pha*t", { fold: true, invert: false, glob: true })) == 1
+end
+
+test "head, tail, sort and uniq":
+    assert head_lines(["a", "b", "c"], 2) == ["a", "b"]
+    assert tail_lines(["a", "b", "c"], 2) == ["b", "c"]
+    assert tail_lines(["a"], 5) == ["a"]
+    assert sort_lines(["10 x", "9 y", "9 y"], true, false, true) == ["9 y", "10 x"]
+    assert sort_lines(["b", "a"], false, true, false) == ["b", "a"]
+    runs = uniq_runs(["a", "a", "b", "a"])
+    assert len(runs) == 3 and runs[0].n == 2
+end
+
+test "word frequency ignores case and punctuation":
+    top = word_counts(["The cat, the hat.", "THE end!"], 1)
+    assert top[0].key == "the" and top[0].count == 3
+end
+
+test "commands read files end to end" provide {fs}:
+    fs.write("n.txt", "one two\nthree\n")
+    assert execute(["grep", "three", "n.txt", "-n"]).body == "2:three\n"
+    assert execute(["head", "n.txt", "-n", "1"]).body == "one two\n"
+    assert execute(["replace", "two", "2", "n.txt"]).body == "one 2\nthree\n"
+    assert execute(["number", "n.txt"]).body == "1  one two\n2  three\n"
+    assert execute(["count", "n.txt"]).body.contains("    2      3     14  n.txt")
+end
+

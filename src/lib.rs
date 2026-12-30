@@ -716,7 +716,10 @@ impl Host for BufferHost {
         if let Some(b) = self.byte_files.get(path) {
             return Ok(b.len() as u64);
         }
-        Err(KError::runtime(format!("Cannot stat '{path}': not found"), 0))
+        Err(KError::runtime(
+            format!("Cannot stat '{path}': not found"),
+            0,
+        ))
     }
 
     fn fs_mkdir(&mut self, path: &str) -> Result<(), KError> {

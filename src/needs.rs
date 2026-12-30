@@ -721,12 +721,7 @@ impl File {
         }
     }
 
-    fn check_method_call(
-        &self,
-        method: &str,
-        scope: &Scope,
-        line: usize,
-    ) -> Result<(), KError> {
+    fn check_method_call(&self, method: &str, scope: &Scope, line: usize) -> Result<(), KError> {
         let Some(defs) = self.method_clauses.get(method) else {
             return fail(
                 format!("Cannot verify call to model method '{method}'"),

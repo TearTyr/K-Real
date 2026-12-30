@@ -1,0 +1,118 @@
+# apps/lib/cli.kr — small command-line argument parser shared by the Phase 5 apps.
+#
+#   spec = { flags: ["--json"], values: ["--out", "-n"] }
+#   opts = cli.parse(argv, spec)
+#   opts.pos                      positional arguments, in order
+#   cli.flag(opts, "--json")      true when the switch was given
+#   cli.value(opts, "--out", "")  the option's value, or the fallback
+
+when parse(argv, spec):
+    known_flags = spec.get("flags", [])
+    known_values = spec.get("values", [])
+    pos = []
+    seen = {}
+    i = 0
+    literal = false
+    while i < len(argv):
+        word = argv[i]
+        if literal or not looks_like_option(word):
+            pos.add(word)
+            i += 1
+        elseif word == "--":
+            literal = true
+            i += 1
+        elseif word in known_flags:
+            seen[word] = true
+            i += 1
+        elseif word in known_values:
+            if i + 1 >= len(argv):
+                raise "bad_args: Missing value after '{word}'"
+            end
+            seen[word] = argv[i + 1]
+            i += 2
+        else:
+            pair = split_assignment(word)
+            if pair is none or not (pair.name in known_values):
+                raise "bad_args: Unknown option '{word}'"
+            end
+            seen[pair.name] = pair.value
+            i += 1
+        end
+    end
+    return { pos: pos, seen: seen }
+end
+
+# "-" alone means stdin by convention, and "-5" is a number, not an option.
+when looks_like_option(word):
+    if len(word) < 2 or not word.starts_with("-"):
+        return false
+    end
+    return not (word[1] in "0123456789.")
+end
+
+when split_assignment(word):
+    parts = word.split("=")
+    if len(parts) < 2:
+        return none
+    end
+    return { name: parts[0], value: parts.slice(1).join("=") }
+end
+
+when flag(opts, name):
+    return opts.seen.has(name)
+end
+
+when value(opts, name, fallback):
+    return opts.seen.get(name, fallback)
+end
+
+when int_value(opts, name, fallback):
+    if not opts.seen.has(name):
+        return fallback
+    end
+    raw = opts.seen[name]
+    n = none
+    try:
+        n = num(raw)
+    catch err:
+        n = none
+    end
+    if n is none or type_of(n) != "int":
+        raise "bad_args: '{name}' needs a whole number, got '{raw}'"
+    end
+    return n
+end
+
+when need(opts, count, usage):
+    if len(opts.pos) < count:
+        raise "bad_args: Usage: {usage}"
+    end
+end
+
+test "parse separates positionals, flags and values":
+    o = parse(["a", "--json", "--out", "f.txt", "-n=3", "-5", "-"], { flags: ["--json"], values: ["--out", "-n"] })
+    assert o.pos == ["a", "-5", "-"]
+    assert flag(o, "--json")
+    assert not flag(o, "--tsv")
+    assert value(o, "--out", "") == "f.txt"
+    assert int_value(o, "-n", 10) == 3
+    assert int_value(o, "-m", 10) == 10
+end
+
+test "double dash stops option parsing":
+    o = parse(["--", "--json"], { flags: ["--json"] })
+    assert o.pos == ["--json"]
+    assert not flag(o, "--json")
+end
+
+test "parse rejects unknown and incomplete options":
+    failures = 0
+    for each argv in [["--nope"], ["--out"]]:
+        try:
+            parse(argv, { values: ["--out"] })
+        catch err:
+            failures += 1
+        end
+    end
+    assert failures == 2
+end

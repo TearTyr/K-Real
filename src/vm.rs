@@ -20,8 +20,7 @@ use crate::stdlib::{
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
     MOD_PATH, MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value,
-    builtin_name, itoa,
-    itoa_bytes,
+    builtin_name, itoa, itoa_bytes,
 };
 use crate::verify::verify_funcs_from;
 

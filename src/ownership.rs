@@ -79,7 +79,10 @@ fn collect_fn_params(stmts: &[Stmt]) -> BTreeMap<String, Vec<String>> {
     let mut params_map = BTreeMap::new();
     for stmt in stmts {
         if let StmtKind::Function { name, params, .. } = &stmt.kind {
-            params_map.insert(name.clone(), params.iter().map(|p| p.name.clone()).collect());
+            params_map.insert(
+                name.clone(),
+                params.iter().map(|p| p.name.clone()).collect(),
+            );
         }
     }
     params_map
@@ -140,7 +143,9 @@ pub fn analyze_ownership(stmts: &[Stmt]) -> Vec<FnOwnership> {
             StmtKind::Model { name, methods, .. } => {
                 for m in methods {
                     let label = format!("{name}.{}", m.name);
-                    out.push(analyze_fn(&label, &m.params, &m.body, &fn_params, &summaries));
+                    out.push(analyze_fn(
+                        &label, &m.params, &m.body, &fn_params, &summaries,
+                    ));
                 }
             }
             _ => {}

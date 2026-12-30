@@ -42,12 +42,8 @@ fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
         let cfg = parse_run_args(&args[2..]).map_err(|e| e.to_string())?;
         let bytes = fs::read(cfg.path)
             .map_err(|e| format!("IoError — Could not read '{}': {e}", cfg.path))?;
-        let mut host = NativeHost::with_entry(
-            cfg.allow_fs,
-            cfg.allow_env,
-            cfg.script_args,
-            Some(cfg.path),
-        );
+        let mut host =
+            NativeHost::with_entry(cfg.allow_fs, cfg.allow_env, cfg.script_args, Some(cfg.path));
         host.buffer_if_piped();
         let (program, source) =
             if is_gec_bytes(&bytes) || cfg.path.ends_with(".gec") || cfg.path.ends_with(".krc") {

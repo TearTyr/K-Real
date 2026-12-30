@@ -73,7 +73,7 @@ when parse_eq_filter(spec):
     if key == "":
         raise "bad_args: Filter key cannot be empty in '{spec}'"
     end
-    val = parts.slice(1, len(parts)).join("=")
+    val = parts.slice(1, len(parts)).join("=").trim()
     return { key: key, value: val }
 end
 

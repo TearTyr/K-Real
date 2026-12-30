@@ -2675,11 +2675,11 @@ fn track3_fs_metadata_mkdir_remove_and_read_lines() {
     let src = r#"
 use sys.fs
 
-test "fs helpers work under provide {fs}" provide {fs}:
+test "fs helpers work in memory" provide {fs}:
     fs.mkdir("sub")
     assert fs.is_dir("sub")
     fs.write("sub/data.txt", "alpha\r\nbeta\ngamma\n")
-    assert fs.size("sub/data.txt") == 17
+    assert fs.size("sub/data.txt") == 18
     assert fs.read_lines("sub/data.txt") == ["alpha", "beta", "gamma"]
     fs.remove("sub/data.txt")
     assert not fs.exists("sub/data.txt")

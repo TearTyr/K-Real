@@ -1202,11 +1202,7 @@ fn normalize_path_str(raw: &str) -> String {
         return if is_abs { "/" } else { "." }.to_string();
     }
     let joined = parts.join("/");
-    if is_abs {
-        format!("/{joined}")
-    } else {
-        joined
-    }
+    if is_abs { format!("/{joined}") } else { joined }
 }
 
 pub fn call_dom(
