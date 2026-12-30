@@ -85,9 +85,13 @@ A runtime error is catchable, so it unwinds the stack.
 - Calling convention inside a program is the backend's choice. Any number of
   arguments; at most one result.
 - One register always holds the call depth left, starting at 9,999 (the VM's limit
-  is 10,000 frames including the script). Functions that can recurse, directly or
-  not, take one on entry, give it back on return, and call `rt_deep` when none is
-  left. A pass marks which functions need it: `m.recursive`, a list by index.
+  is 10,000 frames including the script). A function marked `counted` takes one on
+  entry, gives it back on return, and calls `rt_deep` when none is left. Lowering
+  marks every function that can be reached from a recursive one. Runtime functions
+  are never counted.
+- A call's `pos` is its line and column. The backend writes a frame table as data:
+  for every return address, the frame size, function name and call line. The runtime
+  uses it to print the call trace of an uncaught error, so calls cost nothing extra.
 - At start the backend's entry code calls `m.entry` with the address of the
   kernel's argument block. The runtime then reserves a large stack with a guard
   page and continues on it with `stackcall f sp arg`.

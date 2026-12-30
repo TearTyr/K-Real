@@ -54,6 +54,7 @@ model Func:
     pos            # per value: line * 1024 + col, or 0
     blocks         # list of Block
     slots = 0      # number of 8-byte frame slots
+    counted = false  # takes one step of call depth (docs/NATIVE.md)
 end
 
 model Block:
@@ -76,7 +77,6 @@ model Module:
     traps          # list of {kind, line, col}
     state = 0      # bytes of zeroed writable memory
     entry = -1
-    names = 0
 end
 
 when new_module():
@@ -307,7 +307,9 @@ end
 
 when show_func(m, f):
     out = []
-    out.add("func {f.name}({f.ptypes.join(" ")}) {f.ret} slots {f.slots}")
+    mark = ""
+    if f.counted: mark = " counted" end
+    out.add("func {f.name}({f.ptypes.join(" ")}) {f.ret} slots {f.slots}{mark}")
     i = 0
     for each b in f.blocks:
         ps = b.params.map(when(v): return "v{v}:{f.ty[v]}" end).join(" ")
@@ -384,6 +386,7 @@ when parse_module(source):
             tail = words_of(line.split(")")[1])
             f = declare(m, name, words_of(between(line, "(", ")")), tail[0])
             if len(tail) > 2: f.slots = num(tail[2]) end
+            f.counted = len(tail) > 3
         end
     end
     f = none
@@ -638,7 +641,7 @@ end
 
 FIB = "state 16
 trapinfo overflow 5 12
-func fib(i) i slots 0
+func fib(i) i slots 0 counted
 b0(v0:i)
   v1:i = iconst #2
   v2:i = lt v0 v1
