@@ -311,6 +311,37 @@ end
     }
 
     #[test]
+    fn nested_and_conditional_range_loops_match_vm() {
+        let src = r#"
+when f(n):
+    acc = 0
+    if n > 3:
+        acc = 100
+    end
+    for each i in range(n):
+        for each j in range(i):
+            acc += j
+        end
+        for each k in range(2):
+            acc += k
+        end
+    end
+    for each m in range(n):
+        acc += m
+    end
+    return acc
+end
+"#;
+        let (mut jit, id) = native(src);
+        for n in [0, 1, 3, 4, 9] {
+            let mut host = kreal::BufferHost::new();
+            kreal::run_source(&format!("{src}print f({n})\n"), &mut host).expect("vm");
+            let vm = host.output.trim().parse::<i64>().expect("number");
+            assert_eq!(jit.call(id, Some(n), 10), Some(vm), "n = {n}");
+        }
+    }
+
+    #[test]
     fn dynamic_and_negative_div_mod_still_trap() {
         let (mut jit, id) = native("when f(d):\n    return -9223372036854775807 / d\nend\n");
         assert_eq!(jit.call(id, Some(0), 10), None);

@@ -106,6 +106,8 @@ pub fn lower_ranges(func: &FuncCode, program: &mut Program) -> Option<FuncCode> 
     let mut ip = 0;
     let mut callee_load: [Option<usize>; 256] = [None; 256];
     while ip < original {
+        // A jump landing between the load and its use would skip the load. One
+        // landing on the load itself (as when a loop follows a loop) runs it.
         if is_target[ip] {
             callee_load = [None; 256];
         }
@@ -113,7 +115,7 @@ pub fn lower_ranges(func: &FuncCode, program: &mut Program) -> Option<FuncCode> 
         let word = code[ip];
         let aux = if op.has_aux() { *code.get(ip + 1)? } else { 0 };
         let width = if op.has_aux() { 2 } else { 1 };
-        if op == Op::LoadG && bx_of(word) == range && !is_target[ip] {
+        if op == Op::LoadG && bx_of(word) == range {
             callee_load[usize::from(a_of(word))] = Some(ip);
         } else if let Some(dst) = written_reg(op, word, aux) {
             callee_load[usize::from(dst)] = None;
