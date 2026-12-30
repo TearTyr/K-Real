@@ -702,6 +702,7 @@ impl Arena {
                     }
                 }
                 Obj::Map(MapRepr::Shaped { slots, .. }) => {
+                    scanned += slots.len();
                     for &v in slots {
                         if let Value::Obj(child) = v {
                             children.push(child);
@@ -709,6 +710,7 @@ impl Arena {
                     }
                 }
                 Obj::Map(MapRepr::Dict(dict)) => {
+                    scanned += dict.len();
                     for &(_, v) in dict.entries() {
                         if let Value::Obj(child) = v {
                             children.push(child);
@@ -723,6 +725,7 @@ impl Arena {
                     }
                 }
                 Obj::Instance(inst) => {
+                    scanned += inst.fields.len();
                     children.push(inst.model_id);
                     for &fval in &inst.fields {
                         if let Value::Obj(child) = fval {

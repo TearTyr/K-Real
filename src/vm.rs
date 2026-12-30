@@ -1457,40 +1457,69 @@ impl Vm {
                 OP_GET_INDEX => {
                     let obj = self.regs[cur_base + b];
                     let idx = self.regs[cur_base + c];
-                    if let (Value::Obj(id), Value::Int(i)) = (obj, idx)
-                        && i >= 0
-                        && let Some(Obj::List(list)) = self.arena.get(id)
-                        && let Some(&val) = list.get(i as usize)
-                    {
-                        self.regs[cur_base + a] = val;
-                        continue;
-                    } else {
-                        let line = self.line_of(cur_func, inst_ip);
-                        let r = self
-                            .get_index(obj, idx, line)
-                            .map(|v| self.regs[cur_base + a] = v);
-                        if r.is_ok() && self.arena.should_collect() {
-                            self.frames[frame_idx].ip = ip;
-                            self.collect_garbage();
+                    if let Value::Obj(id) = obj {
+                        if let Value::Int(i) = idx
+                            && i >= 0
+                            && let Some(Obj::List(list)) = self.arena.get(id)
+                            && let Some(&val) = list.get(i as usize)
+                        {
+                            self.regs[cur_base + a] = val;
+                            continue;
                         }
-                        r
+                        let map_sym = match idx {
+                            Value::Sym(sym) => Some(sym),
+                            Value::Obj(kid) if kid.0 == self.last_key_obj => {
+                                Some(self.last_key_sym)
+                            }
+                            _ => None,
+                        };
+                        if let Some(sym) = map_sym
+                            && let Some(Obj::Map(map)) = self.arena.get(id)
+                            && let Some(val) = map.get(sym, &self.shapes)
+                        {
+                            self.regs[cur_base + a] = val;
+                            continue;
+                        }
                     }
+                    let line = self.line_of(cur_func, inst_ip);
+                    let r = self
+                        .get_index(obj, idx, line)
+                        .map(|v| self.regs[cur_base + a] = v);
+                    if r.is_ok() && self.arena.should_collect() {
+                        self.frames[frame_idx].ip = ip;
+                        self.collect_garbage();
+                    }
+                    r
                 }
                 OP_SET_INDEX => {
                     let obj = self.regs[cur_base + a];
                     let idx = self.regs[cur_base + b];
                     let val = self.regs[cur_base + c];
-                    if let (Value::Obj(id), Value::Int(i)) = (obj, idx)
-                        && i >= 0
-                        && let Some(Obj::List(list)) = self.arena.get_mut(id)
-                        && let Some(slot) = list.get_mut(i as usize)
-                    {
-                        *slot = val;
-                        continue;
-                    } else {
-                        let line = self.line_of(cur_func, inst_ip);
-                        self.set_index(obj, idx, val, line)
+                    if let Value::Obj(id) = obj {
+                        if let Value::Int(i) = idx
+                            && i >= 0
+                            && let Some(Obj::List(list)) = self.arena.get_mut(id)
+                            && let Some(slot) = list.get_mut(i as usize)
+                        {
+                            *slot = val;
+                            continue;
+                        }
+                        let map_sym = match idx {
+                            Value::Sym(sym) => Some(sym),
+                            Value::Obj(kid) if kid.0 == self.last_key_obj => {
+                                Some(self.last_key_sym)
+                            }
+                            _ => None,
+                        };
+                        if let Some(sym) = map_sym
+                            && let Some(Obj::Map(map)) = self.arena.get_mut(id)
+                        {
+                            map.insert(sym, val, &mut self.shapes);
+                            continue;
+                        }
                     }
+                    let line = self.line_of(cur_func, inst_ip);
+                    self.set_index(obj, idx, val, line)
                 }
                 OP_CALL_METHOD => {
                     self.frames[frame_idx].ip = ip;
