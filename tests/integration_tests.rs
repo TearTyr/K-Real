@@ -2589,3 +2589,33 @@ print len("{word}!")
         Ok("n=-9223372036854775807\nn=0\nn=42\nhéllo ✓!\n8\n".to_string())
     );
 }
+
+#[test]
+fn phase3_fused_k_sub_g_k_lt_and_bytes_contains_edges() {
+    let src = r#"
+i = 0
+acc = 0
+while i < 300:
+    acc += (i - 10) % 7
+    i += 1
+end
+print "{i}|{acc}"
+print 10.5 - 300
+print "" in "abc"
+print "a" in "abc"
+print "ab" in "abc"
+print "bc" in "abc"
+print "ax" in "abc"
+print "é✓" in "hé✓!"
+"#;
+    assert_eq!(
+        exec(src).expect("fused and scan ok"),
+        "300|837\n-289.5\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n"
+    );
+    let err = exec("a = -9223372036854775807\nb = a - 300\n")
+        .expect_err("K_SUB overflow must fall back");
+    assert!(err.contains("overflow") && err.contains("line 2"), "{err}");
+    let uninit = exec("while nope < 300:\n    break\nend\n")
+        .expect_err("G_K_LT uninit global must fall back");
+    assert!(uninit.contains("nope") && uninit.contains("line 1"), "{uninit}");
+}

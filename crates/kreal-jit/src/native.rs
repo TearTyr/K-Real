@@ -283,4 +283,43 @@ mod tests {
         let (mut jit, id) = native(&shadowed);
         assert_eq!(jit.call(id, Some(3), 10), None);
     }
+
+    #[test]
+    fn sequential_range_loops_and_const_mod_match_vm() {
+        let src = r#"
+when f(n):
+    acc = 0
+    for each i in range(n):
+        if i % 3 == 0:
+            acc += i
+        else:
+            acc -= 1
+        end
+    end
+    for each j in range(1, 5):
+        if j == 2:
+            continue
+        end
+        acc += j
+    end
+    return acc
+end
+"#;
+        let (mut jit, id) = native(src);
+        assert_eq!(jit.call(id, Some(10), 10), Some(20));
+        assert_eq!(jit.call(id, Some(0), 10), Some(8));
+    }
+
+    #[test]
+    fn dynamic_and_negative_div_mod_still_trap() {
+        let (mut jit, id) = native("when f(d):\n    return -9223372036854775807 / d\nend\n");
+        assert_eq!(jit.call(id, Some(0), 10), None);
+
+        let (mut jit, id) = native("when f(n):\n    return (n - 1) / -1\nend\n");
+        assert_eq!(jit.call(id, Some(i64::MIN + 1), 10), None);
+
+        let (mut jit, id) = native("when f(n):\n    return n % 3\nend\n");
+        assert_eq!(jit.call(id, Some(-7), 10), Some(-1));
+        assert_eq!(jit.call(id, Some(i64::MIN), 10), Some(-2));
+    }
 }

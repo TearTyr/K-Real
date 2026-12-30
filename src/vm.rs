@@ -1838,7 +1838,7 @@ impl Vm {
                 }
                 // Combined opcodes written by `fuse`. When the plain case does not
                 // apply, rerun this position from the original code.
-                fuse::K_ADD | fuse::K_MUL | fuse::K_MOD | fuse::K_EQ | fuse::K_LT => {
+                fuse::K_ADD | fuse::K_SUB | fuse::K_MUL | fuse::K_MOD | fuse::K_EQ | fuse::K_LT => {
                     let k = self.consts[usize::from(bx_of(word))];
                     let next = code[ip];
                     // Load first: the other operand may be this same register.
@@ -1848,6 +1848,7 @@ impl Vm {
                     let done = match (x, k) {
                         (Value::Int(i), Value::Int(j)) => match op_byte {
                             fuse::K_ADD => i.checked_add(j).map(Value::Int),
+                            fuse::K_SUB => i.checked_sub(j).map(Value::Int),
                             fuse::K_MUL => i.checked_mul(j).map(Value::Int),
                             fuse::K_MOD => (j > 0).then(|| Value::Int(fast_mod_pos(i, j))),
                             fuse::K_EQ => Some(Value::Bool(i == j)),
@@ -1881,6 +1882,23 @@ impl Vm {
                         self.regs[cur_base + usize::from(a_of(step))] = Value::Int(sum);
                         self.globals[g] = Value::Int(sum);
                         ip += 2;
+                    } else {
+                        cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
+                        ip = inst_ip;
+                    }
+                    continue;
+                }
+                fuse::G_K_LT => {
+                    let next = code[ip];
+                    let cmp = code[ip + 1];
+                    let x = self.globals[usize::from(bx_of(word))];
+                    let k = self.consts[usize::from(bx_of(next))];
+                    if let (Value::Int(i), Value::Int(j)) = (x, k) {
+                        self.regs[cur_base + a] = x;
+                        self.regs[cur_base + usize::from(a_of(next))] = k;
+                        let cond = i < j;
+                        self.regs[cur_base + usize::from(a_of(cmp))] = Value::Bool(cond);
+                        ip = branch_after(code, ip + 2, usize::from(a_of(cmp)), cond);
                     } else {
                         cur_code = Rc::clone(&self.program.funcs[cur_func as usize].code);
                         ip = inst_ip;
@@ -4731,13 +4749,27 @@ fn run_pure_callback(
 
 #[inline(always)]
 fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
+    let n = needle.len();
+    if n == 0 {
         return true;
     }
-    if needle.len() > hay.len() {
+    if n > hay.len() {
         return false;
     }
-    hay.windows(needle.len()).any(|w| w == needle)
+    let first = needle[0];
+    if n == 1 {
+        return hay.contains(&first);
+    }
+    let last = needle[n - 1];
+    let limit = hay.len() - n;
+    let mut i = 0;
+    while i <= limit {
+        if hay[i] == first && hay[i + n - 1] == last && hay[i + 1..i + n - 1] == needle[1..n - 1] {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 #[inline(always)]
