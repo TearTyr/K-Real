@@ -1,6 +1,6 @@
 # The Python side of `use py`. Each request line is ["op", ...args]; each reply
 # line is {"ok": value} or {"err": message}.
-import importlib, json, math, os, sys, traceback
+import faulthandler, importlib, json, math, os, sys, traceback
 
 # Keep the protocol on private descriptors, so Python code that prints or reads
 # stdin (even from C or a subprocess) cannot disturb it.
@@ -12,6 +12,7 @@ os.dup2(2, 1)
 
 held = {}
 serial = 0
+limit = None
 
 
 def encode(v):
@@ -85,14 +86,25 @@ def release(obj):
         del held[k]
 
 
-ops = {"call": call, "method": method, "get": get, "release": release}
+def timeout(seconds):
+    global limit
+    if seconds is not None and seconds <= 0:
+        raise ValueError("timeout must be positive, or none for no limit")
+    limit = seconds
+
+
+ops = {"call": call, "method": method, "get": get, "release": release, "timeout": timeout}
 for line in requests:
     try:
         op, *args = json.loads(line)
+        if limit:
+            # Runs outside the interpreter lock, so it also stops stuck C code.
+            faulthandler.dump_traceback_later(limit, exit=True)
         reply = {"ok": encode(ops[op](*map(decode, args)))}
     except BaseException as e:
         where = traceback.extract_tb(e.__traceback__)[-1]
         at = "" if where.filename == "<string>" else f" ({os.path.basename(where.filename)}:{where.lineno})"
         reply = {"err": f"{type(e).__name__}: {e}{at}"}
+    faulthandler.cancel_dump_traceback_later()
     replies.write(json.dumps(reply) + "\n")
     replies.flush()

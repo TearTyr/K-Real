@@ -1,5 +1,10 @@
 [build]
 # Inlining less keeps the binary well under the CI size limit (about 100 KB
 # smaller on x86-64) at the same benchmark speed. A RUSTFLAGS variable
-# replaces this.
-rustflags = ["-Cllvm-args=--inline-threshold=75"]
+# replaces this. The second flag does the same for functions marked `#[inline]`,
+# most of them in the standard library: another 20 KB for free. At 100 it
+# starts to cost speed (`nbody` +18%).
+rustflags = [
+    "-Cllvm-args=--inline-threshold=75",
+    "-Cllvm-args=--inlinehint-threshold=150",
+]

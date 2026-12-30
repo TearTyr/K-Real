@@ -1,6 +1,6 @@
 # K-Real plan
 
-Updated 29 December 2026. Current version: 0.4.0.
+Updated 31 December 2026. Current version: 0.4.0.
 
 **Identity:** how you speak is how you code. A borrowed idea comes in only if it keeps the core small, safe, dependency-free and readable out loud.
 
@@ -20,7 +20,10 @@ Working rules are in [`../AGENTS.md`](../AGENTS.md).
 - `kreal check` lints (`use-before-set`, `dead-code`, `unused-import`, `defer-raise`, `empty-test`), `kreal test --mutate`, `kreal build --cache`, and `kreal explain`.
 - Self-recursive calls (`CallSelf1`) in SSA, ARM64, x86-64, and `kreal-jit` (tested on `fib`).
 - Opcode table parity check between `src/regcode.rs`, `compiler/codegen.kr`, and `compiler/bundler.kr`.
-- CI speed floor (0.85 times Python), per-benchmark budgets (`benchmarks/budgets-*.tsv`), and binary size limit (1,320,000 bytes; 1,212,752 on Rust 1.97, x86-64).
+- CI speed floor (0.85 times Python), per-benchmark budgets (`benchmarks/budgets-*.tsv`), and binary size limit (1,320,000 bytes; about 1,304,000 on Rust 1.100, x86-64).
+
+- Heap limit (`--max-memory`), collection driven by bytes as well as object count, growable text and constant-time map removal, guarded by the `text_build` and `map_churn` benchmarks.
+- `use py`: Python calls, object handles and timeouts ([PYTHON.md](PYTHON.md)).
 
 `defer` and `raise` use instruction `Raise` (49) without a `.gec` version bump. Older binaries should reject it as unknown; this is not tested.
 
@@ -66,7 +69,7 @@ Ruled out: lifetime syntax and hidden GC pauses. Skipped: explicit allocators, A
 
 ## Backlog
 
-- **Tooling:** `kreald` warm daemon, `--changed`, `@budget`, property tests, a small model checker, seeded hashing, a Python timeout (`--cache`, `SKILL.md`, `kreal fmt` and the `use py` bridge exist).
+- **Tooling:** `kreald` warm daemon, `--changed`, `@budget`, property tests, a small model checker, seeded hashing (`--cache`, `SKILL.md`, `kreal fmt` and the `use py` bridge exist).
 - **`.gec` v4:** per-function chunks, fused compare-and-branch, field superinstructions, carry `provide`.
 - **Hardening:** escape checks on every call, capability capture, overflow fuzzing, cache re-verification, daemon isolation, replay tokens bound to source and compiler version.
 - **Runtime:** two-generation nursery collector, typed lists.

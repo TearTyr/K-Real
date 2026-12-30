@@ -156,3 +156,15 @@ is not reserved, so `example = 1` and `example()` remain valid.
 - `sys.write(text)` writes without a newline (`io` capability).
 - `kreal fmt [--write | --check] file.kr...` runs `tools/fmt.kr`.
 - `use py` calls Python with `--allow-py` (`py` capability). See [PYTHON.md](PYTHON.md).
+
+## Memory
+
+- Values may use 1 GB by default; `--max-memory MB` on `run` and `test` changes it.
+  Going over raises a catchable `Memory limit` error at the next safe point.
+- The limit covers values and map keys, not the interpreter itself or temporary
+  copies, so the process can briefly use more.
+- Map keys stay in memory until the program ends, even after `remove`.
+- `s = s + piece` takes time proportional to `piece` once `s` is 256 bytes long.
+  `map.remove` takes constant time on average.
+- `==` compares structure at any depth, including cyclic data. Two cyclic values
+  are equal when no path through them finds a difference.

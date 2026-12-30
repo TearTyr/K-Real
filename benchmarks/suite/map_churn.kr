@@ -1,0 +1,9 @@
+when point(x, y): return x * 3 + y end
+m = {}
+for each i in range(12000): m["k{i}"] = point(y: i, x: 2) end
+total = 0
+for each i in range(12000):
+    if i % 3 != 0: total += m.remove("k{i}") end
+end
+for each k in m: total += m[k] end
+print [total, len(m)]

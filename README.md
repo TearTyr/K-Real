@@ -23,7 +23,7 @@ K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-sty
 
 - **Plain-intent syntax:** Readable keywords (`when`, `for each`, `repeat ... times`, `end`) with explicit block closers and no strict whitespace rules.
 - **Signature `print` vs `show`:** `print` emits raw text with zero diagnostic overhead; `show` prints `[elapsed_ms] [line:N] [depth:D] [type] value` with no debugger setup.
-- **Safe & sandboxed by default:** `#![forbid(unsafe_code)]` core crate, checked integer math (including `checked_rem`), strict types (`5 + "hi"` errors cleanly), nesting/call/memory caps, bytecode verification, `--fuel` execution caps, and explicit `--allow-fs` / `--allow-env` gates.
+- **Safe & sandboxed by default:** `#![forbid(unsafe_code)]` core crate, checked integer math (including `checked_rem`), strict types (`5 + "hi"` errors cleanly), nesting and call caps, a 1 GB memory limit (`--max-memory MB` changes it), bytecode verification, `--fuel` execution caps, and explicit `--allow-fs` / `--allow-env` gates.
 - **Checked clauses:** `needs {fs}` says what a function can reach and `fails {tag}` what it can raise. `kreal check` enforces both.
 - **Cleanup and errors:** `defer`, `raise` and `try`/`catch`; `provide {fs, clock}` gives a test an in-memory filesystem and a stopped clock.
 - **Fast register VM:** Hidden shapes, field/map/method inline caches, load-time superinstructions (`src/fuse.rs`), 31-byte inline strings (`InlineText`), pure `map`/`filter` kernels, `.gec` v3 bundles (with IEEE CRC32), and an iterative cycle-collecting mark-sweep GC.
@@ -183,7 +183,7 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 
 ## Benchmarks
 
-CI runs the 23 programs in `benchmarks/suite/` on x86-64 and ARM64, fails if any drops below 0.85 times Python's speed, and posts the timings in the job summary.
+CI runs the 25 programs in `benchmarks/suite/` on x86-64 and ARM64, fails if any drops below 0.85 times Python's speed, and posts the timings in the job summary.
 
 The goal is every benchmark at or under 15 ms. **It is not met yet.** The last local x86-64 timings over that line (single-core sandbox, about 30% variation between sessions):
 

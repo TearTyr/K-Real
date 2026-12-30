@@ -12,6 +12,7 @@ list_ops	23
 log_scan	7
 loop_fn	34
 loop_top	28
+map_churn	25
 map_ops	36
 nbody	32
 ndjson_filter	9
@@ -19,6 +20,7 @@ objects	31
 quicksort	12
 sieve	9
 startup	3
+text_build	25
 text_ops	33
 tickets	17
 trees	30

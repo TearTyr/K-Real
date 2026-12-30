@@ -517,7 +517,7 @@ jobs:
           rows = json.load(open(sys.argv[1]))["results"]
           # 0.85 leaves room for runner noise. A benchmark that failed to run is absent.
           slow = [f"{r['name']}: {r['py_over_warm']}x" for r in rows if r["py_over_warm"] < 0.85]
-          want = 23
+          want = 25
           if slow or len(rows) != want:
               sys.exit(f"{len(rows)}/{want} benchmarks ran; below floor: {slow}")
           PY

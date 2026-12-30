@@ -175,6 +175,28 @@ end
 }
 
 #[test]
+fn a_timeout_stops_a_stuck_call() {
+    if !has_python() {
+        return;
+    }
+    let s = Script::new(
+        "timeout",
+        r#"use py
+py.timeout(0.5)
+print py.call("abs", [-2])
+try:
+    py.call("time.sleep", [60])
+catch err:
+    print err.contains("Python process stopped")
+end
+"#,
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(s.ok(&["run", "--allow-py"], ""), "2\ntrue\n");
+    assert!(start.elapsed().as_secs() < 30);
+}
+
+#[test]
 fn needs_functions_must_declare_py() {
     let body = "    py.call(\"math.pi\")\nend\n";
     let bad = Script::new("cap", &format!("use py\nwhen f() needs {{io}}:\n{body}"));

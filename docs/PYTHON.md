@@ -23,6 +23,7 @@ kreal run --allow-py script.kr
 | `py.method(object, name, args?, kwargs?)` | Calls a method |
 | `py.get(object, name)` | Reads an attribute |
 | `py.release(object)` | Lets Python free the object |
+| `py.timeout(seconds)` | Stops Python when a single later call runs longer. `none` removes the limit. |
 
 ## Packages
 
@@ -55,8 +56,10 @@ long loops.
 - Python's own output goes to stderr, and its stdin is empty.
 - A call costs roughly 0.1 ms, so pass one big list instead of making many calls.
 - Replies are limited to 16 MiB.
-- There is no timeout, and `--fuel` does not stop a long Python call.
-- If the Python process dies, later calls in that run fail too.
+- `--fuel` does not stop a long Python call. Use `py.timeout`; there is no limit by
+  default.
+- If the Python process dies or times out, the call fails with a catchable error,
+  and so do later calls in that run.
 
 ## Security
 

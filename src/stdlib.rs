@@ -1216,7 +1216,7 @@ fn normalize_path_str(raw: &str) -> String {
     if is_abs { format!("/{joined}") } else { joined }
 }
 
-/// `use py`: `call`, `method`, `get` and `release` run in `pybridge.py`.
+/// `use py`: `call`, `method`, `get`, `release` and `timeout` run in `pybridge.py`.
 /// Values cross as JSON; anything else stays in Python behind a handle map.
 pub fn call_py(
     method: &str,
@@ -1224,7 +1224,7 @@ pub fn call_py(
     ctx: &mut RtCtx<'_>,
     line: usize,
 ) -> Result<Value, KError> {
-    if !matches!(method, "call" | "method" | "get" | "release") {
+    if !matches!(method, "call" | "method" | "get" | "release" | "timeout") {
         return Err(KError::runtime(
             format!("py has no function '{method}'"),
             line,
