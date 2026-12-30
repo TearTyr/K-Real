@@ -123,6 +123,16 @@ cargo build --locked --release
 
 ---
 
+### Formatting
+
+The formatter is written in K-Real. It changes only indentation, trailing
+spaces and the final newline, and leaves a file alone if its blocks or
+brackets do not balance:
+
+```sh
+kreal run --allow-fs tools/fmt.kr -- --write main.kr   # or --check
+```
+
 ### Optional native integers (`kreal-jit`)
 
 On Linux and Android (x86-64 and ARM64), `kreal-jit` runs a `.kr` file with
