@@ -1,0 +1,418 @@
+# tools/ndjson.kr — Self-hosted NDJSON / JSON-lines CLI utility (Phase 5).
+# Usage:
+#   kreal run --allow-fs tools/ndjson.kr -- validate <file>
+#   kreal run --allow-fs tools/ndjson.kr -- filter <file> <key>=<value> [--fields a,b] [--out <dest>]
+#   kreal run --allow-fs tools/ndjson.kr -- select <file> <a,b> [--tsv] [--out <dest>]
+#   kreal run --allow-fs tools/ndjson.kr -- stats <file> <key> [--json] [--out <dest>]
+#   kreal run tools/ndjson.kr -- help
+#
+# Built-in tests (in-memory via provide {fs}):
+#   kreal test tools/ndjson.kr
+#   kreal test --mutate tools/ndjson.kr
+
+use sys
+use sys.fs
+use json
+
+when usage_text():
+    lines = [
+        "Usage: kreal run --allow-fs tools/ndjson.kr -- <command> ...",
+        "Commands:",
+        "  validate <file>                                    Verify every non-empty line is valid JSON",
+        "  filter <file> <key>=<value> [--fields a,b] [--out <dest>] Keep matching map records (dot-paths supported)",
+        "  select <file> <a,b> [--tsv] [--out <dest>]         Project fields as NDJSON or TSV",
+        "  stats <file> <key> [--json] [--out <dest>]         Count values for a field (sorted by key)",
+        "  help                                               Show this help text",
+    ]
+    return lines.join("\n")
+end
+
+when split_lines(raw):
+    normalized = raw.replace("\r\n", "\n").replace("\r", "")
+    return normalized.split("\n")
+end
+
+when parse_ndjson(raw, source_name):
+    records = []
+    line_no = 0
+    for each line in split_lines(raw):
+        line_no += 1
+        trimmed = line.trim()
+        if trimmed == "":
+            continue
+        end
+        try:
+            records.add({ line: line_no, value: json.parse(trimmed) })
+        catch err:
+            raise "bad_json: {source_name}:{line_no}: {err}"
+        end
+    end
+    return records
+end
+
+when parse_field_list(spec):
+    fields = []
+    for each part in spec.split(","):
+        name = part.trim()
+        if name != "":
+            fields.add(name)
+        end
+    end
+    if len(fields) == 0:
+        raise "bad_args: Field list cannot be empty"
+    end
+    return fields
+end
+
+when parse_eq_filter(spec):
+    parts = spec.split("=")
+    if len(parts) < 2:
+        raise "bad_args: Filter must be <key>=<value>, got '{spec}'"
+    end
+    key = parts[0].trim()
+    if key == "":
+        raise "bad_args: Filter key cannot be empty in '{spec}'"
+    end
+    val = parts.slice(1, len(parts)).join("=")
+    return { key: key, value: val }
+end
+
+when get_path(record, path):
+    cur = record
+    for each seg in path.split("."):
+        if type_of(cur) != "map":
+            return { found: false, value: none }
+        end
+        if not cur.has(seg):
+            return { found: false, value: none }
+        end
+        cur = cur[seg]
+    end
+    return { found: true, value: cur }
+end
+
+when value_matches(val, expected):
+    kind = type_of(val)
+    if kind == "none":
+        return expected == "none" or expected == "null"
+    end
+    if kind == "list" or kind == "map":
+        return json.stringify(val) == expected
+    end
+    return text(val) == expected
+end
+
+when project_record(record, fields):
+    if type_of(record) != "map":
+        raise "bad_record: Expected JSON object (map), got {type_of(record)}"
+    end
+    out = {}
+    for each field in fields:
+        hit = get_path(record, field)
+        if hit.found:
+            out[field] = hit.value
+        end
+    end
+    return out
+end
+
+when format_tsv_row(record, fields):
+    if type_of(record) != "map":
+        raise "bad_record: Expected JSON object (map), got {type_of(record)}"
+    end
+    cells = []
+    for each field in fields:
+        hit = get_path(record, field)
+        if not hit.found or type_of(hit.value) == "none":
+            cells.add("")
+        elseif type_of(hit.value) == "list" or type_of(hit.value) == "map":
+            cells.add(json.stringify(hit.value))
+        else:
+            cell = text(hit.value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+            cells.add(cell)
+        end
+    end
+    return cells.join("\t")
+end
+
+when emit_output(text_out, out_path):
+    if out_path != "":
+        fs.write(out_path, text_out)
+        print "Wrote {out_path}"
+    elseif text_out != "":
+        if text_out.ends_with("\n"):
+            print text_out.slice(0, len(text_out) - 1)
+        else:
+            print text_out
+        end
+    end
+end
+
+when cmd_validate(args):
+    if len(args) != 1:
+        raise "bad_args: Usage: validate <file>"
+    end
+    path = args[0]
+    raw = fs.read(path)
+    records = parse_ndjson(raw, path)
+    return "OK: {len(records)} records valid in {path}\n"
+end
+
+when cmd_filter(args):
+    if len(args) < 2:
+        raise "bad_args: Usage: filter <file> <key>=<value> [--fields a,b] [--out <dest>]"
+    end
+    path = args[0]
+    filt = parse_eq_filter(args[1])
+    fields = []
+    out_path = ""
+    i = 2
+    while i < len(args):
+        flag = args[i]
+        if flag == "--fields":
+            if i + 1 >= len(args):
+                raise "bad_args: Missing value after '--fields'"
+            end
+            fields = parse_field_list(args[i + 1])
+            i += 2
+        elseif flag == "--out":
+            if i + 1 >= len(args):
+                raise "bad_args: Missing path after '--out'"
+            end
+            out_path = args[i + 1]
+            i += 2
+        else:
+            raise "bad_args: Unknown option '{flag}'"
+        end
+    end
+    raw = fs.read(path)
+    records = parse_ndjson(raw, path)
+    matched = []
+    for each entry in records:
+        rec = entry.value
+        if type_of(rec) != "map":
+            continue
+        end
+        hit = get_path(rec, filt.key)
+        if hit.found and value_matches(hit.value, filt.value):
+            if len(fields) > 0:
+                matched.add(json.stringify(project_record(rec, fields)))
+            else:
+                matched.add(json.stringify(rec))
+            end
+        end
+    end
+    body = ""
+    if len(matched) > 0:
+        body = matched.join("\n") + "\n"
+    end
+    return { body: body, out_path: out_path }
+end
+
+when cmd_select(args):
+    if len(args) < 2:
+        raise "bad_args: Usage: select <file> <a,b> [--tsv] [--out <dest>]"
+    end
+    path = args[0]
+    fields = parse_field_list(args[1])
+    as_tsv = false
+    out_path = ""
+    i = 2
+    while i < len(args):
+        flag = args[i]
+        if flag == "--tsv":
+            as_tsv = true
+            i += 1
+        elseif flag == "--out":
+            if i + 1 >= len(args):
+                raise "bad_args: Missing path after '--out'"
+            end
+            out_path = args[i + 1]
+            i += 2
+        else:
+            raise "bad_args: Unknown option '{flag}'"
+        end
+    end
+    raw = fs.read(path)
+    records = parse_ndjson(raw, path)
+    rows = []
+    if as_tsv:
+        rows.add(fields.join("\t"))
+    end
+    for each entry in records:
+        if as_tsv:
+            rows.add(format_tsv_row(entry.value, fields))
+        else:
+            rows.add(json.stringify(project_record(entry.value, fields)))
+        end
+    end
+    body = ""
+    if len(rows) > 0:
+        body = rows.join("\n") + "\n"
+    end
+    return { body: body, out_path: out_path }
+end
+
+when cmd_stats(args):
+    if len(args) < 2:
+        raise "bad_args: Usage: stats <file> <key> [--json] [--out <dest>]"
+    end
+    path = args[0]
+    key_path = args[1]
+    as_json = false
+    out_path = ""
+    i = 2
+    while i < len(args):
+        flag = args[i]
+        if flag == "--json":
+            as_json = true
+            i += 1
+        elseif flag == "--out":
+            if i + 1 >= len(args):
+                raise "bad_args: Missing path after '--out'"
+            end
+            out_path = args[i + 1]
+            i += 2
+        else:
+            raise "bad_args: Unknown option '{flag}'"
+        end
+    end
+    raw = fs.read(path)
+    records = parse_ndjson(raw, path)
+    counts = {}
+    missing = 0
+    for each entry in records:
+        hit = get_path(entry.value, key_path)
+        if not hit.found:
+            missing += 1
+            continue
+        end
+        label = ""
+        if type_of(hit.value) == "list" or type_of(hit.value) == "map":
+            label = json.stringify(hit.value)
+        else:
+            label = text(hit.value)
+        end
+        counts[label] = counts.get(label, 0) + 1
+    end
+    keys = counts.keys()
+    keys.sort()
+    if as_json:
+        ordered = {}
+        for each k in keys:
+            ordered[k] = counts[k]
+        end
+        payload = { field: key_path, total: len(records), missing: missing, counts: ordered }
+        return { body: json.stringify(payload) + "\n", out_path: out_path }
+    end
+    lines = []
+    for each k in keys:
+        n = counts[k]
+        lines.add("{k}\t{n}")
+    end
+    if missing > 0:
+        lines.add("(missing)\t{missing}")
+    end
+    body = ""
+    if len(lines) > 0:
+        body = lines.join("\n") + "\n"
+    end
+    return { body: body, out_path: out_path }
+end
+
+when run_cli(args):
+    if len(args) == 0 or args[0] == "help" or args[0] == "--help" or args[0] == "-h":
+        print usage_text()
+        return none
+    end
+    cmd = args[0]
+    rest = args.slice(1, len(args))
+    if cmd == "validate":
+        res = cmd_validate(rest)
+        emit_output(res, "")
+    elseif cmd == "filter":
+        res = cmd_filter(rest)
+        emit_output(res.body, res.out_path)
+    elseif cmd == "select":
+        res = cmd_select(rest)
+        emit_output(res.body, res.out_path)
+    elseif cmd == "stats":
+        res = cmd_stats(rest)
+        emit_output(res.body, res.out_path)
+    else:
+        raise "bad_args: Unknown command '{cmd}'. Run with 'help' for usage."
+    end
+    return none
+end
+
+# Guard top-level execution so `kreal test tools/ndjson.kr` stays clean.
+if len(sys.args()) > 0:
+    run_cli(sys.args())
+end
+
+# ---- Built-in tests (run in memory via `provide {fs}`) ----
+
+test "parse_ndjson skips blanks and handles CRLF":
+    sample = "\{\"level\":\"info\",\"code\":200}\r\n\r\n  \{\"level\":\"error\",\"code\":500}\n"
+    recs = parse_ndjson(sample, "mem.ndjson")
+    assert len(recs) == 2
+    assert recs[0].line == 1
+    assert recs[0].value.level == "info"
+    assert recs[1].line == 3
+    assert recs[1].value.code == 500
+end
+
+test "parse_ndjson reports failing line number":
+    failed = false
+    try:
+        parse_ndjson("\{\"ok\":true}\n\{bad\n", "broken.ndjson")
+    catch err:
+        failed = err.contains("broken.ndjson:2:")
+    end
+    assert failed
+end
+
+test "get_path and value_matches handle nested keys and types":
+    rec = { meta: { env: "prod", retries: 3 }, ok: false, note: none }
+    assert get_path(rec, "meta.env").found
+    assert get_path(rec, "meta.env").value == "prod"
+    assert not get_path(rec, "meta.missing").found
+    assert not get_path(rec, "meta.env.sub").found
+    assert value_matches(get_path(rec, "meta.retries").value, "3")
+    assert value_matches(rec.ok, "false")
+    assert value_matches(rec.note, "null")
+    assert value_matches(rec.note, "none")
+end
+
+test "parse_eq_filter preserves equals signs inside values":
+    f = parse_eq_filter("msg = a=b=c")
+    assert f.key == "msg"
+    assert f.value == "a=b=c"
+end
+
+test "validate, filter, select, and stats work end-to-end" provide {fs}:
+    sample = [
+        "\{\"level\":\"info\",\"meta\":\{\"svc\":\"api\"},\"ms\":12}",
+        "\{\"level\":\"error\",\"meta\":\{\"svc\":\"db\"},\"ms\":90}",
+        "\{\"level\":\"error\",\"meta\":\{\"svc\":\"api\"},\"ms\":45}",
+        "\{\"level\":\"info\",\"ms\":5}",
+    ].join("\n") + "\n"
+    fs.write("events.ndjson", sample)
+
+    v = cmd_validate(["events.ndjson"])
+    assert v == "OK: 4 records valid in events.ndjson\n"
+
+    f = cmd_filter(["events.ndjson", "level=error", "--fields", "level,meta.svc", "--out", "errs.ndjson"])
+    emit_output(f.body, f.out_path)
+    assert fs.read("errs.ndjson") == "\{\"level\":\"error\",\"meta.svc\":\"db\"}\n\{\"level\":\"error\",\"meta.svc\":\"api\"}\n"
+
+    s = cmd_select(["events.ndjson", "level,meta.svc", "--tsv"])
+    assert s.body.starts_with("level\tmeta.svc\ninfo\tapi\nerror\tdb\n")
+
+    st = cmd_stats(["events.ndjson", "meta.svc", "--json"])
+    parsed = json.parse(st.body.trim())
+    assert parsed.total == 4
+    assert parsed.missing == 1
+    assert parsed.counts.api == 2
+    assert parsed.counts.db == 1
+end

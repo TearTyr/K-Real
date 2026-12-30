@@ -115,3 +115,116 @@ fn init_templates_and_doctor_work() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn ndjson_tool_validates_filters_selects_and_reports_stats() {
+    let dir = std::env::temp_dir().join(format!("kreal-p5-ndjson-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/ndjson.kr");
+    let data = dir.join("events.ndjson");
+    let out_file = dir.join("errs.ndjson");
+    std::fs::write(
+        &data,
+        "{\"level\":\"info\",\"meta\":{\"svc\":\"api\"},\"ms\":12}\n\
+         {\"level\":\"error\",\"meta\":{\"svc\":\"db\"},\"ms\":90}\n\
+         {\"level\":\"error\",\"meta\":{\"svc\":\"api\"},\"ms\":45}\n",
+    )
+    .expect("write sample");
+
+    let kreal = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kreal"))
+            .args(args)
+            .output()
+            .expect("run kreal")
+    };
+
+    assert!(kreal(&["check", script]).status.success());
+    assert!(kreal(&["test", script]).status.success());
+
+    let val = kreal(&[
+        "run",
+        "--allow-fs",
+        script,
+        "--",
+        "validate",
+        data.to_str().expect("utf8 path"),
+    ]);
+    assert!(val.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&val.stdout),
+        format!("OK: 3 records valid in {}\n", data.display())
+    );
+
+    let filt = kreal(&[
+        "run",
+        "--allow-fs",
+        script,
+        "--",
+        "filter",
+        data.to_str().expect("utf8 path"),
+        "level=error",
+        "--fields",
+        "level,meta.svc",
+        "--out",
+        out_file.to_str().expect("utf8 path"),
+    ]);
+    assert!(filt.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&out_file).expect("read filtered"),
+        "{\"level\":\"error\",\"meta.svc\":\"db\"}\n{\"level\":\"error\",\"meta.svc\":\"api\"}\n"
+    );
+
+    let sel = kreal(&[
+        "run",
+        "--allow-fs",
+        script,
+        "--",
+        "select",
+        data.to_str().expect("utf8 path"),
+        "level,meta.svc",
+        "--tsv",
+    ]);
+    assert!(sel.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&sel.stdout),
+        "level\tmeta.svc\ninfo\tapi\nerror\tdb\nerror\tapi\n"
+    );
+
+    let stats = kreal(&[
+        "run",
+        "--allow-fs",
+        script,
+        "--",
+        "stats",
+        data.to_str().expect("utf8 path"),
+        "meta.svc",
+        "--json",
+    ]);
+    assert!(stats.status.success());
+    let stats_out = String::from_utf8_lossy(&stats.stdout);
+    assert!(stats_out.contains("\"total\":3"), "{stats_out}");
+    assert!(
+        stats_out.contains("\"counts\":{\"api\":2,\"db\":1}"),
+        "{stats_out}"
+    );
+
+    let bad = dir.join("bad.ndjson");
+    std::fs::write(&bad, "{\"ok\":true}\n{bad\n").expect("write bad");
+    let bad_run = kreal(&[
+        "run",
+        "--allow-fs",
+        script,
+        "--",
+        "validate",
+        bad.to_str().expect("utf8 path"),
+    ]);
+    assert!(!bad_run.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_run.stderr).contains("bad.ndjson:2:"),
+        "{}",
+        String::from_utf8_lossy(&bad_run.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
