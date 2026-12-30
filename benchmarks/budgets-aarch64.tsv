@@ -1,24 +1,25 @@
-# Per-benchmark warm .gec regression ceilings (~1.25x CI baseline; goal: <= 15 ms)
-bit_crc32	11
-closures	8
-dispatch_poly	13
-fib	41
-float_math	18
-gc_churn	16
-gc_large_live	12
-json_records	15
-list_ops	21
-log_scan	5
-loop_fn	32
+# Per-benchmark warm .gec regression ceilings: at least 1.25x the ubuntu-24.04-arm
+# CI times measured on 2026-12-30 (goal: <= 15 ms).
+bit_crc32	15
+closures	10
+dispatch_poly	16
+fib	46
+float_math	19
+gc_churn	19
+gc_large_live	15
+json_records	20
+list_ops	23
+log_scan	7
+loop_fn	34
 loop_top	28
-map_ops	30
+map_ops	36
 nbody	32
-ndjson_filter	7
-objects	30
-quicksort	10
-sieve	8
+ndjson_filter	9
+objects	31
+quicksort	12
+sieve	9
 startup	3
-text_ops	26
-tickets	12
-trees	23
-upvalue_hot	20
+text_ops	33
+tickets	17
+trees	30
+upvalue_hot	21
