@@ -6,7 +6,7 @@ Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 - Zero-dependency Rust 2024 crate implementing the K-Real (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
 - Self-hosted front end in `compiler/*.kr`, checked against Rust by a 3-stage bootstrap (`A == B == C`).
 - Targets native CLI (`src/main.rs`) and embeddable/WASM library (`src/lib.rs`).
-- Trademark principle: *"How you say it is how you code it"* (Python readability + Lua `end` blocks + C#-style clarity).
+- Trademark principle: *"How you say it is how you code it"* (Python readability + Lua `end` blocks + C#-style clarity). New words, functions and tools must pass it: read the line aloud, and it should be close to what a person would say. Words before symbols, and one way to say each thing.
 
 ## Termux & CI Workflow (GitHub-Only Builds)
 Development happens on Android/Termux without local Rust compilation. Push to a dedicated branch and let GitHub Actions run all authoritative checks:
