@@ -1410,8 +1410,27 @@ impl FnCompiler<'_> {
         self.emit_single(abc(code, dst, lhs, rhs), line);
     }
 
+    fn is_local_dst(&self, dst: u8) -> bool {
+        !self.is_top_level && self.locals.values().any(|&r| r == dst)
+    }
+
     fn compile_expr_into(&mut self, expr: &Expr, dst: u8) -> Result<(), KError> {
         let line = expr.line;
+        // These are built in steps. A local must keep its old value until the
+        // end: the parts may read it, and one of them may fail.
+        let in_steps = match &expr.kind {
+            ExprKind::List(items) => items.len() > 32,
+            ExprKind::Map(entries) => entries.len() > 16,
+            ExprKind::Template(parts) => parts.len() > 32,
+            _ => false,
+        };
+        if in_steps && self.is_local_dst(dst) {
+            let out = self.alloc_temp(line)?;
+            self.compile_expr_into(expr, out)?;
+            self.emit_single(abc(Op::Move, dst, out, 0), line);
+            self.free_temp(out);
+            return Ok(());
+        }
         match &expr.kind {
             ExprKind::Int(v) => {
                 let k = self.add_const(ConstVal::Int(*v))?;
@@ -1502,22 +1521,28 @@ impl FnCompiler<'_> {
                 }
             }
             ExprKind::Unary { op, expr: sub } => {
-                self.compile_expr_into(sub, dst)?;
+                let mark = self.temp_top;
+                let src = if self.is_local_dst(dst) {
+                    self.operand(sub, true)?
+                } else {
+                    self.compile_expr_into(sub, dst)?;
+                    dst
+                };
                 let code = match op {
                     UnaryOp::Neg => Op::Neg,
                     UnaryOp::Not => Op::Not,
                     UnaryOp::IsNone => Op::IsNone,
                     UnaryOp::IsNotNone => Op::IsNotNone,
                 };
-                self.emit_single(abc(code, dst, dst, 0), line);
+                self.emit_single(abc(code, dst, src, 0), line);
+                self.temp_top = mark;
             }
             ExprKind::Binary { op, left, right } => match op {
                 BinOp::And | BinOp::Or => {
                     // Writing straight into a local would clobber it before
                     // the right side reads it (`x = check() or x`).
-                    let is_local = !self.is_top_level && self.locals.values().any(|&r| r == dst);
                     let mark = self.temp_top;
-                    let out = if is_local {
+                    let out = if self.is_local_dst(dst) {
                         self.alloc_temp(line)?
                     } else {
                         dst

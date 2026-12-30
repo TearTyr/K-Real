@@ -1,6 +1,6 @@
 use crate::error::KError;
 use crate::regcode::Program;
-use crate::ssa::{SsaFunc, SsaId, SsaOp, SsaTerm, lower_func, optimize, verify_ssa};
+use crate::ssa::{SsaFunc, SsaId, SsaOp, SsaTerm, is_well_typed, lower_func, optimize, verify_ssa};
 
 const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 const WASM_VERSION: [u8; 4] = [0x01, 0x00, 0x00, 0x00];
@@ -53,9 +53,10 @@ pub fn emit_wasm_program(program: &Program) -> Result<Vec<u8>, KError> {
             continue;
         }
         let mut ssa = lower_func(fc, program);
+        let typed = is_well_typed(&ssa, fc.params.len());
         let _ = optimize(&mut ssa);
         verify_ssa(&ssa)?;
-        if is_wasm_i64_eligible(&ssa) {
+        if typed && is_wasm_i64_eligible(&ssa) {
             lowered.push(ssa);
         }
     }

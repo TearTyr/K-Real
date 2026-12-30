@@ -1242,6 +1242,12 @@ fn emit_elf_target(program: &Program, target: &str) -> Result<Vec<u8>, KError> {
         })
         .ok_or_else(|| KError::io("No zero-arg pure i64 'main' function found for ELF target"))?;
     let mut ssa = kreal::ssa::lower_func(fc, program);
+    if !kreal::ssa::is_well_typed(&ssa, fc.params.len()) {
+        return Err(KError::io(format!(
+            "'{}' does more than integer arithmetic, which --target {target} needs",
+            fc.name
+        )));
+    }
     let _ = kreal::ssa::optimize(&mut ssa);
     kreal::ssa::verify_ssa(&ssa)?;
     let lir = kreal::lir::lower_to_lir(&ssa);

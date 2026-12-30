@@ -92,6 +92,27 @@ impl SsaOp {
         )
     }
 
+    /// True for a pure op that can still raise an error, so it must run even
+    /// when nothing uses its value.
+    fn can_fail(self) -> bool {
+        self.is_pure()
+            && !matches!(
+                self,
+                Self::Param(_)
+                    | Self::ConstNone
+                    | Self::ConstBool(_)
+                    | Self::ConstInt(_)
+                    | Self::ConstFloat(_)
+                    | Self::ConstText(_)
+                    | Self::ConstFn(_)
+                    | Self::Not(_)
+                    | Self::IsNone(_)
+                    | Self::IsNotNone(_)
+                    | Self::Eq(_, _)
+                    | Self::NotEq(_, _)
+            )
+    }
+
     fn remap(&mut self, map: &[SsaId]) {
         let r = |id: &mut SsaId| {
             if let Some(&new_id) = map.get(id.0 as usize) {
@@ -664,7 +685,7 @@ pub fn optimize(func: &mut SsaFunc) -> OptStats {
         }
         for &id in &bb.insts {
             let op = func.insts[id.0 as usize];
-            if !op.is_pure() && op != SsaOp::Nop {
+            if (!op.is_pure() || op.can_fail()) && op != SsaOp::Nop {
                 mark(id, &mut live, &mut work);
             }
         }
@@ -802,6 +823,117 @@ pub fn is_native_i64_eligible(func: &SsaFunc) -> bool {
             .insts
             .iter()
             .all(|&op| matches!(op, SsaOp::CallSelf1(_)) || is_wasm_i64_op(op))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ty {
+    Int,
+    Bool,
+}
+
+/// True when every value has one type where it is used, every local is assigned
+/// before it is read, and every path returns an integer. Registers are reused,
+/// so types are tracked along each path rather than per register.
+pub fn is_well_typed(f: &SsaFunc, params: usize) -> bool {
+    let slots = usize::from(f.max_regs.max(1));
+    let entry = f.entry_bb as usize;
+    // Local types on entry to each block reached so far; `None` is unusable.
+    let mut states: Vec<Option<Vec<Option<Ty>>>> = vec![None; f.blocks.len()];
+    let Some(first) = states.get_mut(entry) else {
+        return false;
+    };
+    *first = Some(
+        (0..slots)
+            .map(|i| (i < params).then_some(Ty::Int))
+            .collect(),
+    );
+    let mut types: Vec<Option<Ty>> = vec![None; f.insts.len()];
+    let mut work = vec![entry];
+    // States only lose information, so this ends and early failure is safe.
+    while let Some(at) = work.pop() {
+        let (Some(bb), Some(Some(state))) = (f.blocks.get(at), states.get(at)) else {
+            return false;
+        };
+        let mut locals = state.clone();
+        for &id in &bb.insts {
+            let op = f.insts[id.0 as usize];
+            let get = |v: SsaId| types.get(v.0 as usize).copied().flatten();
+            let int = |v| get(v) == Some(Ty::Int);
+            let ty = match op {
+                SsaOp::Nop => continue,
+                SsaOp::ConstInt(_) => Some(Ty::Int),
+                SsaOp::Param(i) => (usize::from(i) < params).then_some(Ty::Int),
+                SsaOp::ConstBool(_) => Some(Ty::Bool),
+                SsaOp::LoadLocal(r) => locals.get(usize::from(r)).copied().flatten(),
+                SsaOp::StoreLocal(r, v) => {
+                    let (Some(slot), Some(new)) = (locals.get_mut(usize::from(r)), get(v)) else {
+                        return false;
+                    };
+                    *slot = Some(new);
+                    continue;
+                }
+                SsaOp::Neg(a) | SsaOp::CallSelf1(a) | SsaOp::AddIK(a, _) | SsaOp::SubIK(a, _) => {
+                    int(a).then_some(Ty::Int)
+                }
+                SsaOp::Add(a, b)
+                | SsaOp::Sub(a, b)
+                | SsaOp::Mul(a, b)
+                | SsaOp::Div(a, b)
+                | SsaOp::Mod(a, b) => (int(a) && int(b)).then_some(Ty::Int),
+                SsaOp::Lt(a, b) | SsaOp::Gt(a, b) | SsaOp::LtEq(a, b) | SsaOp::GtEq(a, b) => {
+                    (int(a) && int(b)).then_some(Ty::Bool)
+                }
+                SsaOp::Eq(a, b) | SsaOp::NotEq(a, b) => {
+                    (get(a).is_some() && get(a) == get(b)).then_some(Ty::Bool)
+                }
+                SsaOp::LtIK(a, _) | SsaOp::LeIK(a, _) | SsaOp::GtIK(a, _) | SsaOp::GeIK(a, _) => {
+                    int(a).then_some(Ty::Bool)
+                }
+                SsaOp::Not(a) => (get(a) == Some(Ty::Bool)).then_some(Ty::Bool),
+                _ => None,
+            };
+            let (Some(ty), Some(slot)) = (ty, types.get_mut(id.0 as usize)) else {
+                return false;
+            };
+            *slot = Some(ty);
+        }
+        let get = |v: SsaId| types.get(v.0 as usize).copied().flatten();
+        let next = match bb.term {
+            SsaTerm::Return(v) if get(v) == Some(Ty::Int) => Vec::new(),
+            SsaTerm::Jmp(t) => vec![t as usize],
+            SsaTerm::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } if get(cond) == Some(Ty::Bool) => vec![then_bb as usize, else_bb as usize],
+            _ => return false,
+        };
+        for t in next {
+            let Some(into) = states.get_mut(t) else {
+                return false;
+            };
+            let changed = match into {
+                None => {
+                    *into = Some(locals.clone());
+                    true
+                }
+                Some(old) => {
+                    let mut changed = false;
+                    for (slot, new) in old.iter_mut().zip(&locals) {
+                        if slot.is_some() && slot != new {
+                            *slot = None;
+                            changed = true;
+                        }
+                    }
+                    changed
+                }
+            };
+            if changed {
+                work.push(t);
+            }
+        }
+    }
+    true
 }
 
 /// Marks basic blocks reachable from `func.entry_bb`.

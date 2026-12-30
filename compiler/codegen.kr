@@ -2056,6 +2056,27 @@ model FnCompiler:
     when compile_expr_into(expr, dst):
         line = expr.line
         k = expr.kind
+        # These are built in steps. A local must keep its old value until the
+        # end: the parts may read it, and one of them may fail.
+        in_steps = false
+        if k == "List" or k == "Template":
+            in_steps = len(expr.a) > 32
+        elseif k == "Map":
+            in_steps = len(expr.a) > 16
+        end
+        if in_steps and self.is_local_dst(dst):
+            out = self.alloc_temp(line)
+            if out is none:
+                return
+            end
+            self.compile_expr_into(expr, out)
+            if self.error is not none:
+                return
+            end
+            self.emit_single(gec.abc(OP_MOVE, dst, out, 0), line)
+            self.free_temp(out)
+            return
+        end
         if k == "Int" or k == "Float" or k == "Text" or k == "Bool":
             ck = self.add_const(k, expr.a)
             if ck is not none:
@@ -2084,11 +2105,21 @@ model FnCompiler:
         elseif k == "Map":
             self.compile_map_into(expr.a, dst, line)
         elseif k == "Unary":
-            self.compile_expr_into(expr.b, dst)
-            if self.error is not none:
-                return
+            mark = self.temp_top
+            src = dst
+            if self.is_local_dst(dst):
+                src = self.operand(expr.b, true)
+                if src is none:
+                    return
+                end
+            else:
+                self.compile_expr_into(expr.b, dst)
+                if self.error is not none:
+                    return
+                end
             end
-            self.emit_single(gec.abc(UNARY_OPS[expr.a], dst, dst, 0), line)
+            self.emit_single(gec.abc(UNARY_OPS[expr.a], dst, src, 0), line)
+            self.temp_top = mark
         elseif k == "Binary":
             self.compile_binary_into(expr.a, expr.b, expr.c, dst, line)
         elseif k == "Field":

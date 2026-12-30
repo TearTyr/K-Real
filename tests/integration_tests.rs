@@ -2790,3 +2790,40 @@ fn doc_lists_public_items_with_their_comments() {
     let out = kreal::project::api_markdown("a.kr", src, &stmts);
     assert_eq!(out.matches("Adds.").count(), 1, "{out}");
 }
+
+#[test]
+fn local_keeps_its_value_until_an_expression_is_done() {
+    let items = ["x"; 40].join(", ");
+    let entries: Vec<String> = (0..20).map(|i| format!("k{i}: x")).collect();
+    let parts = "{x},".repeat(40);
+    let src = format!(
+        "when list():\n    x = 7\n    x = [{items}]\n    return x[0]\nend\n\
+         when map():\n    x = 8\n    x = {{ {} }}\n    return x.k0\nend\n\
+         when text_parts():\n    x = 9\n    x = \"{parts}\"\n    return x\nend\n\
+         when failed():\n    x = 1\n    y = \"a\"\n    try:\n        x = -y\n    catch err:\n        return x\n    end\nend\n\
+         print list()\nprint map()\nprint text_parts()\nprint failed()\n",
+        entries.join(", ")
+    );
+    let out = run_out(&src).unwrap();
+    assert_eq!(out, format!("7\n8\n{}\n1\n", "9,".repeat(40)));
+}
+
+#[test]
+fn integer_targets_refuse_what_they_would_get_wrong() {
+    use kreal::ssa::{SsaOp, is_well_typed, lower_func, optimize};
+    let ssa = |src: &str| {
+        let program = kreal::compile_source(src).unwrap();
+        let func = program.funcs.iter().find(|f| f.name == "f").unwrap();
+        lower_func(func, &program)
+    };
+    // none, false and 0 are the same machine word, so these must be refused.
+    for body in ["return n is none", "return (n > 0) == n", "return n > 0"] {
+        let f = ssa(&format!("when f(n):\n    {body}\nend\n"));
+        assert!(!is_well_typed(&f, 1), "{body}");
+    }
+    let mut f = ssa("when f(n):\n    unused = 5 / n\n    return 3\nend\n");
+    assert!(is_well_typed(&f, 1));
+    let _ = optimize(&mut f);
+    let kept = f.insts.iter().any(|op| matches!(op, SsaOp::Div(..)));
+    assert!(kept, "an error was optimized away");
+}

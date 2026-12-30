@@ -165,6 +165,10 @@ To produce identical bytes to Rust, `compiler/codegen.kr` must follow these exac
     `operand(left, true)`. Same `AddIK`/`SubIK` shortcut runs in compound assignment (`+=`, `-=`).
   - `Binary` (general): sets `right_is_simple` for `Int | Float | Text | Bool | Var`; passes
     `direct = right_is_simple` for `left` and `direct = true` for `right`.
+  - `Unary`: if `dst` is a local register, `src = operand(expr, true)` and the op writes `dst`
+    from `src`; otherwise the operand is compiled into `dst` first.
+  - `List` over 32 items, `Map` over 16 entries and `Template` over 32 parts: if `dst` is a
+    local register, built in a temporary and moved to `dst` at the end.
   - `Return expr`: if `expr` is a local `Var`, emits `Return(local)` directly without a temp.
 - **Literal batching:**
   - `List`: `<= 32` items emits temporaries then `BuildList(dst, base, len)`; `> 32` emits
