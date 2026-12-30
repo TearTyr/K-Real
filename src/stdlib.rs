@@ -741,10 +741,12 @@ pub fn call_json(
                         let copy = *it;
                         parse_json(copy.as_str(), ctx.arena, ctx.intern, ctx.shapes, line)
                     }
-                    Some(Obj::Text(_)) => {
-                        let raw = ctx.arena.take_text(id).unwrap_or_default();
-                        let res = parse_json(&raw, ctx.arena, ctx.intern, ctx.shapes, line);
-                        ctx.arena.put_text(id, raw);
+                    Some(Obj::Text(_) | Obj::Grown { .. }) => {
+                        let (buf, len) = ctx.arena.text_buffer(id).unwrap_or((id, 0));
+                        let raw = ctx.arena.take_text(buf).unwrap_or_default();
+                        let text = &raw[..len];
+                        let res = parse_json(text, ctx.arena, ctx.intern, ctx.shapes, line);
+                        ctx.arena.put_text(buf, raw);
                         res
                     }
                     _ => Err(KError::runtime(

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::error::KError;
 use crate::fasthash::FastMap;
 use crate::intern::{Interner, SymId};
@@ -70,7 +72,7 @@ fn owned_bytes(obj: &Obj) -> usize {
         Obj::List(items) => items.capacity() * VALUE,
         Obj::Map(MapRepr::Shaped { slots, .. }) => slots.capacity() * VALUE,
         // Entries plus the lookup index.
-        Obj::Map(MapRepr::Dict(dict)) => dict.len() * 3 * VALUE,
+        Obj::Map(MapRepr::Dict(dict)) => dict.slots() * 3 * VALUE,
         Obj::Instance(inst) => inst.fields.capacity() * VALUE,
         _ => 0,
     }
@@ -261,7 +263,7 @@ impl Arena {
     }
 
     pub fn alloc_model(&mut self, def: ModelDef, line: usize) -> Result<Value, KError> {
-        Ok(Value::Obj(self.alloc(Obj::Model(Box::new(def)), line)?))
+        Ok(Value::Obj(self.alloc(Obj::Model(Rc::new(def)), line)?))
     }
 
     pub fn alloc_instance(&mut self, inst: Instance, line: usize) -> Result<Value, KError> {
@@ -362,6 +364,36 @@ impl Arena {
         })
     }
 
+    /// The text held by an object, whichever way it is stored.
+    #[inline]
+    pub fn text(&self, id: ObjId) -> Option<&str> {
+        match self.get(id)? {
+            Obj::Text(s) => Some(s.as_str()),
+            Obj::InlineText(it) => Some(it.as_str()),
+            Obj::Grown { .. } => self.grown_text(id),
+            _ => None,
+        }
+    }
+
+    // Out of line so the check costs the interpreter loop only a branch.
+    #[inline(never)]
+    fn grown_text(&self, id: ObjId) -> Option<&str> {
+        let (buf, len) = self.text_buffer(id)?;
+        match self.get(buf) {
+            Some(Obj::Text(s)) => s.get(..len),
+            _ => None,
+        }
+    }
+
+    /// The `Text` object that stores this text, and how much of it is used.
+    pub fn text_buffer(&self, id: ObjId) -> Option<(ObjId, usize)> {
+        match self.get(id)? {
+            Obj::Text(s) => Some((id, s.len())),
+            Obj::Grown { buf, len } => Some((*buf, *len as usize)),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub fn bytes_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a [u8]> {
         match val {
@@ -369,6 +401,7 @@ impl Arena {
             Value::Obj(id) => match self.get(id) {
                 Some(Obj::Text(s)) => Some(s.as_bytes()),
                 Some(Obj::InlineText(it)) => Some(it.as_bytes()),
+                Some(Obj::Grown { .. }) => self.grown_text(id).map(str::as_bytes),
                 _ => None,
             },
             _ => None,
@@ -378,13 +411,49 @@ impl Arena {
     pub fn str_of<'a>(&'a self, val: Value, intern: &'a Interner) -> Option<&'a str> {
         match val {
             Value::Sym(sym) => Some(intern.get(sym)),
+            Value::Obj(id) => self.text(id),
+            _ => None,
+        }
+    }
+
+    /// `base + piece`, sharing `base`'s buffer when nothing follows it there.
+    #[inline(never)]
+    pub fn append_text(
+        &mut self,
+        base: Value,
+        piece: &str,
+        intern: &Interner,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let owner = match base {
             Value::Obj(id) => match self.get(id) {
-                Some(Obj::Text(s)) => Some(s.as_str()),
-                Some(Obj::InlineText(it)) => Some(it.as_str()),
+                Some(&Obj::Grown { buf, len }) => Some((buf, len as usize)),
                 _ => None,
             },
             _ => None,
+        };
+        if let Some((buf, len)) = owner
+            && let Some(Obj::Text(s)) = self.get_mut(buf)
+            && s.len() == len
+        {
+            let before = s.capacity();
+            s.push_str(piece);
+            let (after, total) = (s.capacity(), s.len());
+            self.charge(after - before);
+            return self.alloc_grown(buf, total, line);
         }
+        let old = self.str_of(base, intern).unwrap_or("");
+        let total = old.len() + piece.len();
+        let mut joined = String::with_capacity(total);
+        joined.push_str(old);
+        joined.push_str(piece);
+        let buf = self.alloc(Obj::Text(joined), line)?;
+        self.alloc_grown(buf, total, line)
+    }
+
+    fn alloc_grown(&mut self, buf: ObjId, len: usize, line: usize) -> Result<Value, KError> {
+        let len = u32::try_from(len).map_err(|_| KError::runtime("Text exceeds 4 GB", line))?;
+        Ok(Value::Obj(self.alloc(Obj::Grown { buf, len }, line)?))
     }
 
     /// Appends to a list. Returns the bytes to charge when its buffer grew.
@@ -436,7 +505,7 @@ impl Arena {
             Value::Fn(_) | Value::Builtin(_) => "function",
             Value::Module(_) => "module",
             Value::Obj(id) => match self.get(id) {
-                Some(Obj::Text(_) | Obj::InlineText(_)) => "text",
+                Some(Obj::Text(_) | Obj::InlineText(_) | Obj::Grown { .. }) => "text",
                 Some(Obj::List(_)) => "list",
                 Some(Obj::Map(_)) => "map",
                 Some(Obj::Model(_)) => "model",
@@ -458,6 +527,7 @@ impl Arena {
             Value::Obj(id) => match self.get(id) {
                 Some(Obj::Text(s)) => !s.is_empty(),
                 Some(Obj::InlineText(it)) => !it.is_empty(),
+                Some(Obj::Grown { len, .. }) => *len != 0,
                 Some(Obj::List(l)) => !l.is_empty(),
                 Some(Obj::Map(m)) => !m.is_empty(),
                 Some(Obj::Model(_)) | Some(Obj::Instance(_)) | Some(Obj::Closure { .. }) => true,
@@ -469,6 +539,14 @@ impl Arena {
     pub fn model_def(&self, model_id: ObjId) -> Option<&ModelDef> {
         match self.get(model_id) {
             Some(Obj::Model(def)) => Some(def),
+            _ => None,
+        }
+    }
+
+    /// A shared handle to the definition: cloning it does not copy the model.
+    pub fn shared_model_def(&self, model_id: ObjId) -> Option<Rc<ModelDef>> {
+        match self.get(model_id) {
+            Some(Obj::Model(def)) => Some(Rc::clone(def)),
             _ => None,
         }
     }
@@ -545,12 +623,7 @@ impl Arena {
             (Value::Module(i), Value::Module(j)) => return i == j,
             (Value::Obj(i), Value::Obj(j)) if i == j => return true,
             (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => {
-                let sb = intern.get(s).as_bytes();
-                return match self.get(o) {
-                    Some(Obj::Text(t)) => t.as_bytes() == sb,
-                    Some(Obj::InlineText(t)) => t.as_bytes() == sb,
-                    _ => false,
-                };
+                return self.bytes_of(Value::Obj(o), intern) == Some(intern.get(s).as_bytes());
             }
             _ => {}
         }
@@ -584,21 +657,11 @@ impl Arena {
                 (Value::Module(i), Value::Module(j)) if i == j => {}
                 (Value::Obj(i), Value::Obj(j)) if i == j => {}
                 (Value::Sym(s), Value::Obj(o)) | (Value::Obj(o), Value::Sym(s)) => {
-                    let sb = intern.get(s).as_bytes();
-                    match self.get(o) {
-                        Some(Obj::Text(t)) if t.as_bytes() == sb => {}
-                        Some(Obj::InlineText(t)) if t.as_bytes() == sb => {}
-                        _ => return false,
+                    if self.bytes_of(Value::Obj(o), intern) != Some(intern.get(s).as_bytes()) {
+                        return false;
                     }
                 }
                 (Value::Obj(i), Value::Obj(j)) => match (self.get(i), self.get(j)) {
-                    (Some(Obj::Text(s1)), Some(Obj::Text(s2))) if s1 == s2 => {}
-                    (Some(Obj::InlineText(s1)), Some(Obj::InlineText(s2)))
-                        if s1.as_bytes() == s2.as_bytes() => {}
-                    (Some(Obj::Text(s1)), Some(Obj::InlineText(s2)))
-                        if s1.as_bytes() == s2.as_bytes() => {}
-                    (Some(Obj::InlineText(s1)), Some(Obj::Text(s2)))
-                        if s1.as_bytes() == s2.as_bytes() => {}
                     (Some(Obj::List(l1)), Some(Obj::List(l2))) if l1.len() == l2.len() => {
                         for (&v1, &v2) in l1.iter().zip(l2.iter()) {
                             stack.push((v1, v2));
@@ -629,7 +692,10 @@ impl Arena {
                             }
                         }
                     }
-                    _ => return false,
+                    _ => match (self.bytes_of(x, intern), self.bytes_of(y, intern)) {
+                        (Some(s1), Some(s2)) if s1 == s2 => {}
+                        _ => return false,
+                    },
                 },
                 _ => return false,
             }
@@ -697,14 +763,9 @@ impl Arena {
                         }
                         Value::Module(id) => out.push_str(&format!("<module {}>", module_name(id))),
                         Value::Obj(id) => match self.get(id) {
-                            Some(Obj::Text(s)) => {
+                            Some(Obj::Text(_) | Obj::InlineText(_) | Obj::Grown { .. }) => {
                                 out.push('"');
-                                out.push_str(s);
-                                out.push('"');
-                            }
-                            Some(Obj::InlineText(it)) => {
-                                out.push('"');
-                                out.push_str(it.as_str());
+                                out.push_str(self.text(id).unwrap_or(""));
                                 out.push('"');
                             }
                             Some(Obj::Model(def)) => {
@@ -810,6 +871,7 @@ impl Arena {
             bytes += owned_bytes(obj);
             match obj {
                 Obj::Text(_) | Obj::InlineText(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
+                Obj::Grown { buf, .. } => children.push(*buf),
                 Obj::Upvalue(UpvalueState::Closed(v)) => {
                     if let Value::Obj(child) = *v {
                         children.push(child);
@@ -835,8 +897,8 @@ impl Arena {
                     }
                 }
                 Obj::Map(MapRepr::Dict(dict)) => {
-                    scanned += dict.len();
-                    for &(_, v) in dict.entries() {
+                    scanned += dict.slots();
+                    for (_, v) in dict.entries() {
                         if let Value::Obj(child) = v {
                             children.push(child);
                         }

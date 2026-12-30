@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::fasthash::FastMap;
 use crate::intern::SymId;
 use crate::shape::{ShapeId, ShapeTable};
@@ -40,6 +42,8 @@ pub enum Value {
 
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
 
+/// A map that keeps insertion order. Removing a key leaves `Value::Uninit` in its
+/// place, and `remove` closes the gaps once they outnumber the live entries.
 #[derive(Debug, Clone)]
 pub struct OrderedMap {
     entries: Vec<(SymId, Value)>,
@@ -72,10 +76,11 @@ impl OrderedMap {
 
     pub fn remove(&mut self, key: SymId) -> Option<Value> {
         let pos = self.index.remove(&key)?;
-        let (_, val) = self.entries.remove(pos);
-        for idx in self.index.values_mut() {
-            if *idx > pos {
-                *idx -= 1;
+        let val = std::mem::replace(&mut self.entries[pos].1, Value::Uninit);
+        if self.entries.len() > 32 && self.entries.len() > self.index.len() * 2 {
+            self.entries.retain(|(_, v)| !matches!(v, Value::Uninit));
+            for (at, (k, _)) in self.entries.iter().enumerate() {
+                self.index.insert(*k, at);
             }
         }
         Some(val)
@@ -90,23 +95,29 @@ impl OrderedMap {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.index.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.index.is_empty()
     }
 
     pub fn keys(&self) -> Vec<Value> {
-        self.entries.iter().map(|(k, _)| Value::Sym(*k)).collect()
+        self.entries().map(|(k, _)| Value::Sym(k)).collect()
     }
 
     pub fn values(&self) -> Vec<Value> {
-        self.entries.iter().map(|(_, v)| *v).collect()
+        self.entries().map(|(_, v)| v).collect()
     }
 
-    pub fn entries(&self) -> &[(SymId, Value)] {
-        &self.entries
+    pub fn entries(&self) -> impl Iterator<Item = (SymId, Value)> + '_ {
+        let live = |&(_, v): &(SymId, Value)| !matches!(v, Value::Uninit);
+        self.entries.iter().copied().filter(live)
+    }
+
+    /// Entry slots in use, counting the gaps.
+    pub fn slots(&self) -> usize {
+        self.entries.len()
     }
 }
 
@@ -215,7 +226,7 @@ impl MapRepr {
                 .copied()
                 .zip(slots.iter().copied())
                 .collect(),
-            Self::Dict(d) => d.entries().to_vec(),
+            Self::Dict(d) => d.entries().collect(),
         }
     }
 
@@ -310,13 +321,22 @@ impl InlineText {
 #[derive(Debug)]
 pub enum Obj {
     Text(String),
+    /// The first `len` bytes of the `Text` at `buf`, which is only ever appended
+    /// to. This makes `s = s + piece` cheap while older values stay unchanged.
+    Grown {
+        buf: ObjId,
+        len: u32,
+    },
     InlineText(InlineText),
     List(Vec<Value>),
     Map(MapRepr),
-    Model(Box<ModelDef>),
+    Model(Rc<ModelDef>),
     Instance(Instance),
     Upvalue(UpvalueState),
-    Closure { func_id: u32, upvalues: Vec<ObjId> },
+    Closure {
+        func_id: u32,
+        upvalues: Vec<ObjId>,
+    },
 }
 
 pub fn builtin_name(id: u16) -> &'static str {

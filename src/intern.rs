@@ -6,7 +6,7 @@ use crate::fasthash::FastMap;
 /// A backstop: the memory limit normally stops a program first.
 const MAX_SYMBOLS: usize = 1 << 26;
 /// What a symbol costs besides its text: handles, hash and bucket.
-const SYMBOL_BYTES: usize = 112;
+const SYMBOL_BYTES: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SymId(pub u32);
@@ -24,7 +24,9 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 pub struct Interner {
     strings: Vec<Rc<str>>,
     hashes: Vec<u64>,
-    buckets: FastMap<u64, Vec<SymId>>,
+    /// The newest symbol for each hash. `older` chains the rest, if any.
+    buckets: FastMap<u64, SymId>,
+    older: Vec<u32>,
     bytes: usize,
 }
 
@@ -40,6 +42,7 @@ impl Interner {
             strings: Vec::with_capacity(64),
             hashes: Vec::with_capacity(64),
             buckets: FastMap::with_capacity_and_hasher(64, Default::default()),
+            older: Vec::with_capacity(64),
             bytes: 0,
         };
         let _ = this.intern_inner("");
@@ -48,12 +51,8 @@ impl Interner {
 
     pub fn intern(&mut self, s: &str, line: usize) -> Result<SymId, KError> {
         let hash = fnv1a_64(s.as_bytes());
-        if let Some(list) = self.buckets.get(&hash) {
-            for &id in list {
-                if self.strings[id.0 as usize].as_ref() == s {
-                    return Ok(id);
-                }
-            }
+        if let Some(id) = self.find(hash, s.as_bytes()) {
+            return Ok(id);
         }
         if self.strings.len() >= MAX_SYMBOLS {
             return Err(KError::runtime("Interned symbol limit exceeded", line));
@@ -67,11 +66,19 @@ impl Interner {
 
     #[inline]
     pub fn lookup_bytes(&self, bytes: &[u8]) -> Option<SymId> {
-        let hash = fnv1a_64(bytes);
-        let list = self.buckets.get(&hash)?;
-        list.iter()
-            .copied()
-            .find(|&id| self.strings[id.0 as usize].as_bytes() == bytes)
+        self.find(fnv1a_64(bytes), bytes)
+    }
+
+    #[inline]
+    fn find(&self, hash: u64, bytes: &[u8]) -> Option<SymId> {
+        let mut at = self.buckets.get(&hash)?.0;
+        while let Some(s) = self.strings.get(at as usize) {
+            if s.as_bytes() == bytes {
+                return Some(SymId(at));
+            }
+            at = self.older[at as usize];
+        }
+        None
     }
 
     pub fn get(&self, id: SymId) -> &str {
@@ -110,7 +117,8 @@ impl Interner {
         self.bytes += s.len() + SYMBOL_BYTES;
         self.strings.push(Rc::from(s));
         self.hashes.push(hash);
-        self.buckets.entry(hash).or_default().push(id);
+        let previous = self.buckets.insert(hash, id);
+        self.older.push(previous.map_or(u32::MAX, |p| p.0));
         id
     }
 }

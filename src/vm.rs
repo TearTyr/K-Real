@@ -24,6 +24,8 @@ use crate::value::{
 };
 use crate::verify::verify_funcs_from;
 
+/// Texts at least this long share a buffer when something short is appended.
+const GROW_MIN: usize = 256;
 const MAX_CALL_DEPTH: usize = 10_000;
 /// A function's code as compiled, and the copy with combined opcodes.
 type FusedCode = (Rc<[u32]>, Rc<[u32]>);
@@ -346,6 +348,8 @@ pub struct Vm {
     handlers: Vec<ExceptionHandler>,
     open_upvalues: Vec<(usize, ObjId)>,
     pinned_roots: Vec<Value>,
+    /// Reused buffer for the piece being appended in `exec_add_slow`.
+    scratch: String,
     module_cache: HashMap<String, Value>,
     loading_modules: Vec<String>,
     module_paths: Vec<Option<String>>,
@@ -413,6 +417,7 @@ impl Vm {
             handlers: Vec::with_capacity(16),
             open_upvalues: Vec::new(),
             pinned_roots: Vec::new(),
+            scratch: String::new(),
             module_cache: HashMap::new(),
             loading_modules: Vec::new(),
             module_paths: vec![None],
@@ -2410,12 +2415,22 @@ impl Vm {
             Op::CallNamed => {
                 let callee = self.regs[base + a];
                 let meta_idx = usize::from(bx_of(word));
-                let arg_names = self.program.funcs[func_id as usize].call_metas[meta_idx]
-                    .arg_names
-                    .clone();
-                let arg_start = base + a + 1;
-                let args = self.regs[arg_start..arg_start + arg_names.len()].to_vec();
-                self.call_named(callee, arg_names, args, aux as u8, func_id, line, host)?;
+                // Lent out for the call: copying the names each time is slow.
+                let slot = &mut self.program.funcs[func_id as usize].call_metas[meta_idx];
+                let names = std::mem::take(&mut slot.arg_names);
+                let start = base + a + 1;
+                let mut few = [Value::None; 8];
+                let many;
+                let args: &[Value] = if names.len() <= few.len() {
+                    few[..names.len()].copy_from_slice(&self.regs[start..start + names.len()]);
+                    &few[..names.len()]
+                } else {
+                    many = self.regs[start..start + names.len()].to_vec();
+                    &many
+                };
+                let res = self.call_named(callee, &names, args, aux as u8, func_id, line, host);
+                self.program.funcs[func_id as usize].call_metas[meta_idx].arg_names = names;
+                res?;
             }
             Op::DefineModel => {
                 let meta = self.program.funcs[func_id as usize].model_metas[aux as usize].clone();
@@ -2991,8 +3006,8 @@ impl Vm {
                 let args = self.regs[arg_start..arg_start + argc].to_vec();
                 self.call_named(
                     callee,
-                    vec![None; argc],
-                    args,
+                    &vec![None; argc],
+                    &args,
                     dst_reg,
                     caller_func_id,
                     line,
@@ -3012,11 +3027,12 @@ impl Vm {
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn call_named(
         &mut self,
         callee: Value,
-        arg_names: Vec<Option<String>>,
-        args: Vec<Value>,
+        arg_names: &[Option<String>],
+        args: &[Value],
         dst_reg: u8,
         caller_func_id: u32,
         line: usize,
@@ -3039,21 +3055,21 @@ impl Vm {
                 ));
             }
             self.consume_fuel(line)?;
-            let target = self.program.funcs[target_id as usize].clone();
             let caller_max = usize::from(self.program.funcs[caller_func_id as usize].max_regs);
             let new_base = caller_base + caller_max;
-            let callee_max = usize::from(target.max_regs);
+            let callee_max = usize::from(self.program.funcs[target_id as usize].max_regs);
             self.ensure_regs(new_base + callee_max, line)?;
+            let target = &self.program.funcs[target_id as usize];
             self.regs[new_base..new_base + callee_max].fill(Value::None);
             self.regs[new_base..new_base + target.params.len()].fill(Value::Uninit);
 
             let mut pos_idx = 0usize;
-            for (name_opt, val) in arg_names.into_iter().zip(args) {
+            for (name_opt, &val) in arg_names.iter().zip(args) {
                 let slot = if let Some(arg_name) = name_opt {
                     target
                         .params
                         .iter()
-                        .position(|p| p.name == arg_name)
+                        .position(|p| p.name == *arg_name)
                         .ok_or_else(|| {
                             KError::runtime(
                                 format!("Function '{}' has no parameter '{arg_name}'", target.name),
@@ -3108,7 +3124,7 @@ impl Vm {
 
         match callee {
             Value::Obj(model_id) => {
-                let Some(def) = self.arena.model_def(model_id).cloned() else {
+                let Some(def) = self.arena.shared_model_def(model_id) else {
                     return Err(KError::runtime(
                         format!(
                             "Value of type {} is not callable",
@@ -3138,7 +3154,7 @@ impl Vm {
                     host,
                     rng_state: &mut self.rng_state,
                 };
-                let res = call_builtin(id, &args, &mut ctx, line)?;
+                let res = call_builtin(id, args, &mut ctx, line)?;
                 self.regs[caller_base + usize::from(dst_reg)] = res;
                 Ok(())
             }
@@ -3152,68 +3168,57 @@ impl Vm {
         }
     }
 
+    #[inline(never)]
     fn instantiate_model(
         &mut self,
         model_id: ObjId,
         def: &ModelDef,
-        arg_names: Vec<Option<String>>,
-        args: Vec<Value>,
+        arg_names: &[Option<String>],
+        args: &[Value],
         line: usize,
     ) -> Result<Value, KError> {
-        let model_name = self.intern.get(def.name).to_string();
-        let mut slots: Vec<Option<Value>> = vec![None; def.fields.len()];
+        let fail = |intern: &Interner, what: &str, field: &str| {
+            let model = intern.get(def.name);
+            KError::runtime(format!("{what} '{field}' for model '{model}'"), line)
+        };
+        let mut fields = vec![Value::Uninit; def.fields.len()];
         let mut pos_idx = 0usize;
-
-        for (name_opt, val) in arg_names.into_iter().zip(args) {
-            let pos = if let Some(field_name) = name_opt {
-                let sym = self.intern.lookup(&field_name);
-                sym.and_then(|s| def.fields.iter().position(|(n, _)| *n == s))
+        for (name_opt, &val) in arg_names.iter().zip(args) {
+            let pos = if let Some(wanted) = name_opt {
+                def.fields
+                    .iter()
+                    .position(|(n, _)| self.intern.get(*n) == wanted)
                     .ok_or_else(|| {
-                        KError::runtime(
-                            format!("Model '{model_name}' has no field '{field_name}'"),
-                            line,
-                        )
+                        let model = self.intern.get(def.name);
+                        KError::runtime(format!("Model '{model}' has no field '{wanted}'"), line)
                     })?
             } else {
-                if pos_idx >= def.fields.len() {
-                    return Err(KError::runtime(
-                        format!("Too many arguments for model '{model_name}'"),
-                        line,
-                    ));
-                }
-                let p = pos_idx;
                 pos_idx += 1;
-                p
+                pos_idx - 1
             };
-            if slots[pos].is_some() {
-                let fname = self.intern.get(def.fields[pos].0);
+            let Some(field) = fields.get_mut(pos) else {
+                let model = self.intern.get(def.name);
                 return Err(KError::runtime(
-                    format!("Duplicate argument '{fname}' for '{model_name}'"),
+                    format!("Too many arguments for model '{model}'"),
                     line,
                 ));
-            }
-            slots[pos] = Some(val);
-        }
-
-        let mut fields = Vec::with_capacity(def.fields.len());
-        for (pos, &(fname, fdef)) in def.fields.iter().enumerate() {
-            let val = match (slots[pos], fdef) {
-                (Some(v), _) => v,
-                (None, Some(default_val)) => {
-                    self.arena
-                        .clone_default(default_val, &mut self.shapes, 0, line)?
-                }
-                (None, None) => {
-                    return Err(KError::runtime(
-                        format!(
-                            "Missing required field '{}' for model '{model_name}'",
-                            self.intern.get(fname)
-                        ),
-                        line,
-                    ));
-                }
             };
-            fields.push(val);
+            if !matches!(field, Value::Uninit) {
+                let name = self.intern.get(def.fields[pos].0);
+                return Err(fail(&self.intern, "Duplicate argument", name));
+            }
+            *field = val;
+        }
+        for (field, &(name, default)) in fields.iter_mut().zip(&def.fields) {
+            if matches!(field, Value::Uninit) {
+                let Some(default) = default else {
+                    let name = self.intern.get(name);
+                    return Err(fail(&self.intern, "Missing required field", name));
+                };
+                *field = self
+                    .arena
+                    .clone_default(default, &mut self.shapes, 0, line)?;
+            }
         }
         self.arena
             .alloc_instance(Instance { model_id, fields }, line)
@@ -3226,26 +3231,40 @@ impl Vm {
         }
     }
 
+    #[inline(never)]
     fn intern_key(&mut self, val: Value, line: usize) -> Result<SymId, KError> {
         if let Value::Sym(sym) = val {
             return Ok(sym);
         }
-        let Some(s) = self.arena.str_of(val, &self.intern) else {
-            return Err(KError::runtime(
-                format!("Expected text key, got {}", self.arena.type_name(val)),
-                line,
-            ));
-        };
-        let owned = s.to_string();
-        self.intern.intern(&owned, line)
+        if let Value::Obj(id) = val
+            && let Some(s) = self.arena.text(id)
+        {
+            return self.intern.intern(s, line);
+        }
+        Err(KError::runtime(
+            format!("Expected text key, got {}", self.arena.type_name(val)),
+            line,
+        ))
     }
 
     fn collect_iter_items(&mut self, iterable: Value, line: usize) -> Result<Vec<Value>, KError> {
         if let Some(s) = self.arena.str_of(iterable, &self.intern) {
-            let chars: Vec<String> = s.chars().map(|c| c.to_string()).collect();
-            let mut out = Vec::with_capacity(chars.len());
-            for ch in chars {
-                out.push(self.arena.alloc_text(ch, line)?);
+            let text = s.to_string();
+            let mut out = Vec::with_capacity(text.len());
+            // Each ASCII character is one shared symbol, looked up once.
+            let mut ascii = [None; 128];
+            for (at, c) in text.char_indices() {
+                let piece = &text[at..at + c.len_utf8()];
+                let val = match ascii.get_mut(c as usize) {
+                    Some(Some(sym)) => Value::Sym(*sym),
+                    Some(slot) => {
+                        let sym = self.intern.intern(piece, line)?;
+                        *slot = Some(sym);
+                        Value::Sym(sym)
+                    }
+                    None => self.arena.alloc_text_str(piece, line)?,
+                };
+                out.push(val);
             }
             return Ok(out);
         }
@@ -3626,18 +3645,18 @@ impl Vm {
             )?));
         }
         if let Value::Obj(id) = obj
-            && matches!(self.arena.get(id), Some(Obj::Text(_)))
+            && let Some((buf, len)) = self.arena.text_buffer(id)
         {
-            let aliased = args
-                .iter()
-                .any(|v| matches!(v, Value::Obj(other) if *other == id));
+            // Borrow the text by taking it out of the arena, unless an argument
+            // reads the same buffer.
+            let aliased = args.iter().any(|v| {
+                matches!(v, Value::Obj(other)
+                    if self.arena.text_buffer(*other).is_some_and(|(b, _)| b == buf))
+            });
             let owned = if aliased {
-                self.arena
-                    .str_of(obj, &self.intern)
-                    .unwrap_or("")
-                    .to_string()
+                self.arena.text(id).unwrap_or("").to_string()
             } else {
-                self.arena.take_text(id).unwrap_or_default()
+                self.arena.take_text(buf).unwrap_or_default()
             };
             let mut ctx = RtCtx {
                 arena: &mut self.arena,
@@ -3646,9 +3665,9 @@ impl Vm {
                 host,
                 rng_state: &mut self.rng_state,
             };
-            let res = call_text_method(&owned, method, args, &mut ctx, line);
+            let res = call_text_method(&owned[..len], method, args, &mut ctx, line);
             if !aliased {
-                self.arena.put_text(id, owned);
+                self.arena.put_text(buf, owned);
             }
             return Ok(MethodOutcome::Value(res?));
         }
@@ -3705,8 +3724,8 @@ impl Vm {
                             };
                             self.call_named(
                                 callee,
-                                vec![None; args.len()],
-                                args.to_vec(),
+                                &vec![None; args.len()],
+                                args,
                                 dst_reg,
                                 caller_func_id,
                                 line,
@@ -4464,6 +4483,18 @@ impl Vm {
                 buf[..bx.len()].copy_from_slice(bx);
                 buf[bx.len()..total].copy_from_slice(by);
                 return self.arena.alloc_inline_bytes(&buf[..total], line);
+            }
+            // Adding a little to a long text usually means it is being built up.
+            if bx.len() >= GROW_MIN && by.len() <= bx.len() / 2 {
+                let mut piece = std::mem::take(&mut self.scratch);
+                piece.clear();
+                piece.push_str(self.arena.str_of(b, &self.intern).unwrap_or(""));
+                let res = self.arena.append_text(a, &piece, &self.intern, line);
+                // Keep the buffer for next time unless it is unusually big.
+                if piece.capacity() <= 64 * 1024 {
+                    self.scratch = piece;
+                }
+                return res;
             }
             let mut joined = String::with_capacity(total);
             if let (Ok(sx), Ok(sy)) = (std::str::from_utf8(bx), std::str::from_utf8(by)) {

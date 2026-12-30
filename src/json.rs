@@ -465,8 +465,9 @@ fn write_json(
         }
         Value::Sym(sym) => push_json_string(out, intern.get(sym), line),
         Value::Obj(id) => match arena.get(id) {
-            Some(Obj::Text(s)) => push_json_string(out, s, line),
-            Some(Obj::InlineText(it)) => push_json_string(out, it.as_str(), line),
+            Some(Obj::Text(_) | Obj::InlineText(_) | Obj::Grown { .. }) => {
+                push_json_string(out, arena.text(id).unwrap_or(""), line)
+            }
             Some(Obj::List(list)) => {
                 if active.contains(&id) {
                     return Err(KError::runtime(
