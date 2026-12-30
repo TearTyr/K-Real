@@ -15,8 +15,6 @@ const MAX_CLONE_DEPTH: usize = 64;
 const INITIAL_GC_THRESHOLD: usize = 24_576;
 /// The heap may reach this size before bytes alone trigger a collection.
 const INITIAL_GC_BYTES: usize = 32 << 20;
-/// Smaller buffers are left to the object count, which already bounds them.
-const CHARGE_MIN: usize = 256;
 /// Default heap limit: 1 GiB.
 pub const DEFAULT_MEMORY_LIMIT: usize = 1 << 30;
 
@@ -187,7 +185,7 @@ impl Arena {
 
     pub fn alloc(&mut self, obj: Obj, line: usize) -> Result<ObjId, KError> {
         let bytes = owned_bytes(&obj);
-        if bytes >= CHARGE_MIN {
+        if bytes != 0 {
             self.charge(bytes);
             // Garbage may take the heap past the limit until the next safepoint,
             // but a single built-in must not run away.
@@ -209,7 +207,9 @@ impl Arena {
             if room == 0 {
                 return Err(self.out_of_memory(line));
             }
-            self.slots.reserve_exact(self.slots.len().clamp(1, room));
+            let more = self.slots.len().clamp(1, room);
+            self.slots.reserve_exact(more);
+            self.charge(more * std::mem::size_of::<Slot>());
         }
         let idx = u32::try_from(self.slots.len())
             .map_err(|_| KError::runtime("Arena object limit exceeded", line))?;
@@ -895,7 +895,7 @@ impl Arena {
             .max(live.saturating_add(scanned / 4))
             .max(INITIAL_GC_THRESHOLD);
         // Slots are reused but never given back, so they all count.
-        self.heap_bytes = bytes + self.slots.len() * std::mem::size_of::<Slot>();
+        self.heap_bytes = bytes + self.slots.capacity() * std::mem::size_of::<Slot>();
         // Near the limit, still leave some room so that collections do not repeat.
         self.byte_threshold = self.heap_bytes.saturating_mul(2).max(INITIAL_GC_BYTES).min(
             self.memory_limit
