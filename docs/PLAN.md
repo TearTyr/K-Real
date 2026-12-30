@@ -39,10 +39,11 @@ Work done under the old numbering: real applications in `apps/` (old Phase 5), t
 
 K-Real comes first. The rename, the UI and the Android host wait until the language is further along.
 
-1. Speed: bring the 11 benchmarks above to 15 ms or less. Native code for top-level loops, floats and functions with several arguments.
-2. Memory: cheaper allocation. The unmerged branch `perf/phase2-listrepr` has a nursery collector and typed lists to learn from.
-3. Shrink the binary. The standard library's backtrace code is about 160 KB.
-4. Test `use py` on Termux ARM64.
+1. **Own native compiler** ([NATIVE.md](NATIVE.md)): written in K-Real, straight to x86-64 and ARM64 machine code, with no Clang, C, assembler or linker. The yardstick is Blood on the same programs. Milestones: number code, then lists and models, then text and maps, then the compiler compiling itself.
+2. Speed of the VM: bring the 11 benchmarks above to 15 ms or less. It stays the reference, and it runs scripts and the compiler.
+3. Memory: cheaper allocation. The unmerged branch `perf/phase2-listrepr` has a nursery collector and typed lists to learn from.
+4. Shrink the binary. The standard library's backtrace code is about 160 KB.
+5. Test `use py` on Termux ARM64.
 
 Later, as Varia:
 
