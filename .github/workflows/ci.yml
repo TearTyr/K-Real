@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**" ]
+    branches: [ "main", "dev", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
