@@ -64,6 +64,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         Some("test") => run_test_cmd(&args[2..]),
         Some("new") => new_project(&args[2..]),
+        Some("init") => init_project(&args[2..]),
+        Some("doctor") => run_doctor(&args[2..]),
         Some("build") => {
             let (input, output, target, json, cache_dir) =
                 parse_build_args(&args[2..]).map_err(|e| e.to_string())?;
@@ -202,21 +204,174 @@ test "greet uses the name":
 end
 "#;
 
-/// `kreal new <dir>`: a project that runs and tests straight away.
+const NEW_CLI: &str = r#"use sys
+
+when format_greeting(args) needs {} fails {}:
+    if len(args) == 0:
+        return "Hello, world!"
+    end
+    return "Hello, {args[0]}!"
+end
+
+print format_greeting(sys.args())
+
+test "cli greets default and named arg":
+    assert format_greeting([]) == "Hello, world!"
+    assert format_greeting(["Kai"]) == "Hello, Kai!"
+end
+"#;
+
+const NEW_LIB: &str = r#"when add(a, b) needs {} fails {}:
+    return a + b
+end
+
+example add(2, 3) == 5
+
+test "add handles negatives":
+    assert add(-2, 5) == 3
+end
+"#;
+
+fn manifest_text(name: &str, entry: &str) -> String {
+    format!("name = \"{name}\"\nversion = \"0.1.0\"\nentry = \"{entry}\"\n")
+}
+
+fn dir_project_name(root: &std::path::Path) -> String {
+    root.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("kreal-app")
+        .replace('"', "")
+}
+
+/// `kreal new [--template app|cli|lib] <dir>`: create a runnable starter project.
 fn new_project(rest: &[String]) -> Result<(), String> {
-    let [dir] = rest else {
-        return Err("Usage: kreal new <dir>".to_string());
-    };
-    if dir.starts_with('-') {
-        return Err("Usage: kreal new <dir>".to_string());
+    let usage = "Usage: kreal new [--template app|cli|lib] <dir>";
+    let mut template = "app";
+    let mut dir: Option<&str> = None;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--template" {
+            let t = iter.next().ok_or_else(|| usage.to_string())?;
+            match t.as_str() {
+                "app" | "cli" | "lib" => template = t.as_str(),
+                other => {
+                    return Err(format!(
+                        "IoError — Unknown template '{other}'. Expected app, cli, or lib."
+                    ));
+                }
+            }
+        } else if !arg.starts_with('-') && dir.is_none() {
+            dir = Some(arg.as_str());
+        } else {
+            return Err(usage.to_string());
+        }
     }
+    let dir = dir.ok_or_else(|| usage.to_string())?;
+    let (entry, content) = match template {
+        "cli" => ("main.kr", NEW_CLI),
+        "lib" => ("lib.kr", NEW_LIB),
+        _ => ("main.kr", NEW_MAIN),
+    };
     let fail = |e: std::io::Error| format!("IoError — Could not create '{dir}': {e}");
     let root = std::path::Path::new(dir);
     // `create_dir` refuses an existing path, so nothing is ever overwritten.
     fs::create_dir(root).map_err(fail)?;
-    fs::write(root.join("main.kr"), NEW_MAIN).map_err(fail)?;
+    let name = dir_project_name(root);
+    fs::write(root.join(entry), content).map_err(fail)?;
+    fs::write(root.join("kreal.toml"), manifest_text(&name, entry)).map_err(fail)?;
     fs::write(root.join(".gitignore"), "*.gec\n*.wasm\n").map_err(fail)?;
-    println!("Created {dir}. Next: cd {dir}, then kreal run or kreal test");
+    if entry == "lib.kr" {
+        println!("Created {dir} ({template}). Next: cd {dir}, then kreal test lib.kr");
+    } else {
+        println!("Created {dir} ({template}). Next: cd {dir}, then kreal run or kreal test");
+    }
+    Ok(())
+}
+
+/// `kreal init`: add `kreal.toml`, `.gitignore`, and `main.kr` if missing (never overwrites).
+fn init_project(rest: &[String]) -> Result<(), String> {
+    if !rest.is_empty() {
+        return Err("Usage: kreal init".to_string());
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("IoError — Could not determine current directory: {e}"))?;
+    let name = dir_project_name(&cwd);
+    let fail = |path: &str, e: std::io::Error| format!("IoError — Could not write '{path}': {e}");
+    let mut created = Vec::new();
+    let files: [(&str, String); 3] = [
+        ("kreal.toml", manifest_text(&name, "main.kr")),
+        (".gitignore", "*.gec\n*.wasm\n".to_string()),
+        ("main.kr", NEW_MAIN.to_string()),
+    ];
+    for (file, body) in files {
+        if !std::path::Path::new(file).exists() {
+            fs::write(file, body).map_err(|e| fail(file, e))?;
+            created.push(file);
+        }
+    }
+    if created.is_empty() {
+        println!("Project already initialized (nothing overwritten).");
+    } else {
+        println!("Initialized: {}", created.join(", "));
+    }
+    Ok(())
+}
+
+fn find_on_path(tool: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(tool);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{tool}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+/// `kreal doctor`: inspect local K-Real, Termux, project, and optional ecosystem tools.
+fn run_doctor(rest: &[String]) -> Result<(), String> {
+    if !rest.is_empty() {
+        return Err("Usage: kreal doctor".to_string());
+    }
+    println!("K-Real doctor v{VERSION}");
+    println!("  [ok] platform: {}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let is_termux = std::env::var_os("TERMUX_VERSION").is_some()
+        || std::env::var("PREFIX").is_ok_and(|p| p.contains("/com.termux/"));
+    if is_termux {
+        println!("  [ok] environment: Termux");
+    } else {
+        println!("  [info] environment: standard");
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        println!("  [ok] binary: {}", exe.display());
+    }
+    let tmp_ok = std::env::temp_dir().is_dir();
+    println!(
+        "  [{}] temp dir: {}",
+        if tmp_ok { "ok" } else { "missing" },
+        std::env::temp_dir().display()
+    );
+    let has_manifest = std::path::Path::new("kreal.toml").exists();
+    let has_main = std::path::Path::new("main.kr").exists();
+    println!(
+        "  [info] project: kreal.toml={} main.kr={}",
+        if has_manifest { "yes" } else { "no" },
+        if has_main { "yes" } else { "no" }
+    );
+    for tool in ["git", "python3", "pip3", "cargo", "node", "ffmpeg", "kreal-jit"] {
+        match find_on_path(tool) {
+            Some(path) => println!("  [ok] {tool}: {}", path.display()),
+            None => println!("  [missing] {tool}: not found on PATH"),
+        }
+    }
     Ok(())
 }
 
@@ -808,8 +963,9 @@ fn print_guide() {
     println!("Stdlib:  math bit json sys sys.fs(--allow-fs) random web.dom");
     println!("Builtins: len type_of text num range input");
     println!("Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB");
-    println!("CLI:     new run test(--json|--mutate) build(--target ...|--cache dir|--json)");
-    println!("         check(--json) map(--sig|--own|--caps|--diff) explain dis repl");
+    println!("CLI:     new(--template) init doctor run test(--json|--mutate)");
+    println!("         build(--target|--cache|--json) check(--json)");
+    println!("         map(--sig|--own|--caps|--diff) explain dis repl");
     println!("         dump(--tokens|--ast|--ir|--lir|--asm|--x64) version help guide");
 }
 
@@ -817,7 +973,9 @@ fn print_help() {
     println!("K-Real (kreal) v{VERSION} — \"How you say it is how you code it.\"");
     println!();
     println!("Usage:");
-    println!("  kreal new <dir>");
+    println!("  kreal new [--template app|cli|lib] <dir>");
+    println!("  kreal init");
+    println!("  kreal doctor");
     println!("  kreal repl [--allow-fs] [--allow-env]");
     println!("  kreal run [--allow-fs] [--allow-env] [--fuel N] [file.kr|.gec|.krc] [-- args...]");
     println!("  kreal test [--allow-fs] [--allow-env] [--fuel N] [--json] [--mutate] [file.kr]");

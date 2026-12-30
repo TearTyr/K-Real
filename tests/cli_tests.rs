@@ -56,3 +56,50 @@ fn fmt_reindents_without_touching_strings() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_templates_and_doctor_work() {
+    let base = std::env::temp_dir().join(format!("kreal-p4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("temp dir");
+    let kreal = |dir: &std::path::Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kreal"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run kreal")
+    };
+
+    let init_dir = base.join("existing");
+    std::fs::create_dir(&init_dir).expect("init dir");
+    assert!(kreal(&init_dir, &["init"]).status.success());
+    assert!(init_dir.join("kreal.toml").is_file());
+    assert!(init_dir.join(".gitignore").is_file());
+    assert!(init_dir.join("main.kr").is_file());
+    std::fs::write(init_dir.join("main.kr"), "print 42\n").expect("edit");
+    assert!(kreal(&init_dir, &["init"]).status.success());
+    let kept = std::fs::read_to_string(init_dir.join("main.kr")).expect("read");
+    assert_eq!(kept, "print 42\n", "kreal init must not overwrite");
+
+    assert!(kreal(&base, &["new", "--template", "cli", "demo_cli"]).status.success());
+    let cli_dir = base.join("demo_cli");
+    assert!(kreal(&cli_dir, &["check", "main.kr"]).status.success());
+    assert!(kreal(&cli_dir, &["test"]).status.success());
+    let greet = kreal(&cli_dir, &["run", "--", "Kai"]);
+    assert_eq!(String::from_utf8_lossy(&greet.stdout), "Hello, Kai!\n");
+
+    assert!(kreal(&base, &["new", "--template", "lib", "demo_lib"]).status.success());
+    let lib_dir = base.join("demo_lib");
+    assert!(kreal(&lib_dir, &["check", "lib.kr"]).status.success());
+    assert!(kreal(&lib_dir, &["test", "lib.kr"]).status.success());
+    assert!(!kreal(&base, &["new", "--template", "bad", "demo_bad"]).status.success());
+
+    let doc = kreal(&base, &["doctor"]);
+    assert!(doc.status.success());
+    let doc_out = String::from_utf8_lossy(&doc.stdout);
+    for needle in ["K-Real doctor", "platform:", "python3:", "git:"] {
+        assert!(doc_out.contains(needle), "missing {needle}: {doc_out}");
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
