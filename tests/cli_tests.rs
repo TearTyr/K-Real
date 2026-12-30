@@ -99,7 +99,7 @@ fn init_templates_and_doctor_work() {
     );
     let lib_dir = base.join("demo_lib");
     assert!(kreal(&lib_dir, &["check", "lib.kr"]).status.success());
-    assert!(kreal(&lib_dir, &["test", "lib.kr"]).status.success());
+    assert!(kreal(&lib_dir, &["test"]).status.success());
     assert!(
         !kreal(&base, &["new", "--template", "bad", "demo_bad"])
             .status
@@ -292,5 +292,136 @@ fn sys_exit_code_and_multifile_build_cache() {
     assert!(run3.status.success());
     assert_eq!(String::from_utf8_lossy(&run3.stdout), "9\n");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn commands_use_the_manifest_entry() {
+    let dir = std::env::temp_dir().join(format!("kreal-entry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("temp dir");
+    let kreal = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kreal"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .expect("run kreal");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).expect("write");
+
+    // Without a manifest the entry is main.kr.
+    write("main.kr", "print \"main\"\n");
+    assert_eq!(kreal(&["run"]).1, "main\n");
+
+    write(
+        "kreal.toml",
+        "name = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/app.kr\"\nedtion = \"x\"\n",
+    );
+    write(
+        "src/app.kr",
+        "use sys\n# Doubles a number.\nwhen dbl(n):\n    return n * 2\nend\nprint sys.args()\nexample dbl(2) == 4\n",
+    );
+    assert_eq!(kreal(&["run", "--", "a"]).1, "[\"a\"]\n");
+    assert!(kreal(&["test"]).1.contains("1 passed, 0 failed"));
+    assert_eq!(kreal(&["check"]).1, "OK: src/app.kr\n");
+    assert!(
+        kreal(&["doc"])
+            .1
+            .contains("### `dbl(n)`\n\nDoubles a number.")
+    );
+    assert_eq!(kreal(&["run", "main.kr"]).1, "main\n", "a named file wins");
+
+    // `--changed` rewrites the output only when it differs.
+    assert_eq!(kreal(&["build", "--changed"]).1, "Built src/app.gec\n");
+    assert_eq!(
+        kreal(&["build", "--changed"]).1,
+        "Up to date: src/app.gec\n"
+    );
+    assert!(
+        kreal(&["build", "--changed", "--json"])
+            .1
+            .contains("\"changed\":false,\"ok\":true")
+    );
+    write("src/app.kr", "print \"new\"\n");
+    assert_eq!(kreal(&["build", "--changed"]).1, "Built src/app.gec\n");
+    assert_eq!(kreal(&["run", "src/app.gec"]).1, "new\n");
+
+    // `clean` removes build output and nothing else.
+    write(".kreal/cache/keep.txt", "mine");
+    write("other.gec", "not from this project's entry");
+    let dry = kreal(&["clean", "--dry-run"]).1;
+    assert!(dry.contains("Would remove src/app.gec"), "{dry}");
+    assert!(dir.join("src/app.gec").exists());
+    assert!(kreal(&["clean"]).0);
+    assert!(!dir.join("src/app.gec").exists());
+    let left: Vec<_> = std::fs::read_dir(dir.join(".kreal/cache"))
+        .expect("cache dir")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left, ["keep.txt"]);
+    assert!(dir.join("other.gec").exists() && dir.join("src/app.kr").exists());
+    std::fs::remove_file(dir.join(".kreal/cache/keep.txt")).expect("remove");
+    assert_eq!(kreal(&["clean"]).1, "Nothing to clean.\n");
+    assert!(!dir.join(".kreal").exists());
+
+    // `doctor` reports the project, unused keys and problems.
+    let (ok, text, _) = kreal(&["doctor"]);
+    assert!(ok && text.contains("[ok] project: demo 0.1.0"), "{text}");
+    assert!(text.contains("line 4: 'edtion' is not used"), "{text}");
+    std::fs::remove_file(dir.join("src/app.kr")).expect("remove");
+    let (ok, text, _) = kreal(&["doctor", "--json"]);
+    assert!(!ok && text.contains("\"name\":\"entry\",\"status\":\"error\""));
+    assert!(
+        text.trim_end()
+            .ends_with("\"ok\":false,\"version\":\"0.4.0\"}")
+    );
+
+    // A broken manifest stops the command and names the line.
+    write("kreal.toml", "name = \"demo\"\nentry = app.kr\n");
+    let (ok, _, err) = kreal(&["run"]);
+    assert!(
+        !ok && err.contains("line 2:1") && err.contains("kreal.toml"),
+        "{err}"
+    );
+    std::fs::remove_file(dir.join("kreal.toml")).expect("remove");
+    assert!(!kreal(&["clean"]).0, "clean needs a manifest");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn json_mode_reports_errors_as_json() {
+    let dir = std::env::temp_dir().join(format!("kreal-json-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("bad.kr"), "x = 1\nprint (\n").expect("write");
+    std::fs::write(dir.join("boom.kr"), "x = 1\nraise \"boom\"\n").expect("write");
+    for (cmd, file, kind) in [
+        ("check", "bad.kr", "ParseError"),
+        ("build", "bad.kr", "ParseError"),
+        ("test", "bad.kr", "ParseError"),
+        ("test", "boom.kr", "RuntimeError"),
+        ("build", "none.kr", "IoError"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kreal"))
+            .args([cmd, "--json", file])
+            .current_dir(&dir)
+            .output()
+            .expect("run kreal");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{cmd} {file}");
+        assert!(
+            text.contains(&format!("\"kind\":\"{kind}\""))
+                && text.contains("\"ok\":false")
+                && text.contains(&format!("\"path\":\"{file}\"")),
+            "{cmd} {file}: {text}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

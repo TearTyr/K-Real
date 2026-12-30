@@ -22,6 +22,7 @@ pub mod mutate;
 pub mod needs;
 pub mod ownership;
 pub mod parser;
+pub mod project;
 pub mod provide;
 #[cfg(not(target_arch = "wasm32"))]
 mod pybridge;

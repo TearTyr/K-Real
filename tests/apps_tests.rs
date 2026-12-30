@@ -77,11 +77,13 @@ fn every_app_and_library_passes_its_own_tests() {
         "apps/lib/str.kr",
         "apps/lib/table.kr",
         "apps/lib/timefmt.kr",
+        "apps/lib/ui.kr",
         "apps/textkit.kr",
         "apps/csvq.kr",
         "apps/todo.kr",
         "apps/calc.kr",
         "apps/devkit.kr",
+        "apps/uidemo.kr",
         "tools/ndjson.kr",
     ];
     for file in files {
@@ -157,4 +159,23 @@ fn devkit_walks_a_real_directory() {
     assert!(s.ok(app, &["tree", "p"], "").contains("1 dir, 2 files"));
     assert!(s.ok(app, &["todos", "p"], "").contains("2 notes"));
     assert!(s.ok(app, &["dupes", "p"], "").contains("  =  "));
+}
+
+#[test]
+fn uidemo_draws_frames_and_takes_keys() {
+    let s = Scratch::new();
+    let app = "apps/uidemo.kr";
+    let first = s.ok(app, &["show"], "");
+    assert!(first.contains("3 of 3 left to buy"), "{first}");
+    let after = s.ok(app, &["play", "tab", "enter", "tab"], "");
+    assert!(
+        after.contains("(x) Rice") && after.contains("[>Buy<]"),
+        "{after}"
+    );
+    let repl = s.ok(app, &["repl"], "tap 28 4\nnope\nquit\n");
+    assert!(
+        repl.contains("(x) Eggs") && repl.contains("Unknown key 'nope'"),
+        "{repl}"
+    );
+    assert_eq!(s.app(app, &["bad"], "").status.code(), Some(2));
 }

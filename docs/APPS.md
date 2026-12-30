@@ -80,3 +80,13 @@ is at the top of the file.
 | `csv.kr` | CSV parse and write |
 | `table.kr` | Aligned text tables |
 | `io.kr` | File or stdin input, output, error text |
+
+## uidemo: the UI prototype
+
+```bash
+kreal run apps/uidemo.kr -- show
+kreal run apps/uidemo.kr -- play tab enter tab
+kreal run apps/uidemo.kr -- repl
+```
+
+A shopping list drawn with `apps/lib/ui.kr`. See [UI.md](UI.md).

@@ -2743,3 +2743,50 @@ fn track4_model_method_needs_and_fails_clauses() {
     let bad_body = "model Bad:\n    when say() needs {}:\n        print 1\n    end\nend\n";
     assert!(needs_check(bad_body).is_err());
 }
+
+#[test]
+fn manifest_reads_known_keys_and_rejects_bad_values() {
+    use kreal::project::parse_manifest;
+    let m = parse_manifest(
+        "# demo\nname = \"demo\"\nversion = \"0.1.0\" # first\nentry = \"src/app.kr\"\nedition = 1\n\n[android]\nmin_sdk = 24\n",
+    )
+    .expect("valid manifest");
+    assert_eq!(m.name.as_deref(), Some("demo"));
+    assert_eq!(m.version.as_deref(), Some("0.1.0"));
+    assert_eq!(m.entry.as_deref(), Some("src/app.kr"));
+    assert_eq!(m.unknown, [("edition".to_string(), 5)]);
+    assert_eq!(parse_manifest("").expect("empty").entry, None);
+
+    for (text, line, part) in [
+        ("name = \"a\"\nentry\n", 2, "expected key"),
+        ("entry = main.kr\n", 1, "double quotes"),
+        ("entry = \"main.kr\n", 1, "double quotes"),
+        ("entry = \"\"\n", 1, "is empty"),
+        ("entry = \"a\\\\b.kr\"\n", 1, "write paths with '/'"),
+        ("entry = \"a.kr\" b\n", 1, "after its value"),
+        ("entry = \"a.kr\"\nentry = \"b.kr\"\n", 2, "set twice"),
+    ] {
+        let err = parse_manifest(text).expect_err(text);
+        assert_eq!(err.line, line, "{text}");
+        assert!(err.message.contains(part), "{text}: {}", err.message);
+    }
+}
+
+#[test]
+fn doc_lists_public_items_with_their_comments() {
+    let src = "# Shapes.\n# Two lines.\n\nconst LIMIT = -3\n\n# Area of a box.\nwhen area(w, h = 2, note = \"a\\\"b\") needs {} fails {bad}:\n    return w * h\nend\n\nwhen _hidden():\n    return 1\nend\n\n# A point.\nmodel Point:\n    x\n    y = 0\n    # Distance from zero.\n    when size(scale = [1]):\n        return self.x * self.x\n    end\nend\n";
+    let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
+    let stmts = kreal::parser::parse(tokens).expect("parse");
+    let expected = "# shapes.kr\n\nShapes.\nTwo lines.\n\n## Functions\n\n### `area(w, h = 2, note = \"a\\\"b\") needs {} fails {bad}`\n\nArea of a box.\n\n## Models\n\n### `Point`\n\nA point.\n\nFields:\n\n- `x`\n- `y = 0`\n\n#### `size(scale = …)`\n\nDistance from zero.\n\n## Constants\n\n### `LIMIT = -3`\n";
+    assert_eq!(
+        kreal::project::api_markdown("shapes.kr", src, &stmts),
+        expected
+    );
+
+    // A comment that belongs to the first item is not also the file's summary.
+    let src = "# Adds.\nwhen add(a, b):\n    return a + b\nend\n";
+    let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
+    let stmts = kreal::parser::parse(tokens).expect("parse");
+    let out = kreal::project::api_markdown("a.kr", src, &stmts);
+    assert_eq!(out.matches("Adds.").count(), 1, "{out}");
+}
