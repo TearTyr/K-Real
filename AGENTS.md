@@ -37,7 +37,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 7. Any new recursive parser path must count against the nesting limit in `src/parser.rs`.
 8. Every syntax or bytecode change goes into both compilers (`src/` and `compiler/*.kr`); the bootstrap must stay identical.
 9. The release binary stays within 1,320,000 bytes (CI, x86-64).
-10. A push to `main` with an untagged version publishes a release. Keep `Cargo.lock` in step with `Cargo.toml`.
+10. Test on `dev`: push there, wait for CI, then fast-forward `main`. No pull request or topic branch is needed. A push to `main` with an untagged version publishes a release. Keep `Cargo.lock` in step with `Cargo.toml`.
 11. A speed change must not change program output. Measure it with `benchmarks/ab.sh`; drop it if the gain is within noise.
 
 ## Key Layout
@@ -47,9 +47,11 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/arena.rs`, `src/intern.rs`, `src/shape.rs`, `src/value.rs`, `src/stdlib.rs`, `src/vm.rs` — GC arena, interner, shapes, stdlib, VM.
 - `src/fuse.rs` — Load-time superinstructions. A new one needs a fallback to the original code and a case in `benchmarks/difftest.py`.
 - `src/needs.rs`, `src/provide.rs` — Clause checks and test stand-ins.
+- `src/project.rs` — `kreal.toml` and `kreal doc`.
 - `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
 - `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kr` — Self-hosted front end.
+- `apps/*.kr`, `apps/lib/ui.kr` — Programs and the UI prototype (`docs/UI.md`), written in K-Real.
 - `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
 
 ## Definition of Done

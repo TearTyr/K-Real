@@ -14,7 +14,7 @@ verified by a 3-stage bootstrap (`A == B == C`) in CI.
 ## Logical Layers & Module Dependency Map
 
 Phase 2 removed the four unnecessary cross-layer couplings (`stdlib <-> vm`, `json -> vm`,
-`cache -> gec`, and `emit_arm64`/`emit_x64 -> wasm_emit`). All 38 modules in `src/` now
+`cache -> gec`, and `emit_arm64`/`emit_x64 -> wasm_emit`). All 39 modules in `src/` now
 follow a strict DAG:
 
 ```text
@@ -43,6 +43,7 @@ Analysis:   store -> ast, dump, error, json, lexer, parser
             lint -> ast, error, json, value
             ownership -> ast, error, json
             mutate -> ast, error, json, kir, verify, vm
+            project -> ast, dump, error
 Backends:   ssa (incl. i64 eligibility + CFG) -> error, fasthash, regcode, value
             lir -> ssa
             wasm_emit -> error, regcode, ssa   (re-exports i64 eligibility predicates)
@@ -99,8 +100,9 @@ Remaining intentional cross-layer edges:
 | `src/emit_arm64.rs` | AArch64 machine code emitter (incl. `CallSelf1`). | Hardware overflow checks + `BRK #1` traps. |
 | `src/emit_x64.rs` | SysV AMD64 machine code emitter (incl. `CallSelf1`). | Hardware overflow checks + `ud2` traps. |
 | `src/emit_elf64.rs` | Standalone W^X ELF64 wrapper (zero libc/clang). | Direct exit syscall stub for pure `i64` `main`. |
+| `src/project.rs` | `kreal.toml` reader and `kreal doc` writer. | No disk access; `main.rs` does that. |
 | `src/lib.rs` | `Host` trait, `NativeHost`, `BufferHost`, `Session`. | Compiles cleanly on `wasm32-unknown-unknown`. |
-| `src/main.rs` | CLI (`repl`, `run`, `test`, `fmt`, `build`, `check`, `map`, `dump`, `explain`, `dis`). | Sandboxed by default (`--allow-fs`, `--allow-env`, `--allow-py`). |
+| `src/main.rs` | CLI: every `kreal` command. Share helpers (`text`, `parse_file`, `load_program`); repeated error code is what fills the size budget. | Sandboxed by default (`--allow-fs`, `--allow-env`, `--allow-py`). |
 | `compiler/*.kr` | Self-hosted lexer, parser, codegen, `.gec` writer, bundler. | Must match Rust byte-for-byte (`A == B == C`). |
 | `crates/kreal-wasm/` | Isolated `cdylib` FFI shim for browser playground. | Enforces 1 MiB source/output and 4,096 DOM op caps. |
 | `crates/kreal-jit/` | Isolated W^X `mmap`/`mprotect` JIT shim (`unsafe` lives here). | Standalone; not yet wired into `kreal` CLI. |
@@ -118,10 +120,10 @@ Remaining intentional cross-layer edges:
 
 ## Analysis Boundaries & Known Limitations
 
-- **Ownership (`src/ownership.rs`):** intra-procedural escape analysis over top-level
-  functions and model methods (including nested `when`/lambda defaults and model field
-  defaults). It does not track top-level globals passed in externally or inter-procedural
-  callee summaries, so `xs.add(v)` marks `v` as `borrow` rather than `escape`.
+- **Ownership (`src/ownership.rs`):** escape analysis over top-level functions and model
+  methods (including nested `when`/lambda defaults and model field defaults), with
+  parameter summaries across top-level calls. It does not track top-level globals passed
+  in from outside.
 - **Capabilities (`src/needs.rs`):** rejects hidden calls, file imports, and method values
   in files using `needs`/`fails`. Model method calls inside checked functions remain
   rejected until method clauses are specified.

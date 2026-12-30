@@ -1,6 +1,6 @@
 # K-Real (`kreal`) Agent Skill
 
-Concise operating guide aligned with `AGENTS.md` and the v0.5 Master Plan.
+Concise operating guide aligned with `AGENTS.md` and the Varia Master Plan v2.2 (`docs/PLAN.md`).
 
 ## Non-Negotiable Rules
 1. Core `Cargo.toml` stays zero-dependency with `#![forbid(unsafe_code)]`. `unsafe` lives only in `crates/kreal-wasm` and `crates/kreal-jit`.
@@ -12,6 +12,7 @@ Concise operating guide aligned with `AGENTS.md` and the v0.5 Master Plan.
 7. Smallest complete change that works; never pad code. Pushing to `main` with an untagged version triggers a release.
 
 ## CI Branch Prefixes
+Test on `dev`, then fast-forward `main`. Topic branches are optional.
 `ci.yml` runs on pushes to `main`, `dev`, `v0.3`, `v0.4`, `perf/**`, `gec/**`, `phase2/**`, `ssa/**`, `wasm/**`, `jit/**`, `ai/**`, `varia/**`, `infra/**`, `ci/**`, `refactor/**`, and PRs to `main`.
 
 ## Termux Verification Commands (GitHub Actions Source of Truth)
@@ -25,4 +26,5 @@ bash scripts/ci-watch.sh
 - `AGENTS.md` — contributor rules and layout
 - `docs/SPEC.md` — language semantics and limits
 - `docs/GEC.md` — `.gec` v3 binary format and opcodes
-- `docs/PLAN.md` — roadmap and status
+- `docs/PLAN.md` — master plan and current status
+- `docs/UI.md` — UI kit draft and prototype

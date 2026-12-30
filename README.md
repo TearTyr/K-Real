@@ -114,14 +114,27 @@ cargo build --locked --release
 | `kreal fmt [--write \| --check] app.kr` | Format source files |
 | `kreal run app.gec` | Run a compiled `.gec` (or legacy `.krc`) bundle |
 | `kreal test [--json] [--mutate] app.kr` | Run `test` blocks and `example` assertions (with optional mutation testing) |
+| `kreal new [--template app\|cli\|lib] dir` / `kreal init` | Start a project, with a `kreal.toml` |
 | `kreal check [--json] app.kr` | Compile, verify, check clauses, and run provable lints |
-| `kreal build [--cache dir] app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 (optional cache) |
+| `kreal build [--cache dir] [--changed] app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 (`--changed` caches in `.kreal/` and keeps an identical output) |
 | `kreal build --target wasm\|elf-arm64\|elf-x64 app.kr` | Emit WebAssembly or ELF64 (pure integer code) |
 | `kreal map --sig\|--own\|--caps app.kr \| --diff old.kr new.kr` | List signatures, ownership, clauses, or capability diffs |
 | `kreal dump --tokens\|--ast\|--ir\|--lir\|--asm\|--x64 app.kr` | Print compiler stages |
+| `kreal doc [app.kr] [-o api.md]` | Markdown from signatures and the comments above them |
+| `kreal clean [--dry-run]` | Delete the project's build output and cache |
+| `kreal doctor [--json]` | Check the project and the tools around it |
 | `kreal explain [code]` | Explain lint codes and language features |
 | `kreal dis app.kr\|app.gec` | Disassemble bytecode |
 | `kreal guide` / `help` / `version` | Quick reference, usage, version |
+
+Inside a project, leave the file out: `run`, `test`, `check`, `build` and `doc` use
+`entry` from `kreal.toml`, or `main.kr`.
+
+```toml
+name = "my-app"
+version = "0.1.0"
+entry = "src/app.kr"
+```
 
 ---
 
@@ -223,7 +236,8 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **v0.4:** Self-hosted front end with a 3-stage bootstrap (`A == B == C`).
 - [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`.
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
-- [ ] **Next:** native/JIT loops and deopt, binary/runtime hardening, real `.kr` apps, Python interop prototype, linear resources.
+- [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
+- [ ] **Next:** the UI kit ([draft](docs/UI.md)), then an Android host. The project is planned to become **Varia**; names, commands and file types stay as they are for now.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 
@@ -232,7 +246,8 @@ Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 ## Documentation
 
 - [`docs/SPEC.md`](docs/SPEC.md): language specification and limits
-- [`docs/PLAN.md`](docs/PLAN.md): status, roadmap and design ideas
+- [`docs/PLAN.md`](docs/PLAN.md): master plan and current status
+- [`docs/UI.md`](docs/UI.md): UI kit specification and prototype
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): file-by-file contributor guide
 - [`docs/GEC.md`](docs/GEC.md): `.gec` v3 format and opcodes
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): suite and measurement rules

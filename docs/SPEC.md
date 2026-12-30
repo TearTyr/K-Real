@@ -155,6 +155,31 @@ is not reserved, so `example = 1` and `example()` remain valid.
 - `input(prompt?)` returns the next line, or `none` at end of input.
 - `sys.write(text)` writes without a newline (`io` capability).
 - `kreal fmt [--write | --check] file.kr...` runs `tools/fmt.kr`.
+
+## Projects: `kreal.toml`
+
+`run`, `test`, `check`, `build` and `doc` use the manifest's `entry` when no file is
+named. Without a manifest or an `entry`, that is `main.kr`. Only the current folder
+is searched.
+
+```toml
+name = "my-app"
+version = "0.1.0"
+entry = "src/app.kr"
+```
+
+- Values are text in double quotes, without `\`. `#` starts a comment.
+- Other keys are ignored, and `kreal doctor` lists them. Everything from the first
+  `[table]` on is left for later versions.
+- The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
+- `kreal build --changed` caches in `.kreal/cache` and does not rewrite an identical
+  output. `kreal clean [--dry-run]` deletes that cache and the entry's `.gec`,
+  `.wasm` and `.elf`, and nothing else.
+- `kreal doc [file.kr] [-o out.md]` lists public functions, models and constants with
+  the comment lines directly above them. Names starting with `_` are left out.
+- Under `--json`, `check`, `build` and `test` print errors found in the program as
+  `{"col", "error", "kind", "line", "ok": false, "path"}` on stdout and exit 1.
+  `doctor --json` prints its checks, and fails only on a project it cannot use.
 - `use py` calls Python with `--allow-py` (`py` capability). See [PYTHON.md](PYTHON.md).
 
 ## Memory
