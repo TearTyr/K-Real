@@ -30,7 +30,7 @@ Work done under the old numbering: real applications in `apps/` (old Phase 5), t
 
 ### Baseline
 
-- **Commit:** `4d778fe` on `main`. [CI run](https://github.com/TearTyr/K-Real/actions/runs/52811591970): policy, tests and bootstrap (x86-64, ARM64), fuzz, targets, benchmarks (x86-64, ARM64) and Windows passed. macOS was still waiting for a runner when this was written.
+- **Commit:** `4d778fe` on `main`. [CI run](https://github.com/TearTyr/K-Real/actions/runs/52811591970): every job passed: policy, tests and bootstrap (x86-64, ARM64), fuzz, targets, benchmarks (x86-64, ARM64), Windows and macOS.
 - **Before that:** CI on `main` failed at `4d10dbb` (formatting and one bootstrap step). The merge fixed both.
 - **Binary:** 1,316,624 of 1,320,000 bytes (x86-64, Rust 1.100) with the Phase 1 commands. About 3 KB is left, so the next feature in the core has to pay for itself.
 - **Speed:** the 15 ms target is not met. Over 15 ms, warm `.gec`, one run on a shared 4-core x86-64 cloud machine: `fib` 36, `loop_fn` 34, `map_ops` 28, `loop_top` 25, `nbody` 22, `objects` 22, `list_ops` 21, `trees` 21, `upvalue_hot` 20, `text_ops` 20, `float_math` 19. No benchmark was slower than Python. CI timings are in the `bench-results-*` files of the run above.
