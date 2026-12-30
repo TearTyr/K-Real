@@ -1,0 +1,168 @@
+# The native compiler
+
+`native/` turns K-Real programs into standalone executables. It is written in
+K-Real and uses no outside tool: no Clang, C compiler, assembler, linker or C
+library. The only thing it needs to run is `kreal`, and later not even that,
+because it can compile itself.
+
+```bash
+kreal run --allow-fs native/build.kr -- app.kr -o app
+chmod +x app && ./app
+```
+
+Status: being built. This page is the design; the table at the end says what works.
+
+## Why this shape
+
+- **Written in K-Real.** The plan's goal is a compiler that does not need Rust
+  (PLAN.md, section Q.2). Writing it in Rust first would mean writing it twice.
+  The self-hosted front end compiles its own 5,080 lines in 0.33 s on the VM, so
+  the speed is good enough, and it gets faster once it compiles itself. It also
+  works on a phone without Cargo.
+- **Starts from bytecode, not syntax.** The bytecode has 66 instructions with
+  exact meanings, and scoping, closures, modules, defaults and `defer` are
+  already worked out. The VM is the reference: each instruction must do the same
+  thing in both.
+- **Own machine code.** x86-64 and ARM64 encoders, and an ELF writer.
+
+## Pipeline
+
+| Step | File | In → out |
+|---|---|---|
+| Front end | `compiler/bundler.kr` | `.kr` files → bytecode program |
+| Lower | `native/hir.kr`, `native/infer.kr`, `native/lower.kr` | bytecode → typed SSA → IR |
+| Optimize | `native/opt.kr` | IR → IR |
+| Machine code | `native/regalloc.kr`, `native/x64.kr`, `native/arm64.kr` | IR → bytes and fixups |
+| Write | `native/elf.kr` | bytes → executable |
+| Runtime | `native/rt/*.kr`, `native/rawlower.kr` | K-Real with `raw` → IR |
+| Test oracle | `native/interp.kr` | runs IR with simulated memory |
+| Command | `native/build.kr` | ties it together |
+
+`native/ir.kr` is the contract. It has the data structures, a text form
+(`show_module`, `parse_module`) and a checker (`verify`). Every step must
+produce IR that passes `verify`. Tests may write IR as text.
+
+## IR rules
+
+- Two kinds of values: `i` (64-bit word: int, bool, pointer) and `f` (64-bit float).
+  SSA with block parameters instead of phi nodes.
+- `add sub mul` wrap. `addc subc mulc` trap on signed overflow; `imm` is the trap id.
+  `check v #t` traps when `v` is 0.
+- `sdiv` and `srem` must be guarded: the divisor is not 0, and not -1 when the
+  dividend is the smallest int. Shift counts are 0 to 63. `clz` and `ctz` of 0 give 64.
+  `ftoi` truncates; the input must be in range.
+- Comparisons give 0 or 1. Float comparisons are false for NaN, except `fne`.
+- Never fuse a multiply and an add: results must equal the VM's.
+- `load p #off`, `loadx p i #off` (address `p + i*8 + off`; `loadx8`/`storex8`
+  use `p + i + off` and move one byte, zero-extended). `store p v #off`,
+  `storex p i v #off`. `copy dst src n` copies `n` bytes; the ranges do not overlap.
+- `sload`/`sstore` use numbered 8-byte slots in the frame. Slots start as 0.
+- `saddr #off` is an address in the module's zeroed state area, `daddr #d` the
+  address of data item `d` (writable, 8-byte aligned), `faddr @f` a function's address.
+- `call args @f`, `calli p args`, `syscall n args`. A block that ends in `dead`
+  is never reached to its end.
+- An op without the `p` flag must not be removed, repeated or reordered with
+  another op that has `w` or `x`. An unused `addc` still traps.
+
+### Errors
+
+A runtime error is catchable, so it unwinds the stack.
+
+- `trypush #b` puts a 32-byte record in the frame, `{previous, sp, address of
+  block b, depth}`, and stores its address in state word 0. `trypop` restores
+  the previous one. Several may be active in one function; each has its own record.
+- `unwind p` loads `sp`, depth and the address from the record at `p`, and jumps.
+  It does not change state word 0; the runtime does that first.
+- A block marked `handler` is entered only that way. No register survives, so
+  nothing defined outside may be used there: values go through slots. For
+  dominance, handlers count as extra entry points, and `verify` checks this.
+- A failing `addc`, `subc`, `mulc`, `check` or `trap` calls the runtime function
+  `rt_trap` with the trap id. It does not return. Backends put these calls after
+  the function's last block, out of the way.
+
+### Stack and calls
+
+- Calling convention inside a program is the backend's choice. Any number of
+  arguments; at most one result.
+- One register always holds the call depth left, starting at 9,999 (the VM's limit
+  is 10,000 frames including the script). Functions that can recurse, directly or
+  not, take one on entry, give it back on return, and call `rt_deep` when none is
+  left. A pass marks which functions need it: `m.recursive`, a list by index.
+- At start the backend's entry code calls `m.entry` with the address of the
+  kernel's argument block. The runtime then reserves a large stack with a guard
+  page and continues on it with `stackcall f sp arg`.
+- `savedsp` stores every callee-saved register in the frame and gives the stack
+  pointer, so the collector can scan from there to the base.
+
+## Values
+
+The lowering works out one type per SSA value over the whole program, and copies
+functions per argument type where that keeps a hot path unboxed.
+
+| Known type | Held as |
+|---|---|
+| int, bool, float | plain `i`, `i` 0 or 1, `f` |
+| text, list, map, model, function | pointer |
+| not known (`any`) | tagged word |
+
+A tagged word: lowest bit 1 is a 63-bit int (value in the upper bits); lowest
+three bits 0 is a pointer; `unset` 2, `none` 10, `false` 18, `true` 26. Floats
+and ints that need 64 bits are boxed when they must be `any`.
+
+Every object starts with one header word: bits 0–7 kind, 8–15 element kind or
+flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
+
+| Kind | Layout after the header |
+|---|---|
+| 1 float box, 2 int box | 8: value |
+| 3 text | 8: bytes, 16: characters (-1 not counted), 24: hash (0 not computed), 32: address of the bytes, 40: owner buffer or 0 |
+| 4 list | 8: length, 16: capacity, 24: address of the elements |
+| 5 map | 8: live entries, the rest belongs to the runtime |
+| 6 model | 8: fields in order |
+| 7 function | 8: code address, 16: number of captured cells, 24: cells |
+| 8 cell | 8: value |
+| 9 buffer | 8: bytes used; data from 16; never scanned |
+| 10 words | 8: count; tagged words from 16; scanned |
+| 11 builtin, 12 module | 8: number |
+
+Element kinds: 0 `any`, 1 int, 2 float, 3 bool, 4 pointer. A list of ints holds
+plain ints, so its elements are not scanned. For models, the runtime table
+`rt_model_info` says which fields are pointers or tagged words.
+
+## Memory
+
+A non-moving mark and sweep collector. The stack and saved registers are scanned
+conservatively: any word that is the start address of a live block counts.
+Objects are scanned exactly, by kind. So compiled code needs no root lists, and
+one rule: **the start address of an object must stay in a register or slot while
+the object, or an address inside it, is in use across a call.** The optimizer
+must not keep only `p + off` alive across a call.
+
+## Runtime in K-Real
+
+`native/rt/*.kr` is ordinary K-Real syntax in a small subset: whole numbers,
+`if`, `while`, `return`, calls to other runtime functions, top-level `const`.
+Every value is one word, `+ - *` wrap, comparisons are signed, and there are no
+texts, lists or maps. `use raw` gives the low-level operations, one per IR op:
+`raw.load(p, off)`, `raw.store(p, off, v)`, `raw.syscall(n, ...)`, `raw.ult(a, b)`
+and so on. `raw.state("name", bytes)` names a place in the state area and gives
+its address. Floats are passed as bits, with `raw.bitsf`/`raw.fbits` at the edge.
+`native/rtsig.kr` lists every function that lowered code may call, with its types.
+Only runtime functions that a program reaches are compiled into it.
+
+## Rules
+
+- The same output, errors, line numbers and exit code as `kreal run`. If a
+  program uses something not supported yet, the compiler stops with the line and
+  the reason. It never guesses.
+- A check may be left out only when it is proven that it cannot fail.
+- `--allow-fs` and similar permissions are given at build time and stored in the
+  program. Without them those calls fail as they do in the VM.
+- Pages are never writable and executable at the same time.
+
+## Status
+
+| Part | State |
+|---|---|
+| IR, text form, checker | works (`kreal test native/ir.kr`) |
+| Everything else | not started |
