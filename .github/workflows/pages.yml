@@ -47,6 +47,24 @@ jobs:
           test -s web/kreal_wasm.wasm
           test -s web/index.html
           ls -lh web/kreal_wasm.wasm
+          if command -v node > /dev/null 2>&1; then
+            node -e '
+              const fs = require("fs");
+              const bytes = fs.readFileSync(process.argv[1]);
+              WebAssembly.compile(bytes).then(async mod => {
+                const inst = await WebAssembly.instantiate(mod);
+                const e = inst.exports;
+                const src = new TextEncoder().encode("print 2 + 2");
+                const ptr = e.kr_alloc(src.length);
+                new Uint8Array(e.memory.buffer, ptr, src.length).set(src);
+                const ok = e.kr_eval(ptr, src.length, 0);
+                const out = new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.kr_out_ptr(), e.kr_out_len()));
+                e.kr_dealloc(ptr, src.length);
+                const res = JSON.parse(out);
+                if (ok !== 1 || !res.ok || res.output !== "4\n") process.exit(1);
+              });
+            ' web/kreal_wasm.wasm
+          fi
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

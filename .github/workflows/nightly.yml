@@ -28,20 +28,21 @@ jobs:
       - name: Extended fuzz, PGO A/B suite, and optional difftest
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nightly-logs"
           cargo build --locked --release
-          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 2000 --seed 20261227
+          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 2000 --seed 20261227 2>&1 | tee "$RUNNER_TEMP/nightly-logs/fuzz.log"
           cargo build --locked --release --features gc-stress --target-dir target/stress
           # A new seed range each run, so the weekly job keeps finding new programs.
           python3 benchmarks/crossfuzz.py --bin ./target/release/kreal \
-            --also ./target/stress/release/kreal --count 3000 --seed "$((GITHUB_RUN_NUMBER * 10000))"
+            --also ./target/stress/release/kreal --count 3000 --seed "$((GITHUB_RUN_NUMBER * 10000))" 2>&1 | tee "$RUNNER_TEMP/nightly-logs/crossfuzz.log"
           if git rev-parse HEAD~1 > /dev/null 2>&1; then
             prev="$(mktemp -d)"
             git worktree add "$prev" HEAD~1
             (cd "$prev" && cargo build --locked --release)
-            python3 benchmarks/difftest.py "$prev/target/release/kreal" ./target/release/kreal 2000
+            python3 benchmarks/difftest.py "$prev/target/release/kreal" ./target/release/kreal 2000 2>&1 | tee "$RUNNER_TEMP/nightly-logs/difftest.log"
             git worktree remove "$prev"
           fi
-          bash benchmarks/build_pgo.sh
+          bash benchmarks/build_pgo.sh --local
           BENCH_JSON="$RUNNER_TEMP/bench-pgo.json" bash benchmarks/run_suite.sh ./target/release/kreal ./target/pgo/release/kreal | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload nightly PGO benchmark receipt
@@ -51,3 +52,12 @@ jobs:
           path: ${{ runner.temp }}/bench-pgo.json
           retention-days: 30
           if-no-files-found: warn
+
+      - name: Upload nightly diagnostic logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-diagnostics
+          path: ${{ runner.temp }}/nightly-logs/
+          retention-days: 7
+          if-no-files-found: ignore

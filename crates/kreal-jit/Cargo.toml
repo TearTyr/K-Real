@@ -8,8 +8,8 @@ license = "MIT"
 [dependencies]
 kreal = { path = "../.." }
 
-# Built for quick rebuilds on a phone. The native code it emits does not depend
-# on these settings, though the VM half runs slightly slower than in `kreal`.
+# Built and tested in GitHub Actions (x86-64 and ARM64). The native code it
+# emits does not depend on these settings, though the VM half uses fewer LTO units.
 [profile.release]
 opt-level = 3
 lto = false

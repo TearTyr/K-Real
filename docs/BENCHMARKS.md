@@ -10,7 +10,7 @@ Run locally or in CI with `BENCH_JSON=bench.json bash benchmarks/run_suite.sh`:
 - **Added 10:** `bit_crc32` (CRC32 bitwise loop), `dispatch_poly` (3-model polymorphic IC), `gc_churn` (short-lived maps/text), `gc_large_live` (large live heap + churn for nursery tracking), `log_scan` (grep-style text scan), `nbody` (float physics loop), `ndjson_filter` (jq-style JSON parse/filter), `quicksort` (recursive list swaps), `sieve` (dense index mutation), `upvalue_hot` (nested closure counter).
 
 ## Measurement Rules
-- Build with `cargo build --locked --release`.
+- Authoritative runs execute on GitHub Actions (`benchmarks` job); local `cargo build --locked --release` is optional for desktop runners only.
 - Report **cold `.kr`**, **warm prebuilt `.gec`**, **Python 3**, optional **Lua**, and **Peak RSS (KB)** (GNU `time -v`).
 - Require `stdout` parity between `.kr`, `.gec`, and `.py` on every test before recording a timing.
 - Never trade K-Real's ~3.5 ms cold startup for synthetic throughput (avoiding the ~37 ms CLI startup trap seen in early native tool rewrites).

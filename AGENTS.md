@@ -8,7 +8,15 @@ Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 - Targets native CLI (`src/main.rs`) and embeddable/WASM library (`src/lib.rs`).
 - Trademark principle: *"How you say it is how you code it"* (Python readability + Lua `end` blocks + C#-style clarity).
 
-## Required Commands
+## Termux & CI Workflow (GitHub-Only Builds)
+Development happens on Android/Termux without local Rust compilation. Push to a dedicated branch and let GitHub Actions run all authoritative checks:
+```bash
+bash scripts/prepush-check.sh
+git push -u origin HEAD
+bash scripts/ci-watch.sh
+```
+
+### Optional Desktop/CI Commands (not run on Termux)
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -45,4 +53,4 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
 
 ## Definition of Done
-All commands above pass cleanly, new behavior has integration tests in `tests/integration_tests.rs`, and `docs/SPEC.md` matches any changed language behavior.
+`scripts/prepush-check.sh` passes, GitHub Actions CI is green on the branch/PR, new behavior has integration tests in `tests/integration_tests.rs`, and `docs/SPEC.md` matches any changed language behavior.

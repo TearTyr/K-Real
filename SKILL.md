@@ -12,17 +12,13 @@ Concise operating guide aligned with `AGENTS.md` and the v0.5 Master Plan.
 7. Smallest complete change that works; never pad code. Pushing to `main` with an untagged version triggers a release.
 
 ## CI Branch Prefixes
-`ci.yml` runs on pushes to `main`, `v0.3`, `v0.4`, `perf/**`, `gec/**`, `phase2/**`, `ssa/**`, `wasm/**`, `jit/**`, `ai/**`, and PRs to `main`.
+`ci.yml` runs on pushes to `main`, `dev`, `v0.3`, `v0.4`, `perf/**`, `gec/**`, `phase2/**`, `ssa/**`, `wasm/**`, `jit/**`, `ai/**`, `varia/**`, `infra/**`, `ci/**`, `refactor/**`, and PRs to `main`.
 
-## Required Verification Commands
+## Termux Verification Commands (GitHub Actions Source of Truth)
+Do not run `cargo` on Termux. Validate locally with git/syntax checks and watch CI:
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --verbose
-cargo test --locked --release
-cargo test --locked --release --features gc-stress --test integration_tests
-cargo check --locked --lib --target wasm32-unknown-unknown
-cargo doc --locked --no-deps
+bash scripts/prepush-check.sh
+bash scripts/ci-watch.sh
 ```
 
 ## Key Docs

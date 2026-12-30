@@ -90,8 +90,11 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --locked --release
+      - name: Run release test gate and build binary
+        run: |
+          set -euo pipefail
+          cargo test --locked --release
+          cargo build --locked --release
 
       - name: Stage and smoke-test artifact
         shell: bash

@@ -2,7 +2,7 @@ name: K-Real CI
 
 on:
   push:
-    branches: [ "main", "dev", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**" ]
+    branches: [ "main", "dev", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**", "varia/**", "infra/**", "ci/**", "refactor/**" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
             echo "Forbidden panic!/todo!/unimplemented!/dbg! found in src/" >&2
             exit 1
           fi
-          for kr in compiler/*.kr examples/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
+          for kr in compiler/*.kr examples/*.kr tools/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
             if LC_ALL=C grep -q $'\r' "$kr"; then
               echo "CRLF line ending found in $kr" >&2
               exit 1
@@ -56,7 +56,7 @@ jobs:
             echo "Use must_fail (or if/exit) for negative checks, not '!'" >&2
             exit 1
           fi
-          bash -n benchmarks/*.sh
+          bash -n benchmarks/*.sh scripts/*.sh
           python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py
 
       - name: Install Rust toolchain
@@ -102,6 +102,7 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --manifest-path crates/kreal-jit/Cargo.toml --all-targets -- -D warnings
           cargo doc --locked --no-deps
+          cargo doc --manifest-path crates/kreal-jit/Cargo.toml --locked --no-deps
 
       - name: Enforce formatting gate
         if: steps.fmt.outcome == 'failure'
@@ -110,6 +111,7 @@ jobs:
           exit 1
 
   test-and-bootstrap:
+    needs: [ policy-and-lint ]
     strategy:
       fail-fast: false
       matrix:
@@ -128,42 +130,36 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Prepare CI log directory
+        run: mkdir -p "$RUNNER_TEMP/ci-logs"
+
       - name: Run hardened test suite (debug, release, and gc-stress)
         run: |
           set -euo pipefail
-          cargo test --locked --verbose
-          cargo test --locked --release
-          cargo test --locked --release --features gc-stress --test integration_tests
-          cargo test --locked --release --features gc-stress --test selfhost_tests -- --skip codegen_slice4_matches_rust_on_real_programs
+          {
+            cargo test --locked --verbose
+            cargo test --locked --release
+            cargo test --locked --release --features gc-stress --test integration_tests
+            cargo test --locked --release --features gc-stress --test selfhost_tests -- --skip codegen_slice4_matches_rust_on_real_programs
+          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/cargo-tests.log"
 
       - name: Build release binary
-        run: cargo build --locked --release
+        run: cargo build --locked --release 2>&1 | tee "$RUNNER_TEMP/ci-logs/release-build.log"
 
       - name: Binary size budget
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           # A ratchet: lower this when the binary shrinks. Raising it needs a reason.
-          # Raised from 1200000 after Phase 1-3 added store/cache/ownership/ssa/lir/wasm/elf/asm (1289232 B).
           limit=1320000
           size=$(wc -c < target/release/kreal)
           echo "kreal: ${size} bytes (limit ${limit})" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$size" -le "$limit" ]
 
-      - name: Verify examples, parity, 3-stage bootstrap, sandbox, fuel, dump, and REPL
+      - name: Verify examples and .gec roundtrip
         run: |
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          # `! cmd` never trips `set -e`, so negative checks go through here. Exit
-          # status must be exactly 1: a panic or signal is a failure too.
-          must_fail() {
-            local status=0
-            "$@" > /dev/null 2>&1 || status=$?
-            if [ "$status" -ne 1 ]; then
-              echo "expected exit 1, got $status: $*" >&2
-              exit 1
-            fi
-          }
           for ex in examples/*.kr; do
             "$BIN" check "$ex"
             "$BIN" run "$ex" > /dev/null
@@ -174,12 +170,19 @@ jobs:
           "$BIN" build examples/basics.kr -o "$RUNNER_TEMP/basics.gec"
           "$BIN" run "$RUNNER_TEMP/basics.gec" > /dev/null
 
-          for f in compiler/*.kr examples/*.kr; do
-            diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kr -- "$f")
-            diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kr -- "$f")
+      - name: Verify token and AST parity
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          for f in compiler/*.kr examples/*.kr tools/*.kr; do
+            diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kr -- "$f") >> "$RUNNER_TEMP/ci-logs/token-parity.diff" || { echo "Token parity failed on $f" >&2; exit 1; }
+            diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kr -- "$f") >> "$RUNNER_TEMP/ci-logs/ast-parity.diff" || { echo "AST parity failed on $f" >&2; exit 1; }
           done
 
-          # 3-stage self-hosted bootstrap gate: A == B == C
+      - name: Verify 3-stage self-hosted bootstrap (A == B == C)
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
           "$BIN" build compiler/build.kr -o "$RUNNER_TEMP/gec_a.gec"
           "$BIN" run --allow-fs "$RUNNER_TEMP/gec_a.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_b.gec"
           "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_c.gec"
@@ -198,7 +201,18 @@ jobs:
           cmp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_b.gec"
           cmp "$RUNNER_TEMP/basics.gec" "$RUNNER_TEMP/basics_b.gec"
 
-          # Negative gates: dump CLI, corrupt .gec, sandbox permissions, fuel cap, invalid self-host builds
+      - name: Verify negative CLI, sandbox, fuel, and .gec gates
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          must_fail() {
+            local status=0
+            "$@" > /dev/null 2>&1 || status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "expected exit 1, got $status: $*" >&2
+              exit 1
+            fi
+          }
           must_fail "$BIN" dump --tokens
           { "$BIN" dump --tokens 2>&1 || true; } | grep -q "Usage: kreal dump"
           must_fail "$BIN" dump --bad examples/basics.kr
@@ -225,6 +239,10 @@ jobs:
           done
           rm -rf "$bad"
 
+      - name: Verify WASM AOT execution and trap suite
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
           if command -v node > /dev/null 2>&1; then
             printf '%s\n' \
               'when add_check(a, b):' \
@@ -279,10 +297,16 @@ jobs:
             ' "$RUNNER_TEMP/wasm_math.wasm"
           fi
 
-          # Execute isolated W^X JIT crate natively on both x86-64 and ARM64 runners
-          cargo test --manifest-path crates/kreal-jit/Cargo.toml --release
+      - name: Verify native JIT crate and standalone ELF64 backend
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          cargo test --manifest-path crates/kreal-jit/Cargo.toml --locked
+          cargo test --manifest-path crates/kreal-jit/Cargo.toml --locked --release
+          cargo run --manifest-path crates/kreal-jit/Cargo.toml --locked --release -- benchmarks/suite/fib.kr > "$RUNNER_TEMP/jit_fib.out"
+          "$BIN" run benchmarks/suite/fib.kr > "$RUNNER_TEMP/vm_fib.out"
+          cmp "$RUNNER_TEMP/jit_fib.out" "$RUNNER_TEMP/vm_fib.out"
 
-          # Emit and directly execute a standalone ELF64 binary (zero libc/clang)
           printf 'when main():\n    return 42\nend\n' > "$RUNNER_TEMP/elf_exit.kr"
           if [ "$(uname -m)" = "aarch64" ]; then
             "$BIN" build --target elf-arm64 "$RUNNER_TEMP/elf_exit.kr" -o "$RUNNER_TEMP/elf_exit"
@@ -296,6 +320,18 @@ jobs:
             exit 1
           fi
 
+      - name: Verify test runner, mutation, explain, map --diff, cache, and REPL
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          must_fail() {
+            local status=0
+            "$@" > /dev/null 2>&1 || status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "expected exit 1, got $status: $*" >&2
+              exit 1
+            fi
+          }
           printf 'when dbl(n):\n    return n * 2\nend\nexample dbl(2) == 4\ntest "ci":\n    assert dbl(3) == 6\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
           "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
           "$BIN" test --mutate "$RUNNER_TEMP/ci_smoke.kr"
@@ -316,7 +352,19 @@ jobs:
           rm -rf "$cdir"
           printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'
 
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-diagnostics-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/ci-logs/
+            ${{ runner.temp }}/gec_*.gec
+          retention-days: 7
+          if-no-files-found: ignore
+
   fuzz:
+    needs: [ policy-and-lint ]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -331,16 +379,27 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary and run seeded fuzz gate
+      - name: Build release binaries and run seeded fuzz gate
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fuzz-logs"
           cargo build --locked --release
-          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 400 --seed 20261227
+          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 400 --seed 20261227 2>&1 | tee "$RUNNER_TEMP/fuzz-logs/fuzz.log"
           cargo build --locked --release --features gc-stress --target-dir target/stress
           python3 benchmarks/crossfuzz.py --bin ./target/release/kreal \
-            --also ./target/stress/release/kreal --count 500 --seed 20261227
+            --also ./target/stress/release/kreal --count 500 --seed 20261227 2>&1 | tee "$RUNNER_TEMP/fuzz-logs/crossfuzz.log"
+
+      - name: Upload fuzz failure logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-diagnostics
+          path: ${{ runner.temp }}/fuzz-logs/
+          retention-days: 7
+          if-no-files-found: ignore
 
   targets-and-wasm:
+    needs: [ policy-and-lint ]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -364,7 +423,7 @@ jobs:
           cargo clippy --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
           cargo check --locked --lib --target wasm32-unknown-unknown
           cargo check --locked --lib --target aarch64-apple-ios
-          cargo check --locked --lib --target aarch64-linux-android
+          cargo check --locked --lib --bin kreal --target aarch64-linux-android
           cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
           WASM="crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm"
           test -s "$WASM"
@@ -373,6 +432,7 @@ jobs:
           {
             echo "### WebAssembly Module Size"
             echo "- \`kreal_wasm.wasm\`: ${raw} bytes raw, ${gz} bytes gzip"
+            echo "- Note: \`aarch64-linux-android\` and \`aarch64-apple-ios\` are compile-only cross-checks."
           } >> "$GITHUB_STEP_SUMMARY"
           if command -v node > /dev/null 2>&1; then
             node -e '
@@ -402,6 +462,7 @@ jobs:
           fi
 
   benchmarks:
+    needs: [ policy-and-lint ]
     strategy:
       fail-fast: false
       matrix:
@@ -461,6 +522,7 @@ jobs:
           PY
 
       - name: Upload benchmark JSON receipt
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: bench-results-${{ matrix.os }}
@@ -469,12 +531,15 @@ jobs:
           if-no-files-found: warn
 
   cross-platform:
+    needs: [ policy-and-lint ]
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             bin: target/release/kreal.exe
+          - os: macos-latest
+            bin: target/release/kreal
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -499,3 +564,4 @@ jobs:
           ./${{ matrix.bin }} run examples/ticket_system.kr > /dev/null
           ./${{ matrix.bin }} build examples/ticket_system.kr -o "$RUNNER_TEMP/tickets.gec"
           ./${{ matrix.bin }} run "$RUNNER_TEMP/tickets.gec" > /dev/null
+          cargo test --locked --release --test cli_tests

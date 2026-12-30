@@ -4,6 +4,11 @@
 # Compare the result with a plain build before using it: on x86-64 with Rust 1.97
 # it sped up text and JSON but made recursion much slower.
 set -euo pipefail
+if [ "${1:-}" != "--local" ]; then
+  echo "build_pgo.sh compiles Rust locally and is disabled by default (CI runs it in nightly.yml)." >&2
+  echo "Pass --local only on a non-Termux build host." >&2
+  exit 1
+fi
 if command -v rustup > /dev/null; then
   rustup component add llvm-tools-preview
 fi
