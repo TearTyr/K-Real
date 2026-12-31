@@ -1,0 +1,24 @@
+# Many maps of one shape, a map that grows past it, and a field that goes.
+tickets = []
+i = 0
+while i < 50:
+    t = { id: i, owner: "Kai", status: "open" }
+    t.status = "done"
+    tickets.add(t)
+    i += 1
+end
+print tickets[49].id
+print tickets[49].status
+
+big = {}
+big.k0 = 0; big.k1 = 1; big.k2 = 2; big.k3 = 3
+big.k4 = 4; big.k5 = 5; big.k6 = 6; big.k7 = 7
+big.k8 = 8; big.k9 = 9; big.k10 = 10; big.k11 = 11
+big.k12 = 12; big.k13 = 13; big.k14 = 14; big.k15 = 15
+big.k16 = 16; big.k17 = 17
+print len(big)
+print big.k17
+
+s = { a: 1, b: 2 }
+s.remove("a")
+print s == { b: 2 }

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 4:1 — Integer overflow in addition
+     4 | x += 1
+       | ^
+  in <script> (line 4)

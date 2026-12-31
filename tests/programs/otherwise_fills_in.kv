@@ -1,0 +1,25 @@
+# `otherwise` stands in for what is not there, and for nothing else.
+model P:
+    name
+    pal = none
+end
+p = P(name: "Ann")
+m = {a: {b: [7, 8]}, zero: 0, no: false, gone: none}
+print m.a.b[1] otherwise "x"
+print m.a.b[-2] otherwise "x"
+print m.a.b[2] otherwise "x"
+print m.a.b[-3] otherwise "x"
+print m.c.d[0].e otherwise "x"
+print m["c"] otherwise "x"
+print m.gone.size otherwise "x"
+print m.zero otherwise "x"
+print m.no otherwise "x"
+print "abc"[3] otherwise "x"
+print p.name otherwise "x"
+print p.pal.name.upper() otherwise "x"
+print m.gone otherwise m.a.b[0] otherwise "x"
+print 1 + 1 otherwise "x"
+try: print p.nope otherwise "x" catch e: print e end
+try: print m.a.b["k"] otherwise "x" catch e: print e end
+try: print m.zero.size otherwise "x" catch e: print e end
+try: print 1 / 0 otherwise "x" catch e: print e end

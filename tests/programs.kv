@@ -8,6 +8,9 @@
 #   --build COMMAND    makes an executable of each program, then starts that
 #   --run COMMAND      starts each program with this
 #   --target NAME      x64 or arm64; one for another machine runs in qemu
+#   --stress           with a compiler that has this option (k2), each program collects
+#                      memory at every allocation. Leaves out the programs that would take
+#                      too long: benchmarks/suite and those with "# stress: no"
 #   --strict           a program that the compiler refuses counts as wrong
 #   --save             writes the files for programs that have none; read them before you
 #                      keep them
@@ -27,6 +30,9 @@ use sys.fs
 use kit
 use math
 
+# A program that takes longer than this many seconds is stopped, which counts as wrong.
+const LONGEST = 120
+
 const PLACES = ["tests/programs", "native/tests/programs", "benchmarks/suite", "examples", "apps"]
 
 model Options:
@@ -34,6 +40,7 @@ model Options:
     run = none
     target = ""
     strict = false
+    stress = false
     save = false
     files = []
 end
@@ -62,6 +69,8 @@ to read_options(args):
             else: o.target = value end
         else if arg is "--strict":
             o.strict = true
+        else if arg is "--stress":
+            o.stress = true
         else if arg is "--save":
             o.save = true
         else if arg.starts_with("-"):
@@ -71,8 +80,13 @@ to read_options(args):
         end
         i += 1
     end
-    if (o.build is none) is (o.run is none): stop("usage: programs --build COMMAND | --run COMMAND [--target x64|arm64] [--strict] [--save] [FILE.kv | FOLDER]...") end
+    if (o.build is none) is (o.run is none): stop("usage: programs --build COMMAND | --run COMMAND [--target x64|arm64] [--strict] [--stress] [--save] [FILE.kv | FOLDER]...") end
+    if o.stress and o.files is empty: o.files = PLACES.filter(when(p): return p is not "benchmarks/suite" end) end
     if o.files is empty: o.files = PLACES.filter(when(p): return fs.is_dir(p) end) end
+    if o.stress:
+        if o.build is none: stop("programs: --stress goes with --build") end
+        o.build += " --stress"
+    end
     return o
 end
 
@@ -119,7 +133,7 @@ to script(o, job, emulator):
         lines.add("(cd {shell(fs.full_path("."))} && {o.build} {allow} {target} {path} -o {shell(job.folder)}/app) > made 2>&1 || \{ echo refused; exit; \}")
         start = "{emulator} ../app {args}"
     end
-    lines.add("cd home && HOME=/home/kreal {start} < {input} > ../out 2> ../err")
+    lines.add("cd home && HOME=/home/kreal timeout {LONGEST} {start} < {input} > ../out 2> ../err")
     lines.add("echo $?")
     return lines.join("\n")
 end
@@ -204,6 +218,7 @@ to main():
             paths.add(f)
         end
     end
+    if o.stress: paths = paths.filter(when(p): return not fs.read(p).contains("# stress: no") end) end
     base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-programs-{math.floor(sys.time_ms())}"
     counts = {same: 0, refused: 0, wrong: 0}
     note = when(job, result):

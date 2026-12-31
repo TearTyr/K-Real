@@ -1,0 +1,13 @@
+# An error in a callback names every function on the way, also after an earlier one was caught.
+when inner(q):
+    return 10 / q
+end
+when outer(p):
+    return [1, 0].map(inner)
+end
+try:
+    [0].map(inner)
+catch e:
+    print e
+end
+print [1].map(outer)

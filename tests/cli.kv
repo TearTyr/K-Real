@@ -697,6 +697,115 @@ when test_bridge():
     fails("run without permission", run_in(d, "./p", []), "pass --allow-run")
 end
 
+# --- the programs in apps/ and tools/ ---
+
+when test_apps():
+    d = folder("apps")
+    files = ["tools/ndjson.kv"]
+    for each at in ["apps", "apps/lib"]:
+        for each n in fs.list_dir("{top}/{at}"):
+            if n.ends_with(".kv") and fs.read("{top}/{at}/{n}").contains("\ntest \""): files.add("{at}/{n}") end
+        end
+    end
+    check("most of them have tests", len(files) > 12, "{files}")
+    for each f in files:
+        r = kravo(top, ["test", f])
+        check("its own tests: {f}", r.code == 0 and r.output.ends_with(" passed, 0 failed\n"), r.output + r.error)
+    end
+
+    for each name in ["textkit", "csvq", "todo", "calc", "devkit", "uidemo"]:
+        works("build {name}", kravo(top, ["build", "--allow-fs", "apps/{name}.kv", "-o", "{d}/{name}"]))
+    end
+    # A program with arguments and a text as its input
+    app = when(name, words, input_ = ""):
+        fs.write(d + "/input", input_)
+        all = ["-c", "exec \"$@\" < input", "sh", "./{name}"]
+        for each w in words: all.add(w) end
+        return run_in(d, "sh", all)
+    end
+    said = when(name, words, input_ = ""):
+        r = app(name, words, input_)
+        works("{name} {words}", r)
+        return r.output
+    end
+    fs.write(d + "/in.txt", "b\na\nb\n")
+    equal("textkit sort", said("textkit", ["sort", "in.txt", "--unique"]), "a\nb\n")
+    equal("textkit grep", said("textkit", ["grep", "a", "-", "-n"], "x\na\n"), "2:a\n")
+    said("textkit", ["sort", "in.txt", "--out", "out.txt"])
+    equal("textkit writes", fs.read(d + "/out.txt"), "a\nb\nb\n")
+
+    fs.write(d + "/s.csv", "name,score\nann,9\nbo,10\n")
+    equal("csvq", said("csvq", ["show", "s.csv", "--sort", "score", "--desc", "--format", "csv"]), "name,score\nbo,10\nann,9\n")
+    r = app("csvq", ["show", "s.csv", "--where", "nope=1"])
+    check("csvq fails cleanly", r.code == 2 and r.error.starts_with("csvq: bad_column"), r.error)
+
+    said("todo", ["add", "ship it", "--tag", "work"])
+    said("todo", ["done", "1"])
+    check("todo keeps its list", said("todo", ["stats"]).contains("done: 1"))
+    out = said("todo", ["repl"], "add \"two words\"\nbogus\nlist\n")
+    check("todo talks", out.contains("Added #2: two words") and out.contains("Unknown command 'bogus'") and out.trim().ends_with("bye"), out)
+
+    equal("calc", said("calc", ["eval", "2 + 3 * 4"]), "14\n")
+    out = said("calc", ["repl"], "r = 5\nr * 2\n")
+    check("calc talks", out.contains("calc> 5\ncalc> 10\n"), out)
+    equal("calc fails", app("calc", ["eval", "1 /"]).code, 2)
+
+    fs.mkdir(d + "/p")
+    fs.mkdir(d + "/p/sub")
+    fs.write(d + "/p/a.kv", "# TODO: x\n")
+    fs.write(d + "/p/sub/b.kv", "# TODO: x\n")
+    check("devkit tree", said("devkit", ["tree", "p"]).contains("1 dir, 2 files"))
+    check("devkit todos", said("devkit", ["todos", "p"]).contains("2 notes"))
+    check("devkit dupes", said("devkit", ["dupes", "p"]).contains("  =  "))
+
+    check("uidemo", said("uidemo", ["show"]).contains("3 of 3 left to buy"))
+    out = said("uidemo", ["play", "tab", "enter", "tab"])
+    check("uidemo takes keys", out.contains("(x) Rice") and out.contains("[>Buy<]"), out)
+    out = said("uidemo", ["repl"], "tap 28 4\nnope\nquit\n")
+    check("uidemo talks", out.contains("(x) Eggs") and out.contains("Unknown key 'nope'"), out)
+    equal("uidemo fails", app("uidemo", ["bad"]).code, 2)
+
+    fs.write(d + "/events", "\{\"level\":\"info\",\"meta\":\{\"svc\":\"api\"\},\"ms\":12\}\n\{\"level\":\"error\",\"meta\":\{\"svc\":\"db\"\},\"ms\":90\}\n\{\"level\":\"error\",\"meta\":\{\"svc\":\"api\"\},\"ms\":45\}\n")
+    works("build ndjson", kravo(top, ["build", "--allow-fs", "tools/ndjson.kv", "-o", d + "/ndjson"]))
+    equal("ndjson validate", said("ndjson", ["validate", "events"]), "OK: 3 records valid in events\n")
+    said("ndjson", ["filter", "events", "level=error", "--fields", "level,meta.svc", "--out", "errors"])
+    equal("ndjson filter", fs.read(d + "/errors"), "\{\"level\":\"error\",\"meta.svc\":\"db\"\}\n\{\"level\":\"error\",\"meta.svc\":\"api\"\}\n")
+    equal("ndjson select", said("ndjson", ["select", "events", "level,meta.svc", "--tsv"]), "level\tmeta.svc\ninfo\tapi\nerror\tdb\nerror\tapi\n")
+    out = said("ndjson", ["stats", "events", "meta.svc", "--json"])
+    check("ndjson stats", out.contains("\"total\":3") and out.contains("\"counts\":\{\"api\":2,\"db\":1\}"), out)
+    fs.write(d + "/bad", "\{\"ok\":true\}\n\{bad\n")
+    fails("ndjson names the bad line", app("ndjson", ["validate", "bad"]), "bad:2:")
+end
+
+# --- kravo.toml and doc ---
+
+DOC_SOURCE = "# Shapes.\n# Two lines.\n\nconst LIMIT = -3\n\n# Area of a box.\nwhen area(w, h = 2, note = \"a\\\"b\") needs \{\} fails \{bad\}:\n    return w * h\nend\n\nwhen _hidden():\n    return 1\nend\n\n# A point.\nmodel Point:\n    x\n    y = 0\n    # Distance from zero.\n    when size(scale = [1]):\n        return self.x * self.x\n    end\nend\n"
+DOC_TEXT = "# shapes.kv\n\nShapes.\nTwo lines.\n\n## Functions\n\n### `area(w, h = 2, note = \"a\\\"b\") needs \{\} fails \{bad\}`\n\nArea of a box.\n\n## Models\n\n### `Point`\n\nA point.\n\nFields:\n\n- `x`\n- `y = 0`\n\n#### `size(scale = …)`\n\nDistance from zero.\n\n## Constants\n\n### `LIMIT = -3`\n"
+
+when test_texts():
+    d = folder("texts")
+    fs.write(d + "/shapes.kv", DOC_SOURCE)
+    equal("doc", kravo(d, ["doc", "shapes.kv"]).output.trim(), DOC_TEXT.trim())
+    fs.write(d + "/a.kv", "# Adds.\nwhen add(a, b):\n    return a + b\nend\n")
+    # A comment that belongs to the first item is not also the file's summary.
+    equal("doc has a comment once", len(kravo(d, ["doc", "a.kv"]).output.split("Adds.")), 2)
+
+    fs.write(d + "/main.kv", "print 1\n")
+    for each m in [["name = \"a\"\nentry\n", 2, "expected key"], ["entry = main.kv\n", 1, "double quotes"], ["entry = \"main.kv\n", 1, "double quotes"], ["entry = \"\"\n", 1, "is empty"], ["entry = \"a\\\\b.kv\"\n", 1, "write paths with '/'"], ["entry = \"a.kv\" b\n", 1, "after its value"], ["entry = \"a.kv\"\nentry = \"b.kv\"\n", 2, "set twice"]]:
+        fs.write(d + "/kravo.toml", m[0])
+        r = kravo(d, ["build"])
+        check("a wrong manifest: {m[0]}", r.code == 1 and r.error.contains("line {m[1]}:") and r.error.contains(m[2]), r.error)
+    end
+    fs.write(d + "/kravo.toml", "# demo\nname = \"demo\"\nversion = \"0.1.0\" # first\nentry = \"main.kv\"\nedition = 1\n\n[android]\nmin_sdk = 24\n")
+    out = kravo(d, ["doctor"]).output
+    check("a manifest with more in it", out.contains("demo 0.1.0") and out.contains("line 5: 'edition' is not used"), out)
+
+    fs.write(d + "/mode.kv", "use sys.fs\nfs.make_runnable(\"a.kv\")\n")
+    sys.run("chmod", ["640", d + "/a.kv"])
+    works("make_runnable", kravo(d, ["run", "--allow-fs", "mode.kv"]))
+    equal("lets those run a file who can read it", sys.run("stat", ["-c", "%a", d + "/a.kv"]).output, "750\n")
+end
+
 # --- the documentation ---
 
 # Every example compiles. In SKILL.md, the box after an example is what it prints.
@@ -806,6 +915,8 @@ TESTS = {
     library: test_library,
     spoken: test_spoken,
     bridge: test_bridge,
+    apps: test_apps,
+    texts: test_texts,
     docs: test_docs
 }
 if kreal_path is not none:

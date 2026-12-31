@@ -1,0 +1,6 @@
+[line:7] File access disabled — pass --allow-fs to enable sys.fs
+[line:8] File access disabled — pass --allow-fs to enable sys.fs
+[line:9] File access disabled — pass --allow-fs to enable sys.fs
+[line:10] File access disabled — pass --allow-fs to enable sys.fs
+[line:11] File access disabled — pass --allow-fs to enable sys.fs
+[line:12] Environment access disabled — pass --allow-env to enable sys.env

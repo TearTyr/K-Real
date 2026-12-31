@@ -1,0 +1,10 @@
+# Lists and maps that hold each other are collected: all of them need far more
+# than the program may use.
+# needs: --max-memory 16
+repeat 300000 times:
+    a = []
+    a.add(a)
+    m = { link: a }
+    a.add(m)
+end
+print "done"

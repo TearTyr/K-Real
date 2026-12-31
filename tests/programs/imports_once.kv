@@ -1,0 +1,9 @@
+# A file that is used twice runs once.
+use "./lib/imported.kv" as h1
+use "./lib/imported.kv" as h2
+print h1.run(4)
+print h1.init_count == h2.init_count
+use "./lib/a.kv"
+use "./lib/b.kv"
+print a.total([1, 2, 3]) + b.extra()
+print -9223372036854775808

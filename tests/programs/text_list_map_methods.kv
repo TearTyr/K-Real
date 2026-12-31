@@ -1,0 +1,23 @@
+# Methods of texts, lists and maps.
+s = "  hello,world,kreal  "
+parts = s.trim().split(",")
+print parts.join(" | ")
+print s.trim().replace("world", "web")
+print "kreal".starts_with("kr")
+print "kreal".ends_with("al")
+print "héllo".slice(0, 3)
+
+nums = [3, 1, 2.5, 2]
+nums.sort()
+print nums
+nums.reverse()
+print nums.slice(1, 3)
+print nums.remove(0)
+nums.clear()
+print len(nums)
+
+m = { a: 1, b: 2 }
+print m.values()
+print m.get("missing", 99)
+print m.remove("a")
+print m.keys()

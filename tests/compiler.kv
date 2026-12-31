@@ -1,0 +1,357 @@
+# Checks that the compiler still gives the same tokens, syntax trees, bytecode and errors.
+# Run it from the top folder of the repository:
+#
+#   ./kravo run --allow-fs --allow-run tests/compiler.kv
+#   ./kravo run --allow-fs --allow-run tests/compiler.kv -- --save KREAL
+#
+# tests/compiler/results.txt has what the Rust compiler gave, as the first 32 digits of a
+# SHA-256, or the text of its error. --save writes the lines that are missing there with
+# KREAL, the kreal of release 0.5.0. A line for a program that changed is removed first.
+#
+# Checked are the programs in tests/compiler/cases.txt, the lists below, random texts, and
+# every program that tests/programs.kv runs.
+use sys
+use sys.fs
+use bit
+use "../compiler/bundler.kv"
+use "../compiler/codegen.kv"
+use "../compiler/gec.kv"
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "../native/sha256.kv"
+
+const RESULTS = "tests/compiler/results.txt"
+const PLACES = ["tests/programs", "native/tests/programs", "benchmarks/suite", "examples", "apps"]
+
+# Add new ones at the end: their numbers are their names.
+EDGES = [
+    "",
+    "\n\n# only a comment\r\n",
+    "a+=1 -= *= /= == != <= >= -> % ^ ; . , : ()[]\{}",
+    "x = 1_000_000 + 3.25 + 1. + 0007 + 0.1_5",
+    "9223372036854775807",
+    "-9223372036854775808",
+    "9223372036854775808",
+    "09223372036854775808",
+    "9223372036854775809",
+    "99999999999999999999",
+    "123456789012345678901234567890.5",
+    "\"é✓ \{a + 1} \\\{ } \\n \\t \\\\ \\\"\"",
+    "\"\{m[\"k\"]} and \{\{x: 1}}\"",
+    "\"unterminated",
+    "\"bad \\q escape\"",
+    "\"tail \\",
+    "\"\{ }\"",
+    "\"\{open",
+    "a ! b",
+    "a @ b",
+    "é = 1",
+    "",
+    "print -9223372036854775808\n",
+    "print 9223372036854775808\n",
+    "print -9223372036854775808 ^ 2\n",
+    "when(x): return x + 1 end\n",
+    "a = \{ \"k\": [1, 2,], b: (3 + 4) }\n",
+    "if x is none:\n    return\nelseif x is not none:\n    return x\nend\n",
+    "test \"t\":\n    assert 1 == 1, \"ok\"\nend\n",
+    "1 = 2\n",
+    "if true:\n",
+    "print (1 +\n",
+    "print a.b[0].c() otherwise d + 1 otherwise otherwise > 2\n",
+    "print a otherwise\n",
+    "when (",
+    "if true:",
+    "\"empty \{}\"",
+    "break",
+    "continue",
+    "x = 1 @ 2"
+]
+
+passed = 0
+failed = 0
+to check(name, good, detail = ""):
+    if good:
+        passed += 1
+    else:
+        failed += 1
+        print "FAIL {name}\n{detail}"
+    end
+end
+
+# --- the programs ---
+
+model Case:
+    name
+    files               # path -> text
+    main = "main.kv"
+    block = none        # random texts: many share one line
+end
+
+to stored_cases():
+    out = []
+    for each part in ("\n" + fs.read("tests/compiler/cases.txt")).split("\n=== ").slice(1):
+        lines = part.split("\n")
+        files = {}
+        file = "main.kv"
+        text_ = []
+        for each line in lines.slice(1):
+            if line.starts_with("+++ "):
+                files[file] = text_.join("\n") + "\n"
+                file = line.slice(4)
+                text_ = []
+            else:
+                text_.add(line)
+            end
+        end
+        if last of text_ is "": text_.pop() end
+        files[file] = text_.join("\n") + "\n"
+        out.add(Case(lines[0], files))
+    end
+    return out
+end
+
+to copies(n, part):
+    out = ""
+    repeat n times: out += part end
+    return out
+end
+
+to listed(n, make):
+    out = []
+    for each i in range(n): out.add(make(i)) end
+    return out.join(", ")
+end
+
+# Too long or too deep to stand in a file
+to made_cases():
+    number = when(i): return "{i}" end
+    entry = when(i): return "k{i}: {i}" end
+    n = 100000
+    made = {
+        "lists of 32 and 33": "a = []\nb = [{listed(32, number)}]\nc = [{listed(33, number)}]\n",
+        "maps of 16 and 17": "m0 = \{\}\nm1 = \{{listed(16, entry)}\}\nm2 = \{{listed(17, entry)}\}\n",
+        "a long template": "x = 1\nprint \"\"\nprint \"hello \{x\}!\"\nprint \"{copies(35, "p\{x\}")}\"\n",
+        "a long list": "x = [{copies(5000, "1, ")}]\n",
+        "40 brackets": "x = {copies(40, "(")}1{copies(40, ")")}\n",
+        "deep brackets": "x = {copies(n, "(")}1{copies(n, ")")}",
+        "deep lists": "x = {copies(n, "[")}1{copies(n, "]")}",
+        "deep minus": "x = {copies(n, "-")}1",
+        "deep not": "x = {copies(n, "not ")}true",
+        "deep powers": "x = 1{copies(n, " ^ 1")}",
+        "a long sum": "x = 1{copies(n, " + 1")}",
+        "deep places": "x = a{copies(n, "[0]")}",
+        "deep ifs": "{copies(n, "if true:\n")}{copies(n, "end\n")}",
+        "deep matches": "match 1:\n{copies(n, "1 -> match 1:\n")}print 1\nend"
+    }
+    out = []
+    for each name in made: out.add(Case(name, {"main.kv": made[name]})) end
+    i = 0
+    for each e in EDGES:
+        i += 1
+        out.add(Case("edge {i}", {"main.kv": e}))
+    end
+    return out
+end
+
+# --- random texts ---
+
+const BLOCK = 100
+LETTERS = ["a", "if", "1", "9", ".", "_", " ", "\n", "\"", "\\", "\{", "\}", "#", "-", "=", "!", ">", "é", "n", "\t"]
+LINES = ["x = 1\n", "y = 2.5\n", "z = x + y\n", "s = \"hi \{x\}\"\n", "a = [1, 2, 3]\n", "a.add(x)\n", "m = \{ k: 1 \}\n",
+    "if x > 0:\n print x\nend\n", "while true:\n break\nend\n", "try:\n v = 1 / 0\ncatch e:\n print e\nend\n",
+    "repeat 3 times:\n x += 1\nend\n", "when f(n):\n return n\nend\n", "f(1)\n", "1 % 0\n", "a[9]\n", "bad syntax (\n",
+    "model M:\n id\nend\n"]
+
+seed = 20261231
+to random_below(n):
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return bit.shr(seed, 16) % n
+end
+
+to random_text(pieces, count):
+    out = ""
+    repeat count times: out += pieces[random_below(length of pieces)] end
+    return out
+end
+
+to random_cases():
+    out = []
+    for each block from 1 to 4:
+        repeat BLOCK times: out.add(Case("random letters", {"main.kv": random_text(LETTERS, 24)}, block: "random letters {block}")) end
+    end
+    for each block from 1 to 3:
+        repeat BLOCK times: out.add(Case("random lines", {"main.kv": random_text(LINES, 1 + random_below(6))}, block: "random lines {block}")) end
+    end
+    return out
+end
+
+to repository_programs():
+    out = []
+    for each place in PLACES:
+        for each name in fs.list_dir(place):
+            path = "{place}/{name}"
+            if name.ends_with(".kv") and fs.exists("{path}.out"): out.add(Case(path, {}, path)) end
+        end
+    end
+    return out
+end
+
+# --- what a compiler gives for a program: [tokens, tree, bytes], up to the first error ---
+
+to short_hash(bytes): return sha256.hex(bytes).slice(0, 32) end
+
+to by_this_compiler(case):
+    read = when(p):
+        if case.files.has(p): return {source: case.files[p], error: none} end
+        try: return {source: fs.read(p), error: none}
+        catch e: return {source: none, error: "Cannot read '{p}'"} end
+    end
+    source = read(case.main).source
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: return [lexed.error] end
+    out = [short_hash((lexed.tokens.map(when(t): return lexer.describe(t) end).join("\n") + "\n").bytes())]
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none:
+        out.add(parsed.error)
+        return out
+    end
+    tree = parser.dump_ast(parsed.stmts)
+    if tree is not "": tree += "\n" end
+    out.add(short_hash(tree.bytes()))
+    built = bundler.build_bytes(source, case.main, read)
+    if built.error is none: out.add(short_hash(built.bytes)) else: out.add(built.error) end
+    return out
+end
+
+to by_reference(case, kreal):
+    top = "/tmp/kravo-compiler"
+    folder = top
+    if case.files is empty: folder = "." else: sys.run("rm", ["-rf", top]) end
+    for each p in case.files:
+        if p.contains("/"): fs.mkdir("{folder}/{p.split("/")[0]}") else: fs.mkdir(folder) end
+        fs.write("{folder}/{p}", case.files[p])
+    end
+    script = "cd {folder} && for w in 'dump --tokens' 'dump --ast' build; do o=; [ \"$w\" = build ] && o='-o {top}.gec'; \"$0\" $w \"$1\" $o > {top}.out 2> {top}.err || \{ cat {top}.err; exit 1; \}; f={top}.out; [ \"$w\" = build ] && f={top}.gec; sha256sum < $f; done"
+    r = sys.run("sh", ["-c", script, kreal, case.main])
+    # an error can have more than one line, and is the last thing
+    out = []
+    rest = r.output
+    while rest.slice(64, 68) is "  -\n":
+        out.add(rest.slice(0, 32))
+        rest = rest.slice(68)
+    end
+    if rest is not empty: out.add(rest.slice(0, -1)) end
+    return out
+end
+
+# name -> result, as in the file: the parts of a program, or one hash for a random block.
+to results_of(cases, give):
+    out = {}
+    blocks = {}
+    for each c in cases:
+        line = give(c).join("\t")
+        if c.block is none: out[c.name] = line
+        else: blocks[c.block] = blocks.get(c.block, "") + line + "\n" end
+    end
+    for each name in blocks: out[name] = short_hash(blocks[name].bytes()) end
+    return out
+end
+
+to stored_results():
+    out = {}
+    if not fs.exists(RESULTS): return out end
+    for each line in fs.read_lines(RESULTS):
+        if line.starts_with("#"): continue end
+        name = line.split("\t")[0]
+        out[name] = line.slice(length of name + 1)
+    end
+    return out
+end
+
+# --- the writer of .gec files by itself ---
+
+when hand_made(funcs, consts = []):
+    return {global_names: [], consts: consts, entry_func: 0, tests: [], modules: [], funcs: funcs}
+end
+
+to small_function(registers):
+    return {
+        name: "<script>", params: [], max_regs: registers, ic_count: 0, upvalues: [],
+        code: [gec.abc(6, 0, 0, 0), gec.abc(39, 0, 0, 0)],
+        spans: [{line: 0, col: 1}, {line: 0, col: 1}], call_metas: [], model_metas: []
+    }
+end
+
+to test_writer():
+    check("a program", gec.encode(hand_made([small_function(1)])).error is none)
+    check("without functions", gec.encode(hand_made([])).error is not none)
+    check("without registers", gec.encode(hand_made([small_function(0)])).error is not none)
+    check("too many registers", gec.encode(hand_made([small_function(251)])).error is not none)
+    check("an unknown constant", gec.encode(hand_made([small_function(1)], [{kind: "Bogus", value: none}])).error is not none)
+    check("CRC-32", gec.crc32("123456789".bytes()) is 3421780262)
+    check("SHA-256 of nothing", sha256.hex([]) is "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    check("SHA-256 of abc", sha256.hex("abc".bytes()) is "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    check("SHA-256 of two blocks", sha256.hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes()) is "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+end
+
+# A module with an error leaves nothing behind in the program.
+to test_modules():
+    parse = when(t): return parser.parse(lexer.tokenize(t).tokens).stmts end
+    program = codegen.new_program()
+    check("a module", codegen.compile_module_into(parse("x = 7\n"), program, 1).error is none)
+    sizes = when(): return [length of program.global_names, length of program.consts, length of program.funcs, length of program.tests] end
+    before = sizes()
+    check("a wrong module", codegen.compile_module_into(parse("tmp_var = 1\nbreak\n"), program, 2).error is not none)
+    check("leaves nothing behind", sizes() is before)
+end
+
+# Every number up to the last one is an instruction, once.
+to test_instructions():
+    numbers = {}
+    last_one = -1
+    for each line in fs.read_lines("compiler/codegen.kv"):
+        if not line.starts_with("const OP_"): continue end
+        parts = line.slice(9).split(" = ")
+        n = num(parts[1].split(" ")[0])
+        if parts[0] is "MAX": last_one = n
+        else if parts[0] is not "FIRST_AUX":
+            check("instruction {parts[0]} has a number of its own", not numbers.has("{n}"))
+            numbers["{n}"] = true
+        end
+    end
+    check("no gaps in the instructions", length of numbers is last_one + 1 and numbers.has("{last_one}") and numbers.has("0"))
+end
+
+to main():
+    args = sys.args()
+    stored = stored_results()
+    cases = stored_cases()
+    for each more in [made_cases(), random_cases(), repository_programs()]:
+        for each c in more: cases.add(c) end
+    end
+    if args[0] otherwise "" is "--save":
+        new = cases.filter(when(c): return not stored.has(c.block otherwise c.name) end)
+        kreal = fs.full_path(args[1])
+        found = results_of(new, when(c): return by_reference(c, kreal) end)
+        lines = ["# What the reference gives for each program: tokens, tree, bytecode. Written by tests/compiler.kv --save."]
+        for each name in stored: lines.add("{name}\t{stored[name]}") end
+        for each name in found: lines.add("{name}\t{found[name]}") end
+        fs.write(RESULTS, lines.join("\n") + "\n")
+        print "{length of found} new results"
+        return
+    end
+    found = results_of(cases, by_this_compiler)
+    unknown = 0
+    for each name in found:
+        if stored.has(name): check(name, stored[name] is found[name], "  want {stored[name]}\n  got  {found[name]}") else: unknown += 1 end
+    end
+    for each name in stored: check(name, found.has(name), "  this program is gone; remove its line from {RESULTS}") end
+    test_writer()
+    test_modules()
+    test_instructions()
+    if unknown is more than 0: print "{unknown} programs have no stored result" end
+    print "{passed} passed, {failed} failed"
+    if failed is more than 0: sys.exit(1) end
+end
+
+main()
