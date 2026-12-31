@@ -2,8 +2,6 @@
 use sys
 use sys.fs
 use bit
-use "../compiler/lexer.kv"
-use "../compiler/parser.kv"
 use "./errors.kv"
 use "./project.kv"
 
@@ -26,12 +24,8 @@ when command(args):
         i += 1
     end
     if input is none: input = project.entry() end
-    source = project.read_file(input)
-    lexed = lexer.tokenize(source)
-    if lexed.error is not none: errors.stop(lexed.error) end
-    parsed = parser.parse(lexed.tokens)
-    if parsed.error is not none: errors.stop(parsed.error) end
-    result = markdown(input, source, parsed.stmts)
+    file = project.parse_file(input, errors.stop)
+    result = markdown(input, file.source, file.stmts)
     if output is none:
         sys.write(result)
         return

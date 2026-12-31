@@ -1,0 +1,251 @@
+# What a file has to offer: its functions, models, constants and tests, what each uses of
+# the computer, and hashes that change when the outside or the inside of one changes.
+
+use bit
+use "../compiler/parser.kv"
+use "../native/sha256.kv"
+use "./tree.kv"
+
+const FS = 1
+const ENV = 2
+const CLOCK = 4
+const RAND = 8
+const IO = 16
+const DOM = 32
+const RUN = 64
+
+CAPS = [["clock", CLOCK], ["dom", DOM], ["env", ENV], ["fs", FS], ["io", IO], ["rand", RAND], ["run", RUN]]
+
+# Names that reach the computer, unless they stand for something else.
+WATCHED = {fs: 1, sys: 2, random: 4, dom: 8, input: 16}
+SYS_CAPS = {
+    env: ENV, args: ENV, exit: ENV, time_ms: CLOCK, monotonic_ms: CLOCK, eprint: IO, read_line: IO,
+    run: RUN, start: RUN, send: RUN, receive: RUN, finish: RUN, stop: RUN
+}
+IMPORTS = {"sys.fs": ["fs", FS], "sys": ["sys", 0], "random": ["random", RAND], "web.dom": ["dom", DOM]}
+KINDS = {"Function": "fn", "Model": "model", "Const": "const", "Test": "test"}
+
+when cap_names(caps):
+    out = []
+    for each c in CAPS:
+        if bit.band(caps, c[1]) != 0: out.add(c[0]) end
+    end
+    return out
+end
+
+model Symbol:
+    name
+    kind
+    params
+    iface_hash
+    body_hash
+    caps
+end
+
+when hash(t): return sha256.hex(t.bytes()) end
+
+when hash_tree(stmts):
+    if len(stmts) == 0: return hash("") end
+    return hash(parser.dump_ast(stmts) + "\n")
+end
+
+# {source_hash, iface_hash, body_hash, caps, symbols}
+when of_file(source, stmts):
+    all = Walker(0, 0)
+    add_imports(stmts, all)
+    imported = all.imported
+    all.block(stmts)
+    groups = {"const": [], "fn": [], "model": [], "test": []}
+    for each s in stmts:
+        if KINDS.has(s.kind): groups[KINDS[s.kind]].add(symbol(s, imported)) end
+    end
+    symbols = []
+    outside = ""
+    for each k in groups.keys():
+        for each x in tree.sorted_by_name(groups[k]):
+            symbols.add(x)
+            outside += "{x.kind} {x.name} {x.iface_hash}\n"
+        end
+    end
+    return {
+        source_hash: hash(source), iface_hash: hash(outside), body_hash: hash_tree(stmts),
+        caps: all.caps, symbols: symbols
+    }
+end
+
+when symbol(s, imported):
+    k = s.kind
+    w = Walker(imported, 0)
+    if k == "Function":
+        w.shadowed = shadows(s.b, s.c)
+        w.block(s.c)
+        return Symbol(s.a, "fn", names(s.b), hash("fn {signature(s)}"), hash_tree(s.c), w.caps)
+    elseif k == "Test":
+        w.shadowed = shadows([], s.b)
+        w.block(s.b)
+        return Symbol(s.a, "test", [], hash("test {s.a}"), hash_tree(s.b), w.caps)
+    elseif k == "Const":
+        w.expr(s.b)
+        return Symbol(s.a, "const", [], hash("const {s.a}"), hash_tree([s]), w.caps)
+    end
+    w.stmt(s)
+    methods = s.c.map(when(m): return signature(m) end)
+    methods.sort()
+    outside = "model {s.a}({with_marks(s.b)}) [{methods.join(";")}]"
+    return Symbol(s.a, "model", names(s.b), hash(outside), hash_tree([s]), w.caps)
+end
+
+when names(pairs): return pairs.map(when(p): return p[0] end) end
+
+# "a,b?": the names of the pairs, marked when they have a default value.
+when with_marks(pairs):
+    return pairs.map(when(p):
+        if p[1] is none: return p[0] end
+        return "{p[0]}?"
+    end).join(",")
+end
+
+when signature(f):
+    out = "{f.a}({with_marks(f.b)})"
+    if f.d is not none: out += " needs {f.d.join(" ")}" end
+    if f.e is not none: out += " fails {f.e.join(" ")}" end
+    return out
+end
+
+# --- names that stand for something else ---
+
+when mark(name): return WATCHED.get(name, 0) end
+
+# The watched names that a function gives another meaning.
+when shadows(params, body):
+    out = 0
+    for each p in params: out = bit.bor(out, mark(p[0])) end
+    return local_shadows(body, out)
+end
+
+when local_shadows(stmts, out):
+    for each s in stmts:
+        k = s.kind
+        if k == "Assign":
+            if s.b.kind == "ToVar": out = bit.bor(out, mark(s.b.a)) end
+        elseif k == "Const" or k == "Function" or k == "Model" or k == "ForEach":
+            out = bit.bor(out, mark(s.a))
+        elseif k == "Use":
+            out = bit.band(out, bit.bnot(mark(s.a[-1])))
+        elseif k == "UseFile":
+            name = tree.binding(s)
+            if name is not none: out = bit.bor(out, mark(name)) end
+        end
+        if k == "Defer":
+            out = local_shadows(s.a, local_shadows(s.b, out))
+        elseif k == "Try":
+            out = local_shadows(s.c, bit.bor(local_shadows(s.a, out), mark(s.b)))
+        else:
+            for each b in tree.blocks(s): out = local_shadows(b, out) end
+        end
+    end
+    return out
+end
+
+when add_imports(stmts, w):
+    for each s in stmts:
+        if s.kind == "Use": w.add_import(s.a) end
+        for each b in tree.blocks(s): add_imports(b, w) end
+    end
+end
+
+# --- what is used ---
+
+model Walker:
+    imported                # watched names that a `use` gave
+    shadowed                # those that stand for something else here
+    caps = 0
+
+    when add_import(segments):
+        i = IMPORTS.get(segments.join("."))
+        if i is none: return end
+        self.imported = bit.bor(self.imported, mark(i[0]))
+        self.caps = bit.bor(self.caps, i[1])
+    end
+
+    when member(object, name):
+        if object.kind != "Var": return end
+        m = mark(object.a)
+        if bit.band(self.imported, m) == 0 or bit.band(self.shadowed, m) != 0: return end
+        cap = 0
+        if object.a == "sys":
+            cap = SYS_CAPS.get(name, 0)
+        elseif object.a == "fs":
+            cap = FS
+        elseif object.a == "random":
+            cap = RAND
+        elseif object.a == "dom":
+            cap = DOM
+        end
+        self.caps = bit.bor(self.caps, cap)
+    end
+
+    when block(stmts):
+        for each s in stmts: self.stmt(s) end
+    end
+
+    # Statements with names of their own.
+    when inside(params, body):
+        imported = self.imported
+        shadowed = self.shadowed
+        self.shadowed = local_shadows(body, bit.bor(shadowed, shadows(params, [])))
+        self.block(body)
+        self.imported = imported
+        self.shadowed = shadowed
+    end
+
+    when stmt(s):
+        k = s.kind
+        if k == "Use":
+            self.add_import(s.a)
+            self.shadowed = bit.band(self.shadowed, bit.bnot(mark(s.a[-1])))
+        elseif k == "Function":
+            self.inside(s.b, s.c)
+        elseif k == "Test":
+            self.inside([], s.b)
+        elseif k == "Model":
+            for each d in tree.defaults(s.b): self.expr(d) end
+            for each m in s.c: self.inside(m.b, m.c) end
+        elseif k == "Defer":
+            self.block(s.b)
+            self.block(s.a)
+        elseif k == "If":
+            for each branch in s.a:
+                self.expr(branch[0])
+                self.block(branch[1])
+            end
+            if s.b is not none: self.block(s.b) end
+        elseif k == "Match":
+            self.expr(s.a)
+            for each arm in s.b:
+                self.expr(arm[0])
+                self.stmt(arm[1])
+            end
+            if s.c is not none: self.stmt(s.c) end
+        else:
+            for each e in tree.expressions(s): self.expr(e) end
+            for each b in tree.blocks(s): self.block(b) end
+        end
+    end
+
+    when expr(e):
+        k = e.kind
+        if k == "Lambda":
+            self.inside(e.a, e.b)
+            return
+        end
+        if k == "Call":
+            if e.a.kind == "Var" and bit.band(self.shadowed, mark("input")) == 0:
+                if e.a.a == "input": self.caps = bit.bor(self.caps, IO) end
+            end
+        elseif k == "Field" or k == "MethodCall":
+            self.member(e.a, e.b)
+        end
+        for each p in tree.parts(e): self.expr(p) end
+    end
+end

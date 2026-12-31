@@ -457,8 +457,97 @@ when test_words():
     equal("explain", kravo(d, ["explain", "fuel"]).output, "fuel: Execution hit --fuel N. Fix the loop or raise the fuel budget.\n")
     fails("explain nonsense", kravo(d, ["explain", "nonsense"]), "Unknown code 'nonsense'")
     fails("an unknown command", kravo(d, ["dance"]), "Unknown command 'dance'")
-    for each w in ["check", "map", "repl", "dis", "dump"]:
+    for each w in ["repl", "dis", "dump"]:
         fails("what is not ready says so: {w}", kravo(d, [w]), "is not ready yet")
+    end
+end
+
+# --- check, map ---
+
+when test_check():
+    d = folder("check")
+    # Many small programs with their answers, see tests/check/cases.txt
+    for each one in fs.read(top + "/tests/check/cases.txt").split("\n=== ").slice(1):
+        parts = one.split("\n--- ")
+        name = parts[0].split("\n")[0]
+        fs.write(d + "/a.kv", parts[0].slice(len(name) + 1) + "\n")
+        for each asked in parts.slice(1):
+            line = asked.split("\n")[0]
+            words = line.split(" [")[0].split(" ")
+            words.add("a.kv")
+            code = 0
+            if line.ends_with("[1]"): code = 1 end
+            r = kravo(d, words)
+            want = asked.slice(len(line) + 1).trim()
+            equal("{line} of '{name}'", [r.code, "{r.output}{r.error}".trim()], [code, want])
+        end
+    end
+
+    # What only kravo knows
+    fs.write(d + "/start.kv", "use sys\nto start(p) needs \{run\}: return sys.run(p, []).code end\nto now() needs \{\}: return sys.run(\"date\", []) end\n")
+    fails("starting programs is a capability", kravo(d, ["check", "start.kv"]), "at line 3:0 — 'now' uses 'run'")
+    equal("map --sig tells it", kravo(d, ["map", "--sig", "start.kv"]).output, "fn now() [run]\nfn start(p) [run]\n")
+    equal("map --caps tells it", kravo(d, ["map", "--caps", "start.kv"]).output, "start  needs \{run\}  fails ?  uses \{run\}\nnow  needs \{\}  fails ?  uses \{run\}\n")
+    fs.write(d + "/spoken.kv", "to f(c):\n    if c is at least 2: x = first of [c] end\n    return x\nend\n")
+    fails("spoken forms are checked", kravo(d, ["check", "spoken.kv"]), "at line 3:1 — 'x' may be used before it is set")
+    fs.write(d + "/other.kv", "use \"./tool.py\"\nuse \"./more.js\"\nprint tool.f()\n")
+    r = kravo(d, ["check", "other.kv"])
+    equal("a file of another language is an import", [r.code, r.output, r.error], [0, "OK: other.kv\n", "warning at line 2: unused-import — Import 'more' is never used\n"])
+
+    # Arguments
+    fs.write(d + "/main.kv", "print 1\n")
+    equal("check without a name", kravo(d, ["check"]).output, "OK: main.kv\n")
+    fs.write(d + "/kravo.toml", "entry = \"spoken.kv\"\n")
+    fails("which the manifest gives", kravo(d, ["check"]), "at line 3:1")
+    fails("check of no file", kravo(d, ["check", "none.kv"]), "IoError — Could not read 'none.kv': No such file or directory")
+    r = kravo(d, ["check", "--json", "none.kv"])
+    equal("as JSON", [r.code, json.parse(r.output).kind, r.error], [1, "IoError", ""])
+    for each words in [["main.kv", "a"], ["--what", "main.kv"]]:
+        all = ["check"]
+        for each w in words: all.add(w) end
+        fails("check {words}", kravo(d, all), "IoError — Unexpected argument")
+    end
+end
+
+when test_map():
+    d = folder("map")
+    fs.write(d + "/a.kv", "to a():\n    return 1\nend\n")
+    fs.write(d + "/b.kv", "to a():\n    return 2\nend\n")
+    fs.write(d + "/c.kv", "use sys.fs\nto a():\n    return fs.read(\"x\")\nend\nto b():\n    print 1\nend\n")
+    diff = when(old, new):
+        r = kravo(d, ["map", "--diff", old, new])
+        return [r.code, r.output, r.error]
+    end
+    equal("map --diff without a difference", diff("a.kv", "b.kv"), [0, "", ""])
+    equal("map --diff, more", diff("a.kv", "c.kv"), [1, "~ a  +fs\n+ b  \{io\}\n", "Capability surface widened\n"])
+    equal("map --diff, less", diff("c.kv", "a.kv"), [0, "~ a  -fs\n- b  \{io\}\n", ""])
+    for each words in [[], ["a.kv"], ["--sig"], ["--what", "a.kv"], ["--sig", "a.kv", "b.kv"], ["--diff", "a.kv"], ["--diff", "a.kv", "b.kv", "c.kv"]]:
+        all = ["map"]
+        for each w in words: all.add(w) end
+        fails("map {words}", kravo(d, all), "Usage: kravo map")
+    end
+    fails("map of no file", kravo(d, ["map", "--sig", "none.kv"]), "Could not read 'none.kv'")
+    fs.write(d + "/bad.kv", "print (\n")
+    fails("map of a broken file", kravo(d, ["map", "--own", "bad.kv"]), "ParseError at line 2")
+end
+
+# Both versions say the same of every program here that the old one can read.
+when test_same_checks():
+    # The old one does not know `run`.
+    old_caps = when(t):
+        return t.replace(",\"run\"],\"iface", "],\"iface").replace("[\"run\"],\"iface", "[],\"iface")
+    end
+    for each at in ["apps", "apps/lib", "benchmarks/suite", "bridge", "check", "cli", "compiler", "examples", "native", "native/rt", "native/tests", "native/tests/programs", "tests", "tests/programs", "tools"]:
+        for each n in fs.list_dir("{top}/{at}"):
+            if not n.ends_with(".kv"): continue end
+            f = "{at}/{n}"
+            if run_in(top, kreal_path, ["map", "--own", f]).code != 0: continue end
+            for each words in [["check", f], ["check", "--json", f], ["map", "--own", f]]:
+                a = kravo(top, words)
+                b = run_in(top, kreal_path, words)
+                equal("like the reference: {words}", [a.code, old_caps(a.output), a.error.trim()], [b.code, b.output, b.error.trim()])
+            end
+        end
     end
 end
 
@@ -546,7 +635,7 @@ when test_spoken():
     works("build speak", kravo(top, ["build", "tools/speak.kv", "-o", d + "/speak", "--allow-fs"]))
     words = ["--write"]
     files = []
-    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "tests"]:
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "tests"]:
         fs.mkdir("{d}/new/{at}")
         for each n in fs.list_dir("{top}/{at}"):
             if n.ends_with(".kv"):
@@ -704,6 +793,8 @@ end
 fs.mkdir(base)
 TESTS = {
     words: test_words,
+    check: test_check,
+    map: test_map,
     new: test_new,
     fmt: test_fmt,
     project: test_project,
@@ -720,6 +811,7 @@ TESTS = {
 if kreal_path is not none:
     TESTS.reference = test_reference
     TESTS.test_reference = test_test_reference
+    TESTS.checks = test_same_checks
 end
 
 # Each group runs in a program of its own, as many at the same time as there are cores.
