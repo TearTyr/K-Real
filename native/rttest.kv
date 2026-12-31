@@ -37,14 +37,8 @@ when build(source, flags = 0, memory = 0, info = {}, arch = "x64"):
     script.label = "<script>"
     # the entry function: rt_start(argument block, program info, script)
     models = info.get("models", [])
-    words = [0, 0, len(models), 0, 32, 0, 0, flags, memory]
+    words = [0, len(models), 0, 32, 0, 0, flags, memory]
     relocs = []
-    ts = []
-    for each t in m.traps:
-        ts.add(rtsig.trap_number(t.kind))
-        ts.add(t.line)
-    end
-    relocs.add([rtsig.INFO_TRAPS, "d", ir.add_data(m, ts)])
     table = []
     links = []
     for each md in models:
@@ -64,11 +58,11 @@ when build(source, flags = 0, memory = 0, info = {}, arch = "x64"):
     i = 1
     for each l in source.split("\n"):
         ls.add(i)
-        links.add([len(ls), "d", ir.add_text(m, l)])
+        links.add([len(ls), "r", ir.add_text(m, l)])
         ls.add(0)
         i += 1
     end
-    relocs.add([rtsig.INFO_LINES, "d", ir.add_data(m, ls, links)])
+    relocs.add([rtsig.INFO_LINES, "d", ir.add_data(m, ir.pairs(ls), links)])
     words[rtsig.INFO_NLINES] = i - 1
     at = ir.add_data(m, words, relocs)
     e = ir.declare(m, "entry", ["i"], "-")
@@ -146,7 +140,7 @@ when script():
     f(2)
 end
 when f(n):
-    if n == 0: rt_trap(0) end
+    if n == 0: rt_trap(6 + 64 * 7) end
     f(n - 1)
     return 1
 end
@@ -154,13 +148,47 @@ end
     assert r.fault is none, r.fault
     assert r.out == "42\n" and r.code == 1
     assert r.err == "RuntimeError at line 7:1 — Division by zero
-     7 |     if n == 0: rt_trap(0) end
+     7 |     if n == 0: rt_trap(6 + 64 * 7) end
        | ^
   in f (line 7)
   in f (line 8)
   in f (line 8)
   in <script> (line 4)
 ", r.err
+end
+
+test "return addresses":
+    # 30 calls in a row, each on its line: the way up has them all, over several groups
+    calls = range(30).map(when(i): return "when f{i}(n):\n    if n == 0: return walk() end\n    return f{i + 1}(n - 1) + 1\nend\n" end)
+    r = run_raw("use raw
+{calls.join("")}when f30(n): return walk() end
+when walk():
+    a = raw.retslot()
+    n = 0
+    sum = 0
+    while true:
+        e = rt_frame(a[0])
+        if e == 0:
+            rt_print_int(n)
+            rt_print_int(sum)
+            return 0
+        end
+        n += 1
+        sum += raw.shr(e, 40)
+        a += 8 + raw.band(e, 1048575)
+    end
+end
+when script():
+    rt_print_int(f0(30))
+end
+")
+    assert r.fault is none, r.fault
+    lines = r.out.split("\n")
+    # the 30 calls, the one in f30, the script's, and the runtime's of the script, without a line
+    assert lines[0] == "33" and lines[2] == "30", r.out
+    want = 122 + 140
+    for each i in range(30): want += 4 + 4 * i end
+    assert lines[1] == "{want}", "{r.out}, not {want}"
 end
 
 # What rt_unpack makes of these words: its answer and the bytes.

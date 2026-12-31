@@ -53,6 +53,11 @@ when rt_index(x, i, line):
     return 0
 end
 
+when rt_err_at(x, i, line):
+    rt_index(x, i, line)
+    raw.dead()
+end
+
 when rt_index_set(x, i, v, line):
     k = rt_kind(x)
     if k == K_LIST:

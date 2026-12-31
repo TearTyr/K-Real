@@ -36,6 +36,11 @@ const STATE = 2
 const POOL = 3
 const SLOT = 4       # a fixed place in the pool
 
+# Kinds of fixups that both machines have: the number of a function that never comes back,
+# and a call of the stub that calls those.
+const COLD = 20
+const STUB = 21
+
 const FIRST = 48     # the character for 0 in numbers
 
 # One character for each byte: itself below 128, and above it the character with that
@@ -166,6 +171,7 @@ end
 when relative(f, needs, x):
     space = x[2]
     if space == POOL or space == SLOT: return x end
+    if x[1] == STUB: return [x[0], STUB, CODE, 0, 0] end
     if space == CODE and x[3] < 0 or space == STATE and x[4] == 0: return [x[0], x[1], space, 0, 0] end
     i = 0
     for each need in needs:
@@ -270,6 +276,13 @@ when add_functions(table, m, names):
                 to = 0
             elseif space < STATE:
                 if to > 0: to = at[to - 1] else: to = -1 end
+            end
+            if numbers[i + 1] == STUB:
+                to = -2
+                if not m.func_index.has("rt_cold"):
+                    declare(table, m, "rt_cold")
+                    work.add("rt_cold")
+                end
             end
             fixups.add([place, numbers[i + 1], space, to, add])
             i += 5

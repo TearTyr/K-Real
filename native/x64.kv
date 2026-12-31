@@ -15,6 +15,7 @@ use bit
 use "./ir.kv"
 use "./ready.kv"
 use "./regalloc.kv" as ra
+use "./rtsig.kv"
 
 const RAX = 0
 const RCX = 1
@@ -28,12 +29,13 @@ const X15 = 47
 
 # Fixup kinds. `target` is a function, a data item or a pool entry; `add` is added.
 # All are 32 bits relative to the byte after the field, so code can be loaded anywhere.
-const REL_CODE = 1    # function start; -1 is the copy routine
+const REL_CODE = 1    # function start; -1 is the copy routine, -2 the stub of cold calls
 const REL_DATA = 2
 const REL_STATE = 3
 const REL_POOL = 4
 const REL_RELOCS = 5   # the list of words in the data that hold addresses
 const REL_IMAGE = 6    # the first byte of the file in memory
+const REL_COLD = 7     # one byte: the number of a function among those that never come back
 
 ARG_I = [7, 6, 2, 1, 8, 9]
 ARG_F = [32, 33, 34, 35, 36, 37, 38, 39]
@@ -942,6 +944,15 @@ when plan_args(args, first):
 end
 
 when plan_call(v):
+    if is_cold(v):
+        u = []
+        for each a in ARG[v]:
+            if not is_const(a): u.add(a) end
+        end
+        USES[v] = u
+        nwrites += 1
+        return none
+    end
     W.calls[v] = true
     W.after[v] = true
     if OP[v] == "calli":
@@ -2012,7 +2023,75 @@ when note_end():
     ret_size[len(ret_size) - 1] = -1
 end
 
+# A call that does not come back, unless it is one of the usual form.
+when is_cold(v):
+    if cold_func < 0 or OP[v] != "call" or not cold_names.has(M.funcs[IMM[v]].name): return false end
+    for each a in ARG[v]:
+        if is_const(a):
+            if OP[a] != "daddr" and not (OP[a] == "iconst" and IMM[a] >= -2147483648 and IMM[a] <= 2147483647): return false end
+        end
+    end
+    return true
+end
+
+# The number of function `f`, which `patch` adds to x.
+when cold_byte(f, x):
+    fix_at.add(len(buf))
+    fix_kind.add(REL_COLD)
+    fix_to.add(f)
+    fix_add.add(0)
+    buf.add(x)
+end
+
+# In a few bytes, docs/NATIVE.md, "Calls that do not come back". The bytes of `wide`
+# hold 4 for each argument that needs them, and [position, data item] for some.
+when emit_cold(v):
+    args = ARG[v]
+    n = len(args)
+    place = 0
+    if n > 1 and OP[args[n - 1]] == "iconst" and IMM[args[n - 1]] == bit.shr(F.pos[v], 10):
+        place = 128
+        n -= 1
+    end
+    call_code(-2)
+    note_return(F.pos[v])
+    cold_byte(IMM[v], place)
+    wide = []
+    i = 0
+    while i < n:
+        a = args[i]
+        i += 1
+        last = 0
+        if i == n: last = 128 end
+        if not is_const(a):
+            if LOC[a] < 32:
+                buf.add(last + LOC[a])
+            else:
+                buf.add(last + 34)
+                wide.add(LOC[a] - 64)
+                wide.add(-1)
+            end
+        elseif OP[a] == "daddr":
+            buf.add(last + 32)
+            wide.add(0)
+            wide.add(IMM[a])
+        elseif IMM[a] >= 0 and IMM[a] < 64:
+            buf.add(last + 64 + IMM[a])
+        else:
+            buf.add(last + 33)
+            wide.add(IMM[a])
+            wide.add(-1)
+        end
+    end
+    i = 0
+    while i < len(wide):
+        if wide[i + 1] >= 0: fixup(REL_DATA, wide[i + 1], 0) else: put32(wide[i]) end
+        i += 2
+    end
+end
+
 when emit_call(v):
+    if is_cold(v): return emit_cold(v) end
     keep_around(W.save[v])
     args = ARG[v]
     if OP[v] == "calli":
@@ -2276,7 +2355,7 @@ when emit_function():
     for each b in W.order:
         for each v in F.blocks[b].insts:
             o = OP[v]
-            if o == "call" or o == "calli" or o == "stackcall": calls = true end
+            if o == "call" and not is_cold(v) or o == "calli" or o == "stackcall": calls = true end
             if o == "savedsp": keeps = true end
             if o == "trypush": tries += 1 end
         end
@@ -2388,7 +2467,7 @@ when emit_function():
             if p != R11: move(R11, p) end
             # mov rsp, [r11+8]; mov r15, [r11+24]; jmp [r11+16]
             for each x in [73, 139, 99, 8, 77, 139, 123, 24, 65, 255, 99, 16]: buf.add(x) end
-        else:
+        elseif not ends_in_call(k):
             # Never reached.
             buf.add(15)
             buf.add(11)
@@ -2400,12 +2479,19 @@ when emit_function():
     i = 0
     while i < len(trap_ids):
         bind(trap_ids[i + 1])
-        mov_ri(RDI, trap_ids[i])
-        if trap_func >= 0:
+        t = M.traps[trap_ids[i]]
+        if cold_func >= 0:
+            call_code(-2)
+            note_return(t.line * 1024 + t.col)
+            cold_byte(M.func_index["rt_trap_at"], 128)
+            buf.add(192 + rtsig.trap_number(t.kind))
+        elseif trap_func >= 0:
+            mov_ri(RDI, rtsig.trap_word(t))
             call_code(trap_func)
-            note_return(M.traps[trap_ids[i]].line * 1024 + M.traps[trap_ids[i]].col)
+            note_return(t.line * 1024 + t.col)
         else:
             # No runtime (tests): exit with the trap id as status.
+            mov_ri(RDI, trap_ids[i])
             for each x in [184, 231, 0, 0, 0, 15, 5]: buf.add(x) end
         end
         i += 2
@@ -2426,12 +2512,33 @@ end
 
 trap_func = -1
 deep_func = -1
+cold_func = -1       # rt_cold
+cold_names = {}      # the functions that are called through it
+cold = []            # those that are, by their number
+cold_number = {}
+
+# The number of function `f` in the data item "cold".
+when number_of(f):
+    if not cold_number.has("{f}"):
+        cold_number["{f}"] = len(cold)
+        cold.add(f)
+        assert len(cold) < 128, "too many functions that never come back"
+    end
+    return cold_number["{f}"]
+end
 
 # The index of a runtime function, or -1 when the module does not have it (tests).
 when body_of(m, name):
     at = m.func_index.get(name, -1)
     if at >= 0 and len(m.funcs[at].blocks) == 0: return -1 end
     return at
+end
+
+# Is the last thing in the block a call that does not come back?
+when ends_in_call(k):
+    if len(k.insts) == 0: return false end
+    v = k.insts[len(k.insts) - 1]
+    return OP[v] == "call" and rtsig.NO_RETURN.has(M.funcs[IMM[v]].name)
 end
 
 when emit_branch(cc, yes, no, next):
@@ -2570,6 +2677,7 @@ when append_function(index):
         p = fix_at[i]
         while j < nj and jump_at[j] <= p: j += 1 end
         fixups.add([base + p + sizes[j], fix_kind[i], fix_to[i], fix_add[i]])
+        if fix_kind[i] == REL_COLD: number_of(fix_to[i]) end
         i += 1
     end
     j = 0
@@ -2654,6 +2762,15 @@ COPY = [
     20, 23, 195
 ]
 
+# What cold calls call: all registers go on the stack, rt_cold gets their address, puts the
+# arguments below them and returns the function; then the stack is as it was.
+#   push r15 ... push rax; sub rsp, 32; lea rdi, [rsp + 32]; call rt_cold;
+#   pop rdi; pop rsi; pop rdx; pop rcx; sub rsp, -128; jmp rax
+COLD = [
+    65, 87, 65, 86, 65, 85, 65, 84, 65, 83, 65, 82, 65, 81, 65, 80, 87, 86, 85, 84, 83, 82, 81, 80,
+    72, 131, 236, 32, 72, 141, 124, 36, 32, 232, 0, 0, 0, 0, 95, 94, 90, 89, 72, 131, 236, 128, 255, 224
+]
+
 when compile(m):
     code = []
     fixups = []
@@ -2663,6 +2780,10 @@ when compile(m):
     pool_used = false
     trap_func = body_of(m, "rt_trap")
     deep_func = body_of(m, "rt_deep")
+    cold_func = body_of(m, "rt_cold")
+    cold_names = rtsig.cold_names()
+    cold = []
+    cold_number = {}
     starts = []
     # Entry. The addresses in the data get the place where the program was loaded:
     #   lea rsi, [relocs]; lea rcx, [data]; lea rdx, [image]
@@ -2697,8 +2818,13 @@ when compile(m):
     align_code(16, 204)
     copy_at = len(code)
     for each x in COPY: code.add(x) end
+    cold_at = len(code)
+    if cold_func >= 0:
+        fixups.add([cold_at + 34, REL_CODE, cold_func, 0])
+        for each x in COLD: code.add(x) end
+    end
     if not pool_used: pool = [] end
-    return {code: code, fixups: fixups, starts: starts, copy_at: copy_at, calls: calls_out, pool: pool, size: len(code)}
+    return {code: code, fixups: fixups, starts: starts, copy_at: copy_at, cold_at: cold_at, cold: cold, calls: calls_out, pool: pool, size: len(code)}
 end
 
 # --- the ready-made runtime (native/ready.kv) ---
@@ -2725,12 +2851,15 @@ when parts(c, m):
             x = c.fixups[j]
             j += 1
             if x[0] < start: continue end
-            space = {"1": ready.CODE, "2": ready.DATA, "3": ready.STATE, "4": ready.POOL}["{x[1]}"]
+            space = {"1": ready.CODE, "2": ready.DATA, "3": ready.STATE, "4": ready.POOL, "7": ready.CODE}["{x[1]}"]
             to = x[2]
             if space == ready.POOL:
                 if to < 4: space = ready.SLOT else: to = c.pool[to] end
             end
-            fixes.add([x[0] - start, 0, space, to, x[3]])
+            kind = 0
+            if x[1] == REL_COLD: kind = ready.COLD end
+            if x[1] == REL_CODE and to == -2: kind = ready.STUB end
+            fixes.add([x[0] - start, kind, space, to, x[3]])
         end
         rets = []
         while k < len(c.calls) and c.calls[k][2] == f.index:
@@ -2750,9 +2879,20 @@ when append_ready(f):
         to = x[3]
         if x[2] == ready.POOL: to = pool_slot(to) end
         if kind == REL_POOL: pool_used = true end
+        if x[1] == ready.COLD: kind = REL_COLD end
         fixups.add([base + x[0], kind, to, x[4]])
+        if kind == REL_COLD: number_of(to) end
     end
     for each x in f.ready.calls: calls_out.add([base + x[0], x[1], f.index, 0]) end
+end
+
+# For each of the n data items: does the code name it?
+when items_used(c, n):
+    out = ra.filled(n, false)
+    for each x in c.fixups:
+        if x[1] == REL_DATA and x[2] >= 0: out[x[2]] = true end
+    end
+    return out
 end
 
 # Address of a function relative to the code.
@@ -2774,8 +2914,11 @@ when patch(c, at):
         p = x[0]
         kind = x[1]
         to = x[2]
-        if kind == REL_CODE:
-            if to < 0: v = c.copy_at else: v = c.starts[to] end
+        if kind == REL_COLD:
+            out[p] = out[p] + cold_number["{to}"]
+            continue
+        elseif kind == REL_CODE:
+            if to == -2: v = c.cold_at elseif to < 0: v = c.copy_at else: v = c.starts[to] end
             assert v >= 0, "x64: call to a function without a body"
             v += base
         elseif kind == REL_DATA:

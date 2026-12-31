@@ -65,7 +65,9 @@ SIGS = {
     # (argument block, program info, script function). Sets up the heap and the big
     # stack, runs the script (no arguments, no result), flushes, exits with 0.
     rt_start: ["iii", "-"],
-    rt_trap: ["i", "-"],            # trap id; called by addc, subc, mulc, check, trap
+    rt_trap: ["i", "-"],            # `trap_word`; called by addc, subc, mulc, check, trap
+    rt_trap_at: ["ii", "-"],        # the same as two values: place in TRAPS, line
+    rt_cold: ["i", "i"],            # called by the backends' stub, see native/rt/err.kv
     rt_deep: ["", "-"],             # call depth used up; the line comes from the frame table
     rt_raise: ["ii", "-"],          # (text, line) error with this message
     rt_raise_any: ["ii", "-"],      # (any, line) `raise x` and `assert c, x`: message as `print` shows it
@@ -118,6 +120,7 @@ SIGS = {
     rt_type_of: ["i", "i"],         # (any) text
     rt_num: ["ii", "i"],            # (any, line) any: num()
     rt_index: ["iii", "i"],         # (any object, any index, line) any
+    rt_err_at: ["iii", "-"],        # the same where the index cannot fit
     rt_index_set: ["iiii", "-"],    # (any object, any index, any value, line)
     rt_field: ["iii", "i"],         # (any object, text name, line) any
     rt_field_set: ["iiii", "-"],    # (any object, text name, any value, line)
@@ -300,23 +303,35 @@ SIGS = {
 
 # These never come back: what follows a call to one of them is dead.
 NO_RETURN = {
-    rt_trap: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1,
+    rt_trap: 1, rt_trap_at: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1, rt_err_at: 1,
     rt_err_expect: 1, rt_err_bin: 1, rt_err_cmp: 1, rt_err_call: 1, rt_err_method: 1,
     rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1, rt_copy_end: 1, rt_kit_fail: 1,
     rt_k_start: 1, rt_k_no_ref: 1, rt_k_const: 1, rt_k_unset: 1
 }
 
+# Those that the backends call in few bytes, through rt_cold: the ones with 1 to 4 whole
+# numbers or addresses.
+when cold_names():
+    out = {}
+    for each name in NO_RETURN.keys():
+        s = SIGS[name][0]
+        if len(s) > 0 and len(s) < 5 and not s.contains("f") and not NOT_COLD.has(name): out[name] = 1 end
+    end
+    return out
+end
+
+NOT_COLD = {rt_start: 1, rt_k_start: 1, rt_trap: 1}
+
 # Program info: a data item whose address `rt_start` gets. Word positions:
-const INFO_TRAPS = 0        # address of the trap table, 2 words per trap: [position in TRAPS, line]
-const INFO_MODELS = 1       # address of a table with one model info address per model id
-const INFO_NMODELS = 2
-const INFO_GLOBALS = 3      # address of the global variables in the state area ...
-const INFO_NGLOBALS = 4     # ... and how many words; roots, scanned like the stack
-const INFO_LINES = 5        # address of [line, text object address] pairs, by line, for the
-const INFO_NLINES = 6       # ... source line in an error report; a line may be missing
-const INFO_FLAGS = 7        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run, 16 --allow-py
-const INFO_MEMORY = 8       # memory limit in bytes
-const INFO_WORDS = 9
+const INFO_MODELS = 0       # address of a table with one model info address per model id
+const INFO_NMODELS = 1
+const INFO_GLOBALS = 2      # address of the global variables in the state area ...
+const INFO_NGLOBALS = 3     # ... and how many words; roots, scanned like the stack
+const INFO_LINES = 4        # address of pairs of 32 bits, by line: the line, and where its text is
+const INFO_NLINES = 5       # ... for the source line in an error report; a line may be missing
+const INFO_FLAGS = 6        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run, 16 --allow-py
+const INFO_MEMORY = 7       # memory limit in bytes
+const INFO_WORDS = 8
 
 # Model info, by the model id in header bits 32-63 (also `rt_model_info` in NATIVE.md):
 #   word 0 name (text object), 1 number of fields, 2 flags (1: a map with fixed keys;
@@ -343,6 +358,9 @@ end
 when result(name):
     return SIGS[name][1]
 end
+
+# What rt_trap gets for one of `m.traps`.
+when trap_word(t): return trap_number(t.kind) + 64 * t.line end
 
 when trap_number(kind):
     i = 0

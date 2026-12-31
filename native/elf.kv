@@ -59,6 +59,28 @@ when sizes(m, arch):
     return out.join("")
 end
 
+const TEXT_OBJECT = 48       # bytes of a text object without its text
+
+# Which data items a program can get to: those in `used`, a list of true and false, and all
+# that they point at.
+when reached(m, used):
+    work = []
+    i = 0
+    for each x in used:
+        if x: work.add(i) end
+        i += 1
+    end
+    while len(work) > 0:
+        for each r in m.data[work.pop()].relocs:
+            if r[1] != "f" and not used[r[2]]:
+                used[r[2]] = true
+                work.add(r[2])
+            end
+        end
+    end
+    return used
+end
+
 when write(m, arch): return image(m, arch, false).bytes end
 
 # What `--small` must know of a file (native/pack.kv). Places count from the start of the
@@ -70,9 +92,6 @@ model Image:
     relocs_at        # the list of places in the data that hold addresses
     relocs
     data_at
-    frames_at        # the frame table: where its places end, and whose they are
-    owners_at
-    frames
     total            # bytes in memory
     start            # the first function
 end
@@ -84,35 +103,84 @@ when image(m, arch, flat):
     machine = 62
     if arm: machine = 183 end
     if arm: c = arm64.compile(m) else: c = x64.compile(m) end
+    unit = 1
+    if arm: unit = 4 end
+    # Three data items get their words here: the frame table, the functions that never come
+    # back, and the texts as bytes.
+    frames = m.named.get("frames", -1)
+    if frames >= 0:
+        rows = c.calls.map(when(r):
+            if r[1] < 0: return [r[0], 0] end
+            return [r[0], r[1] + ir.frame_owner(r[2], r[3])]
+        end)
+        words = ir.frame_words(rows, unit)
+        m.data[frames].words = words
+    end
+    if m.named.has("cold"):
+        d = m.data[m.named["cold"]]
+        d.words = [0]
+        while len(d.words) < len(c.cold): d.words.add(0) end
+        d.relocs = []
+        for each f in c.cold: d.relocs.add([len(d.relocs), "f", f]) end
+    end
+    if arm: used = arm64.items_used(c, len(m.data)) else: used = x64.items_used(c, len(m.data)) end
+    used = reached(m, used)
+    # State word 0 is there even when a module asks for nothing.
+    state = up(m.state, 16)
+    if state < 16: state = 16 end
+    state_texts = state
+    texts = m.named.get("texts", -1)
+    packed = {}         # the text of each data item that is one, by its number
+    if texts >= 0:
+        bytes = []
+        n = 0
+        for each t in m.texts.keys():
+            if used[m.texts[t]]:
+                packed["{m.texts[t]}"] = state
+                state += TEXT_OBJECT
+                n += 1
+                b = t.bytes()
+                # the length twice, and 1 more where the characters are counted apart
+                if len(t) == len(b):
+                    ir.add_number(bytes, 2 * len(b))
+                else:
+                    ir.add_number(bytes, 2 * len(b) + 1)
+                    ir.add_number(bytes, len(t))
+                end
+                for each x in b: bytes.add(x) end
+                bytes.add(0)
+            end
+        end
+        texts_words = [n, 0]
+        i = 0
+        while i < len(bytes):
+            texts_words.add(ir.word_of(bytes, i))
+            i += 8
+        end
+        m.data[texts].words = texts_words
+    end
     code_at = HEADERS
     pool_at = up(code_at + c.size, 16)
     relocs_at = pool_at + 8 * len(c.pool)
     text_end = relocs_at + 4
-    for each d in m.data: text_end += 4 * len(d.relocs) end
-
-    # The frame table replaces a data item.
-    frames = m.named.get("frames", -1)
-    if frames >= 0:
-        words = ir.frame_words(c.calls.map(when(r):
-            if r[1] < 0: return [r[0], 0] end
-            return [r[0], r[1] + ir.frame_owner(r[2], r[3])]
-        end))
-        m.data[frames].words = words
-    end
-    # State word 0 is there even when a module asks for nothing.
-    state = m.state
-    if state < 8: state = 8 end
     items = []
     size = 0
+    i = 0
     for each d in m.data:
         items.add(size)
-        size += 8 * len(d.words)
+        if used[i] and not packed.has("{i}"):
+            size += 8 * len(d.words)
+            for each r in d.relocs: if r[1] != "r": text_end += 4 end end
+        end
+        i += 1
     end
     data_offset = up(text_end, 16)
     if flat: data_offset = up(text_end, ALIGN) end
     data_at = up(text_end, ALIGN) + bit.band(data_offset, ALIGN - 1)
     state_at = up(data_at + size, 64)
     if frames >= 0: words[1] = code_at - data_at - items[frames] end
+    if texts >= 0: texts_words[1] = state_at + state_texts - data_at - items[texts] end
+    for each k in packed.keys(): items[num(k)] = state_at + packed[k] - data_at end
     at = {code: code_at, pool: pool_at, relocs: relocs_at, data: data_at, state: state_at, items: items}
     if arm: arm64.patch(c, at) else: x64.patch(c, at) end
 
@@ -139,17 +207,25 @@ when image(m, arch, flat):
     for each x in c.pool: put(out, x, 8) end
     i = 0
     for each d in m.data:
-        for each r in d.relocs: put(out, items[i] + 8 * r[0], 4) end
+        if used[i] and not packed.has("{i}"):
+            for each r in d.relocs: if r[1] != "r": put(out, items[i] + 8 * r[0], 4) end end
+        end
         i += 1
     end
     put(out, -1, 4)
     while len(out) < data_offset: out.add(0) end
+    i = -1
     for each d in m.data:
+        i += 1
+        if not used[i] or packed.has("{i}"): continue end
         words = d.words
         if len(d.relocs) > 0:
             words = words.slice(0)
             for each r in d.relocs:
-                if r[1] == "f":
+                if r[1] == "r":
+                    half = bit.shl(bit.band(items[r[2]] - items[i], 4294967295), 32 * bit.band(r[0], 1))
+                    words[bit.shr(r[0], 1)] = bit.bor(words[bit.shr(r[0], 1)], half)
+                elseif r[1] == "f":
                     if arm: start = arm64.start_of(c, r[2]) else: start = x64.start_of(c, r[2]) end
                     words[r[0]] = words[r[0]] + code_at + start
                 else:
@@ -160,14 +236,6 @@ when image(m, arch, flat):
         for each x in words: put(out, x, 8) end
     end
     if arm: start = arm64.start_of(c, m.entry) else: start = x64.start_of(c, m.entry) end
-    table = 0
-    places = 0
-    if frames >= 0:
-        table = data_at + items[frames] + 16
-        places = words_of(m.data[frames])
-    end
     return Image(out, code_at, code_at + c.size, relocs_at, bit.shr(text_end - relocs_at, 2) - 1, data_at,
-        table, table + 8 * bit.shr(places + 1, 1), places, state_at + state, code_at + start)
+        state_at + state, code_at + start)
 end
-
-when words_of(d): return d.words[0] end

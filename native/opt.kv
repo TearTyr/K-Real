@@ -2628,7 +2628,7 @@ when drop_unused(m, last):
     for each f in m.funcs: seen.add(false) end
     work = [m.entry]
     # The encoders call these on their own.
-    for each name in ["rt_trap", "rt_deep"]:
+    for each name in ["rt_trap", "rt_trap_at", "rt_cold", "rt_deep"]:
         if m.func_index.has(name): work.add(m.func_index[name]) end
     end
     for each d in m.data:

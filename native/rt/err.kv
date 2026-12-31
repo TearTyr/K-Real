@@ -38,9 +38,55 @@ when rt_caught():
     return rt_sb_end()
 end
 
-when rt_trap(id):
-    t = INFO[0][INFO_TRAPS] + 16 * id
-    rt_raise(raw.data("trap_texts")[t[0]], t[1])
+# `what` is the number of the text in `rtsig.TRAPS` + 64 * the line.
+when rt_trap(what):
+    rt_trap_at(raw.band(what, 63), raw.shr(what, 6))
+end
+
+when rt_trap_at(kind, line):
+    rt_raise(rt_near(raw.data("trap_texts"), kind), line)
+end
+
+# A call that does not come back is spelled in a few bytes, because a program has very many
+# and runs few. The code calls a stub that keeps the registers and calls this. The bytes
+# after that call say which function, and what its arguments are (docs/NATIVE.md, "Calls
+# that do not come back"). `regs` is where the registers are. The arguments go below them,
+# and the result is the function, which the stub jumps to as if it had been called.
+when rt_cold(regs):
+    if raw.arch() == 0:
+        at = regs[16]
+        frame = regs + 136
+    else:
+        at = regs[30]
+        frame = regs + 256
+    end
+    p = at + 1
+    while raw.load8(p, 0) < 128: p += 1 end
+    wide = p + 1
+    if raw.arch() == 1: wide = raw.band(wide + 3, -4) end
+    p = at + 1
+    out = regs - 32
+    c = 0
+    while c < 128:
+        c = raw.load8(p, 0)
+        p += 1
+        k = raw.band(c, 127)
+        if k < 32:
+            x = regs[k]
+        elseif k >= 64:
+            x = k - 64
+        else:
+            x = raw.sar(raw.shl(wide[0], 32), 32)
+            wide += 4
+            if k == 32: x += wide end
+            if k == 34: x = frame[x] end
+        end
+        out[0] = x
+        out += 8
+    end
+    k = raw.load8(at, 0)
+    if k > 127: out[0] = raw.shr(rt_frame(at), 40) end
+    return raw.data("cold")[raw.band(k, 127)]
 end
 
 # Called at the entry of a function that has no depth left. The error belongs to
@@ -70,6 +116,21 @@ end
 const SITES = 524288      # function numbers from here on are places in "sites"
 const LABELLED = 524287   # KIT_LABEL has the name
 
+# A number of the frame table at `p`: 7 bits in each byte. How many bytes, in the top byte.
+when rt_number(p):
+    x = 0
+    n = 0
+    k = 128
+    while k > 127:
+        k = raw.loadx8(p, n)
+        x += raw.shl(raw.band(k, 127), 7 * n)
+        n += 1
+    end
+    return x + raw.shl(n, 56)
+end
+
+const NUMBER = 72057594037927935     # the number itself
+
 # size + func * 2^20 + line * 2^40 for a return address; 0 when it is not known.
 when rt_frame(ret):
     if KIT_FRAME[0] != 0:
@@ -79,20 +140,66 @@ when rt_frame(ret):
     t = raw.data("frames")
     ret -= t + t[1]
     n = t[0]
-    # the first place that ends at or after `ret`
+    # the first group that ends at or after `ret`
     low = 0
     high = n
     while low < high:
         mid = raw.shr(low + high, 1)
-        end_ = raw.band(raw.shr(t[2 + raw.shr(mid, 1)], 32 * raw.band(mid, 1)), 4294967295)
-        if end_ < ret:
+        if raw.band(t[4 + mid], 4294967295) < ret:
             low = mid + 1
         else:
             high = mid
         end
     end
     if low == n: return 0 end
-    return t[2 + raw.shr(n + 1, 1) + low]
+    # native/ir.kv, `frame_words`, says what the bytes of a group mean.
+    p = t + raw.shr(t[4 + low], 32)
+    at = 0
+    if low > 0: at = raw.band(t[3 + low], 4294967295) end
+    size = 0
+    kind = 0
+    func = 0
+    site = 0
+    line = 0
+    while true:
+        k = raw.load8(p, 0)
+        p += 1
+        if k == 0:
+            k = rt_number(p)
+            p += raw.shr(k, 56)
+            k = raw.band(k, NUMBER)
+        end
+        at += k * t[3]
+        k = raw.load8(p, 0)
+        p += 1
+        if k > 0:
+            line += k - 128
+        else:
+            k = rt_number(p)
+            p += raw.shr(k, 56)
+            kind = raw.band(k, 1)
+            step = raw.shr(raw.band(k, NUMBER), 2)
+            if raw.band(k, 2) != 0: step = 0 - step end
+            if kind == 0: func += step else: site += step end
+            k = rt_number(p)
+            p += raw.shr(k, 56)
+            size = 8 * raw.band(k, NUMBER)
+            k = rt_number(p)
+            p += raw.shr(k, 56)
+            line = raw.band(k, NUMBER)
+        end
+        if at >= ret:
+            if kind == 0: k = func else: k = SITES + site end
+            return size + raw.shl(k, 20) + raw.shl(line, 40)
+        end
+    end
+end
+
+# The text object that half word `i` of the data item at `p` tells the distance to, or 0.
+when rt_near(p, i):
+    x = raw.sar(raw.shl(raw.load(p + 4 * i, 0), 32), 32)
+    if x == 0: return 0 end
+    return p + x
 end
 
 # The line of the innermost Kravo function above `a`.
@@ -111,9 +218,9 @@ end
 
 when rt_label(e):
     f = raw.band(raw.shr(e, 20), 1048575)
-    if f >= SITES: return raw.data("sites")[3 * (f - SITES)] end
+    if f >= SITES: return rt_near(raw.data("sites"), 3 * (f - SITES)) end
     if f == LABELLED: return KIT_LABEL[0] end
-    return raw.data("labels")[f]
+    return rt_near(raw.data("labels"), f)
 end
 
 # What called the code of `e` when that is a function that was put into another one:
@@ -121,8 +228,9 @@ end
 when rt_outer(e):
     f = raw.band(raw.shr(e, 20), 1048575)
     if f < SITES: return 0 end
-    s = raw.data("sites") + 24 * (f - SITES)
-    return raw.shl(s[1], 40) + raw.shl(s[2], 20)
+    s = raw.data("sites") + 12 * (f - SITES)
+    x = raw.load(s, 4)
+    return raw.shl(raw.band(x, 4294967295), 40) + raw.shl(raw.shr(x, 32), 20)
 end
 
 # Kravo functions on the stack above `a`.
@@ -206,14 +314,13 @@ end
 # The source line with this number, if the program has it.
 when rt_show_source(line):
     p = INFO[0][INFO_LINES]
-    n = INFO[0][INFO_NLINES]
+    n = 2 * INFO[0][INFO_NLINES]
     while n > 0:
-        if p[0] == line:
-            rt_show_line(line, p[1])
+        n -= 2
+        if raw.band(raw.load(p + 4 * n, 0), 4294967295) == line:
+            rt_show_line(line, rt_near(p, n + 1))
             return
         end
-        p += 16
-        n -= 1
     end
     if KIT_SOURCE[0] != 0:
         p = raw.calli(KIT_SOURCE[0], line)

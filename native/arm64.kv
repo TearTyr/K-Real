@@ -15,6 +15,7 @@ use bit
 use "./ir.kv"
 use "./ready.kv"
 use "./regalloc.kv" as ra
+use "./rtsig.kv"
 
 const ADD = 2332033024           # 8B000000
 const SUB = 3405774848           # CB000000
@@ -107,9 +108,11 @@ const FIX_PAGE = 2     # adrp
 const FIX_ADD = 3      # low 12 bits in an add
 const FIX_WORD = 4     # low 12 bits, as a multiple of 8, in a load or store
 const FIX_BYTE = 5     # low 12 bits in a load or store of a byte
+const FIX_COLD = 6     # lowest byte: the number of a function among those that never come back
+const FIX_FAR = 7      # 32 bits relative to the byte after them
 
 # What a fixup points at: a function, a data item, the state area, the float pool.
-const TO_CODE = 0      # -1 is the copy routine
+const TO_CODE = 0      # -1 is the copy routine, -2 the stub of cold calls
 const TO_DATA = 1
 const TO_STATE = 2
 const TO_POOL = 3
@@ -879,6 +882,14 @@ when plan_args(args, first):
 end
 
 when plan_call(v):
+    if is_cold(v):
+        u = []
+        for each a in ARG[v]:
+            if not is_const(a): u.add(a) end
+        end
+        USES[v] = u
+        return none
+    end
     W.calls[v] = true
     W.after[v] = true
     if OP[v] == "calli":
@@ -1529,7 +1540,90 @@ when note_return(line, size):
     ret_size.add(size)
 end
 
+# As in x64.kv. The bytes are filled up to whole instructions.
+when is_cold(v):
+    if cold_func < 0 or OP[v] != "call" or not cold_names.has(M.funcs[IMM[v]].name): return false end
+    for each a in ARG[v]:
+        if is_const(a):
+            if OP[a] != "daddr" and not (OP[a] == "iconst" and IMM[a] >= -2147483648 and IMM[a] <= 2147483647): return false end
+        end
+    end
+    return true
+end
+
+# The return address must be in the frame while an error is reported. Gives the size of
+# the frame for `note_return`.
+when keep_link():
+    if not lr_saved:
+        if frame_words == 0:
+            push_link()
+            return 8
+        end
+        move(63 + frame_words, LR)
+    end
+    return 8 * frame_words - 8
+end
+
+when put_bytes(bytes):
+    while len(bytes) % 4 != 0: bytes.add(0) end
+    i = 0
+    while i < len(bytes):
+        buf.add(bytes[i] + 256 * bytes[i + 1] + 65536 * bytes[i + 2] + 16777216 * bytes[i + 3])
+        i += 4
+    end
+end
+
+when emit_cold(v):
+    args = ARG[v]
+    n = len(args)
+    place = 0
+    if n > 1 and OP[args[n - 1]] == "iconst" and IMM[args[n - 1]] == bit.shr(F.pos[v], 10):
+        place = 128
+        n -= 1
+    end
+    size = keep_link()
+    call_code(-2)
+    note_return(F.pos[v], size)
+    fixup(FIX_COLD, TO_CODE, IMM[v], 0)
+    bytes = [place]
+    wide = []
+    i = 0
+    while i < n:
+        a = args[i]
+        i += 1
+        last = 0
+        if i == n: last = 128 end
+        if not is_const(a):
+            if LOC[a] < 32:
+                bytes.add(last + LOC[a])
+            else:
+                bytes.add(last + 34)
+                wide.add(LOC[a] - 64)
+                wide.add(-1)
+            end
+        elseif OP[a] == "daddr":
+            bytes.add(last + 32)
+            wide.add(0)
+            wide.add(IMM[a])
+        elseif IMM[a] >= 0 and IMM[a] < 64:
+            bytes.add(last + 64 + IMM[a])
+        else:
+            bytes.add(last + 33)
+            wide.add(bit.band(IMM[a], 4294967295))
+            wide.add(-1)
+        end
+    end
+    put_bytes(bytes)
+    i = 0
+    while i < len(wide):
+        if wide[i + 1] >= 0: fixup(FIX_FAR, TO_DATA, wide[i + 1], 0) end
+        buf.add(wide[i])
+        i += 2
+    end
+end
+
 when emit_call(v):
+    if is_cold(v): return emit_cold(v) end
     keep_around(W.save[v])
     args = ARG[v]
     if OP[v] == "calli":
@@ -1789,7 +1883,7 @@ when emit_function():
     for each b in W.order:
         for each v in F.blocks[b].insts:
             o = OP[v]
-            if o == "call" or o == "calli" or o == "stackcall": calls = true end
+            if o == "call" and not is_cold(v) or o == "calli" or o == "stackcall": calls = true end
             if o == "savedsp": keeps = true end
             if o == "copy" or o == "retslot": copies = true end
             if o == "trypush": tries += 1 end
@@ -1907,7 +2001,7 @@ when emit_function():
             buf.add(LDR + 2 * 1024 + p * 32 + T3)
             buf.add(ADDI + T1 * 32 + SP)
             buf.add(BR + T3 * 32)
-        else:
+        elseif not ends_in_call(k):
             # Never reached.
             buf.add(BRK)
         end
@@ -1918,22 +2012,20 @@ when emit_function():
     i = 0
     while i < len(trap_ids):
         bind(trap_ids[i + 1])
-        size = 8 * frame_words - 8
-        if not lr_saved:
-            # The return address must be in the frame while the error is reported.
-            if frame_words == 0:
-                push_link()
-                size = 8
-            else:
-                move(63 + frame_words, LR)
-            end
-        end
-        mov_ri(0, trap_ids[i])
-        if trap_func >= 0:
+        size = keep_link()
+        t = M.traps[trap_ids[i]]
+        if cold_func >= 0:
+            call_code(-2)
+            note_return(t.line * 1024 + t.col, size)
+            fixup(FIX_COLD, TO_CODE, M.func_index["rt_trap_at"], 0)
+            put_bytes([128, 192 + rtsig.trap_number(t.kind)])
+        elseif trap_func >= 0:
+            mov_ri(0, rtsig.trap_word(t))
             call_code(trap_func)
-            note_return(M.traps[trap_ids[i]].line * 1024 + M.traps[trap_ids[i]].col, size)
+            note_return(t.line * 1024 + t.col, size)
         else:
             # No runtime (tests): exit with the trap id as status.
+            mov_ri(0, trap_ids[i])
             mov_ri(8, 94)
             buf.add(SVC)
         end
@@ -1962,12 +2054,32 @@ end
 
 trap_func = -1
 deep_func = -1
+cold_func = -1       # these as in x64.kv
+cold_names = {}
+cold = []
+cold_number = {}
+
+when number_of(f):
+    if not cold_number.has("{f}"):
+        cold_number["{f}"] = len(cold)
+        cold.add(f)
+        assert len(cold) < 128, "too many functions that never come back"
+    end
+    return cold_number["{f}"]
+end
 
 # The index of a runtime function, or -1 when the module does not have it (tests).
 when body_of(m, name):
     at = m.func_index.get(name, -1)
     if at >= 0 and len(m.funcs[at].blocks) == 0: return -1 end
     return at
+end
+
+# Is the last thing in the block a call that does not come back?
+when ends_in_call(k):
+    if len(k.insts) == 0: return false end
+    v = k.insts[len(k.insts) - 1]
+    return OP[v] == "call" and rtsig.NO_RETURN.has(M.funcs[IMM[v]].name)
 end
 
 when emit_branch(cc, yes, no, next):
@@ -2040,6 +2152,7 @@ when append_function(index):
     i = 0
     while i < len(fix_at):
         fixups.add([base + fix_at[i], fix_kind[i], fix_space[i], fix_to[i], fix_add[i]])
+        if fix_kind[i] == FIX_COLD: number_of(fix_to[i]) end
         i += 1
     end
     i = 0
@@ -2106,6 +2219,27 @@ COPY = [
     941778960, 3053453218, 3596551104
 ]
 
+# What cold calls call, as in x64.kv:
+#   sub sp, sp, 288; stp x0, x1, [sp, 32] ... str x30, [sp, 272]; add x0, sp, 32; bl rt_cold;
+#   mov x16, x0; ldp x0, x1, [sp]; ldp x2, x3, [sp, 16]; ldr x30, [sp, 272]; add sp, sp, 288; br x16
+when emit_stub():
+    buf.add(SUBI + 288 * 1024 + SP * 33)
+    r = 0
+    while r < 30:
+        buf.add(STP + (4 + r) * 32768 + (r + 1) * 1024 + SP * 32 + r)
+        r += 2
+    end
+    buf.add(STR + 34 * 1024 + SP * 32 + LR)
+    buf.add(ADDI + 32 * 1024 + SP * 32)
+    call_code(cold_func)
+    move(T1, 0)
+    buf.add(LDP + 1024 + SP * 32)
+    buf.add(LDP + 2 * 32768 + 3 * 1024 + SP * 32 + 2)
+    buf.add(LDR + 34 * 1024 + SP * 32 + LR)
+    buf.add(ADDI + 288 * 1024 + SP * 33)
+    buf.add(BR + T1 * 32)
+end
+
 when compile(m):
     code = []
     fixups = []
@@ -2114,6 +2248,10 @@ when compile(m):
     pool_index = {}
     trap_func = body_of(m, "rt_trap")
     deep_func = body_of(m, "rt_deep")
+    cold_func = body_of(m, "rt_cold")
+    cold_names = rtsig.cold_names()
+    cold = []
+    cold_number = {}
     starts = []
     # Entry. The addresses in the data get the place where the program was loaded:
     #   next: ldr w3, [x0], 4; cmn w3, 1; b.eq done; ldr x4, [x1, x3]; add x4, x4, x2;
@@ -2155,7 +2293,13 @@ when compile(m):
     align_code(4)
     copy_at = len(code)
     for each x in COPY: code.add(x) end
-    return {code: code, fixups: fixups, starts: starts, copy_at: copy_at, calls: calls_out, pool: pool, size: 4 * len(code)}
+    cold_at = len(code)
+    if cold_func >= 0:
+        reset()
+        emit_stub()
+        append_function(0)
+    end
+    return {code: code, fixups: fixups, starts: starts, copy_at: copy_at, cold_at: cold_at, cold: cold, calls: calls_out, pool: pool, size: 4 * len(code)}
 end
 
 # --- the ready-made runtime (native/ready.kv) ---
@@ -2186,7 +2330,10 @@ when parts(c, m):
             space = {"0": ready.CODE, "1": ready.DATA, "2": ready.STATE, "3": ready.POOL}["{x[2]}"]
             to = x[3]
             if space == ready.POOL: to = c.pool[to] end
-            fixes.add([x[0] - start, x[1], space, to, x[4]])
+            kind = x[1]
+            if kind == FIX_COLD: kind = ready.COLD end
+            if space == ready.CODE and to == -2: kind = ready.STUB end
+            fixes.add([x[0] - start, kind, space, to, x[4]])
         end
         rets = []
         while k < len(c.calls) and c.calls[k][2] == f.index:
@@ -2216,9 +2363,24 @@ when append_ready(f):
     for each x in f.ready.fixups:
         to = x[3]
         if x[2] == ready.POOL: to = pool_slot(to) end
-        fixups.add([base + x[0], x[1], [TO_CODE, TO_DATA, TO_STATE, TO_POOL][x[2]], to, x[4]])
+        kind = x[1]
+        if kind == ready.STUB: kind = FIX_CALL end
+        if kind == ready.COLD:
+            kind = FIX_COLD
+            number_of(to)
+        end
+        fixups.add([base + x[0], kind, [TO_CODE, TO_DATA, TO_STATE, TO_POOL][x[2]], to, x[4]])
     end
     for each x in f.ready.calls: calls_out.add([4 * base + x[0], x[1], f.index, 0]) end
+end
+
+# For each of the n data items: does the code name it?
+when items_used(c, n):
+    out = ra.filled(n, false)
+    for each x in c.fixups:
+        if x[2] == TO_DATA and x[3] >= 0: out[x[3]] = true end
+    end
+    return out
 end
 
 # Address of a function relative to the code.
@@ -2235,8 +2397,12 @@ when patch(c, at):
         kind = x[1]
         space = x[2]
         to = x[3]
+        if kind == FIX_COLD:
+            out[p] = out[p] + cold_number["{to}"]
+            continue
+        end
         if space == TO_CODE:
-            if to < 0: v = c.copy_at else: v = c.starts[to] end
+            if to == -2: v = c.cold_at elseif to < 0: v = c.copy_at else: v = c.starts[to] end
             assert v >= 0, "arm64: call to a function without a body"
             if kind == FIX_CALL:
                 out[p] = out[p] + bit.band(v - p, 67108863)
@@ -2256,7 +2422,9 @@ when patch(c, at):
             v = 0
         end
         v += x[4]
-        if kind == FIX_PAGE:
+        if kind == FIX_FAR:
+            out[p] = bit.band(v - (base + 4 * p + 4), 4294967295)
+        elseif kind == FIX_PAGE:
             d = bit.shr(v, 12) - bit.shr(base + 4 * p, 12)
             out[p] = out[p] + bit.band(d, 3) * 536870912 + bit.band(bit.shr(d, 2), 524287) * 32
         elseif kind == FIX_WORD:

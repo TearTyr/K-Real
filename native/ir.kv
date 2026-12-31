@@ -81,8 +81,9 @@ end
 model Module:
     funcs
     func_index     # name -> index
-    # list of {words, relocs}; reloc: [word index, "f" or "d", target]. The word
-    # becomes the address of the function or data item plus the word's own value.
+    # list of {words, relocs}; reloc: [word index, "f" or "d", target], or [half word, "r",
+    # target]: those 32 bits say how far the item is from this one. The word becomes the
+    # address of the function or data item plus the word's own value.
     data
     traps          # list of {kind, line, col}
     # inlined calls: list of {func, line, outer, home}. Code whose place has column
@@ -229,25 +230,117 @@ when frame_owner(func, pos):
     return bit.shl(func, 20) + bit.shl(bit.shr(pos, 10), 40)
 end
 
-# The words of the frame table. `rows` has, in order, the distance of each return address
-# from some base, and its upper part above with the size of the frame: 0 where a walk up
-# the stack ends, as it does at the first row. The caller fills in word 1, the base.
-when frame_words(rows):
+# Whole numbers from 0 on as bytes: 7 bits in each, the lowest first; 128 more: another follows.
+when add_number(out, x):
+    while x > 127:
+        out.add(128 + bit.band(x, 127))
+        x = bit.shr(x, 7)
+    end
+    out.add(x)
+end
+
+when word_of(bytes, at):
+    w = 0
+    k = 0
+    while k < 8 and at + k < len(bytes):
+        w = bit.bor(w, bit.shl(bytes[at + k], 8 * k))
+        k += 1
+    end
+    return w
+end
+
+# Values of 32 bits as words.
+when pairs(halves):
+    out = []
+    i = 0
+    while i < len(halves):
+        w = halves[i]
+        if i + 1 < len(halves): w = bit.bor(w, bit.shl(halves[i + 1], 32)) end
+        out.add(w)
+        i += 2
+    end
+    return out
+end
+
+const GROUP = 64        # places that start over together, so that a search is short
+
+# The words of the frame table; docs/NATIVE.md, "Frame table", has its form. `rows` has, in
+# order, the distance of each return address from some base, and its upper part above with
+# the size of the frame: 0 where a walk up the stack ends, as it does at the first row. The
+# distances are multiples of `unit`, 1 or 4. The caller fills in word 1, the base.
+when frame_words(rows, unit):
     runs = []
+    biggest = 0
     for each r in rows:
         assert r[0] < 4294967296, "too much code for the frame table"
         # Neighbours that say the same share a place, which ends at the last one.
         if len(runs) > 0 and runs[-1][1] == r[1]: runs[-1] = r else: runs.add(r) end
+        size = bit.band(r[1], 1048575)
+        if size > biggest: biggest = size end
     end
-    out = [len(runs), 0]
+    n = bit.shr(len(runs) + GROUP - 1, 6)
+    out = [n, 0, biggest, unit]
+    bytes = []
+    first = 8 * (4 + n)
+    place = 0
+    size = 0
+    line = 0
+    owners = [0, 0]
+    was = 0
     i = 0
     while i < len(runs):
-        w = runs[i][0]
-        if i + 1 < len(runs): w = bit.bor(w, bit.shl(runs[i + 1][0], 32)) end
-        out.add(w)
-        i += 2
+        if i % GROUP == 0:
+            last = i + GROUP - 1
+            if last >= len(runs): last = len(runs) - 1 end
+            out.add(bit.bor(runs[last][0], bit.shl(first + len(bytes), 32)))
+            size = 0
+            line = 0
+            owners = [0, 0]
+        end
+        far = runs[i][0] - place
+        if unit == 4: far = bit.shr(far, 2) end
+        place = runs[i][0]
+        if far > 0 and far < 256:
+            bytes.add(far)
+        else:
+            bytes.add(0)
+            add_number(bytes, far)
+        end
+        e = runs[i][1]
+        new_size = bit.band(e, 1048575)
+        owner = bit.band(bit.shr(e, 20), 1048575)
+        kind = 0
+        if owner >= 524288:
+            kind = 1
+            owner -= 524288
+        end
+        step = bit.shr(e, 40) - line + 128
+        if i % GROUP != 0 and new_size == size and owner == owners[kind] and kind == was and step > 0 and step < 256:
+            bytes.add(step)
+        else:
+            assert bit.band(new_size, 7) == 0, "a frame of {new_size} bytes"
+            bytes.add(0)
+            back = 0
+            d = owner - owners[kind]
+            if d < 0:
+                back = 2
+                d = 0 - d
+            end
+            add_number(bytes, 4 * d + back + kind)
+            add_number(bytes, bit.shr(new_size, 3))
+            add_number(bytes, bit.shr(e, 40))
+        end
+        size = new_size
+        owners[kind] = owner
+        was = kind
+        line = bit.shr(e, 40)
+        i += 1
     end
-    for each r in runs: out.add(r[1]) end
+    i = 0
+    while i < len(bytes):
+        out.add(word_of(bytes, i))
+        i += 8
+    end
     return out
 end
 
