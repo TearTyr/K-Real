@@ -261,6 +261,7 @@ model Flow:
     unsure                  # those that an earlier round of a loop may have set
     errors
     known                   # those that are set by now
+    breaks = []             # what was known at each `break` of the innermost loop
 
     when read(name, line):
         if self.locals.has(name) and not self.unsure.has(name) and not self.known.has(name):
@@ -328,10 +329,24 @@ model Flow:
             self.known[s.a] = true
         elseif k == "ForEach":
             self.loop(s.c, s.a)
+        elseif k == "While" and s.a.kind == "Bool" and s.a.a:
+            return self.forever(s.b)
         elseif k == "Repeat" or k == "While":
             self.loop(s.b, none)
+        elseif k == "Break":
+            self.breaks.add(copy(self.known))
         end
         return k in ["Raise", "Return", "Break", "Continue"]
+    end
+
+    # `while true:` always runs, and only a `break` leads out of it.
+    when forever(body):
+        outside = self.breaks
+        self.breaks = []
+        self.loop(body, none)
+        ends = self.breaks
+        self.breaks = outside
+        return self.go_on(ends)
     end
 
     when loop(body, name):

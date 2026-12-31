@@ -73,6 +73,27 @@ when f(xs):
 end
 --- check [1]
 CompileError at line 5:1 — 'p' may be used before it is set (use-before-set)
+=== set in a loop that always runs
+when f(xs):
+    while true:
+        p = xs.pop()
+        if p > 1: break end
+    end
+    return p
+end
+--- check
+OK: a.kv
+=== use-before-set after a way out of such a loop
+when f(xs):
+    while true:
+        if len(xs) == 0: break end
+        p = xs.pop()
+        if p > 1: break end
+    end
+    return p
+end
+--- check [1]
+CompileError at line 7:1 — 'p' may be used before it is set (use-before-set)
 === use-before-set after try
 when f():
     try:

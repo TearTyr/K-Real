@@ -190,7 +190,7 @@ when module_of(source, path, opts):
     m = none
     try: m = lower.program(r.program, opts)
     catch e:
-        if e.ends_with(infer.NO_SUPPORT): raise "{REFUSED}{plain(e)}" end
+        if e.ends_with(infer.NO_SUPPORT) or e.contains(": {infer.NO_MODULE}"): raise "{REFUSED}{plain(e)}" end
         raise "internal error: {e}"
     end
     globals = m.state
