@@ -4,3 +4,4 @@ __pycache__/
 *.wasm
 .DS_Store
 /.ci-artifacts
+crates/kreal-wasm/Cargo.lock
