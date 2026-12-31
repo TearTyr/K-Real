@@ -444,6 +444,7 @@ end
 
 # Puts the bytes of the list into the builder; how many.
 when rt_sb_numbers(list, line):
+    n = 0
     good = rt_kind(list) == K_LIST
     if good:
         n = list[1]

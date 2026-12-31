@@ -950,6 +950,7 @@ end
 when rt_copy_start(share, line):
     c = rt_child_place(line)
     rt_flush()
+    fd = -1
     r = rt_pipe(FDS)
     if r == 0:
         fd = rt_memory_file(1)
