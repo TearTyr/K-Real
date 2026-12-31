@@ -1,0 +1,5 @@
+when d(a, b): return a / b end
+print d(6, 3)
+print d(7, 2)
+print d(-7, 2)
+print d(1, 0)

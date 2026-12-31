@@ -1,0 +1,7 @@
+total = 1
+when f():
+    print total
+    return later
+end
+print f()
+later = 2

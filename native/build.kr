@@ -1,0 +1,94 @@
+# The native compiler: turns a K-Real program into an executable of its own.
+#
+#   kreal run --allow-fs native/build.kr -- app.kr -o app
+#
+#   -o FILE            where to write (default: the program's name without .kr)
+#   --target NAME      x64 (default) or arm64
+#   --emit ir          print the intermediate form instead
+#   --allow-fs         the program may read and write files
+#   --allow-env        the program may read environment variables
+
+use sys
+use sys.fs
+use "../compiler/bundler.kr"
+use "./ir.kr"
+use "./lower.kr"
+use "./rawlower.kr"
+use "./elf.kr"
+
+const USAGE = "usage: kreal run --allow-fs native/build.kr -- FILE.kr [-o OUT] [--target x64|arm64] [--emit ir] [--allow-fs] [--allow-env]"
+
+when read_source(path):
+    try: return {source: fs.read(path), error: none}
+    catch e: return {source: none, error: "Cannot read '{path}'"} end
+end
+
+when fail(message):
+    sys.eprint("native: {message}")
+    sys.exit(1)
+end
+
+# An error text without the "[line:N] " the VM puts in front.
+when plain(e):
+    if e.starts_with("[line:"): return e.slice(len(e.split("] ")[0]) + 2) end
+    return e
+end
+
+# The module of a program with everything it needs from the runtime.
+when compile(source, path, opts):
+    r = bundler.compile_bundle(source, path, read_source)
+    if r.error is not none: raise "{r.error}" end
+    m = lower.program(r.program, opts)
+    rawlower.add_runtime(m)
+    return m
+end
+
+when main():
+    path = none
+    out = none
+    emit = "elf"
+    flags = 0
+    arch = "x64"
+    args = sys.args()
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if (a == "-o" or a == "--target" or a == "--emit") and i + 1 < len(args):
+            i += 1
+            if a == "-o":
+                out = args[i]
+            elseif a == "--target":
+                arch = args[i]
+            else:
+                emit = args[i]
+            end
+        elseif a == "--allow-fs":
+            flags += 1
+        elseif a == "--allow-env":
+            flags += 2
+        elseif path is none and not a.starts_with("-"):
+            path = a
+        else:
+            fail(USAGE)
+        end
+        i += 1
+    end
+    if path is none or arch != "x64" and arch != "arm64" or emit != "elf" and emit != "ir": fail(USAGE) end
+    if out is none:
+        out = path.replace(".kr", "")
+        if out == path: out = path + ".out" end
+    end
+    src = read_source(path)
+    if src.error is not none: fail(src.error) end
+    m = none
+    try: m = compile(src.source, path, {arch: arch, flags: flags, source: src.source})
+    catch e: fail("{path}: {plain(e)}") end
+    if emit == "ir":
+        sys.write(ir.show_module(m))
+        return
+    end
+    rawlower.finish(m)
+    fs.write_bytes(out, elf.write(m, arch))
+end
+
+main()

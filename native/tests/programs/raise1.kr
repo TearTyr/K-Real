@@ -1,0 +1,6 @@
+when f(n):
+    if n > 2: raise "too big" end
+    return n
+end
+print f(1)
+print f(3)

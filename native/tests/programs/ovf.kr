@@ -1,0 +1,3 @@
+when f(n): return n * 3037000500 end
+print f(5)
+print f(3037000500)

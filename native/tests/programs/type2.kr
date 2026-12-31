@@ -1,0 +1,4 @@
+x = 5
+if x > 3: x = "hi" end
+print x
+print x - 1

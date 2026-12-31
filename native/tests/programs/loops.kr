@@ -1,0 +1,18 @@
+total = 0
+for each i in range(10):
+    if i == 3: continue end
+    if i == 8: break end
+    total += i
+end
+print total
+repeat 4 times: total -= 1 end
+print total
+for each i in range(-3, 3): print i end
+n = 0
+while true:
+    n += 1
+    if n * n > 200: break end
+end
+print n
+print not (n > 3) or n == 15 and total != 2
+print n > 3 and n < 5

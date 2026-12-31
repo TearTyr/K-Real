@@ -1,0 +1,9 @@
+when f(a, b = 10, c = true):
+    if c: return a + b end
+    return a - b
+end
+print f(1)
+print f(1, 2)
+print f(1, 2, false)
+print f(1, c: false)
+print f(1, d: false)

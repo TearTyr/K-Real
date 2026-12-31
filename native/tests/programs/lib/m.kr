@@ -1,0 +1,7 @@
+count = 0
+const LIMIT = 12
+when bump(n = 1):
+    count += n
+    return count
+end
+print "loaded"

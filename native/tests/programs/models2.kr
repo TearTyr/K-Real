@@ -1,0 +1,19 @@
+model A:
+    v
+    when area(self): return self.v * 2 end
+end
+model B:
+    v
+    when area(self): return self.v + 100 end
+end
+when area(s): return s.area() end
+print area(A(4))
+print area(B(4))
+when pick(i):
+    if i % 2 == 0: return A(i) end
+    return B(i)
+end
+t = 0
+for each i in range(10): t += pick(i).area() end
+print t
+print A(1, 2)

@@ -1,0 +1,6 @@
+when down(n):
+    if n == 0: return 0 end
+    return down(n - 1) + 1
+end
+print down(9998)
+print down(9999)

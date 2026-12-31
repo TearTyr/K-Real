@@ -1,0 +1,21 @@
+when counter(start):
+    n = start
+    when step(by):
+        n += by
+        return n
+    end
+    return step
+end
+a = counter(10)
+b = counter(100)
+print a(1)
+print a(2)
+print b(5)
+print a(3)
+when adder(k): return when(x): return x + k end end
+f = adder(7)
+print f(3)
+when apply(g, x): return g(x) end
+print apply(f, 1)
+print apply(when(y): return y * y end, 9)
+print apply(adder(1), 9223372036854775807)

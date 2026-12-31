@@ -89,14 +89,43 @@ A runtime error is catchable, so it unwinds the stack.
   entry, gives it back on return, and calls `rt_deep` when none is left. Lowering
   marks every function that can be reached from a recursive one. Runtime functions
   are never counted.
-- A call's `pos` is its line and column. The backend writes a frame table as data:
-  for every return address, the frame size, function name and call line. The runtime
-  uses it to print the call trace of an uncaught error, so calls cost nothing extra.
+- A call's `pos` is its line and column. The backend writes a frame table as data
+  (below), which the runtime uses to print the call trace of an uncaught error, so
+  calls cost nothing extra.
 - At start the backend's entry code calls `m.entry` with the address of the
   kernel's argument block. The runtime then reserves a large stack with a guard
   page and continues on it with `stackcall f sp arg`.
+- `retslot` gives the address of the word that holds this function's own return
+  address. A function that uses it is never inlined.
 - `savedsp` stores every callee-saved register in the frame and gives the stack
   pointer, so the collector can scan from there to the base.
+
+### Frame table
+
+If `m.named` has `"frames"`, the backend replaces the words of that data item with
+`n`, then for each of the `n` return addresses of a `call`, `calli`, `rt_trap` or
+`rt_deep` call, sorted by address, two words:
+
+1. the return address minus the address of the table, so the table is the same
+   wherever the program is loaded;
+2. `size + func * 2^20 + line * 2^40`. `func` is the function's index in `m.funcs`,
+   `line` is `pos / 1024` of the call (for a trap, its line).
+
+`size` is the distance from the stack pointer, as it is when the callee has returned,
+to the word that holds the function's own return address. The caller's stack pointer
+is always one word above that one. So ARM64 keeps the link register in the top word of
+the frame, and walking looks the same on both.
+
+- A function's `label` is its name in the trace. Runtime functions have none and are
+  not shown.
+- `rt_deep` is called from the entry of the function that has no depth left. The trace
+  leaves that function out, as the VM does.
+- Inlining a runtime function: calls in it with `pos` 0 get the `pos` of the call that
+  is replaced. Inlining a labelled function that can fail or call would lose a line of
+  the trace, so it must not be done.
+
+`m.named` also has `"labels"`: per function a pointer to its label as a text object, or 0.
+`rawlower.finish(m)` fills it after the optimizer and before the backend.
 
 ## Values
 
@@ -112,6 +141,10 @@ functions per argument type where that keeps a hot path unboxed.
 A tagged word: lowest bit 1 is a 63-bit int (value in the upper bits); lowest
 three bits 0 is a pointer; `unset` 2, `none` 10, `false` 18, `true` 26. Floats
 and ints that need 64 bits are boxed when they must be `any`.
+
+The bytes of a text start at a multiple of 8, and the rest of their last word may be
+read. `ir.add_text(m, s)` makes a constant text; `ir.state_place(m, name, bytes)`
+reserves state memory.
 
 Every object starts with one header word: bits 0–7 kind, 8–15 element kind or
 flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
@@ -142,6 +175,29 @@ one rule: **the start address of an object must stay in a register or slot while
 the object, or an address inside it, is in use across a call.** The optimizer
 must not keep only `p + off` alive across a call.
 
+`keep v` makes no code. It means that `v` is still needed at this point, so it is in
+a register or slot until here. The last pass of the optimizer (`keep_bases`) adds
+it where the use of an inner address comes after a call, so lowering need not.
+
+### Alias classes
+
+Lowering can tell the optimizer that two memory ops cannot touch the same place, so
+that a list's length and address stay in registers while its elements are written.
+The `pos` of `load*`, `store*` and `copy` is a number from 0 to 31 (`!4` in the text
+form):
+
+| Class | Meaning |
+|---|---|
+| 0 | anything; raw runtime code always uses this |
+| 1–13 | a field of an object of this kind (`K_LIST` 4, ...). The address operand must be the object's start, with `imm` the offset |
+| 14 | the header word of an object of any kind, always read and written with this class |
+| 16–20 | an element of a list with element kind 0–4 |
+| 21 | the bytes of a text |
+| 22 | a global variable (`saddr`) |
+
+Rules: accesses with two different classes, both not 0, never touch the same byte.
+Two accesses with the same class from 1 to 15 and different offsets do not either.
+
 ## Runtime in K-Real
 
 `native/rt/*.kr` is ordinary K-Real syntax in a small subset: whole numbers,
@@ -169,4 +225,24 @@ Only runtime functions that a program reaches are compiled into it.
 | Part | State |
 |---|---|
 | IR, text form, checker | works (`kreal test native/ir.kr`) |
-| Everything else | not started |
+| x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
+| Numbers, bools, functions, closures, models, loops, `try`, overflow, call depth | work, with the VM's output, error text and exit code |
+| Lists, maps, text functions, values of unclear type | being built; refused for now (`7 / 2` counts: `/` gives an int or a float) |
+| Optimizer | not started |
+| Compiling itself | not started |
+
+```bash
+python3 native/tests/native.py --kreal target/release/kreal             # programs in native/tests/programs
+python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # random programs
+```
+
+First numbers (31 December 2026, x86-64, least CPU time in ms, no optimizer yet). Only these four of the 12 comparison programs build so far, and they are the simple ones:
+
+| Program | VM | Native | Blood 0.0.28 | C (Clang -O3) |
+|---|---:|---:|---:|---:|
+| `fib` 33 | 295.6 | 18.1 | 17.5 | 17.8 |
+| `loop_fn` 10 x 1,000,000 | 183.7 | 14.4 | 8.5 | 9.0 |
+| `loop_top` 10,000,000 | 273.6 | 13.8 | 14.0 | 13.9 |
+| `float_math` 1,000,000 | 25.2 | 2.0 | 2.9 | 2.9 |
+
+A "hello" program is 8 KB (Blood 82.6 KB, C 14.5 KB) and compiles in about 0.12 s on the VM.

@@ -1,0 +1,840 @@
+# Lowers the runtime (native/rt/*.kr) to IR. The files are ordinary K-Real syntax
+# in the small `raw` subset of docs/NATIVE.md; the self-hosted front end turns
+# them into bytecode, and this file turns that into IR.
+#
+#   lib = library(files)              files: list of [name, source text]
+#   add_functions(lib, m, names)      adds functions and all they reach
+#   finish(m)                         tables that need the finished module
+#
+# The subset: whole numbers, `if`, `while`, `return`, `and`, `or`, `not`, calls to
+# other runtime functions by name (no imports: all files share one name space),
+# top-level `const`. A value is one word. `+ - *` wrap, `/` and `%` are
+# `sdiv` and `srem`, comparisons are signed. `p[i]` is the word at address p + 8 * i.
+# "text {x}" makes a new text object; x is the address of a text object.
+#
+# raw.<name>(...) is the IR op of that name, with floats passed as bits. Others:
+#   raw.load(p, off), load8         raw.loadx(p, i), loadx8, or with a last `off`
+#   raw.store(p, off, v), store8    raw.storex(p, i, v), storex8, or (p, i, off, v)
+#   raw.text("...")                 a constant text object
+#   raw.state("name", bytes)        zeroed memory of the program, one per name
+#   raw.data("name")                a data item with a fixed meaning (`m.named`)
+#   raw.table([...])                constant words (top-level `const` only)
+#   raw.faddr("name")               address of a runtime function
+#   raw.arch()                      0 on x86-64, 1 on ARM64
+#   raw.unwind(record), raw.dead()  end the path; the code after them is dropped
+
+use bit
+use sys.fs
+use "../compiler/lexer.kr"
+use "../compiler/parser.kr"
+use "../compiler/codegen.kr"
+use "./ir.kr"
+use "./ssabuild.kr"
+use "./rtsig.kr"
+
+BIN = {
+    "18": "add", "19": "sub", "20": "mul", "21": "sdiv", "22": "srem",
+    "24": "eq", "25": "ne", "26": "lt", "27": "gt", "28": "le", "29": "ge",
+    "40": "add", "41": "sub", "42": "lt", "43": "le", "44": "gt", "45": "ge"
+}
+
+MEMORY = {
+    load: [2, 0], load8: [2, 0], store: [3, 1], store8: [3, 1],
+    loadx: [3, 0], loadx8: [3, 0], storex: [4, 1], storex8: [4, 1]
+}
+
+# Names the runtime files may use without defining them.
+SHARED = {
+    ANY: rtsig.ANY, INT: rtsig.INT, FLOAT: rtsig.FLOAT, BOOL: rtsig.BOOL, PTR: rtsig.PTR,
+    K_FLOAT: rtsig.K_FLOAT, K_INT: rtsig.K_INT, K_TEXT: rtsig.K_TEXT, K_LIST: rtsig.K_LIST,
+    K_MAP: rtsig.K_MAP, K_MODEL: rtsig.K_MODEL, K_FN: rtsig.K_FN, K_CELL: rtsig.K_CELL,
+    K_BUF: rtsig.K_BUF, K_WORDS: rtsig.K_WORDS, K_BUILTIN: rtsig.K_BUILTIN,
+    K_MODULE: rtsig.K_MODULE, K_MODEL_DEF: rtsig.K_MODEL_DEF,
+    T_UNSET: rtsig.T_UNSET, T_NONE: rtsig.T_NONE, T_FALSE: rtsig.T_FALSE, T_TRUE: rtsig.T_TRUE,
+    INFO_TRAPS: rtsig.INFO_TRAPS, INFO_MODELS: rtsig.INFO_MODELS, INFO_NMODELS: rtsig.INFO_NMODELS,
+    INFO_GLOBALS: rtsig.INFO_GLOBALS, INFO_NGLOBALS: rtsig.INFO_NGLOBALS,
+    INFO_LINES: rtsig.INFO_LINES, INFO_NLINES: rtsig.INFO_NLINES, INFO_FLAGS: rtsig.INFO_FLAGS,
+    INFO_MEMORY: rtsig.INFO_MEMORY,
+    MODEL_NAME: rtsig.MODEL_NAME, MODEL_NFIELDS: rtsig.MODEL_NFIELDS,
+    MODEL_FLAGS: rtsig.MODEL_FLAGS, MODEL_FIELDS: rtsig.MODEL_FIELDS
+}
+
+model Library:
+    funcs = {}       # name -> {fn, prog, file}
+    consts = {}      # name -> int, text, {place, bytes} or {table, words}
+end
+
+when bad(file, line, what):
+    raise "{file}:{line}: {what}"
+end
+
+# --- reading the files ---
+
+when library(files):
+    lib = Library()
+    for each k in SHARED: lib.consts[k] = SHARED[k] end
+    for each f in files: add_file(lib, f[0], f[1]) end
+    return lib
+end
+
+# `traced`: its functions show up in call traces, as K-Real functions do (tests).
+when add_file(lib, file, source, traced = false):
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: raise "{file}: {lexed.error}" end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none: raise "{file}: {parsed.error}" end
+    compiled = codegen.compile_program(parsed.stmts)
+    if compiled.error is not none: raise "{file}: {compiled.error}" end
+    prog = compiled.program
+    fn = prog.funcs[prog.entry_func]
+    regs = []
+    ip = 0
+    n = len(fn.code)
+    while ip < n:
+        w = fn.code[ip]
+        line = fn.spans[ip].line
+        op = bit.band(w, 255)
+        a = bit.band(bit.shr(w, 8), 255)
+        b = bit.band(bit.shr(w, 16), 255)
+        c = bit.band(bit.shr(w, 24), 255)
+        bx = bit.shr(w, 16)
+        while len(regs) <= a: regs.add(0) end
+        if op == codegen.OP_LOAD_K:
+            k = prog.consts[bx]
+            regs[a] = k.value
+            if k.kind == "Fn": regs[a] = {fn: k.value} end
+            if k.kind == "Bool":
+                regs[a] = 0
+                if k.value: regs[a] = 1 end
+            end
+        elseif op == codegen.OP_IMPORT:
+            if prog.consts[fn.code[ip + 1]].value != "raw": bad(file, line, "only `use raw` is allowed here") end
+        elseif op == codegen.OP_LOAD_G:
+            name = prog.global_names[bx]
+            if name == "raw":
+                regs[a] = {raw: true}
+            elseif lib.consts.has(name):
+                regs[a] = lib.consts[name]
+            else:
+                bad(file, line, "unknown constant '{name}' (it may be defined in a later file)")
+            end
+        elseif op == codegen.OP_STORE_G or op == codegen.OP_STORE_CONST_G:
+            name = prog.global_names[bx]
+            v = regs[a]
+            if lib.consts.has(name) or lib.funcs.has(name): bad(file, line, "'{name}' is defined twice") end
+            if type_of(v) == "map" and v.has("fn"):
+                lib.funcs[name] = {fn: prog.funcs[v.fn], prog: prog, file: file, traced: traced}
+            elseif op == codegen.OP_STORE_G:
+                bad(file, line, "a top-level variable; use raw.state for memory")
+            else:
+                lib.consts[name] = v
+                if type_of(v) == "map" and v.has("words") and v.table == "": v.table = name end
+            end
+        elseif BIN.has(text(op)):
+            y = c
+            if op < 40: y = regs[c] end
+            regs[a] = fold(BIN[text(op)], regs[b], y)
+            if regs[a] is none: bad(file, line, "a constant that cannot be computed") end
+        elseif op == codegen.OP_NEG:
+            regs[a] = 0 - regs[b]
+        elseif op == codegen.OP_BUILD_LIST:
+            items = []
+            i = 0
+            while i < c:
+                items.add(regs[b + i])
+                i += 1
+            end
+            regs[a] = items
+        elseif op == codegen.OP_LIST_APPEND:
+            regs[a].add(regs[b])
+        elseif op == codegen.OP_CALL_METHOD:
+            name = prog.consts[fn.code[ip + 1]].value
+            if name == "state":
+                regs[c] = {place: regs[a + 1], bytes: regs[a + 2]}
+            elseif name == "table":
+                regs[c] = {table: "", words: regs[a + 1]}
+            else:
+                v = fold(name, regs[a + 1], regs[a + 2])
+                if v is none: bad(file, line, "raw.{name} is not allowed in a constant") end
+                regs[c] = v
+            end
+        elseif op != codegen.OP_LOAD_NONE and op != codegen.OP_RETURN:
+            bad(file, line, "only `const` and functions may stand at the top level")
+        end
+        ip += 1
+        if op >= codegen.OP_FIRST_AUX: ip += 1 end
+    end
+end
+
+when wrap_add(a, b):
+    low = bit.band(a, 4294967295) + bit.band(b, 4294967295)
+    return bit.bor(bit.shl(bit.shr(a, 32) + bit.shr(b, 32) + bit.shr(low, 32), 32), bit.band(low, 4294967295))
+end
+
+# The value of an op on two known words, or none when it is left to run time.
+when fold(op, a, b):
+    if type_of(a) != "int" or type_of(b) != "int": return none end
+    if op == "add":
+        return wrap_add(a, b)
+    elseif op == "sub":
+        return wrap_add(wrap_add(a, bit.bnot(b)), 1)
+    elseif op == "mul":
+        if a > -2147483648 and a < 2147483648 and b > -2147483648 and b < 2147483648: return a * b end
+        return none
+    elseif op == "band":
+        return bit.band(a, b)
+    elseif op == "bor":
+        return bit.bor(a, b)
+    elseif op == "bxor":
+        return bit.bxor(a, b)
+    elseif op == "shl":
+        return bit.shl(a, b)
+    elseif op == "shr":
+        return bit.shr(a, b)
+    end
+    r = none
+    if op == "eq":
+        r = a == b
+    elseif op == "ne":
+        r = a != b
+    elseif op == "lt":
+        r = a < b
+    elseif op == "gt":
+        r = a > b
+    elseif op == "le":
+        r = a <= b
+    elseif op == "ge":
+        r = a >= b
+    end
+    if r is none: return none end
+    if r: return 1 end
+    return 0
+end
+
+# --- one function ---
+
+const S_NONE = 0     # what a register stands for, besides its value
+const S_RAW = 1      # the module `raw`
+const S_FN = 2       # a runtime function, by name
+const S_TEXT = 3     # a text constant
+
+model Lowering:
+    lib
+    m
+    f
+    src
+    work             # names of functions still to add
+    s                # ssabuild.Builder
+    b = 0            # current block
+    line = 0
+    known            # constant -> value id in this block
+    kind = []        # per register: S_*
+    what = []        # ... and its name or text
+
+    when stop(what):
+        bad(self.src.file, self.line, what)
+    end
+
+    when int(k):
+        key = text(k)
+        if self.known.has(key): return self.known[key] end
+        v = ir.emit(self.f, self.b, "iconst", [], k)
+        self.known[key] = v
+        return v
+    end
+
+    when emit(op, args, imm = 0, ty = ""):
+        pos = 0
+        if self.src.traced and op == "call": pos = self.line * 1024 + 1 end
+        return ir.emit(self.f, self.b, op, args, imm, ty, pos)
+    end
+
+    # The value in a register as a word.
+    when get(r):
+        if self.kind[r] == S_TEXT: self.stop("a text here; use raw.text(\"...\")") end
+        if self.kind[r] != S_NONE: self.stop("a function or module used as a value") end
+        return self.s.read(r, self.b)
+    end
+
+    when set(r, v):
+        self.kind[r] = S_NONE
+        self.s.write(r, self.b, v)
+    end
+
+    when mark(r, kind, what):
+        self.kind[r] = kind
+        self.what[r] = what
+    end
+
+    when text_arg(r):
+        if self.kind[r] != S_TEXT: self.stop("this needs a text constant") end
+        return self.what[r]
+    end
+
+    # The value of a constant register.
+    when const_arg(r):
+        v = self.get(r)
+        if self.f.op[v] != "iconst": self.stop("this needs a constant") end
+        return self.f.imm[v]
+    end
+
+    # Floats travel as words: these are the only places where they change shape.
+    when to_float(v):
+        if self.f.op[v] == "fbits": return self.f.args[v][0] end
+        if self.f.op[v] == "iconst": return self.emit("fconst", [], self.f.imm[v]) end
+        return self.emit("bitsf", [v])
+    end
+
+    when binary(op, x, y):
+        f = self.f
+        if f.op[x] == "iconst" and f.op[y] == "iconst":
+            k = fold(op, f.imm[x], f.imm[y])
+            if k is not none: return self.int(k) end
+        end
+        return self.emit(op, [x, y])
+    end
+
+    # Goes on in block b.
+    when enter(b):
+        self.b = b
+        self.known = {}
+    end
+
+    when dead():
+        self.f.blocks[self.b].term = "dead"
+        self.b = -1
+    end
+
+    when global_into(dst, name):
+        if name == "raw":
+            self.mark(dst, S_RAW, name)
+        elseif self.lib.funcs.has(name):
+            self.mark(dst, S_FN, name)
+        elseif self.lib.consts.has(name):
+            v = self.lib.consts[name]
+            k = type_of(v)
+            if k == "int":
+                self.set(dst, self.int(v))
+            elseif k == "float":
+                self.set(dst, self.int(bit.float_bits(v)))
+            elseif k == "text":
+                self.mark(dst, S_TEXT, v)
+            elseif v.has("place"):
+                self.set(dst, self.emit("saddr", [], ir.state_place(self.m, v.place, v.bytes)))
+            else:
+                self.set(dst, self.emit("daddr", [], table_data(self.m, v)))
+            end
+        else:
+            self.stop("unknown name '{name}'")
+        end
+    end
+
+    when callee(name):
+        f = declare(self.lib, self.m, name)
+        if len(f.blocks) == 0: self.work.add(name) end
+        return f
+    end
+
+    when call(name, args):
+        g = self.callee(name)
+        if len(args) != len(g.ptypes): self.stop("{name} takes {len(g.ptypes)} values, got {len(args)}") end
+        i = 0
+        while i < len(args):
+            if g.ptypes[i] == "f": args[i] = self.to_float(args[i]) end
+            i += 1
+        end
+        v = self.emit("call", args, g.index, g.ret)
+        if rtsig.NO_RETURN.has(name):
+            self.dead()
+            return -1
+        end
+        if g.ret == "f": return self.emit("fbits", [v]) end
+        if g.ret == "-": return self.int(0) end
+        return v
+    end
+
+    when raw_call(name, r, argc, dst):
+        m = self.m
+        if name == "text":
+            v = self.emit("daddr", [], ir.add_text(m, self.text_arg(r)))
+        elseif name == "state":
+            v = self.emit("saddr", [], ir.state_place(m, self.text_arg(r), self.const_arg(r + 1)))
+        elseif name == "data":
+            v = self.emit("daddr", [], named_data(m, self.text_arg(r)))
+        elseif name == "faddr":
+            fname = self.what[r]
+            if self.kind[r] != S_FN and self.kind[r] != S_TEXT: self.stop("raw.faddr needs a function") end
+            v = self.emit("faddr", [], self.callee(fname).index)
+        elseif name == "arch":
+            v = 0
+            if m.arch == "arm64": v = 1 end
+            v = self.int(v)
+        elseif name == "unwind":
+            ir.unwind(self.f, self.b, self.get(r))
+            self.b = -1
+            return none
+        elseif name == "dead":
+            self.dead()
+            return none
+        elseif MEMORY.has(name):
+            info = MEMORY[name]
+            n = info[0]
+            args = []
+            i = 0
+            off = 0
+            # the offset stands before a stored value
+            at = n - 1 - info[1]
+            if argc == n - 1 and n + info[1] > 2 and name.contains("x"):
+                at = -1
+            elseif argc != n:
+                self.stop("raw.{name} takes {n} values")
+            end
+            while i < argc:
+                if i == at:
+                    off = self.const_arg(r + i)
+                else:
+                    args.add(self.get(r + i))
+                end
+                i += 1
+            end
+            v = self.emit(name, args, off)
+            if info[1] == 1: v = self.int(0) end
+        elseif name == "syscall" or name == "calli":
+            args = []
+            i = 0
+            while i < argc:
+                args.add(self.get(r + i))
+                i += 1
+            end
+            v = self.emit(name, args, 0, "i")
+        elseif name == "fbits" or name == "bitsf":
+            v = self.get(r)
+        elseif ir.OPS.has(name) and not ir.OPS[name][2].contains("m") and name != "select" and name != "call":
+            info = ir.OPS[name]
+            if info[0] != argc: self.stop("raw.{name} takes {info[0]} values") end
+            args = []
+            i = 0
+            while i < argc:
+                x = self.get(r + i)
+                if name[0] == "f": x = self.to_float(x) end
+                args.add(x)
+                i += 1
+            end
+            if argc == 2 and info[1] == "i" and name[0] != "f":
+                v = self.binary(name, args[0], args[1])
+            else:
+                v = self.emit(name, args)
+            end
+            if info[1] == "f": v = self.emit("fbits", [v]) end
+            if info[1] == "-": v = self.int(0) end
+        elseif name == "select":
+            v = self.emit("select", [self.get(r), self.get(r + 1), self.get(r + 2)], 0, "i")
+        else:
+            self.stop("raw has no operation '{name}'")
+        end
+        self.set(dst, v)
+        return none
+    end
+
+    # "a {x} b": one text object from parts.
+    when template(dst, first, count):
+        parts = []
+        i = 0
+        while i < count:
+            r = first + i
+            if self.kind[r] == S_TEXT:
+                parts.add(self.emit("daddr", [], ir.add_text(self.m, self.what[r])))
+            else:
+                parts.add(self.get(r))
+            end
+            i += 1
+        end
+        self.call("rt_sb_begin", [])
+        for each p in parts: self.call("rt_sb_text", [p]) end
+        self.set(dst, self.call("rt_sb_end", []))
+    end
+
+    when run():
+        f = self.f
+        s = self.s
+        fn = self.src.fn
+        code = fn.code
+        n = len(code)
+        # Where blocks start, and the last place that jumps there.
+        last = []
+        for each w in code: last.add(-1) end
+        ip = 0
+        while ip < n:
+            op = bit.band(code[ip], 255)
+            next = ip + 1
+            if op >= codegen.OP_FIRST_AUX: next += 1 end
+            if op == codegen.OP_JMP or op == codegen.OP_JMP_IF_FALSE or op == codegen.OP_JMP_IF_TRUE:
+                if last[code[ip + 1]] < ip: last[code[ip + 1]] = ip end
+                if next < n and last[next] < 0: last[next] = 0 end
+            end
+            ip = next
+        end
+        block = last.map(when(x): return -1 end)
+        i = 0
+        while i < fn.max_regs:
+            self.kind.add(S_NONE)
+            self.what.add("")
+            i += 1
+        end
+        open = []   # [block, place of its last jump]
+        self.enter(s.new_block())
+        s.seal(0)
+        i = 0
+        for each ty in f.ptypes:
+            v = ir.add_param(f, 0, ty)
+            if ty == "f": v = self.emit("fbits", [v]) end
+            s.write(i, 0, v)
+            i += 1
+        end
+        ip = 0
+        while ip < n:
+            if last[ip] >= 0:
+                b = block[ip]
+                if b < 0 and (self.b >= 0 or last[ip] >= ip):
+                    b = s.new_block()
+                    block[ip] = b
+                end
+                if self.b >= 0: s.jump(self.b, b) end
+                if b >= 0 and len(s.preds[b]) > 0:
+                    self.enter(b)
+                    if last[ip] >= ip:
+                        open.add([b, last[ip]])
+                    else:
+                        s.seal(b)
+                    end
+                else:
+                    self.b = -1
+                end
+            end
+            w = code[ip]
+            self.line = fn.spans[ip].line
+            op = bit.band(w, 255)
+            next = ip + 1
+            if op >= codegen.OP_FIRST_AUX: next += 1 end
+            if self.b >= 0:
+                self.step(op, w, ip, next, code, block)
+            end
+            i = len(open) - 1
+            while i >= 0 and open[i][1] <= ip:
+                s.seal(open[i][0])
+                open.pop()
+                i -= 1
+            end
+            ip = next
+        end
+        s.finish()
+    end
+
+    when block_for(block, ip):
+        if block[ip] < 0: block[ip] = self.s.new_block() end
+        return block[ip]
+    end
+
+    when step(op, w, ip, next, code, block):
+        f = self.f
+        a = bit.band(bit.shr(w, 8), 255)
+        b = bit.band(bit.shr(w, 16), 255)
+        c = bit.band(bit.shr(w, 24), 255)
+        bx = bit.shr(w, 16)
+        prog = self.src.prog
+        if op == codegen.OP_LOAD_K:
+            k = prog.consts[bx]
+            if k.kind == "Int":
+                self.set(a, self.int(k.value))
+            elseif k.kind == "Float":
+                self.set(a, self.int(k.value))
+            elseif k.kind == "Bool":
+                v = 0
+                if k.value: v = 1 end
+                self.set(a, self.int(v))
+            elseif k.kind == "Text":
+                self.mark(a, S_TEXT, k.value)
+            else:
+                self.stop("no functions inside functions")
+            end
+        elseif op == codegen.OP_LOAD_G:
+            self.global_into(a, prog.global_names[bx])
+        elseif op == codegen.OP_MOVE:
+            if self.kind[b] != S_NONE:
+                self.mark(a, self.kind[b], self.what[b])
+            else:
+                self.set(a, self.get(b))
+            end
+        elseif op == codegen.OP_LOAD_NONE:
+            self.set(a, self.int(0))
+        elseif op == codegen.OP_CONCAT:
+            self.template(a, b, c)
+        elseif op == codegen.OP_GET_INDEX:
+            p = self.get(b)
+            i = self.get(c)
+            if f.op[i] == "iconst":
+                self.set(a, self.emit("load", [p], f.imm[i] * 8))
+            else:
+                self.set(a, self.emit("loadx", [p, i]))
+            end
+        elseif op == codegen.OP_SET_INDEX:
+            p = self.get(a)
+            i = self.get(b)
+            if f.op[i] == "iconst":
+                self.emit("store", [p, self.get(c)], f.imm[i] * 8)
+            else:
+                self.emit("storex", [p, i, self.get(c)])
+            end
+        elseif op == codegen.OP_NEG:
+            self.set(a, self.binary("sub", self.int(0), self.get(b)))
+        elseif op == codegen.OP_NOT:
+            self.set(a, self.binary("eq", self.get(b), self.int(0)))
+        elseif BIN.has(text(op)):
+            x = self.get(b)
+            if op >= 40:
+                y = self.int(c)
+            else:
+                y = self.get(c)
+            end
+            self.set(a, self.binary(BIN[text(op)], x, y))
+        elseif op == codegen.OP_CALL_POS:
+            if self.kind[a] != S_FN: self.stop("only runtime functions can be called") end
+            args = []
+            i = 1
+            while i <= b:
+                if self.kind[a + i] == S_TEXT:
+                    args.add(self.emit("daddr", [], ir.add_text(self.m, self.what[a + i])))
+                else:
+                    args.add(self.get(a + i))
+                end
+                i += 1
+            end
+            v = self.call(self.what[a], args)
+            if self.b >= 0: self.set(c, v) end
+        elseif op == codegen.OP_CALL_METHOD:
+            if self.kind[a] != S_RAW: self.stop("no methods here") end
+            self.raw_call(prog.consts[code[ip + 1]].value, a + 1, b, c)
+        elseif op == codegen.OP_RETURN:
+            if f.ret == "-":
+                ir.ret(f, self.b)
+            elseif f.ret == "f":
+                ir.ret(f, self.b, self.to_float(self.get(a)))
+            else:
+                ir.ret(f, self.b, self.get(a))
+            end
+            self.b = -1
+        elseif op == codegen.OP_JMP:
+            self.s.jump(self.b, self.block_for(block, code[ip + 1]))
+            self.b = -1
+        elseif op == codegen.OP_JMP_IF_FALSE or op == codegen.OP_JMP_IF_TRUE:
+            v = self.get(a)
+            to = code[ip + 1]
+            other = next
+            if op == codegen.OP_JMP_IF_FALSE:
+                to = next
+                other = code[ip + 1]
+            end
+            if f.op[v] == "iconst":
+                if f.imm[v] == 0: to = other end
+                self.s.jump(self.b, self.block_for(block, to))
+            else:
+                # `not x` as a condition: branch on x the other way round
+                if f.op[v] == "eq" and f.op[f.args[v][1]] == "iconst" and f.imm[f.args[v][1]] == 0:
+                    v = f.args[v][0]
+                    i = to
+                    to = other
+                    other = i
+                end
+                self.s.branch(self.b, v, self.block_for(block, to), self.block_for(block, other))
+            end
+            self.b = -1
+        elseif op != codegen.OP_NOP:
+            self.stop("not part of the raw subset (instruction {op})")
+        end
+    end
+end
+
+# True when no `return` of a function gives a value.
+when returns_nothing(fn):
+    code = fn.code
+    ip = 0
+    before = 0
+    while ip < len(code):
+        op = bit.band(code[ip], 255)
+        if op == codegen.OP_RETURN and bit.band(before, 255) != codegen.OP_LOAD_NONE: return false end
+        before = code[ip]
+        ip += 1
+        if op >= codegen.OP_FIRST_AUX: ip += 1 end
+    end
+    return true
+end
+
+when declare(lib, m, name):
+    if m.func_index.has(name): return m.funcs[m.func_index[name]] end
+    if rtsig.known(name):
+        return ir.declare(m, name, rtsig.ptypes(name), rtsig.result(name))
+    end
+    if not lib.funcs.has(name): raise "the runtime has no function '{name}'" end
+    fn = lib.funcs[name].fn
+    ret = "i"
+    if returns_nothing(fn): ret = "-" end
+    return ir.declare(m, name, fn.params.map(when(p): return "i" end), ret)
+end
+
+when table_data(m, t):
+    key = "table:{t.table}"
+    if not m.named.has(key):
+        m.named[key] = ir.add_data(m, t.words.map(when(w):
+            if type_of(w) == "float": return bit.float_bits(w) end
+            return w
+        end))
+    end
+    return m.named[key]
+end
+
+when named_data(m, name):
+    if not m.named.has(name):
+        d = ir.add_data(m, [0])
+        m.named[name] = d
+        if name == "trap_texts":
+            i = 0
+            for each t in rtsig.TRAPS:
+                item = ir.add_text(m, t[1])
+                if i > 0: m.data[d].words.add(0) end
+                m.data[d].relocs.add([i, "d", item])
+                i += 1
+            end
+        end
+    end
+    return m.named[name]
+end
+
+when add_functions(lib, m, names):
+    work = names.slice(0)
+    while len(work) > 0:
+        name = work.pop()
+        f = declare(lib, m, name)
+        if len(f.blocks) == 0:
+            if not lib.funcs.has(name): raise "the runtime does not have '{name}' yet" end
+            src = lib.funcs[name]
+            if len(src.fn.params) != len(f.ptypes):
+                raise "{src.file}: {name} has {len(src.fn.params)} parameters, native/rtsig.kr says {len(f.ptypes)}"
+            end
+            types = []
+            while len(types) < src.fn.max_regs: types.add("i") end
+            if src.traced: f.label = name end
+            Lowering(lib, m, f, src, work, ssabuild.start(f, types), 0, 0, {}).run()
+        end
+    end
+end
+
+# The files of the runtime. A constant must stand in an earlier file than a constant
+# made from it; functions may be anywhere.
+RT_FILES = ["core", "err", "mem", "text", "num"]
+
+when read_library(dir):
+    return library(RT_FILES.map(when(n): return ["{dir}/{n}.kr", fs.read("{dir}/{n}.kr")] end))
+end
+
+# Adds the runtime functions a program needs, with all they reach. Without names:
+# those that are declared but have no body.
+when add_runtime(m, names = []):
+    if len(names) == 0:
+        names = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
+    end
+    add_functions(read_library("native/rt"), m, names)
+end
+
+# Fills in what is only known once all functions are there. Call it after the
+# optimizer and before the machine code is made.
+when finish(m):
+    if m.named.has("labels"):
+        d = m.data[m.named["labels"]]
+        d.words = [0]
+        d.relocs = []
+        i = 0
+        for each f in m.funcs:
+            if i > 0: d.words.add(0) end
+            if f.label != "": d.relocs.add([i, "d", ir.add_text(m, f.label)]) end
+            i += 1
+        end
+    end
+end
+
+when compile_text(source, names):
+    m = ir.new_module()
+    add_functions(library([["test", source]]), m, names)
+    m.entry = 0
+    problems = ir.verify(m)
+    assert problems == [], "{problems}\n{ir.show_module(m)}"
+    return m
+end
+
+test "control flow, constants and calls":
+    m = compile_text("use raw
+const STEP = 1 + 2
+const PLACE = raw.state(\"counter\", 16)
+const TAB = raw.table([5, 6, 7])
+when count(a, b):
+    while a < b:
+        a += STEP
+        if a == 7 or b > 100 and not (a == 9): return 3 end
+    end
+    if raw.arch() == 0: raw.store(PLACE, 8, a) else: note(a) end
+    p = raw.load(TAB, 8)
+    p[1] = p[a] + 1
+    return p
+end
+when note(x): PLACE[0] += x end
+", ["count"])
+    t = ir.show_module(m)
+    assert len(m.funcs) == 1, t
+    assert t.contains("data 5 6 7 |"), t
+    assert t.contains("saddr #8") and m.state == 24, t
+    assert t.contains("store ") and t.contains("#8"), t
+end
+
+test "floats, texts and functions that do not return":
+    m = compile_text("use raw
+when rt_fmod(a, b):
+    c = raw.fmul(a, 2.5)
+    while raw.flt(c, b): c = raw.fadd(c, b) end
+    if c == 0: rt_raise(raw.text(\"x\"), 1) end
+    return c
+end
+when rt_raise(t, line): raw.dead() end
+", ["rt_fmod"])
+    t = ir.show_module(m)
+    assert t.contains("func rt_fmod(f f) f"), t
+    assert t.contains("fconst #4612811918334230528"), t
+end
+
+test "a loop at the very start of a function":
+    m = compile_text("use raw
+when up(a):
+    while true:
+        if a > 9: return a end
+        a += 3
+    end
+end
+", ["up"])
+    f = m.funcs[0]
+    assert len(f.blocks[1].params) == 1, ir.show_module(m)
+end
+
+test "mistakes are reported with file and line":
+    when fails(body, message):
+        got = ""
+        try:
+            compile_text("use raw\nwhen f(a):\n    {body}\nend\n", ["f"])
+        catch e:
+            got = e
+        end
+        assert got.contains(message), "{body}: {got}"
+    end
+    fails("return [a]", "test:3: not part of the raw subset")
+    fails("return raw.jump(a)", "raw has no operation 'jump'")
+    fails("return g(a)", "unknown name 'g'")
+    fails("return raw.load(a, a)", "this needs a constant")
+    fails("return f(a, a)", "f takes 1 values, got 2")
+end

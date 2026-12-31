@@ -1,0 +1,533 @@
+# Memory: size classes with free lists, large blocks, mark and sweep.
+#
+# The heap is a run of 16 KB pages. A page holds cells of one size, or belongs to a
+# large block. PAGE_KIND says which: 0 free, a cell size (16 to 8192), LARGE + number
+# of pages, or 1 for the later pages of a large block. Page 0 is never used.
+#
+# A free cell holds the address of the next free cell or 0 in its first word, so the
+# low four bits are 0. A header never has those bits all 0. That is how the collector
+# knows whether a word from the stack is the address of a live object.
+#
+# Marks are one byte per 16 bytes of heap: a cell is live if its byte is EPOCH, which
+# changes with every collection, so marks need no clearing. Pages are swept when their
+# size is needed again, at the latest before the next collection.
+use raw
+
+const HEAP = raw.state("heap", 8)
+const HEAP_MAX = raw.state("heap max", 8)        # in pages
+const HEAP_USED = raw.state("heap used", 8)      # pages used so far, page 0 included
+const MARKS = raw.state("marks", 8)
+const PAGE_KIND = raw.state("page kind", 8)
+const PAGE_NEXT = raw.state("page next", 8)      # links pages of one class, or large blocks
+const MARK_STACK = raw.state("mark stack", 8)
+const EPOCH = raw.state("epoch", 8)
+const FRESH = raw.state("fresh", 8)              # bytes handed out since the last collection
+const LIMIT = raw.state("limit", 8)              # collect when FRESH passes this
+const LIVE = raw.state("live", 8)                # bytes found alive by the last collection
+const MEMORY = raw.state("memory", 8)            # what the program may use
+const LARGE_LIST = raw.state("large list", 8)
+const PAGE_FROM = raw.state("page from", 8)      # no free page below this one
+const RUN_FROM = raw.state("run from", 8)        # large blocks are looked for from here on
+const STRESS = raw.state("stress", 8)            # 1: collect at every allocation (tests)
+const SWEPT = raw.state("swept", 8)              # free cells in the page swept last
+
+const FREE = raw.state("free", 384)              # per class: list of free cells
+const TO_SWEEP = raw.state("to sweep", 384)      # per class: pages not swept yet
+const PAGES = raw.state("pages", 384)            # per class: its other pages
+const ROOTS = raw.state("roots", 64)             # objects the runtime itself holds on to
+const ROOT_SB = 0
+const ROOT_CHARS = 1
+
+const LARGE = 4294967296
+const SMALL_MAX = 8192
+const MIN_LIMIT = 4194304
+const CLASSES = 47
+# Cell sizes from class 33 on; class c up to 32 has 16 * c bytes.
+const BIG_CLASS = raw.table([640, 768, 896, 1024, 1280, 1536, 1808, 2048, 2336, 2720, 3264, 4096, 5456, 8192])
+
+when rt_heap_init():
+    limit = INFO[0][INFO_MEMORY]
+    if limit <= 0: limit = 1073741824 end
+    MEMORY[0] = limit
+    LIMIT[0] = MIN_LIMIT
+    if limit < MIN_LIMIT: LIMIT[0] = limit end
+    STRESS[0] = raw.band(raw.shr(INFO[0][INFO_FLAGS], 2), 1)
+    # Garbage and gaps need room besides what is live.
+    if limit > 34359738368: limit = 34359738368 end
+    bytes = raw.band(limit * 2 + 67108863 + 16777216, -67108864)
+    while true:
+        # heap, marks, two words per page, mark stack
+        side = raw.shr(bytes, 4) + raw.shr(bytes, 10) + raw.shr(bytes, 1)
+        p = rt_map(bytes + side)
+        if p != 0: break end
+        bytes = raw.shr(bytes, 1)
+        if bytes < 16777216: rt_fatal(raw.text("Cannot reserve memory for the heap")) end
+    end
+    # The kernel gives whole small pages; ours must be aligned to 16 only.
+    HEAP[0] = p
+    pages = raw.shr(bytes, 14)
+    HEAP_MAX[0] = pages
+    HEAP_USED[0] = 1
+    PAGE_FROM[0] = 1
+    RUN_FROM[0] = 1
+    p += bytes
+    MARKS[0] = p
+    p += raw.shr(bytes, 4)
+    PAGE_KIND[0] = p
+    p += pages * 8
+    PAGE_NEXT[0] = p
+    MARK_STACK[0] = p + pages * 8
+    EPOCH[0] = 1
+end
+
+when rt_memory_error():
+    line = rt_here()
+    rt_sb_begin()
+    rt_sb_text(raw.text("Memory limit ("))
+    rt_sb_int(raw.shr(MEMORY[0], 20))
+    rt_sb_text(raw.text(" MB) exceeded — raise it with --max-memory"))
+    rt_raise(rt_sb_end(), line)
+end
+
+# --- getting memory ---
+
+when rt_alloc(bytes, header):
+    if bytes <= 512:
+        list = FREE + raw.shl(raw.shr(bytes + 15, 4), 3)
+        p = list[0]
+        if p != 0:
+            list[0] = p[0]
+            p[0] = header
+            return p
+        end
+    end
+    return rt_alloc_slow(bytes, header)
+end
+
+when rt_alloc_slow(bytes, header):
+    if STRESS[0] != 0: rt_collect() end
+    if bytes > SMALL_MAX: return rt_alloc_large(bytes, header) end
+    c = rt_class(bytes)
+    p = FREE[c]
+    if p == 0: p = rt_refill(c) end
+    FREE[c] = p[0]
+    if STRESS[0] != 0: FREE[c] = 0 end
+    p[0] = header
+    return p
+end
+
+when rt_class(bytes):
+    if bytes <= 512: return raw.shr(bytes + 15, 4) end
+    c = 0
+    while BIG_CLASS[c] < bytes: c += 1 end
+    return c + 33
+end
+
+when rt_class_size(c):
+    if c <= 32: return c * 16 end
+    return raw.load(BIG_CLASS + (c - 33) * 8, 0)
+end
+
+# The bytes really set aside for a block of this size.
+when rt_room(bytes):
+    if bytes > SMALL_MAX: return raw.band(bytes + 16383, -16384) end
+    return rt_class_size(rt_class(bytes))
+end
+
+# A list of free cells of class c.
+when rt_refill(c):
+    size = rt_class_size(c)
+    while true:
+        page = TO_SWEEP[c]
+        while page != 0:
+            TO_SWEEP[c] = PAGE_NEXT[0][page]
+            p = rt_sweep_page(page, size)
+            PAGE_NEXT[0][page] = PAGES[c]
+            PAGES[c] = page
+            if p != 0:
+                FRESH[0] += SWEPT[0] * size
+                return p
+            end
+            page = TO_SWEEP[c]
+        end
+        if FRESH[0] >= LIMIT[0]:
+            rt_collect()
+            rt_check_memory()
+        else:
+            page = rt_new_page()
+            if page != 0: break end
+            if FRESH[0] == 0: rt_memory_error() end
+            rt_collect()
+        end
+    end
+    PAGE_KIND[0][page] = size
+    PAGE_NEXT[0][page] = PAGES[c]
+    PAGES[c] = page
+    FRESH[0] += 16384
+    # Every cell is free.
+    base = HEAP[0] + raw.shl(page, 14)
+    p = base + (16384 / size - 1) * size
+    next = 0
+    while p >= base:
+        p[0] = next
+        next = p
+        p -= size
+    end
+    return next
+end
+
+when rt_check_memory():
+    if LIVE[0] > MEMORY[0]: rt_memory_error() end
+end
+
+# A free page, or 0 when the heap is full.
+when rt_new_page():
+    kind = PAGE_KIND[0]
+    i = PAGE_FROM[0]
+    n = HEAP_USED[0]
+    while i < n:
+        if kind[i] == 0:
+            PAGE_FROM[0] = i + 1
+            return i
+        end
+        i += 1
+    end
+    PAGE_FROM[0] = n
+    if n >= HEAP_MAX[0]: return 0 end
+    HEAP_USED[0] = n + 1
+    PAGE_FROM[0] = n + 1
+    return n
+end
+
+when rt_alloc_large(bytes, header):
+    if bytes > MEMORY[0]: rt_memory_error() end
+    n = raw.shr(bytes + 16383, 14)
+    if FRESH[0] + n * 16384 > LIMIT[0] and FRESH[0] > 0:
+        rt_collect()
+        rt_check_memory()
+    end
+    page = rt_find_run(n)
+    if page == 0:
+        rt_collect()
+        rt_check_memory()
+        page = rt_find_run(n)
+        if page == 0: rt_memory_error() end
+    end
+    FRESH[0] += n * 16384
+    kind = PAGE_KIND[0]
+    kind[page] = LARGE + n
+    PAGE_NEXT[0][page] = LARGE_LIST[0]
+    LARGE_LIST[0] = page
+    i = 1
+    while i < n:
+        kind[page + i] = 1
+        i += 1
+    end
+    p = HEAP[0] + raw.shl(page, 14)
+    p[0] = header
+    return p
+end
+
+# First of n free pages in a row, or 0.
+when rt_find_run(n):
+    kind = PAGE_KIND[0]
+    i = RUN_FROM[0]
+    used = HEAP_USED[0]
+    while i < used:
+        k = kind[i]
+        if k == 0:
+            j = i + 1
+            while j < used and j - i < n and kind[j] == 0: j += 1 end
+            if j - i == n:
+                RUN_FROM[0] = j
+                return i
+            end
+            if j == used: break end
+            i = j
+        elseif k > LARGE:
+            i += k - LARGE
+        else:
+            i += 1
+        end
+    end
+    # i is the end of the heap or the start of the free pages before it.
+    if i + n > HEAP_MAX[0]: return 0 end
+    HEAP_USED[0] = i + n
+    RUN_FROM[0] = i + n
+    return i
+end
+
+# --- collecting ---
+
+# Links the dead cells of a page, in address order. Returns the first.
+when rt_sweep_page(page, size):
+    base = HEAP[0] + raw.shl(page, 14)
+    step = raw.shr(size, 4)
+    last = 16384 / size - 1
+    mark = MARKS[0] + raw.shl(page, 10) + last * step
+    p = base + last * size
+    epoch = EPOCH[0]
+    next = 0
+    n = 0
+    if STRESS[0] != 0: rt_poison_page(p, base, size, mark, step, epoch) end
+    while p >= base:
+        if raw.load8(mark, 0) != epoch:
+            p[0] = next
+            next = p
+            n += 1
+        end
+        p -= size
+        mark -= step
+    end
+    SWEPT[0] = n
+    return next
+end
+
+# For tests: use of a dead object shows at once.
+when rt_poison_page(p, base, size, mark, step, epoch):
+    while p >= base:
+        if raw.load8(mark, 0) != epoch:
+            i = 8
+            while i < size:
+                raw.store(p + i, 0, 6510615555426900568)
+                i += 8
+            end
+        end
+        p -= size
+        mark -= step
+    end
+end
+
+when rt_collect():
+    sp = raw.savedsp()
+    rt_sweep_rest()
+    epoch = EPOCH[0] + 1
+    if epoch == 256:
+        # start again at 1, which needs clean marks
+        epoch = 1
+        p = MARKS[0]
+        stop = p + raw.shl(HEAP_USED[0], 10)
+        while p < stop:
+            p[0] = 0
+            p += 8
+        end
+    end
+    EPOCH[0] = epoch
+    LIVE[0] = 0
+    top = MARK_STACK[0]
+    top = rt_mark_range(ROOTS, 8, top)
+    top = rt_mark_range(ERR, 1, top)
+    top = rt_mark_range(INFO[0][INFO_GLOBALS], INFO[0][INFO_NGLOBALS], top)
+    top = rt_mark_range(sp, raw.shr(STACK_TOP[0] - sp, 3), top)
+    rt_mark_all(top)
+    rt_sweep_large()
+    c = 1
+    while c < CLASSES:
+        TO_SWEEP[c] = PAGES[c]
+        PAGES[c] = 0
+        FREE[c] = 0
+        c += 1
+    end
+    PAGE_FROM[0] = 1
+    RUN_FROM[0] = 1
+    FRESH[0] = 0
+    limit = LIVE[0]
+    if limit < MIN_LIMIT: limit = MIN_LIMIT end
+    if limit > MEMORY[0]: limit = MEMORY[0] end
+    LIMIT[0] = limit
+end
+
+# Sweeps what the last collection left, and gives back pages without live cells.
+when rt_sweep_rest():
+    c = 1
+    while c < CLASSES:
+        size = rt_class_size(c)
+        page = TO_SWEEP[c]
+        while page != 0:
+            next = PAGE_NEXT[0][page]
+            rt_sweep_page(page, size)
+            if SWEPT[0] == 16384 / size:
+                PAGE_KIND[0][page] = 0
+            else:
+                PAGE_NEXT[0][page] = PAGES[c]
+                PAGES[c] = page
+            end
+            page = next
+        end
+        TO_SWEEP[c] = 0
+        c += 1
+    end
+end
+
+when rt_sweep_large():
+    kind = PAGE_KIND[0]
+    page = LARGE_LIST[0]
+    LARGE_LIST[0] = 0
+    while page != 0:
+        next = PAGE_NEXT[0][page]
+        n = kind[page] - LARGE
+        if raw.loadx8(MARKS[0], raw.shl(page, 10)) == EPOCH[0]:
+            LIVE[0] += n * 16384
+            PAGE_NEXT[0][page] = LARGE_LIST[0]
+            LARGE_LIST[0] = page
+        else:
+            while n > 0:
+                n -= 1
+                kind[page + n] = 0
+            end
+        end
+        page = next
+    end
+end
+
+# Marks an object unless it is marked already or not in the heap. `top` is the end
+# of the mark stack; the new end is returned. w is an object, 0, or outside the heap.
+when rt_mark(w, top, heap, size, marks, epoch):
+    at = w - heap
+    if not raw.ult(at, size): return top end
+    at = marks + raw.shr(at, 4)
+    if raw.load8(at, 0) == epoch: return top end
+    raw.store8(at, 0, epoch)
+    k = raw.band(w[0], 255)
+    if k == K_TEXT:
+        LIVE[0] += 64 + w[1]
+        own = w[5]
+        if own != 0:
+            LIVE[0] -= w[1]
+            at = marks + raw.shr(own - heap, 4)
+            if raw.load8(at, 0) != epoch:
+                raw.store8(at, 0, epoch)
+                LIVE[0] += own[1]
+            end
+        end
+        return top
+    end
+    if k <= K_INT:
+        LIVE[0] += 16
+        return top
+    end
+    top[0] = w
+    return top + 8
+end
+
+# w if it is the address of a live object, else 0.
+when rt_object_at(w):
+    at = w - HEAP[0]
+    if raw.band(at, 15) != 0 or not raw.ult(at, raw.shl(HEAP_USED[0], 14)): return 0 end
+    kind = raw.load(PAGE_KIND[0] + raw.shl(raw.shr(at, 14), 3), 0)
+    at = raw.band(at, 16383)
+    if kind > LARGE:
+        if at != 0: return 0 end
+    else:
+        if kind < 16 or at % kind != 0 or at + kind > 16384: return 0 end
+    end
+    if raw.band(w[0], 15) == 0: return 0 end
+    return w
+end
+
+# Words that may or may not be addresses of objects.
+when rt_mark_range(p, n, top):
+    heap = HEAP[0]
+    size = raw.shl(HEAP_USED[0], 14)
+    marks = MARKS[0]
+    epoch = EPOCH[0]
+    stop = p + n * 8
+    while raw.ult(p, stop):
+        w = p[0]
+        if raw.ult(w - heap, size):
+            w = rt_object_at(w)
+            if w != 0: top = rt_mark(w, top, heap, size, marks, epoch) end
+        end
+        p += 8
+    end
+    return top
+end
+
+# Tagged words: those with the low three bits 0 are addresses of objects.
+when rt_mark_words(p, n, top, heap, size, marks, epoch):
+    stop = p + n * 8
+    while p < stop:
+        w = p[0]
+        if raw.band(w, 7) == 0: top = rt_mark(w, top, heap, size, marks, epoch) end
+        p += 8
+    end
+    return top
+end
+
+# A block that belongs to one object: marked, never looked into.
+when rt_mark_block(p, bytes, heap, marks, epoch):
+    raw.store8(marks + raw.shr(p - heap, 4), 0, epoch)
+    if bytes <= SMALL_MAX: LIVE[0] += bytes end
+end
+
+when rt_mark_all(top):
+    heap = HEAP[0]
+    size = raw.shl(HEAP_USED[0], 14)
+    marks = MARKS[0]
+    epoch = EPOCH[0]
+    base = MARK_STACK[0]
+    models = INFO[0][INFO_MODELS]
+    while top > base:
+        top -= 8
+        p = top[0]
+        h = p[0]
+        k = raw.band(h, 255)
+        if k == K_MODEL:
+            info = models[raw.shr(h, 32)]
+            n = info[MODEL_NFIELDS]
+            LIVE[0] += 16 + n * 8
+            info += MODEL_FIELDS * 8 + 8
+            p += 8
+            while n > 0:
+                if raw.band(info[0], 3) == 0:
+                    w = p[0]
+                    if raw.band(w, 7) == 0: top = rt_mark(w, top, heap, size, marks, epoch) end
+                end
+                info += 16
+                p += 8
+                n -= 1
+            end
+        elseif k == K_LIST:
+            LIVE[0] += 32
+            e = p[3]
+            if e != 0:
+                rt_mark_block(e - 16, 16 + p[2] * 8, heap, marks, epoch)
+                if raw.band(raw.shr(h, 8), 3) == 0: top = rt_mark_words(e, p[1], top, heap, size, marks, epoch) end
+            end
+        elseif k == K_MAP:
+            LIVE[0] += 64
+            e = p[4]
+            if e != 0:
+                rt_mark_block(e - 16, 16 + p[3] * 16, heap, marks, epoch)
+                top = rt_mark_words(e, p[2] * 2, top, heap, size, marks, epoch)
+            end
+            if p[5] != 0: rt_mark_block(p[5] - 16, 24 + p[6] * 8, heap, marks, epoch) end
+        elseif k == K_FN:
+            LIVE[0] += 24 + p[2] * 8
+            top = rt_mark_range(p + 24, p[2], top)
+        elseif k == K_CELL:
+            LIVE[0] += 16
+            top = rt_mark_range(p + 8, 1, top)
+        elseif k == K_WORDS:
+            LIVE[0] += 16 + p[1] * 8
+            top = rt_mark_words(p + 16, p[1], top, heap, size, marks, epoch)
+        else:
+            LIVE[0] += 16 + p[1]
+        end
+    end
+end
+
+# --- tagged words ---
+
+when rt_box_int(v):
+    if v + 4611686018427387904 >= 0: return raw.shl(v, 1) + 1 end
+    p = rt_alloc(16, K_INT)
+    p[1] = v
+    return p
+end
+
+when rt_box_float(f):
+    p = rt_alloc(16, K_FLOAT)
+    p[1] = f
+    return p
+end

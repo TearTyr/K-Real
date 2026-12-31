@@ -1,0 +1,373 @@
+# Turns "write variable, read variable, seal block" into SSA with block
+# parameters, on a Func of native/ir.kr (Braun and others, 2013).
+#
+#   s = ssabuild.start(f, types)      types: "i" or "f" per variable
+#   s.write(x, b, v)                  variable x is value v from here on in block b
+#   v = s.read(x, b)                  its value at the end of what b holds so far
+#   s.jump(b, to)
+#   s.branch(b, cond, to, other)      set the terminator and note the edge
+#   s.seal(b)                         no more edges into b will come
+#   s.finish()                        last call: drops needless parameters
+#
+# Seal the entry block and handler blocks at once, other blocks as early as
+# possible. Edges into a block come only from blocks that can be reached.
+# A variable that was never written reads as 0. Handlers see no values from
+# outside, so write their variables there first (from slots).
+
+use "./ir.kr"
+
+model Builder:
+    f
+    types
+    blank            # -1 per variable
+    defs = []        # per block: value per variable (-1: not known here), or none
+    preds = []       # per block: source of each edge
+    arms = []        # ... and 0 or 1: its `then` or `else`
+    sealed = []
+    waiting = []     # per block: variables of the parameters that lack arguments
+    fwd = {}         # dropped parameter "v" -> the value that replaces it
+
+    when new_block():
+        self.track()
+        b = ir.new_block(self.f)
+        self.track()
+        return b
+    end
+
+    # Notices blocks that were added to the function directly.
+    when track():
+        n = len(self.f.blocks)
+        while len(self.defs) < n:
+            self.defs.add(none)
+            self.preds.add([])
+            self.arms.add([])
+            self.sealed.add(false)
+            self.waiting.add([])
+        end
+    end
+
+    when write(x, b, v):
+        d = self.defs[b]
+        if d is none:
+            d = self.blank.slice(0)
+            self.defs[b] = d
+        end
+        d[x] = v
+    end
+
+    when read(x, b):
+        d = self.defs[b]
+        if d is not none:
+            v = d[x]
+            if v >= 0: return v end
+        end
+        # Follow single edges upwards without recursion.
+        c = b
+        steps = len(self.defs)
+        while self.sealed[c] and len(self.preds[c]) == 1 and steps > 0:
+            c = self.preds[c][0]
+            steps -= 1
+            d = self.defs[c]
+            if d is not none:
+                v = d[x]
+                if v >= 0:
+                    self.write(x, b, v)
+                    return v
+                end
+            end
+        end
+        if not self.sealed[c]:
+            v = ir.add_param(self.f, c, self.types[x])
+            self.waiting[c].add(x)
+            self.write(x, c, v)
+        elseif len(self.preds[c]) < 2:
+            if self.types[x] == "f":
+                v = ir.emit(self.f, c, "fconst")
+            else:
+                v = ir.emit(self.f, c, "iconst")
+            end
+            self.write(x, c, v)
+        else:
+            v = self.merge(x, c)
+        end
+        if c != b: self.write(x, b, v) end
+        return v
+    end
+
+    when merge(x, b):
+        p = ir.add_param(self.f, b, self.types[x])
+        self.write(x, b, p)
+        v = self.fill(x, b, p)
+        if v != p:
+            # The same value on every edge: the parameter is not needed.
+            self.fwd["{p}"] = v
+            self.f.blocks[b].params.pop()
+            ps = self.preds[b]
+            i = 0
+            while i < len(ps):
+                self.edge_args(b, i).pop()
+                i += 1
+            end
+            self.write(x, b, v)
+        end
+        return v
+    end
+
+    when edge_args(b, i):
+        from = self.f.blocks[self.preds[b][i]]
+        if self.arms[b][i] == 0: return from.then_args end
+        return from.else_args
+    end
+
+    # Passes variable x along every edge into b. Returns the one value they all
+    # pass, or p if they differ.
+    when fill(x, b, p):
+        ps = self.preds[b]
+        n = len(ps)
+        same = -1
+        i = 0
+        while i < n:
+            v = self.read(x, ps[i])
+            self.edge_args(b, i).add(v)
+            if v != p and v != same:
+                if same >= 0:
+                    same = p
+                else:
+                    same = v
+                end
+            end
+            i += 1
+        end
+        if same < 0: return p end
+        return same
+    end
+
+    when seal(b):
+        if self.sealed[b]: return none end
+        self.sealed[b] = true
+        ps = self.f.blocks[b].params
+        first = len(ps) - len(self.waiting[b])
+        i = 0
+        while i < len(self.waiting[b]):
+            self.fill(self.waiting[b][i], b, ps[first + i])
+            i += 1
+        end
+        return none
+    end
+
+    when edge(from, arm, to):
+        assert not self.sealed[to], "ssabuild: new edge into sealed block b{to} of {self.f.name}"
+        self.preds[to].add(from)
+        self.arms[to].add(arm)
+    end
+
+    when jump(b, to):
+        ir.jump(self.f, b, to, [])
+        self.edge(b, 0, to)
+    end
+
+    when branch(b, cond, to, other):
+        ir.branch(self.f, b, cond, to, [], other, [])
+        self.edge(b, 0, to)
+        self.edge(b, 1, other)
+    end
+
+    when finish():
+        f = self.f
+        self.track()
+        b = 0
+        while b < len(f.blocks):
+            self.seal(b)
+            b += 1
+        end
+        # fwd as a list: value -> replacement or -1
+        to = []
+        for each o in f.op: to.add(-1) end
+        found = false
+        for each k in self.fwd:
+            to[num(k)] = self.fwd[k]
+            found = true
+        end
+        when final(v):
+            while to[v] >= 0: v = to[v] end
+            return v
+        end
+        # A parameter that gets one value on all edges, or itself, is that value.
+        # Dropping one can make another one needless.
+        dropped = []
+        for each b2 in f.blocks: dropped.add(0) end
+        changed = true
+        while changed:
+            changed = false
+            b = 0
+            while b < len(f.blocks):
+                params = f.blocks[b].params
+                n = len(params)
+                ne = len(self.preds[b])
+                if n > dropped[b] and ne > 0:
+                    k = 0
+                    while k < n:
+                        p = params[k]
+                        if to[p] < 0:
+                            same = -1
+                            i = 0
+                            while i < ne:
+                                v = final(self.edge_args(b, i)[k])
+                                if v != p and v != same:
+                                    if same >= 0:
+                                        same = -2
+                                        break
+                                    end
+                                    same = v
+                                end
+                                i += 1
+                            end
+                            if same >= 0:
+                                to[p] = same
+                                dropped[b] += 1
+                                changed = true
+                                found = true
+                            end
+                        end
+                        k += 1
+                    end
+                end
+                b += 1
+            end
+        end
+        if not found: return none end
+        b = 0
+        for each blk in f.blocks:
+            if dropped[b] > 0:
+                keep = []
+                k = 0
+                for each p in blk.params:
+                    if to[p] < 0: keep.add(k) end
+                    k += 1
+                end
+                i = 0
+                while i < len(self.preds[b]):
+                    from = f.blocks[self.preds[b][i]]
+                    if self.arms[b][i] == 0:
+                        old = from.then_args
+                        from.then_args = keep.map(when(j): return old[j] end)
+                    else:
+                        old = from.else_args
+                        from.else_args = keep.map(when(j): return old[j] end)
+                    end
+                    i += 1
+                end
+                old = blk.params
+                blk.params = keep.map(when(j): return old[j] end)
+            end
+            b += 1
+        end
+        for each blk in f.blocks:
+            for each v in blk.insts:
+                a = f.args[v]
+                i = 0
+                while i < len(a):
+                    if to[a[i]] >= 0: a[i] = final(a[i]) end
+                    i += 1
+                end
+            end
+            if blk.cond >= 0: blk.cond = final(blk.cond) end
+            for each a in [blk.then_args, blk.else_args]:
+                i = 0
+                while i < len(a):
+                    a[i] = final(a[i])
+                    i += 1
+                end
+            end
+        end
+        return none
+    end
+end
+
+when start(f, types):
+    s = Builder(f, types, types.map(when(t): return -1 end))
+    s.track()
+    return s
+end
+
+test "a loop gets parameters only for what changes":
+    # x, n, i = 0, arg, 0; while i < n: x = x + n; i = i + 1; return x
+    m = ir.new_module()
+    f = ir.declare(m, "sum", ["i"], "i")
+    s = start(f, ["i", "i", "i"])
+    entry = s.new_block()
+    s.seal(entry)
+    s.write(1, entry, ir.add_param(f, entry, "i"))
+    s.write(0, entry, ir.emit(f, entry, "iconst"))
+    s.write(2, entry, ir.emit(f, entry, "iconst"))
+    head = s.new_block()
+    body = s.new_block()
+    out = s.new_block()
+    s.jump(entry, head)
+    c = ir.emit(f, head, "lt", [s.read(2, head), s.read(1, head)])
+    s.branch(head, c, body, out)
+    s.seal(body)
+    s.write(0, body, ir.emit(f, body, "add", [s.read(0, body), s.read(1, body)]))
+    one = ir.emit(f, body, "iconst", [], 1)
+    s.write(2, body, ir.emit(f, body, "add", [s.read(2, body), one]))
+    s.jump(body, head)
+    s.seal(head)
+    s.seal(out)
+    ir.ret(f, out, s.read(0, out))
+    s.finish()
+    m.entry = 0
+    assert ir.verify(m) == [], "{ir.verify(m)}\n{ir.show_module(m)}"
+    assert len(f.blocks[head].params) == 2, ir.show_module(m)
+    assert len(f.blocks[body].params) == 0 and len(f.blocks[out].params) == 0
+end
+
+test "a merge after a branch":
+    # if a: x = 1 else x = 2 end; y stays; return x + y; both arms may be one block
+    m = ir.new_module()
+    f = ir.declare(m, "pick", ["i", "i"], "i")
+    s = start(f, ["i", "i", "i"])
+    entry = s.new_block()
+    s.seal(entry)
+    s.write(0, entry, ir.add_param(f, entry, "i"))
+    s.write(2, entry, ir.add_param(f, entry, "i"))
+    yes = s.new_block()
+    no = s.new_block()
+    both = s.new_block()
+    s.branch(entry, s.read(0, entry), yes, no)
+    s.seal(yes)
+    s.seal(no)
+    s.write(1, yes, ir.emit(f, yes, "iconst", [], 1))
+    s.write(1, no, ir.emit(f, no, "iconst", [], 2))
+    s.jump(yes, both)
+    s.branch(no, s.read(2, no), both, both)
+    s.seal(both)
+    ir.ret(f, both, ir.emit(f, both, "add", [s.read(1, both), s.read(2, both)]))
+    s.finish()
+    m.entry = 0
+    assert ir.verify(m) == [], "{ir.verify(m)}\n{ir.show_module(m)}"
+    assert len(f.blocks[both].params) == 1, ir.show_module(m)
+end
+
+test "nested loops that never write a variable":
+    m = ir.new_module()
+    f = ir.declare(m, "spin", ["i"], "i")
+    s = start(f, ["i"])
+    entry = s.new_block()
+    s.seal(entry)
+    s.write(0, entry, ir.add_param(f, entry, "i"))
+    outer = s.new_block()
+    inner = s.new_block()
+    next = s.new_block()
+    done = s.new_block()
+    s.jump(entry, outer)
+    s.jump(outer, inner)
+    s.branch(inner, s.read(0, inner), inner, next)
+    s.seal(inner)
+    s.seal(next)
+    s.branch(next, s.read(0, next), outer, done)
+    ir.ret(f, done, s.read(0, done))
+    s.finish()
+    m.entry = 0
+    assert ir.verify(m) == [], "{ir.verify(m)}\n{ir.show_module(m)}"
+    for each b in f.blocks: assert b == f.blocks[entry] or len(b.params) == 0, ir.show_module(m) end
+end

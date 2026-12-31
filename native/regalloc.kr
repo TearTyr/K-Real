@@ -1,0 +1,1146 @@
+# Block order, liveness and register allocation, shared by both machines.
+#
+# Use: w = analyse(f); the machine fills in what each instruction needs (`uses`,
+# `late`, `lose`, `kind`, `calls`, `aff`, `tuse`); allocate(w, target) sets `loc`.
+#
+# A location is a number: 0-31 an integer register, 32-63 a float register, 64 + k
+# the k-th 8-byte word of the frame counted from the stack pointer, -1 nowhere.
+#
+# Time runs over the blocks in layout order. Instruction t reads its operands at
+# 2t, overwrites registers at 2t + 1 and has its result from 2t + 1 (or from 2t + 2
+# when `after` is set, so the result may use a register the instruction destroys).
+# Which registers are taken when is kept as bit sets over that time line.
+
+use bit
+use math
+use "./ir.kr"
+
+# kind of a value
+const NORMAL = 0
+const FOLDED = 1     # needs no location: part of its user, or dead
+const REMAT = 2      # a constant that wants a register but can be made again
+
+model Target:
+    order_i          # registers to hand out, first choice first
+    order_f
+    saved            # per register: kept across calls
+end
+
+when new_target(order_i, order_f, saved):
+    return Target(order_i: order_i, order_f: order_f, saved: saved)
+end
+
+model Work:
+    f
+    pred
+    dom
+    order            # reachable blocks in layout order
+    freq             # per block: how often it runs, the entry is 4096
+    depth            # per block: loops around it
+    home             # per value: the block it is in
+    uses             # per value: values it reads from a register or the frame
+    late             # per value: operands that must survive the instruction, or none
+    lose             # per value: registers it destroys, or none
+    after            # per value: true when the result comes after `lose`
+    kind
+    calls            # per value: true when it destroys every register not `saved`
+    aff              # per value: none or [value or -1 - register, weight, ...]
+    tuse             # per block: values its terminator reads
+    # results
+    loc
+    save             # per call: [register, frame word, ...] to keep around it, or none
+    nslots = 0       # frame words used so far
+    used             # per register: true when some value lives there
+end
+
+# --- control flow ---
+
+# Gives every branch edge that carries values a block of its own: the moves go there.
+when split_edges(f):
+    i = 0
+    n = len(f.blocks)
+    while i < n:
+        b = f.blocks[i]
+        if b.term == "br":
+            if len(b.then_args) > 0:
+                k = ir.new_block(f)
+                ir.jump(f, k, b.then_to, b.then_args)
+                b.then_to = k
+                b.then_args = []
+            end
+            if len(b.else_args) > 0:
+                k = ir.new_block(f)
+                ir.jump(f, k, b.else_to, b.else_args)
+                b.else_to = k
+                b.else_args = []
+            end
+        end
+        i += 1
+    end
+end
+
+when filled(n, x):
+    out = []
+    i = 0
+    while i < n:
+        out.add(x)
+        i += 1
+    end
+    return out
+end
+
+when has_call(f, b):
+    for each v in f.blocks[b].insts:
+        o = f.op[v]
+        if o == "call" or o == "calli": return true end
+    end
+    return false
+end
+
+# Does the edge a -> b leave the innermost loop of a?
+when leaves(inner, outer, a, b):
+    want = inner[a]
+    if want < 0: return false end
+    x = inner[b]
+    while x >= 0:
+        if x == want: return false end
+        x = outer[x]
+    end
+    return true
+end
+
+when analyse(f):
+    split_edges(f)
+    n = len(f.blocks)
+    rpo = ir.rpo(f)
+    pred = filled(n, none)
+    for each b in rpo: pred[b] = [] end
+    for each b in rpo:
+        k = f.blocks[b]
+        if k.term == "jmp":
+            pred[k.then_to].add(b)
+        elseif k.term == "br":
+            pred[k.then_to].add(b)
+            pred[k.else_to].add(b)
+        end
+    end
+    dom = ir.idoms(f, rpo, pred)
+    rank = filled(n, -1)
+    i = 0
+    for each b in rpo:
+        rank[b] = i
+        i += 1
+    end
+
+    # Natural loops. `inner` is the innermost loop of a block, `outer` a loop's parent.
+    depth = filled(n, 0)
+    inner = filled(n, -1)
+    mark = filled(n, -1)
+    outer = []
+    heads = []
+    last = []
+    for each h in rpo:
+        stack = []
+        for each p in pred[h]:
+            if rank[p] >= rank[h]:
+                x = p
+                while x >= 0 and rank[x] > rank[h]: x = dom[x] end
+                if x == h: stack.add(p) end
+            end
+        end
+        if len(stack) > 0:
+            id = len(heads)
+            heads.add(h)
+            outer.add(inner[h])
+            mark[h] = h
+            depth[h] += 1
+            inner[h] = id
+            while len(stack) > 0:
+                b = stack.pop()
+                if mark[b] != h:
+                    mark[b] = h
+                    depth[b] += 1
+                    inner[b] = id
+                    for each p in pred[b]: stack.add(p) end
+                end
+            end
+        end
+    end
+
+    # Blocks that lead only to an error or an exit are cold, and so are handlers.
+    cold = filled(n, false)
+    i = len(rpo) - 1
+    while i > 0:
+        b = rpo[i]
+        k = f.blocks[b]
+        if k.handler:
+            cold[b] = true
+        elseif k.term == "jmp":
+            cold[b] = cold[k.then_to]
+        elseif k.term == "br":
+            cold[b] = cold[k.then_to] and cold[k.else_to]
+        elseif k.term != "ret":
+            cold[b] = true
+        end
+        i -= 1
+    end
+
+    freq = filled(n, 1)
+    for each b in rpo:
+        if b == 0:
+            freq[b] = 4096
+        elseif f.blocks[b].handler:
+            freq[b] = 16
+        else:
+            d = dom[b]
+            x = freq[d]
+            down = depth[d] - depth[b]
+            if down > 0:
+                x = bit.shr(x, 3 * down)
+            elseif down < 0:
+                x = x * 8
+            elseif len(pred[b]) == 1 and f.blocks[d].term == "br" and not cold[b]:
+                k = f.blocks[d]
+                other = k.then_to
+                if other == b: other = k.else_to end
+                if not cold[other] and not leaves(inner, outer, d, other):
+                    # Paths with calls are taken less often than paths without.
+                    mine = has_call(f, b)
+                    theirs = has_call(f, other)
+                    if mine == theirs:
+                        x = bit.shr(x, 1)
+                    elseif mine:
+                        x = bit.shr(x, 2)
+                    else:
+                        x = x - bit.shr(x, 2)
+                    end
+                end
+            end
+            if cold[b]: x = bit.shr(x, 8) end
+            if x < 1: x = 1 end
+            if x > 68719476736: x = 68719476736 end
+            freq[b] = x
+        end
+    end
+
+    # Layout: reverse postorder that leaves a loop last, so loops stay together and
+    # the likelier successor follows its branch. Cold blocks go to the end.
+    seen = filled(n, false)
+    post = []
+    r = len(rpo) - 1
+    while r >= 0:
+        if rpo[r] == 0 or f.blocks[rpo[r]].handler:
+            stack = [rpo[r]]
+            step = [0]
+            if seen[rpo[r]]: stack = [] else: seen[rpo[r]] = true end
+            while len(stack) > 0:
+                top = len(stack) - 1
+                b = stack[top]
+                k = f.blocks[b]
+                next = -1
+                s = step[top]
+                if k.term == "jmp":
+                    if s == 0: next = k.then_to end
+                elseif k.term == "br" and s < 2:
+                    then_first = false
+                    if leaves(inner, outer, b, k.then_to):
+                        then_first = true
+                    elseif not leaves(inner, outer, b, k.else_to) and freq[k.then_to] < freq[k.else_to]:
+                        then_first = true
+                    end
+                    if (s == 0) == then_first: next = k.then_to else: next = k.else_to end
+                end
+                if next >= 0:
+                    step[top] = s + 1
+                    if not seen[next]:
+                        seen[next] = true
+                        stack.add(next)
+                        step.add(0)
+                    end
+                else:
+                    post.add(stack.pop())
+                    step.pop()
+                end
+            end
+        end
+        r -= 1
+    end
+    post.reverse()
+    warm = []
+    frozen = []
+    for each b in post:
+        if cold[b] and b != 0: frozen.add(b) else: warm.add(b) end
+    end
+    for each b in frozen: warm.add(b) end
+
+    # A loop whose test is at the top and whose last block jumps back to it is
+    # turned: the test moves to the bottom, which saves one jump per pass.
+    if len(heads) > 0:
+        nxt = filled(n, -1)
+        prv = filled(n, -1)
+        at = filled(n, -1)
+        i = 0
+        for each b in warm:
+            at[b] = i
+            if i > 0:
+                prv[b] = warm[i - 1]
+                nxt[warm[i - 1]] = b
+            end
+            i += 1
+        end
+        final = filled(len(heads), -1)
+        for each b in warm:
+            x = inner[b]
+            if not cold[b]:
+                while x >= 0:
+                    final[x] = b
+                    x = outer[x]
+                end
+            end
+        end
+        id = len(heads) - 1
+        while id >= 0:
+            h = heads[id]
+            z = final[id]
+            if z >= 0 and z != h and at[z] > at[h] and f.blocks[z].term == "jmp" and f.blocks[z].then_to == h:
+                k = f.blocks[h]
+                if k.term == "br" and (leaves(inner, outer, h, k.then_to) or leaves(inner, outer, h, k.else_to)) and prv[h] >= 0:
+                    nxt[prv[h]] = nxt[h]
+                    if nxt[h] >= 0: prv[nxt[h]] = prv[h] end
+                    after = nxt[z]
+                    nxt[z] = h
+                    prv[h] = z
+                    nxt[h] = after
+                    if after >= 0: prv[after] = h end
+                end
+            end
+            id -= 1
+        end
+        b = warm[0]
+        warm = []
+        while b >= 0:
+            warm.add(b)
+            b = nxt[b]
+        end
+    end
+
+    nv = len(f.op)
+    home = filled(nv, -1)
+    for each b in warm:
+        for each v in f.blocks[b].params: home[v] = b end
+        for each v in f.blocks[b].insts: home[v] = b end
+    end
+    return Work(f: f, pred: pred, dom: dom, order: warm, freq: freq, depth: depth, home: home,
+        uses: f.args.slice(0), late: filled(nv, none), lose: filled(nv, none), after: filled(nv, false),
+        kind: filled(nv, 0), calls: filled(nv, false), aff: filled(nv, none), tuse: filled(n, none),
+        loc: [], save: [], used: [])
+end
+
+# --- ranges: flat sorted lists [start, end, start, end, ...] ---
+
+when add_range(ranges, v, start, stop):
+    r = ranges[v]
+    if r is none:
+        ranges[v] = [start, stop]
+        return none
+    end
+    n = len(r)
+    if r[n - 1] >= start:
+        r[n - 1] = stop
+    else:
+        r.add(start)
+        r.add(stop)
+    end
+    return none
+end
+
+when overlap(a, b):
+    na = len(a)
+    nb = len(b)
+    if a[na - 1] <= b[0] or b[nb - 1] <= a[0]: return false end
+    i = 0
+    k = 0
+    while i < na and k < nb:
+        if a[i + 1] <= b[k]:
+            i += 2
+        elseif b[k + 1] <= a[i]:
+            k += 2
+        else:
+            return true
+        end
+    end
+    return false
+end
+
+when merged(a, b):
+    if a[len(a) - 1] < b[0]:
+        out = a
+        for each x in b: out.add(x) end
+        return out
+    end
+    if b[len(b) - 1] < a[0]:
+        out = b
+        for each x in a: out.add(x) end
+        return out
+    end
+    out = []
+    i = 0
+    k = 0
+    na = len(a)
+    nb = len(b)
+    while i < na or k < nb:
+        if k >= nb or (i < na and a[i] < b[k]):
+            s = a[i]
+            e = a[i + 1]
+            i += 2
+        else:
+            s = b[k]
+            e = b[k + 1]
+            k += 2
+        end
+        n = len(out)
+        if n > 0 and out[n - 1] >= s:
+            out[n - 1] = e
+        else:
+            out.add(s)
+            out.add(e)
+        end
+    end
+    return out
+end
+
+# The bits a range list covers: [word, mask, word, mask, ...]
+when spans(r):
+    out = []
+    i = 0
+    n = len(r)
+    last = -1
+    while i < n:
+        s = r[i]
+        e = r[i + 1] - 1
+        w = bit.shr(s, 6)
+        z = bit.shr(e, 6)
+        lo = bit.shl(-1, bit.band(s, 63))
+        while w <= z:
+            m = lo
+            if w == z: m = bit.band(m, bit.shr(-1, 63 - bit.band(e, 63))) end
+            if w == last:
+                out[len(out) - 1] = bit.bor(out[len(out) - 1], m)
+            else:
+                out.add(w)
+                out.add(m)
+                last = w
+            end
+            lo = -1
+            w += 1
+        end
+        i += 2
+    end
+    return out
+end
+
+when is_free(busy, sp):
+    i = 0
+    n = len(sp)
+    while i < n:
+        if bit.band(busy[sp[i]], sp[i + 1]) != 0: return false end
+        i += 2
+    end
+    return true
+end
+
+when occupy(busy, sp):
+    i = 0
+    n = len(sp)
+    while i < n:
+        w = sp[i]
+        busy[w] = bit.bor(busy[w], sp[i + 1])
+        i += 2
+    end
+end
+
+# The first position in the sorted list `xs` whose value is at least `x`.
+when lower_bound(xs, x):
+    lo = 0
+    hi = len(xs)
+    while lo < hi:
+        mid = bit.shr(lo + hi, 1)
+        if xs[mid] < x: lo = mid + 1 else: hi = mid end
+    end
+    return lo
+end
+
+when link(aff, v, target, weight):
+    a = aff[v]
+    if a is none:
+        aff[v] = [target, weight]
+    else:
+        a.add(target)
+        a.add(weight)
+    end
+    return none
+end
+
+# --- allocation ---
+
+when find(boss, x):
+    while boss[x] != x:
+        boss[x] = boss[boss[x]]
+        x = boss[x]
+    end
+    return x
+end
+
+# The number of a frame word that is free at these times; `frame` has one bit set per word.
+when frame_word(frame, words, sp):
+    k = 0
+    for each g in frame:
+        if is_free(g, sp):
+            occupy(g, sp)
+            return k
+        end
+        k += 1
+    end
+    g = filled(words, 0)
+    occupy(g, sp)
+    frame.add(g)
+    return k
+end
+
+when allocate(w, t):
+    f = w.f
+    nv = len(f.op)
+    home = w.home
+    kind = w.kind
+    order = w.order
+    aff = w.aff
+
+    # Blocks where a value from another block is read.
+    outside = filled(nv, none)
+    for each b in order:
+        for each v in f.blocks[b].insts:
+            if kind[v] != 1:
+                for each u in w.uses[v]:
+                    if home[u] != b and kind[u] != 1:
+                        x = outside[u]
+                        if x is none:
+                            outside[u] = [b]
+                        elseif x[len(x) - 1] != b:
+                            x.add(b)
+                        end
+                    end
+                end
+            end
+        end
+        for each u in w.tuse[b]:
+            if home[u] != b and kind[u] != 1:
+                x = outside[u]
+                if x is none:
+                    outside[u] = [b]
+                elseif x[len(x) - 1] != b:
+                    x.add(b)
+                end
+            end
+        end
+    end
+    live_out = filled(len(f.blocks), none)
+    for each b in order: live_out[b] = [] end
+    in_mark = filled(len(f.blocks), -1)
+    out_mark = filled(len(f.blocks), -1)
+    v = 0
+    while v < nv:
+        stack = outside[v]
+        if stack is not none:
+            h = home[v]
+            while len(stack) > 0:
+                b = stack.pop()
+                if in_mark[b] != v:
+                    in_mark[b] = v
+                    for each p in w.pred[b]:
+                        if out_mark[p] != v:
+                            out_mark[p] = v
+                            live_out[p].add(v)
+                            if p != h: stack.add(p) end
+                        end
+                    end
+                end
+            end
+        end
+        v += 1
+    end
+
+    # Live ranges, spill costs, calls and destroyed registers.
+    ranges = filled(nv, none)
+    cost = filled(nv, 0)
+    seen = filled(nv, -1)
+    stop = filled(nv, 0)
+    call_at = []        # times (2t + 1) of calls, their weights summed up, and their values
+    call_sum = [0]
+    call_id = []
+    lost = []           # [register, time, ...]
+    time = 0
+    for each b in order:
+        blk = f.blocks[b]
+        fr = w.freq[b]
+        insts = blk.insts
+        m = len(insts)
+        start = 2 * time
+        now = start + 2 * m + 2
+        live = live_out[b]
+        for each u in live:
+            seen[u] = b
+            stop[u] = now + 2
+        end
+        for each u in w.tuse[b]:
+            if kind[u] != 1:
+                cost[u] += fr
+                if seen[u] != b:
+                    seen[u] = b
+                    stop[u] = now + 1
+                    live.add(u)
+                end
+            end
+        end
+        ncalls = 0
+        i = m - 1
+        while i >= 0:
+            v = insts[i]
+            now -= 2
+            if kind[v] != 1:
+                if seen[v] == b:
+                    s = now + 1
+                    if w.after[v]: s += 1 end
+                    add_range(ranges, v, s, stop[v])
+                    seen[v] = -1
+                    cost[v] += fr
+                end
+                late = w.late[v]
+                if late is not none:
+                    for each u in late:
+                        if kind[u] != 1 and seen[u] != b:
+                            seen[u] = b
+                            stop[u] = now + 2
+                            live.add(u)
+                        end
+                    end
+                end
+                for each u in w.uses[v]:
+                    if kind[u] != 1:
+                        cost[u] += fr
+                        if seen[u] != b:
+                            seen[u] = b
+                            stop[u] = now + 1
+                            live.add(u)
+                        end
+                    end
+                end
+                ls = w.lose[v]
+                if ls is not none:
+                    for each r in ls:
+                        lost.add(r)
+                        lost.add(now + 1)
+                    end
+                end
+                if w.calls[v]:
+                    call_id.add(v)
+                    ncalls += 1
+                end
+            end
+            i -= 1
+        end
+        if ncalls > 0:
+            # They were met backwards: put this block's calls in order.
+            back = []
+            while ncalls > 0:
+                back.add(call_id.pop())
+                ncalls -= 1
+            end
+            k = start + 2
+            i = 0
+            for each v in back:
+                while insts[i] != v:
+                    i += 1
+                    k += 2
+                end
+                call_id.add(v)
+                call_at.add(k + 1)
+                call_sum.add(call_sum[len(call_sum) - 1] + fr)
+            end
+        end
+        for each u in live:
+            if seen[u] == b:
+                add_range(ranges, u, start, stop[u])
+                seen[u] = -1
+                if home[u] == b: cost[u] += fr end
+            end
+        end
+        time += m + 2
+    end
+
+    # Values joined by a block parameter share one location when their ranges allow it.
+    boss = []
+    v = 0
+    while v < nv:
+        boss.add(v)
+        v += 1
+    end
+    edges = []
+    for each b in order:
+        if len(f.blocks[b].then_args) > 0: edges.add(w.freq[b] * 1048576 + b) end
+    end
+    edges.sort()
+    i = len(edges) - 1
+    while i >= 0:
+        b = bit.band(edges[i], 1048575)
+        fr = w.freq[b]
+        k = f.blocks[b]
+        ps = f.blocks[k.then_to].params
+        q = 0
+        for each a in k.then_args:
+            p = ps[q]
+            q += 1
+            if kind[a] != 1 and ranges[p] is not none and ranges[a] is not none:
+                x = find(boss, p)
+                y = find(boss, a)
+                if x != y:
+                    if kind[a] == 0 and not overlap(ranges[x], ranges[y]):
+                        ranges[x] = merged(ranges[x], ranges[y])
+                        ranges[y] = none
+                        cost[x] += cost[y]
+                        boss[y] = x
+                        if aff[x] is none:
+                            aff[x] = aff[y]
+                        elseif aff[y] is not none:
+                            for each z in aff[y]: aff[x].add(z) end
+                        end
+                    else:
+                        link(aff, x, a, fr)
+                        link(aff, y, p, fr)
+                    end
+                end
+            end
+        end
+        i -= 1
+    end
+
+    # Most used per unit of time first.
+    words = bit.shr(2 * time, 6) + 1
+    keys = []
+    v = 0
+    while v < nv:
+        r = ranges[v]
+        if r is not none:
+            size = 2
+            i = 0
+            n = len(r)
+            while i < n:
+                size += r[i + 1] - r[i]
+                i += 2
+            end
+            d = math.floor(cost[v] * 16 / size)
+            if d > 1099511627775: d = 1099511627775 end
+            keys.add(d * 4194304 + 4194303 - v)
+        end
+        v += 1
+    end
+    keys.sort()
+
+    busy = filled(64, none)
+    for each r in t.order_i: busy[r] = filled(words, 0) end
+    for each r in t.order_f: busy[r] = filled(words, 0) end
+    i = 0
+    n = len(lost)
+    while i < n:
+        g = busy[lost[i]]
+        if g is not none:
+            x = lost[i + 1]
+            g[bit.shr(x, 6)] = bit.bor(g[bit.shr(x, 6)], bit.shl(1, bit.band(x, 63)))
+        end
+        i += 2
+    end
+    frame = []           # bit sets of frame words given out here
+    base = w.nslots
+    where = filled(nv, -1)
+    save = filled(nv, none)
+    used = filled(64, false)
+    bonus = filled(64, 0)
+    has_calls = len(call_at) > 0
+    i = len(keys) - 1
+    while i >= 0:
+        v = 4194303 - bit.band(keys[i], 4194303)
+        i -= 1
+        r = ranges[v]
+        sp = spans(r)
+        # How often do calls happen while it is alive?
+        cross = 0
+        if has_calls and r[len(r) - 1] > call_at[0]:
+            k = 0
+            n = len(r)
+            while k < n:
+                cross += call_sum[lower_bound(call_at, r[k + 1])] - call_sum[lower_bound(call_at, r[k])]
+                k += 2
+            end
+        end
+        # Registers that would save a move.
+        links = aff[v]
+        most = 0
+        if links is not none:
+            k = 0
+            n = len(links)
+            while k < n:
+                x = links[k]
+                if x < 0:
+                    x = -1 - x
+                else:
+                    x = where[find(boss, x)]
+                end
+                if x >= 0 and x < 64:
+                    bonus[x] += links[k + 1]
+                    if bonus[x] > most: most = bonus[x] end
+                end
+                k += 2
+            end
+        end
+        best = -1
+        least = 3 * cost[v]
+        if kind[v] == 2: least = cost[v] end
+        regs = t.order_i
+        if f.ty[v] == "f": regs = t.order_f end
+        for each x in regs:
+            c = -bonus[x]
+            if t.saved[x]:
+                if used[x]: c += 1 else: c += 16384 end
+            elseif cross > 0:
+                c += 6 * cross
+            end
+            if c < least:
+                if is_free(busy[x], sp):
+                    best = x
+                    least = c
+                    if c + most <= 0: break end
+                end
+            end
+        end
+        if links is not none:
+            k = 0
+            n = len(links)
+            while k < n:
+                x = links[k]
+                if x < 0:
+                    x = -1 - x
+                else:
+                    x = where[find(boss, x)]
+                end
+                if x >= 0 and x < 64: bonus[x] = 0 end
+                k += 2
+            end
+        end
+        if best >= 0:
+            where[v] = best
+            used[best] = true
+            occupy(busy[best], sp)
+            if cross > 0 and not t.saved[best]:
+                word = 64 + base + frame_word(frame, words, sp)
+                k = 0
+                n = len(r)
+                while k < n:
+                    q = lower_bound(call_at, r[k])
+                    z = lower_bound(call_at, r[k + 1])
+                    while q < z:
+                        c = call_id[q]
+                        if save[c] is none: save[c] = [] end
+                        save[c].add(best)
+                        save[c].add(word)
+                        q += 1
+                    end
+                    k += 2
+                end
+            end
+        elseif kind[v] != 2:
+            where[v] = 64 + base + frame_word(frame, words, sp)
+        end
+    end
+    v = 0
+    while v < nv:
+        x = boss[v]
+        if x != v: where[v] = where[find(boss, x)] end
+        v += 1
+    end
+    w.loc = where
+    w.save = save
+    w.used = used
+    w.nslots = base + len(frame)
+end
+
+# --- parallel moves ---
+
+# Orders the moves dst[i] <- src[i], which all happen at once. `move(dst, src)` does
+# one; `temp` is a free register for cycles.
+when parallel(dst, src, temp, move):
+    todo = []
+    i = 0
+    n = len(dst)
+    while i < n:
+        if dst[i] >= 0 and dst[i] != src[i]: todo.add(i) end
+        i += 1
+    end
+    while len(todo) > 0:
+        rest = []
+        done = false
+        i = 0
+        n = len(todo)
+        while i < n:
+            m = todo[i]
+            d = dst[m]
+            waits = false
+            k = 0
+            while k < n:
+                if k != i and todo[k] >= 0 and src[todo[k]] == d:
+                    waits = true
+                    break
+                end
+                k += 1
+            end
+            if waits:
+                rest.add(m)
+            else:
+                move(d, src[m])
+                todo[i] = -1
+                done = true
+            end
+            i += 1
+        end
+        todo = rest
+        if not done:
+            # Every target is still needed as a source: free one of them.
+            s = src[todo[0]]
+            move(temp, s)
+            for each m in todo:
+                if src[m] == s: src[m] = temp end
+            end
+        end
+    end
+end
+
+# --- division by constants ---
+
+when power_of_two(x):
+    return x > 0 and bit.band(x, x - 1) == 0
+end
+
+when bit_index(x):
+    n = 0
+    while x != 1:
+        x = bit.shr(x, 1)
+        n += 1
+    end
+    return n
+end
+
+# Multipliers for signed division by a constant (Hacker's Delight, 10-1).
+# Returns [multiplier, shift]. c is at least 3 and no power of two.
+when magic(c):
+    two63 = bit.shl(1, 63)
+    anc = 9223372036854775807 - unsigned_rem(two63, c)
+    p = 63
+    q1 = unsigned_div(two63, anc)
+    r1 = unsigned_rem(two63, anc)
+    q2 = unsigned_div(two63, c)
+    r2 = unsigned_rem(two63, c)
+    while true:
+        p += 1
+        q1 = bit.shl(q1, 1)
+        r1 = bit.shl(r1, 1)
+        if not below(r1, anc):
+            q1 += 1
+            r1 = wrap_sub(r1, anc)
+        end
+        q2 = bit.shl(q2, 1)
+        r2 = bit.shl(r2, 1)
+        if not below(r2, c):
+            q2 += 1
+            r2 = wrap_sub(r2, c)
+        end
+        delta = c - r2
+        if not (below(q1, delta) or (q1 == delta and r1 == 0)): break end
+    end
+    m = q2
+    if m == 9223372036854775807: m = two63 else: m += 1 end
+    return [m, p - 64]
+end
+
+when below(a, b):
+    return bit.bxor(a, bit.shl(1, 63)) < bit.bxor(b, bit.shl(1, 63))
+end
+
+when wrap_sub(a, b):
+    lo = bit.band(a, 4294967295) - bit.band(b, 4294967295)
+    hi = bit.shr(a, 32) - bit.shr(b, 32)
+    if lo < 0:
+        lo += 4294967296
+        hi -= 1
+    end
+    return bit.bor(bit.shl(hi, 32), lo)
+end
+
+when unsigned_div(a, b):
+    # a is 2^63 or less, b is positive.
+    q = 0
+    r = 0
+    i = 63
+    while i >= 0:
+        r = bit.bor(bit.shl(r, 1), bit.band(bit.shr(a, i), 1))
+        q = bit.shl(q, 1)
+        if not below(r, b):
+            r = wrap_sub(r, b)
+            q = bit.bor(q, 1)
+        end
+        i -= 1
+    end
+    return q
+end
+
+when unsigned_rem(a, b):
+    r = 0
+    i = 63
+    while i >= 0:
+        r = bit.bor(bit.shl(r, 1), bit.band(bit.shr(a, i), 1))
+        if not below(r, b): r = wrap_sub(r, b) end
+        i -= 1
+    end
+    return r
+end
+
+# --- tests ---
+
+when run_moves(dst, src):
+    regs = {}
+    i = 0
+    while i < 12:
+        regs[text(i)] = i
+        i += 1
+    end
+    parallel(dst, src, 11, when(d, s): regs[text(d)] = regs[text(s)] end)
+    return dst.map(when(d): return regs[text(d)] end)
+end
+
+test "parallel moves":
+    assert run_moves([1, 2], [2, 1]) == [2, 1]
+    assert run_moves([1, 2, 3], [2, 3, 1]) == [2, 3, 1]
+    assert run_moves([1, 2, 3, 4], [2, 1, 1, 3]) == [2, 1, 1, 3]
+    assert run_moves([5, 6], [1, 5]) == [1, 5]
+    assert run_moves([1, 2, 3, 4], [2, 1, 4, 3]) == [2, 1, 4, 3]
+end
+
+test "ranges":
+    assert not overlap([0, 5], [5, 9])
+    assert overlap([0, 5, 8, 9], [6, 9])
+    assert merged([0, 5, 9, 12], [5, 9]) == [0, 12]
+    assert merged([0, 2, 9, 12], [4, 5]) == [0, 2, 4, 5, 9, 12]
+    assert spans([0, 64, 70, 71]) == [0, -1, 1, 64]
+    assert spans([2, 4, 5, 6]) == [0, 44]
+    assert lower_bound([1, 5, 9], 5) == 1
+    assert lower_bound([1, 5, 9], 10) == 3
+end
+
+LOOP = "state 0
+func sum(i i) i slots 0
+b0(v0:i v9:i)
+  v1:i = iconst #0
+  jmp b1(v1 v1)
+b1(v4:i v5:i)
+  v6:i = lt v4 v0
+  br v6 b2() b3()
+b2()
+  v7:i = add v5 v4
+  v8:i = iconst #1
+  v2:i = add v4 v8
+  jmp b1(v2 v7)
+b3()
+  ret v5
+end
+entry sum
+"
+
+when target_for_tests(n):
+    saved = filled(64, false)
+    order = []
+    i = 0
+    while i < n:
+        order.add(i)
+        if i >= 2: saved[i] = true end
+        i += 1
+    end
+    return Target(order_i: order, order_f: [32, 33], saved: saved)
+end
+
+when plain_plan(w):
+    f = w.f
+    for each b in w.order:
+        k = f.blocks[b]
+        u = k.then_args.slice(0)
+        if k.cond >= 0: u.add(k.cond) end
+        w.tuse[b] = u
+        for each v in k.insts:
+            if f.op[v] == "call": w.calls[v] = true end
+        end
+    end
+end
+
+test "a turned loop keeps its values in place":
+    m = ir.parse_module(LOOP)
+    w = analyse(m.funcs[0])
+    assert w.order == [0, 2, 1, 3], "{w.order}"
+    assert w.freq[2] == 32768 and w.freq[3] == 4096, "{w.freq}"
+    plain_plan(w)
+    allocate(w, target_for_tests(6))
+    f = m.funcs[0]
+    p = f.blocks[1].params
+    a = f.blocks[2].then_args
+    assert w.loc[p[0]] == w.loc[a[0]] and w.loc[p[1]] == w.loc[a[1]], "{w.loc}"
+    assert w.loc[p[0]] != w.loc[p[1]] and w.loc[p[0]] >= 0
+    assert w.nslots == 0
+end
+
+test "values that live at the same time never share a place":
+    src = "func f(i i) i slots 0\nb0(v0:i v1:i)\n"
+    i = 2
+    while i < 40:
+        src = src + "  v{i}:i = add v{i - 1} v{i - 2}\n"
+        i += 1
+    end
+    while i < 77:
+        src = src + "  v{i}:i = add v{i - 1} v{i - 37}\n"
+        i += 1
+    end
+    src = src + "  ret v76\nend\nentry f\n"
+    m = ir.parse_module(src)
+    w = analyse(m.funcs[0])
+    plain_plan(w)
+    allocate(w, target_for_tests(5))
+    f = m.funcs[0]
+    assert w.nslots > 0
+    # Walk backwards with the set of live values.
+    live = {}
+    live[text(w.loc[76])] = 76
+    i = 76
+    while i >= 2:
+        live.remove(text(w.loc[i]))
+        for each u in f.args[i]:
+            key = text(w.loc[u])
+            assert live.get(key, u) == u, "v{u} and v{live.get(key)} share {key}"
+            live[key] = u
+        end
+        i -= 1
+    end
+end
+
+test "multipliers for division":
+    # From "Hacker's Delight", table 10-1.
+    assert magic(3) == [6148914691236517206, 0]
+    assert magic(5) == [7378697629483820647, 1]
+    assert magic(7) == [5270498306774157605, 1]
+    assert magic(10) == [7378697629483820647, 2]
+    assert magic(125) == [2361183241434822607, 4]
+    assert bit_index(4096) == 12 and power_of_two(64) and not power_of_two(12)
+end

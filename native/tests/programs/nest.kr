@@ -1,0 +1,18 @@
+s = 0
+for each i in range(200):
+    for each j in range(200):
+        if (i + j) % 3 == 0: continue end
+        if j > i: break end
+        s += i * j
+    end
+end
+print s
+when gcd(a, b):
+    while b != 0:
+        t = a % b
+        a = b
+        b = t
+    end
+    return a
+end
+print gcd(1071, 462)

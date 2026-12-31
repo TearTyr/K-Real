@@ -1,0 +1,3 @@
+model A: v end
+a = A(3)
+a.w = 4

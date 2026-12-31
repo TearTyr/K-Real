@@ -1,0 +1,516 @@
+# Floats to text and text to numbers, exact in both directions.
+#
+# Printing gives the fewest digits that read back as the same float, the nearest
+# such number, and the larger one on a tie (Raffaello Giulietti's Schubfach method,
+# with ties as in the VM). It needs 10^-k to 126 bits; these are computed with big
+# numbers when first used and kept.
+use raw
+
+const POWERS = raw.state("powers", 9888)    # for k from -324 to 293: g >> 63, g & (2^63 - 1)
+const BIG = raw.state("big", 4096)          # a big number, 32 bits per word, lowest first
+const BIG_N = raw.state("big n", 8)         # words in use; the last one is not 0
+const LOW63 = 9223372036854775807
+const LOW32 = 4294967295
+const HIDDEN = 4503599627370496             # 2^52
+const MIN_INT = -9223372036854775807 - 1
+
+# --- big numbers ---
+
+when rt_big_set(v):
+    BIG[0] = raw.band(v, LOW32)
+    BIG[1] = raw.shr(v, 32)
+    BIG_N[0] = 2
+    if BIG[1] == 0: BIG_N[0] = 1 end
+    if v == 0: BIG_N[0] = 0 end
+end
+
+# Times m plus a, both below 2^32.
+when rt_big_mul(m, a):
+    n = BIG_N[0]
+    i = 0
+    while i < n:
+        a += BIG[i] * m
+        BIG[i] = raw.band(a, LOW32)
+        a = raw.shr(a, 32)
+        i += 1
+    end
+    if a != 0:
+        BIG[n] = a
+        BIG_N[0] = n + 1
+    end
+end
+
+# Divides by m below 2^31; returns the rest.
+when rt_big_div(m):
+    n = BIG_N[0]
+    i = n - 1
+    r = 0
+    while i >= 0:
+        r = raw.shl(r, 32) + BIG[i]
+        q = r / m
+        BIG[i] = q
+        r -= q * m
+        i -= 1
+    end
+    while n > 0 and BIG[n - 1] == 0: n -= 1 end
+    BIG_N[0] = n
+    return r
+end
+
+when rt_big_shl(bits):
+    words = raw.shr(bits, 5)
+    bits = raw.band(bits, 31)
+    n = BIG_N[0]
+    if n == 0: return end
+    i = n - 1
+    BIG[n + words] = 0
+    while i >= 0:
+        v = raw.shl(BIG[i], bits)
+        BIG[i + words + 1] = raw.bor(BIG[i + words + 1], raw.shr(v, 32))
+        BIG[i + words] = raw.band(v, LOW32)
+        i -= 1
+    end
+    while words > 0:
+        words -= 1
+        BIG[words] = 0
+        n += 1
+    end
+    if BIG[n] != 0: n += 1 end
+    BIG_N[0] = n
+end
+
+when rt_big_mul10(k):
+    while k >= 9:
+        rt_big_mul(1000000000, 0)
+        k -= 9
+    end
+    while k > 0:
+        rt_big_mul(10, 0)
+        k -= 1
+    end
+end
+
+# Divides by 10^k; returns whether something was lost.
+when rt_big_div10(k):
+    lost = 0
+    while k >= 9:
+        lost = raw.bor(lost, rt_big_div(1000000000))
+        k -= 9
+    end
+    while k > 0:
+        lost = raw.bor(lost, rt_big_div(10))
+        k -= 1
+    end
+    return lost != 0
+end
+
+when rt_big_len():
+    n = BIG_N[0]
+    if n == 0: return 0 end
+    return n * 32 + 32 - raw.clz(BIG[n - 1])
+end
+
+when rt_big_word(i):
+    if i < 0 or i >= BIG_N[0]: return 0 end
+    return BIG[i]
+end
+
+# 64 bits from bit `at` on, which may be negative.
+when rt_big_bits(at):
+    i = raw.sar(at, 5)
+    s = raw.band(at, 31)
+    v = raw.bor(rt_big_word(i), raw.shl(rt_big_word(i + 1), 32))
+    if s == 0: return v end
+    return raw.bor(raw.shr(v, s), raw.shl(rt_big_word(i + 2), 64 - s))
+end
+
+# --- shortest digits ---
+
+# Fills in the entry for 10^-k: floor(10^-k * 2^r) + 1, with r so that it has 126 bits.
+when rt_power(k):
+    at = POWERS + (k + 324) * 16
+    if at[0] != 0: return at end
+    rt_big_set(1)
+    if k <= 0:
+        rt_big_mul10(0 - k)
+    else:
+        # 2^(126 + n) with n the length of 10^k
+        rt_big_shl(127 + raw.sar(k * 913124641741, 38))
+        rt_big_div10(k)
+    end
+    n = rt_big_len()
+    high = raw.band(rt_big_bits(n - 63), LOW63)
+    low = raw.band(rt_big_bits(n - 126), LOW63)
+    if low == LOW63:
+        low = 0
+        high += 1
+    else:
+        low += 1
+    end
+    at[1] = low
+    at[0] = high
+    return at
+end
+
+# g * c / 2^127, with the last bit set if something was cut off.
+when rt_scale(g, c):
+    z = raw.shr(g[0] * c, 1) + raw.mulhu(g[1], c)
+    w = raw.mulhu(g[0], c) + raw.shr(z, 63)
+    return raw.bor(w, raw.band(z, LOW63) != 0)
+end
+
+# The digits of a finite float that is not 0 as a whole number; the power of ten
+# that goes with it is stored in DIGITS_EXP. No zeros at the end.
+const DIGITS_EXP = raw.state("digits exp", 8)
+when rt_digits(f):
+    c = raw.band(f, HIDDEN - 1)
+    q = raw.band(raw.shr(f, 52), 2047)
+    left = 2
+    if q == 0:
+        q = -1074
+    else:
+        # below a power of two the floats are closer together
+        if c == 0 and q > 1: left = 1 end
+        q -= 1075
+        c += HIDDEN
+    end
+    if left == 2:
+        k = raw.sar(q * 661971961083, 41)
+    else:
+        k = raw.sar(q * 661971961083 - 274743187321, 41)
+    end
+    h = q + raw.sar((0 - k) * 913124641741, 38) + 2
+    g = rt_power(k)
+    odd = raw.band(c, 1)
+    c = c * 4
+    v = rt_scale(g, raw.shl(c, h))
+    low = rt_scale(g, raw.shl(c - left, h)) + odd
+    high = rt_scale(g, raw.shl(c + 2, h)) - odd
+    s = raw.shr(v, 2)
+    d = -1
+    if s >= 10:
+        # one digit less?
+        t = s / 10 * 10
+        if low <= t * 4:
+            d = t
+        elseif (t + 10) * 4 <= high:
+            d = t + 10
+        end
+    end
+    if d < 0:
+        d = s
+        down = low <= s * 4
+        up = s * 4 + 4 <= high
+        if up and (not down or v >= s * 4 + 2): d = s + 1 end
+    end
+    while d % 10 == 0:
+        d = d / 10
+        k += 1
+    end
+    DIGITS_EXP[0] = k
+    return d
+end
+
+# --- printing ---
+
+when rt_sb_zeros(n):
+    while n > 0:
+        rt_sb_byte(48)
+        n -= 1
+    end
+end
+
+# Special values and the sign. Returns 1 if that was all.
+when rt_sb_float_head(f):
+    a = raw.band(f, LOW63)
+    if a > 9218868437227405312:
+        rt_sb_text(raw.text("NaN"))
+        return 1
+    end
+    if f < 0: rt_sb_byte(45) end
+    if a == 9218868437227405312:
+        rt_sb_text(raw.text("inf"))
+        return 1
+    end
+    return 0
+end
+
+# As `print` shows it: whole numbers with all their digits and ".0".
+when rt_sb_float(f):
+    if rt_sb_float_head(f): return end
+    f = raw.band(f, LOW63)
+    if raw.feq(raw.ftrunc(f), f):
+        if raw.flt(f, 9223372036854775808.0):
+            rt_sb_int(raw.ftoi(f))
+        else:
+            rt_big_set(raw.band(f, HIDDEN - 1) + HIDDEN)
+            rt_big_shl(raw.shr(f, 52) - 1075)
+            rt_sb_big()
+        end
+        rt_sb_byte(46)
+        rt_sb_byte(48)
+    else:
+        rt_sb_digits(f)
+    end
+end
+
+# As JSON has it: the shortest digits, without an exponent, "1" for 1.0.
+when rt_sb_float_plain(f):
+    if rt_sb_float_head(f): return end
+    f = raw.band(f, LOW63)
+    if f == 0:
+        rt_sb_byte(48)
+    else:
+        rt_sb_digits(f)
+    end
+end
+
+when rt_sb_digits(f):
+    d = rt_digits(f)
+    k = DIGITS_EXP[0]
+    if k >= 0:
+        rt_sb_int(d)
+        rt_sb_zeros(k)
+        return
+    end
+    stop = NUMBUF + 32
+    p = rt_itoa(d, stop)
+    whole = stop - p + k
+    if whole <= 0:
+        rt_sb_byte(48)
+        rt_sb_byte(46)
+        rt_sb_zeros(0 - whole)
+        rt_sb_bytes(p, stop - p)
+    else:
+        rt_sb_bytes(p, whole)
+        rt_sb_byte(46)
+        rt_sb_bytes(p + whole, stop - p - whole)
+    end
+end
+
+# The big number, which is used up.
+when rt_sb_big():
+    # nine digits at a time, from the back; the parts go after the number itself
+    at = BIG + BIG_N[0] * 8 + 8
+    n = 0
+    while BIG_N[0] > 0:
+        at[n] = rt_big_div(1000000000)
+        n += 1
+    end
+    n -= 1
+    rt_sb_int(at[n])
+    while n > 0:
+        n -= 1
+        v = at[n] + 1000000000
+        stop = NUMBUF + 32
+        rt_itoa(v, stop)
+        rt_sb_bytes(stop - 9, 9)
+    end
+end
+
+when rt_print_float(f):
+    rt_sb_begin()
+    rt_sb_float(raw.fbits(f))
+    rt_sb_byte(10)
+    b = ROOTS[ROOT_SB]
+    rt_out(b + 16, b[1])
+    rt_out_end()
+end
+
+# --- reading ---
+
+# The whole number in the bytes from p up to stop, if they are [+-]digits and it
+# fits. NUM_OK tells.
+const NUM_OK = raw.state("num ok", 8)
+when rt_read_int(p, stop):
+    NUM_OK[0] = 0
+    minus = 0
+    if p < stop:
+        c = raw.load8(p, 0)
+        if c == 45: minus = 1 end
+        if c == 45 or c == 43: p += 1 end
+    end
+    if p >= stop: return 0 end
+    v = 0       # counts down, since there is one more negative number
+    while p < stop:
+        c = raw.load8(p, 0) - 48
+        if raw.ult(9, c): return 0 end
+        if v < -922337203685477580: return 0 end
+        v = v * 10
+        if v < MIN_INT + c: return 0 end
+        v -= c
+        p += 1
+    end
+    if minus == 0:
+        if v == MIN_INT: return 0 end
+        v = 0 - v
+    end
+    NUM_OK[0] = 1
+    return v
+end
+
+when rt_is_word(p, stop, t):
+    n = t[1]
+    if stop - p != n: return 0 end
+    i = 0
+    while i < n:
+        if raw.bor(raw.loadx8(p, i), 32) != raw.loadx8(t[4], i): return 0 end
+        i += 1
+    end
+    return 1
+end
+
+# A float in the bytes from p up to stop: [+-] digits with an optional point and
+# exponent, or inf, infinity, nan. NUM_OK tells.
+when rt_read_float(p, stop):
+    NUM_OK[0] = 0
+    sign = 0
+    if p < stop:
+        c = raw.load8(p, 0)
+        if c == 45: sign = MIN_INT end
+        if c == 45 or c == 43: p += 1 end
+    end
+    if p >= stop: return 0 end
+    if rt_is_word(p, stop, raw.text("inf")) or rt_is_word(p, stop, raw.text("infinity")):
+        NUM_OK[0] = 1
+        return sign + 9218868437227405312
+    end
+    if rt_is_word(p, stop, raw.text("nan")):
+        NUM_OK[0] = 1
+        return sign + 9221120237041090560
+    end
+    # up to 19 digits go into d; more are read again if they matter
+    first = p
+    d = 0
+    kept = 0
+    seen = 0
+    extra = 0      # digits left out that are not 0
+    e = 0          # power of ten of d
+    point = 0
+    while p < stop:
+        c = raw.load8(p, 0)
+        if c == 46 and point == 0:
+            point = 1
+        elseif raw.ult(c - 48, 10):
+            c -= 48
+            seen = 1
+            if kept < 18:
+                d = d * 10 + c
+                if d != 0: kept += 1 end
+                e -= point
+            else:
+                if c != 0: extra = 1 end
+                e += 1 - point
+            end
+        else:
+            break
+        end
+        p += 1
+    end
+    last = p
+    if seen == 0: return 0 end
+    exp = 0
+    if p < stop:
+        if raw.bor(raw.load8(p, 0), 32) != 101: return 0 end
+        p += 1
+        minus = 0
+        if p < stop:
+            c = raw.load8(p, 0)
+            if c == 45: minus = 1 end
+            if c == 45 or c == 43: p += 1 end
+        end
+        if p >= stop: return 0 end
+        while p < stop:
+            c = raw.load8(p, 0) - 48
+            if raw.ult(9, c): return 0 end
+            if exp < 100000000: exp = exp * 10 + c end
+            p += 1
+        end
+        if minus: exp = 0 - exp end
+    end
+    NUM_OK[0] = 1
+    e += exp
+    if d == 0: return sign end
+    if extra == 0 and d <= 9007199254740992 and e >= -22 and e <= 22:
+        # both parts are exact, so one operation rounds once
+        t = POW10[raw.select(e < 0, 0 - e, e)]
+        if e < 0: return raw.bor(raw.fdiv(raw.itof(d), t), sign) end
+        return raw.bor(raw.fmul(raw.itof(d), t), sign)
+    end
+    if e > 310: return sign + 9218868437227405312 end
+    if e < -345: return sign end
+    if extra: return raw.bor(rt_long_float(first, last, exp), sign) end
+    rt_big_set(d)
+    return raw.bor(rt_round_float(e, 0), sign)
+end
+
+const POW10 = raw.table([1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0, 10000000000000000.0, 100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0, 1000000000000000000000.0, 10000000000000000000000.0])
+
+# All digits count, up to 800 of them; the rest only shows that there is more.
+when rt_long_float(p, last, e):
+    rt_big_set(0)
+    n = 0
+    point = 0
+    lost = 0
+    while p < last:
+        c = raw.load8(p, 0)
+        if c == 46:
+            point = 1
+        else:
+            c -= 48
+            if n < 800:
+                if n > 0 or c != 0:
+                    rt_big_mul(10, c)
+                    n += 1
+                end
+                e -= point
+            else:
+                if c != 0: lost = 1 end
+                e += 1 - point
+            end
+        end
+        p += 1
+    end
+    return rt_round_float(e, lost)
+end
+
+# The float nearest to the big number times 10^e; `lost`: it is a bit larger.
+when rt_round_float(e, lost):
+    two = 0
+    if e >= 0:
+        rt_big_mul10(e)
+    else:
+        # enough bits for 64 good ones after the division
+        two = raw.sar((0 - e) * 913124641741, 38) + 68 - rt_big_len()
+        if two < 0: two = 0 end
+        rt_big_shl(two)
+        lost = raw.bor(lost, rt_big_div10(0 - e))
+        two = 0 - two
+    end
+    n = rt_big_len()
+    # the value is 1.xxx * 2^top
+    top = n - 1 + two
+    if top > 1023: return 9218868437227405312 end
+    keep = 53
+    if top < -1022: keep = 53 - (-1022 - top) end
+    if keep < 0: return 0 end
+    m = 0
+    if keep > 0: m = raw.shr(rt_big_bits(n - 64), 64 - keep) end
+    # the first bit that is cut off, and whether any other is set
+    cut = n - keep - 1
+    half = raw.band(rt_big_bits(cut), 1)
+    if cut < 0: half = 0 end
+    if half:
+        i = 0
+        while lost == 0 and i * 32 < cut:
+            w = BIG[i]
+            if (i + 1) * 32 > cut: w = raw.band(w, raw.shl(1, raw.band(cut, 31)) - 1) end
+            if w != 0: lost = 1 end
+            i += 1
+        end
+        if lost or raw.band(m, 1): m += 1 end
+    end
+    if top < -1022: return m end
+    # adding the exponent carries over when m became 2^53
+    return m - HIDDEN + raw.shl(top + 1023, 52)
+end

@@ -1,0 +1,8 @@
+when f(): return later end
+try: print f()
+catch e: print e end
+latex = 5
+try: print f()
+catch e: print e end
+later = 7
+print f()

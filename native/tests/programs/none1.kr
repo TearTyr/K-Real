@@ -1,0 +1,10 @@
+when find(n):
+    if n > 3: return n end
+    return none
+end
+print find(1)
+print find(5)
+if find(1) is none: print "nothing" end
+x = find(9)
+if x is not none: print x + 1 end
+print find(1) + 1

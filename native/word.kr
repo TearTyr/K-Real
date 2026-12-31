@@ -1,0 +1,194 @@
+# Arithmetic on 64-bit words exactly as the machine does it. K-Real's own `+`
+# stops at an overflow and `/` gives a float, so the interpreter and the
+# optimizer need these.
+
+use bit
+use math
+
+const MIN = -9223372036854775807 - 1
+const MAX = 9223372036854775807
+
+when wrap_add(a, b):
+    low = bit.band(a, 4294967295) + bit.band(b, 4294967295)
+    high = bit.shr(a, 32) + bit.shr(b, 32) + bit.shr(low, 32)
+    return bit.bor(bit.shl(high, 32), bit.band(low, 4294967295))
+end
+
+when wrap_sub(a, b):
+    return wrap_add(wrap_add(a, bit.bnot(b)), 1)
+end
+
+when wrap_mul(a, b):
+    al = bit.band(a, 4294967295)
+    bl = bit.band(b, 4294967295)
+    # al * bl in two parts, since it can pass 2^63
+    p = al * bit.band(b, 65535)
+    q = al * bit.shr(bl, 16)
+    r = wrap_add(p, bit.shl(q, 16))
+    cross = wrap_add(small_mul(bit.shr(a, 32), bl), small_mul(al, bit.shr(b, 32)))
+    return wrap_add(r, bit.shl(cross, 32))
+end
+
+# Low 32 bits of the product of two 32-bit values.
+when small_mul(a, b):
+    return bit.band(a * bit.band(b, 65535) + bit.shl(bit.band(a * bit.shr(b, 16), 65535), 16), 4294967295)
+end
+
+# High half of the unsigned 128-bit product.
+when mulhu(a, b):
+    a0 = bit.band(a, 4294967295)
+    a1 = bit.shr(a, 32)
+    b0 = bit.band(b, 4294967295)
+    b1 = bit.shr(b, 32)
+    p00 = wide(a0, b0)
+    p01 = wide(a0, b1)
+    p10 = wide(a1, b0)
+    p11 = wide(a1, b1)
+    mid = p00[1] + p01[0] + p10[0]
+    low = p11[0] + p01[1] + p10[1] + bit.shr(mid, 32)
+    high = p11[1] + bit.shr(low, 32)
+    return bit.bor(bit.shl(high, 32), bit.band(low, 4294967295))
+end
+
+# Product of two unsigned 32-bit values as [low 32, high 32].
+when wide(a, b):
+    p = a * bit.band(b, 65535)
+    q = a * bit.shr(b, 16) + bit.shr(p, 16)
+    return [bit.bor(bit.shl(bit.band(q, 65535), 16), bit.band(p, 65535)), bit.shr(q, 16)]
+end
+
+# Shift right that keeps the sign.
+when sar(a, n):
+    x = bit.shr(a, n)
+    if a < 0 and n > 0: x = bit.bor(x, bit.shl(-1, 64 - n)) end
+    return x
+end
+
+when ult(a, b):
+    if (a < 0) == (b < 0): return a < b end
+    return b < 0
+end
+
+when clz(x):
+    if x == 0: return 64 end
+    n = 0
+    k = 32
+    while k > 0:
+        if bit.shr(x, 64 - k) == 0:
+            n += k
+            x = bit.shl(x, k)
+        end
+        k = bit.shr(k, 1)
+    end
+    return n
+end
+
+when ctz(x):
+    if x == 0: return 64 end
+    n = 0
+    while bit.band(x, 255) == 0:
+        n += 8
+        x = bit.shr(x, 8)
+    end
+    while bit.band(x, 1) == 0:
+        n += 1
+        x = bit.shr(x, 1)
+    end
+    return n
+end
+
+# Rounds towards zero. The divisor must not be 0, nor -1 for the smallest int.
+when div(a, b):
+    return (a - a % b) / b
+end
+
+# x / 0.0 is an error in K-Real, but not in the IR.
+when float_div(a, b):
+    if b != 0.0: return a / b end
+    if a != a or a == 0.0: return bit.float_from_bits(-2251799813685248) end
+    sign = bit.band(bit.bxor(bit.float_bits(a), bit.float_bits(b)), MIN)
+    return bit.float_from_bits(bit.bor(sign, 9218868437227405312))
+end
+
+# Rounding on floats: mode 0 to zero, 1 down, 2 up.
+when round_float(x, mode):
+    if x != x or x >= 4503599627370496.0 or x <= -4503599627370496.0: return x end
+    n = math.floor(x)
+    if mode == 2 or mode == 0 and x < 0.0:
+        n = -math.floor(-x)
+    end
+    if n == 0:
+        # keep the sign of zero
+        return bit.float_from_bits(bit.band(bit.float_bits(x), MIN))
+    end
+    return n * 1.0
+end
+
+when float_to_int(x):
+    if x >= -9223372036854775808.0 and x < 9223372036854775808.0:
+        if x < 0.0: return -math.floor(-x) end
+        return math.floor(x)
+    end
+    raise "ftoi out of range"
+end
+
+# The ops of one value, and `mulhu`, by name.
+when unary(op, x, y = 0):
+    if op == "clz": return clz(x) end
+    if op == "ctz": return ctz(x) end
+    if op == "mulhu": return mulhu(x, y) end
+    if op == "itof": return x * 1.0 end
+    if op == "ftoi":
+        # the smallest int has no positive counterpart
+        if x == -9223372036854775808.0: return MIN end
+        return float_to_int(x)
+    end
+    if op == "fneg": return bit.float_from_bits(bit.bxor(bit.float_bits(x), MIN)) end
+    if op == "fabs": return bit.float_from_bits(bit.band(bit.float_bits(x), 9223372036854775807)) end
+    if op == "fsqrt":
+        if x < 0.0: return bit.float_from_bits(-2251799813685248) end
+        return math.sqrt(x)
+    end
+    if op == "ffloor": return round_float(x, 1) end
+    if op == "fceil": return round_float(x, 2) end
+    if op == "ftrunc": return round_float(x, 0) end
+    if op == "fbits": return bit.float_bits(x) end
+    if op == "bitsf": return bit.float_from_bits(x) end
+    raise "no such instruction '{op}'"
+end
+
+test "wrapping arithmetic":
+    top = 9223372036854775807
+    for each p in [[top, 1], [MIN, MIN], [MIN, -1], [top, top], [-5, 3], [123456789012345678, 987654321098765432]]:
+        a = p[0]
+        b = p[1]
+        assert wrap_add(a, b) == wrap_add(b, a)
+        assert wrap_sub(wrap_add(a, b), b) == a
+        assert wrap_mul(a, b) == wrap_mul(b, a)
+        assert wrap_mul(a, 3) == wrap_add(wrap_add(a, a), a)
+    end
+    assert wrap_add(top, 1) == MIN
+    assert wrap_mul(MIN, -1) == MIN
+    assert wrap_mul(top, top) == 1
+    assert wrap_mul(4294967295, 4294967295) == -8589934591
+    assert mulhu(-1, -1) == -2
+    assert mulhu(MIN, 2) == 1
+    assert mulhu(top, 4) == 1
+    assert mulhu(1234567890123, 9876543210987) == 660998
+    assert clz(0) == 64 and clz(1) == 63 and clz(-1) == 0 and ctz(MIN) == 63 and ctz(12) == 2 and ctz(0) == 64
+    assert ult(1, -1) and not ult(-1, 1) and ult(2, 3) and ult(-3, -2)
+end
+
+test "float edges":
+    inf = bit.float_from_bits(9218868437227405312)
+    assert float_div(1.0, 0.0) == inf and float_div(-1.0, 0.0) == -inf and float_div(1.0, -0.0) == -inf
+    nan = float_div(0.0, 0.0)
+    assert nan != nan
+    for each c in [["ffloor", -0.5, -1.0], ["fceil", 0.2, 1.0], ["ftrunc", -2.7, -2.0], ["ftrunc", 2.7, 2.0], ["ffloor", 1000000000000000000000.0, 1000000000000000000000.0], ["fsqrt", 9.0, 3.0], ["fabs", -2.5, 2.5]]:
+        assert unary(c[0], c[1], 0) == c[2], c[0]
+    end
+    assert bit.float_bits(unary("fceil", -0.5, 0)) == MIN
+    assert bit.float_bits(unary("fneg", 0.0, 0)) == MIN
+    assert unary("ftoi", -9223372036854775808.0, 0) == MIN
+    assert unary("ftoi", -2.9, 0) == -2
+end

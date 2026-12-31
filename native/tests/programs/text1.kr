@@ -1,0 +1,7 @@
+a = "ab"
+print "x is {a} and {5} {true} {none} {2.5}"
+print a + "cd"
+print a == "ab"
+print a
+print len("héllo")
+print text(12) + "!"

@@ -1,0 +1,16 @@
+when f(n):
+    if n > 2: raise "too big: {n}" end
+    return n * 2
+end
+s = 0
+for each i in range(6):
+    try: s += f(i)
+    catch e: print e end
+end
+print s
+when g(n): return n * g(n + 1) end
+try: print g(1)
+catch e: print e end
+try: print 1 / (s - s)
+catch e: print e end
+print "end"

@@ -1,0 +1,28 @@
+model Point:
+    x
+    y = 5
+    when sum(self): return self.x + self.y end
+    when move(self, dx, dy = 1):
+        self.x += dx
+        self.y += dy
+        return self
+    end
+end
+p = Point(3)
+print p.sum()
+q = p.move(2)
+print q.sum()
+print p.x
+print Point(x: 1, y: 2).sum()
+print p == q
+print p == Point(5, 6)
+when total(n):
+    t = 0
+    for each i in range(n):
+        o = Point(i, i * 2)
+        t += o.sum()
+    end
+    return t
+end
+print total(300000)
+print p.z

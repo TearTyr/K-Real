@@ -1,0 +1,7 @@
+when down(n):
+    if n == 0: return 0 end
+    return down(n - 1) + 1
+end
+when go(n): return down(n) end
+print go(9997)
+print go(9998)

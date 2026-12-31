@@ -1,0 +1,77 @@
+# Text objects and the builder for new ones.
+#
+# A text is [header, bytes, characters or -1, hash or 0, address of the bytes, owner].
+# Short ones keep their bytes in the same block, right after these 48 bytes. A text
+# that grew by appending points into a buffer (its owner) that newer texts share.
+use raw
+
+const SB_ROOM = raw.state("sb room", 8)     # bytes that fit in the builder's buffer
+const TEXT_MAX = 16777216                   # limit of `join` and `replace`
+
+# --- builder: a buffer object kept in ROOTS ---
+
+when rt_sb_begin():
+    b = ROOTS[ROOT_SB]
+    if b == 0:
+        b = rt_alloc(1024, K_BUF)
+        SB_ROOM[0] = 1008
+        ROOTS[ROOT_SB] = b
+    end
+    b[1] = 0
+end
+
+# Makes room for n more bytes; returns the buffer.
+when rt_sb_need(n):
+    b = ROOTS[ROOT_SB]
+    if b[1] + n <= SB_ROOM[0]: return b end
+    room = rt_room((b[1] + n) * 2 + 16)
+    if room > MEMORY[0]: room = rt_room(b[1] + n + 16) end
+    b[0] = K_BUF
+    new = rt_alloc(room, K_BUF)
+    raw.copy(new + 16, b + 16, b[1])
+    new[1] = b[1]
+    ROOTS[ROOT_SB] = new
+    SB_ROOM[0] = room - 16
+    return new
+end
+
+when rt_sb_bytes(p, n):
+    b = rt_sb_need(n)
+    raw.copy(b + 16 + b[1], p, n)
+    b[1] += n
+end
+
+when rt_sb_byte(c):
+    b = rt_sb_need(1)
+    raw.storex8(b, b[1], 16, c)
+    b[1] += 1
+end
+
+when rt_sb_text(t):
+    rt_sb_bytes(t[4], t[1])
+end
+
+when rt_sb_int(v):
+    stop = NUMBUF + 32
+    p = rt_itoa(v, stop)
+    rt_sb_bytes(p, stop - p)
+end
+
+when rt_sb_end():
+    n = ROOTS[ROOT_SB][1]
+    t = rt_text_new(n)
+    raw.copy(t + 48, ROOTS[ROOT_SB] + 16, n)
+    if n > 65536: ROOTS[ROOT_SB] = 0 end
+    return t
+end
+
+# A text with room for n bytes, to be filled in before the next call.
+when rt_text_new(n):
+    t = rt_alloc(48 + n, K_TEXT)
+    t[1] = n
+    t[2] = -1
+    t[3] = 0
+    t[4] = t + 48
+    t[5] = 0
+    return t
+end

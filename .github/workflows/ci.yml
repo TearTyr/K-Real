@@ -171,6 +171,14 @@ jobs:
           "$BIN" build examples/basics.kr -o "$RUNNER_TEMP/basics.gec"
           "$BIN" run "$RUNNER_TEMP/basics.gec" > /dev/null
 
+      - name: Native compiler matches the VM
+        run: |
+          set -euo pipefail
+          BIN="$GITHUB_WORKSPACE/target/release/kreal"
+          case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
+          python3 native/tests/native.py --kreal "$BIN" --target "$target"
+          python3 native/tests/progfuzz.py --kreal "$BIN" --target "$target" --count 200
+
       - name: Verify token and AST parity
         run: |
           set -euo pipefail

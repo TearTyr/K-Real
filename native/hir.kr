@@ -1,0 +1,1645 @@
+# Bytecode to SSA over K-Real operations (the high-level IR of the native compiler).
+#
+# Each bytecode function becomes one HFunc. Values are numbered; `op`, `args`, `x`
+# and `line` are parallel lists. Block parameters replace phi nodes. Loops, `try`
+# and captured variables are spelled out, so later steps see only plain values:
+#   - loop state (position, end) lives in extra registers
+#   - a captured variable that changes after capture lives in a cell object
+#   - registers a `catch` block reads are saved to numbered places (H_SAVE) and
+#     come back as H_HPARAM values
+
+use bit
+
+# Operations. Numbers below 66 are the bytecode numbers with the same meaning.
+const H_BUILD_LIST = 7
+const H_APPEND = 8
+const H_BUILD_MAP = 9
+const H_MAP_SET = 10
+const H_CONCAT = 11
+const H_GET_INDEX = 12
+const H_SET_INDEX = 13
+const H_NEG = 14
+const H_NOT = 15
+const H_IS_NONE = 16
+const H_IS_NOT_NONE = 17
+const H_ADD = 18
+const H_SUB = 19
+const H_MUL = 20
+const H_DIV = 21
+const H_MOD = 22
+const H_POW = 23
+const H_EQ = 24
+const H_NOT_EQ = 25
+const H_LT = 26
+const H_GT = 27
+const H_LT_EQ = 28
+const H_GT_EQ = 29
+const H_IN = 30
+const H_CALL = 31           # args: callee, arguments
+const H_PRINT = 36
+const H_SHOW = 37
+const H_ASSERT = 38         # args: condition [, message]
+const H_RAISE = 49          # x: 1 to raise a caught message again; ends the block
+const H_GET_FIELD = 57      # x: name
+const H_SET_FIELD = 58      # args: object, value; x: name
+const H_CALL_NAMED = 59     # x: list of names (none for a positional argument)
+const H_CALL_METHOD = 60    # args: object, arguments; x: name
+const H_DEFINE_MODEL = 61   # args: defaults; x: model number
+const H_IMPORT = 62         # x: module name
+const H_IMPORT_FILE = 64    # x: module index
+
+const H_PARAM = 70          # x: position
+const H_BPARAM = 71         # block parameter
+const H_HPARAM = 72         # value in a catch block; x: save place
+const H_KINT = 73           # x: value
+const H_KFLOAT = 74         # x: bits
+const H_KBOOL = 75          # x: 0 or 1
+const H_KTEXT = 76          # x: text
+const H_NONE = 77
+const H_UNSET = 78
+const H_FN = 79             # args: captured values or cells; x: function number
+const H_SELF = 80           # the running function's own function object
+const H_GLOBAL_GET = 81     # x: slot; fails when unset
+const H_GLOBAL_SET = 82     # args: value; x: slot
+const H_CONST_SET = 83      # args: value; x: slot. `const` that may run twice
+const H_CHECK_SET = 84      # args: value; x: slot. Fails when the value is unset
+const H_IS_SET = 85
+const H_NEW_CELL = 86       # args: first value; x: register
+const H_CELL_GET = 87       # args: cell; x: register
+const H_CELL_SET = 88       # args: cell, value; x: register
+const H_UP_GET = 89         # args: H_SELF; x: position among the captured
+const H_UP_SET = 90         # args: H_SELF, value; x: position
+const H_ITER_LIST = 91      # args: value; the list `for each` walks; x: loop number
+const H_LIST_LEN = 92       # args: list
+const H_ITER_GET = 93       # args: list, position; x: loop number
+const H_RAW_LT = 94         # ints that are known to be ints and in range
+const H_INC = 95
+const H_DEC = 96
+const H_RANGE_START = 97    # args: 1 or 2 bounds; first number, after checking them
+const H_RANGE_END = 98      # args: H_RANGE_START, bound; first number not reached
+const H_REPEAT = 99         # args: count; checked to be an int >= 0
+const H_TRY = 100           # x: handler number
+const H_END_TRY = 101
+const H_CAUGHT = 102        # message in a catch block
+const H_SAVE = 103          # args: value; x: save place
+const H_UP_CELL = 104       # args: H_SELF; x: position. The captured cell itself
+const H_STRIP = 105         # args: value; x: what a branch showed, S_* or a kind (see KINDS)
+
+const S_SOME = 1            # not none
+const S_NONE = 2
+const S_SET = 3             # a parameter that was passed
+const S_NOT_SET = 4
+const S_IS = 10             # S_IS + k: `type_of(x)` is KINDS[k]
+const S_IS_NOT = 30
+KINDS = ["none", "bool", "int", "float", "text", "list", "map", "function", "model", "instance", "module"]
+
+# Terminators
+const T_DEAD = 0
+const T_JMP = 1
+const T_BR = 2              # by truthiness
+const T_RET = 3
+
+model HFunc:
+    id
+    name
+    params          # list of {name, has_default}
+    line            # of the definition
+    op
+    args
+    x
+    pos             # line per value
+    bparams         # per block: parameter values
+    binsts          # per block: values in order
+    bterm           # per block: T_*
+    bcond           # per block: condition or returned value
+    bto             # per block: targets
+    bargs           # per block: argument lists, one per target
+    bline
+    preds
+    handler         # per block: handler number or -1
+    handlers        # per handler: block
+    saves           # per save place: the H_HPARAM value
+    save_in         # per save place: values stored there
+    order           # reachable blocks in reverse postorder
+    loops           # list of HLoop
+    loop_of         # per block: innermost loop or -1
+    def_block       # per value
+    rank            # per block: place in `order`, or -1
+    uses            # per value: number of uses
+    idom            # per block: immediate dominator
+    cell_none       # registers of cells whose first `none` may be seen
+end
+
+model HLoop:
+    head
+    parent = -1
+    blocks
+end
+
+# Facts about the whole program that every function needs.
+model Unit:
+    prog
+    funcs           # function number -> HFunc or none
+    parent          # function number -> enclosing function or -1
+    captured        # function number -> list of registers its children capture
+    by_value        # function number -> list of bool per captured value of that function
+    promoted        # global slot -> register number in the script, or -1
+    gsets           # global slot -> number of stores
+    gconsts         # global slot -> number of `const` definitions
+    simple_const    # global slot -> bool
+    range_builtin   # no program code assigns `range`
+    models          # list of {name, fields: [{name, has_default}], methods, line}
+    model_ids       # function number -> first model number
+end
+
+when has_int(items, v):
+    for each i in items:
+        if i == v: return true end
+    end
+    return false
+end
+
+# --- whole-program scan ---
+
+when scan(prog, promote = true):
+    nf = len(prog.funcs)
+    ng = len(prog.global_names)
+    u = Unit(
+        prog: prog, funcs: [], parent: [], captured: [], by_value: [], promoted: [],
+        gsets: [], gconsts: [], simple_const: [], range_builtin: true, models: [], model_ids: []
+    )
+    users = []      # per global: script only (0), or read or written elsewhere (1)
+    repeat ng times:
+        u.promoted.add(-1)
+        u.gsets.add(0)
+        u.gconsts.add(0)
+        u.simple_const.add(false)
+        users.add(0)
+    end
+    repeat nf times:
+        u.funcs.add(none)
+        u.parent.add(-1)
+        u.captured.add([])
+        u.by_value.add([])
+        u.model_ids.add(0)
+    end
+    entry = prog.entry_func
+    for each m in prog.modules:
+        for each e in m.exports: users[e.slot] = 1 end
+    end
+    fi = 0
+    for each f in prog.funcs:
+        code = f.code
+        n = len(code)
+        u.model_ids[fi] = len(u.models)
+        for each mm in f.model_metas:
+            u.models.add({name: mm.name, fields: mm.fields, methods: mm.methods})
+        end
+        loop_end = -1       # end of the outermost loop around the current place
+        ip = 0
+        while ip < n:
+            w = code[ip]
+            op = bit.band(w, 255)
+            g = -1
+            store = false
+            if op == 2:
+                g = bit.shr(w, 16)
+            elseif op == 3:
+                g = bit.shr(w, 16)
+                store = true
+            elseif op == 4:
+                g = bit.shr(w, 16)
+                u.gconsts[g] = u.gconsts[g] + 1
+                # A second run would be an error, which only the slow form reports.
+                u.simple_const[g] = fi == entry and not in_loop(code, ip)
+                if fi != entry and is_module_entry(prog, fi) and not in_loop(code, ip): u.simple_const[g] = true end
+            elseif op == 54 or op == 56 or op == 61 or op == 62 or op == 64:
+                if bit.band(bit.shr(w, 8), 255) == 1:
+                    g = bit.shr(w, 16)
+                    store = true
+                end
+            elseif op == 63:
+                child = code[ip + 1]
+                u.parent[child] = fi
+                for each uv in prog.funcs[child].upvalues:
+                    if uv.is_local and not has_int(u.captured[fi], uv.index):
+                        u.captured[fi].add(uv.index)
+                    end
+                end
+            end
+            if g >= 0:
+                if fi != entry: users[g] = 1 end
+                if store: u.gsets[g] = u.gsets[g] + 1 end
+            end
+            if op >= 50: ip += 2 else: ip += 1 end
+        end
+        fi += 1
+    end
+    u.range_builtin = u.gsets[4] == 0
+    g = 0
+    reg = prog.funcs[entry].max_regs
+    while g < ng:
+        if u.gconsts[g] != 1 or u.gsets[g] > 0: u.simple_const[g] = false end
+        if promote and g > 5 and users[g] == 0 and (u.gconsts[g] == 0 or u.simple_const[g]):
+            u.promoted[g] = reg
+            reg += 1
+        end
+        g += 1
+    end
+    return u
+end
+
+when is_module_entry(prog, fi):
+    for each m in prog.modules:
+        if m.entry == fi: return true end
+    end
+    return false
+end
+
+# Is there a backward jump over this place?
+when in_loop(code, at):
+    ip = at
+    n = len(code)
+    while ip < n:
+        w = code[ip]
+        op = bit.band(w, 255)
+        if op == 50 and code[ip + 1] <= at: return true end
+        if op >= 50: ip += 2 else: ip += 1 end
+    end
+    return false
+end
+
+# --- building one function ---
+
+# Register form of a block: what `expand` produces and SSA construction reads.
+model RBlock:
+    ip
+    rop
+    rdst
+    rargs
+    rx
+    rline
+    term = 0
+    cond = -1
+    to
+    line = 0
+    handler = -1
+    trys            # handlers active at the start, outermost first
+    loops           # loop kinds active at the start: 0 range, 1 iter, 2 repeat
+end
+
+when put(b, op, dst, args, x, line):
+    b.rop.add(op)
+    b.rdst.add(dst)
+    b.rargs.add(args)
+    b.rx.add(x)
+    b.rline.add(line)
+end
+
+when new_rblock(ip, trys, loops):
+    return RBlock(ip: ip, rop: [], rdst: [], rargs: [], rx: [], rline: [], to: [], trys: trys, loops: loops)
+end
+
+when with_item(items, v):
+    out = items.slice(0)
+    out.add(v)
+    return out
+end
+
+when without_last(items):
+    return items.slice(0, len(items) - 1)
+end
+
+# Which captured values of function `fid` are copied into its function object
+# (true) and which are cells (false). A copy is right when the variable cannot
+# change once the function object exists.
+when capture_modes(u, fid):
+    f = u.prog.funcs[fid]
+    if len(u.by_value[fid]) == len(f.upvalues): return u.by_value[fid] end
+    out = []
+    p = u.parent[fid]
+    i = 0
+    for each uv in f.upvalues:
+        if uv.is_local:
+            out.add(copyable(u, p, uv.index))
+        else:
+            out.add(capture_modes(u, p)[uv.index])
+        end
+        i += 1
+    end
+    u.by_value[fid] = out
+    return out
+end
+
+# Does any function below `fid` assign the variable it reaches as upvalue `idx`?
+when child_writes(u, fid, idx):
+    code = u.prog.funcs[fid].code
+    n = len(code)
+    ip = 0
+    while ip < n:
+        w = code[ip]
+        op = bit.band(w, 255)
+        if op == 47 and bit.band(bit.shr(w, 16), 255) == idx: return true end
+        if op == 63:
+            child = code[ip + 1]
+            k = 0
+            for each uv in u.prog.funcs[child].upvalues:
+                if not uv.is_local and uv.index == idx and child_writes(u, child, k): return true end
+                k += 1
+            end
+        end
+        if op >= 50: ip += 2 else: ip += 1 end
+    end
+    return false
+end
+
+# Register written by the instruction at `ip`, or -1.
+when dest_reg(code, ip):
+    w = code[ip]
+    op = bit.band(w, 255)
+    a = bit.band(bit.shr(w, 8), 255)
+    if op == 31 or op == 60: return bit.shr(w, 24) end
+    if op == 59: return code[ip + 1] end
+    if op == 3 or op == 4 or op == 8 or op == 10 or op == 13 or op == 0: return -1 end
+    if op >= 32 and op <= 39: return -1 end
+    if op == 47 or op == 48 or op == 49 or op == 58: return -1 end
+    if op == 54 or op == 56 or op == 61 or op == 62 or op == 64:
+        if a == 0: return bit.shr(w, 16) end
+        return -1
+    end
+    if op >= 50 and op <= 55 or op == 65: return -1 end
+    return a
+end
+
+when copyable(u, fid, reg):
+    code = u.prog.funcs[fid].code
+    n = len(code)
+    first = -1          # first place that captures the register
+    ip = 0
+    while ip < n:
+        w = code[ip]
+        op = bit.band(w, 255)
+        if op == 63:
+            child = code[ip + 1]
+            k = 0
+            for each uv in u.prog.funcs[child].upvalues:
+                if uv.is_local and uv.index == reg:
+                    if first < 0: first = ip end
+                    if child_writes(u, child, k): return false end
+                end
+                k += 1
+            end
+        end
+        if op >= 50: ip += 2 else: ip += 1 end
+    end
+    # A write can follow the capture when it comes later or shares a loop with it.
+    loops = []
+    ip = 0
+    while ip < n:
+        op = bit.band(code[ip], 255)
+        if op == 50 and code[ip + 1] <= ip: loops.add([code[ip + 1], ip]) end
+        if op >= 50: ip += 2 else: ip += 1 end
+    end
+    ip = 0
+    while ip < n:
+        if dest_reg(code, ip) == reg:
+            if ip >= first: return false end
+            for each l in loops:
+                if l[0] <= ip and ip <= l[1] and first >= l[0]: return false end
+            end
+        end
+        if bit.band(code[ip], 255) >= 50: ip += 2 else: ip += 1 end
+    end
+    return true
+end
+
+const KIND_RANGE = 0
+const KIND_ITER = 1
+const KIND_REPEAT = 2
+
+# Splits the code into blocks of register instructions, following the VM's order.
+when expand(u, fid):
+    prog = u.prog
+    f = prog.funcs[fid]
+    code = f.code
+    spans = f.spans
+    n = len(code)
+    script = fid == prog.entry_func
+    max_regs = f.max_regs
+    # Extra registers: promoted globals, own function object, scratch, loop state.
+    nprom = 0
+    if script:
+        for each r in u.promoted:
+            if r >= 0: nprom += 1 end
+        end
+    end
+    self_reg = max_regs + nprom
+    tmp = self_reg + 1
+    loop_base = tmp + 4
+    cell = []
+    repeat max_regs times: cell.add(false) end
+    for each r in u.captured[fid]:
+        if not copyable(u, fid, r): cell[r] = true end
+    end
+    modes = []
+    if len(f.upvalues) > 0: modes = capture_modes(u, fid) end
+
+    # leaders
+    starts = []
+    repeat n + 1 times: starts.add(false) end
+    starts[0] = true
+    ip = 0
+    while ip < n:
+        op = bit.band(code[ip], 255)
+        if op >= 50:
+            if op <= 56 or op == 65:
+                starts[code[ip + 1]] = true
+                if op != 56: starts[ip + 2] = true end
+            end
+            ip += 2
+        else:
+            if op == 39 or op == 49: starts[ip + 1] = true end
+            ip += 1
+        end
+    end
+
+    blocks = []
+    bof = []            # block of a leader ip, once discovered
+    repeat n + 1 times: bof.add(-1) end
+    handlers = []       # catch block per handler
+    max_loop = 0
+
+    # entry block: parameters and starting values
+    e = new_rblock(-1, [], [])
+    e.line = spans[0].line
+    blocks.add(e)
+    i = 0
+    for each p in f.params:
+        if cell[i]:
+            put(e, H_PARAM, tmp, [], i, e.line)
+            put(e, H_NEW_CELL, i, [tmp], i, e.line)
+        else:
+            put(e, H_PARAM, i, [], i, e.line)
+        end
+        i += 1
+    end
+    if len(f.upvalues) > 0: put(e, H_SELF, self_reg, [], 0, e.line) end
+    while i < max_regs:
+        if cell[i]:
+            put(e, H_NONE, tmp, [], 0, e.line)
+            put(e, H_NEW_CELL, i, [tmp], i, e.line)
+        end
+        i += 1
+    end
+
+    work = []
+    when target(at, trys, loops):
+        if bof[at] < 0:
+            bof[at] = len(blocks)
+            blocks.add(new_rblock(at, trys, loops))
+            work.add(bof[at])
+        end
+        return bof[at]
+    end
+    e.term = T_JMP
+    e.to = [target(0, [], [])]
+
+    b = none
+    line = 0
+    nt = 0
+    # A register as operand: cells are read into a scratch register first.
+    when rd(r):
+        if r < max_regs and cell[r]:
+            nt += 1
+            put(b, H_CELL_GET, tmp + nt, [r], r, line)
+            return tmp + nt
+        end
+        return r
+    end
+    when window(first, count):
+        out = []
+        r = first
+        repeat count times:
+            out.add(r)
+            r += 1
+        end
+        return out
+    end
+    # Result register; `done` stores it when the target is a cell.
+    when wr(r):
+        if r < max_regs and cell[r]: return tmp end
+        return r
+    end
+    when done(r):
+        if r < max_regs and cell[r]: put(b, H_CELL_SET, -1, [r, tmp], r, line) end
+    end
+    # Stores to the global or local slot that several instructions share.
+    when slot_reg(is_global, slot):
+        if is_global == 0: return wr(slot) end
+        if script and u.promoted[slot] >= 0: return u.promoted[slot] end
+        return tmp
+    end
+    when slot_done(is_global, slot):
+        if is_global == 0:
+            done(slot)
+        elseif not script or u.promoted[slot] < 0:
+            put(b, H_GLOBAL_SET, -1, [tmp], slot, line)
+        end
+    end
+
+    consts = prog.consts
+    while len(work) > 0:
+        bi = work.pop()
+        b = blocks[bi]
+        ip = b.ip
+        trys = b.trys
+        loops = b.loops
+        if b.handler >= 0:
+            # The caught text goes into the slot the PushHandler named.
+            h = handlers[b.handler]
+            line = spans[ip].line
+            put(b, H_CAUGHT, slot_reg(h.is_global, h.slot), [], 0, line)
+            slot_done(h.is_global, h.slot)
+        end
+        open = true
+        while open:
+            w = code[ip]
+            op = bit.band(w, 255)
+            a = bit.band(bit.shr(w, 8), 255)
+            rb = bit.band(bit.shr(w, 16), 255)
+            c = bit.shr(w, 24)
+            bx = bit.shr(w, 16)
+            line = spans[ip].line
+            nt = 0
+            if op >= 18 and op <= 30:
+                x = rd(rb)
+                y = rd(c)
+                put(b, op, wr(a), [x, y], 0, line)
+                done(a)
+            elseif op == 1:
+                k = consts[bx]
+                kind = k.kind
+                dst = wr(a)
+                if kind == "Int":
+                    put(b, H_KINT, dst, [], k.value, line)
+                elseif kind == "Text":
+                    put(b, H_KTEXT, dst, [], k.value, line)
+                elseif kind == "Bool":
+                    v = 0
+                    if k.value: v = 1 end
+                    put(b, H_KBOOL, dst, [], v, line)
+                elseif kind == "Float":
+                    put(b, H_KFLOAT, dst, [], k.value, line)
+                elseif kind == "Fn":
+                    put(b, H_FN, dst, [], k.value, line)
+                else:
+                    put(b, H_NONE, dst, [], 0, line)
+                end
+                done(a)
+            elseif op == 5:
+                x = rd(rb)
+                put(b, 5, wr(a), [x], 0, line)
+                done(a)
+            elseif op == 6:
+                put(b, H_NONE, wr(a), [], 0, line)
+                done(a)
+            elseif op >= 40 and op <= 45:
+                put(b, H_KINT, tmp + 3, [], c, line)
+                real = H_ADD
+                if op == 41:
+                    real = H_SUB
+                elseif op == 42:
+                    real = H_LT
+                elseif op == 43:
+                    real = H_LT_EQ
+                elseif op == 44:
+                    real = H_GT
+                elseif op == 45:
+                    real = H_GT_EQ
+                end
+                x = rd(rb)
+                put(b, real, wr(a), [x, tmp + 3], 0, line)
+                done(a)
+            elseif op == 2:
+                if script and u.promoted[bx] >= 0:
+                    put(b, H_CHECK_SET, a, [u.promoted[bx]], bx, line)
+                else:
+                    put(b, H_GLOBAL_GET, a, [], bx, line)
+                end
+            elseif op == 3:
+                if script and u.promoted[bx] >= 0:
+                    put(b, 5, u.promoted[bx], [a], 0, line)
+                else:
+                    put(b, H_GLOBAL_SET, -1, [a], bx, line)
+                end
+            elseif op == 4:
+                if script and u.promoted[bx] >= 0:
+                    put(b, 5, u.promoted[bx], [a], 0, line)
+                elseif u.simple_const[bx]:
+                    put(b, H_GLOBAL_SET, -1, [a], bx, line)
+                else:
+                    put(b, H_CONST_SET, -1, [a], bx, line)
+                end
+            elseif op == 57:
+                x = rd(rb)
+                put(b, op, wr(a), [x], consts[bit.band(code[ip + 1], 65535)].value, line)
+                done(a)
+            elseif op == 58:
+                x = rd(a)
+                y = rd(rb)
+                put(b, op, -1, [x, y], consts[bit.band(code[ip + 1], 65535)].value, line)
+            elseif op == 60:
+                put(b, op, wr(c), window(a, rb + 1), consts[code[ip + 1]].value, line)
+                done(c)
+            elseif op == 31:
+                put(b, op, wr(c), window(a, rb + 1), 0, line)
+                done(c)
+            elseif op == 59:
+                names = f.call_metas[bx].arg_names
+                dst = code[ip + 1]
+                put(b, op, wr(dst), window(a, len(names) + 1), names, line)
+                done(dst)
+            elseif op == 7 or op == 11:
+                put(b, op, wr(a), window(rb, c), 0, line)
+                done(a)
+            elseif op == 9:
+                put(b, op, wr(a), window(rb, c * 2), 0, line)
+                done(a)
+            elseif op == 8:
+                x = rd(a)
+                y = rd(rb)
+                put(b, op, -1, [x, y], 0, line)
+            elseif op == 10:
+                x = rd(a)
+                y = rd(rb)
+                z = rd(c)
+                put(b, op, -1, [x, y, z], 0, line)
+            elseif op == 12:
+                x = rd(rb)
+                y = rd(c)
+                put(b, op, wr(a), [x, y], 0, line)
+                done(a)
+            elseif op == 13:
+                x = rd(a)
+                y = rd(rb)
+                z = rd(c)
+                put(b, op, -1, [x, y, z], 0, line)
+            elseif op >= 14 and op <= 17:
+                x = rd(rb)
+                put(b, op, wr(a), [x], 0, line)
+                done(a)
+            elseif op == 36 or op == 37:
+                x = rd(a)
+                put(b, op, -1, [x], 0, line)
+            elseif op == 38:
+                x = rd(a)
+                if c == 1:
+                    y = rd(rb)
+                    put(b, op, -1, [x, y], 0, line)
+                else:
+                    put(b, op, -1, [x], 0, line)
+                end
+            elseif op == 46:
+                if modes[rb]:
+                    put(b, H_UP_GET, wr(a), [self_reg], rb, line)
+                else:
+                    put(b, H_UP_CELL, tmp + 3, [self_reg], rb, line)
+                    put(b, H_UP_GET, wr(a), [tmp + 3], rb, line)
+                end
+                done(a)
+            elseif op == 47:
+                x = rd(a)
+                put(b, H_UP_CELL, tmp + 3, [self_reg], rb, line)
+                put(b, H_UP_SET, -1, [tmp + 3, x], rb, line)
+            elseif op == 63:
+                child = code[ip + 1]
+                child_modes = capture_modes(u, child)
+                xs = []
+                k = 0
+                for each uv in prog.funcs[child].upvalues:
+                    if uv.is_local:
+                        xs.add(uv.index)
+                    else:
+                        # Pass on what this function holds: a copy or the cell.
+                        r = 100000 + len(b.rop)
+                        if child_modes[k]:
+                            put(b, H_UP_GET, r, [self_reg], uv.index, line)
+                        else:
+                            put(b, H_UP_CELL, r, [self_reg], uv.index, line)
+                        end
+                        xs.add(r)
+                    end
+                    k += 1
+                end
+                put(b, H_FN, wr(a), xs, child, line)
+                done(a)
+            elseif op == 61:
+                m = u.model_ids[fid] + code[ip + 1]
+                xs = []
+                for each fd in u.models[m].fields:
+                    if fd.default_reg is not none: xs.add(fd.default_reg) end
+                end
+                put(b, H_DEFINE_MODEL, slot_reg(a, bx), xs, m, line)
+                slot_done(a, bx)
+            elseif op == 62:
+                put(b, H_IMPORT, slot_reg(a, bx), [], consts[code[ip + 1]].value, line)
+                slot_done(a, bx)
+            elseif op == 64:
+                spec = consts[code[ip + 1]].value
+                put(b, H_IMPORT_FILE, slot_reg(a, bx), [], num(spec.slice(7)), line)
+                slot_done(a, bx)
+            elseif op == 32:
+                d = loop_base + len(loops) * 3
+                loops = with_item(loops, KIND_ITER)
+                if len(loops) > max_loop: max_loop = len(loops) end
+                x = rd(a)
+                put(b, H_ITER_LIST, d, [x], 0, line)
+                put(b, H_KINT, d + 1, [], 0, line)
+                put(b, H_LIST_LEN, d + 2, [d], 0, line)
+            elseif op == 33:
+                d = loop_base + len(loops) * 3
+                loops = with_item(loops, KIND_REPEAT)
+                if len(loops) > max_loop: max_loop = len(loops) end
+                x = rd(a)
+                put(b, H_REPEAT, d, [x], 0, line)
+            elseif op == 65 and u.range_builtin:
+                d = loop_base + len(loops) * 3
+                loops = with_item(loops, KIND_RANGE)
+                if len(loops) > max_loop: max_loop = len(loops) end
+                if rb == 1:
+                    put(b, H_RANGE_START, d, [a + 1], 0, line)
+                    put(b, H_RANGE_END, d + 1, [d, a + 1], 0, line)
+                else:
+                    put(b, H_RANGE_START, d, [a + 1, a + 2], 0, line)
+                    put(b, H_RANGE_END, d + 1, [d, a + 2], 0, line)
+                end
+                b.term = T_JMP
+                b.to = [target(code[ip + 1], trys, loops)]
+                open = false
+            elseif op == 34:
+                loops = without_last(loops)
+            elseif op == 54 or op == 55:
+                d = loop_base + (len(loops) - 1) * 3
+                kind = loops[len(loops) - 1]
+                if kind == KIND_RANGE:
+                    put(b, H_RAW_LT, tmp, [d, d + 1], 0, line)
+                elseif kind == KIND_ITER:
+                    put(b, H_RAW_LT, tmp, [d + 1, d + 2], 0, line)
+                else:
+                    put(b, H_KINT, tmp + 1, [], 0, line)
+                    put(b, H_RAW_LT, tmp, [tmp + 1, d], 0, line)
+                end
+                step = new_rblock(ip, trys, loops)
+                si = len(blocks)
+                blocks.add(step)
+                b.term = T_BR
+                b.cond = tmp
+                b.to = [si, target(code[ip + 1], trys, without_last(loops))]
+                b.line = line
+                b = step
+                if kind == KIND_RANGE:
+                    put(b, 5, slot_reg(a, bx), [d], 0, line)
+                    slot_done(a, bx)
+                    put(b, H_INC, d, [d], 0, line)
+                elseif kind == KIND_ITER:
+                    put(b, H_ITER_GET, slot_reg(a, bx), [d, d + 1], 0, line)
+                    slot_done(a, bx)
+                    put(b, H_INC, d + 1, [d + 1], 0, line)
+                else:
+                    put(b, H_DEC, d, [d], 0, line)
+                end
+                b.term = T_JMP
+                b.to = [target(ip + 2, trys, loops)]
+                open = false
+            elseif op == 50:
+                b.term = T_JMP
+                b.to = [target(code[ip + 1], trys, loops)]
+                open = false
+            elseif op == 51 or op == 52 or op == 53:
+                x = a
+                if op == 53:
+                    # Only a parameter default asks this, before any capture.
+                    x = rd(a)
+                    put(b, H_IS_SET, tmp, [x], 0, line)
+                    x = tmp
+                else:
+                    x = rd(a)
+                end
+                b.term = T_BR
+                b.cond = x
+                next = target(ip + 2, trys, loops)
+                other = target(code[ip + 1], trys, loops)
+                if op == 51:
+                    b.to = [next, other]
+                else:
+                    b.to = [other, next]
+                end
+                open = false
+            elseif op == 56:
+                at = code[ip + 1]
+                h = len(handlers)
+                hb = target(at, trys, loops)
+                blocks[hb].handler = h
+                handlers.add({block: hb, is_global: a, slot: bx})
+                trys = with_item(trys, h)
+                put(b, H_TRY, -1, [], h, line)
+            elseif op == 35:
+                put(b, H_END_TRY, -1, [], trys[len(trys) - 1], line)
+                trys = without_last(trys)
+            elseif op == 39:
+                x = rd(a)
+                b.term = T_RET
+                b.cond = x
+                open = false
+            elseif op == 49:
+                x = rd(a)
+                put(b, H_RAISE, -1, [x], rb, line)
+                b.term = T_DEAD
+                open = false
+            elseif op == 0 or op == 65:
+                line = line
+            else:
+                assert false, "native: bytecode {op} is not supported (line {line})"
+            end
+            if open:
+                if op >= 50: ip += 2 else: ip += 1 end
+                if starts[ip]:
+                    b.term = T_JMP
+                    b.to = [target(ip, trys, loops)]
+                    open = false
+                end
+            end
+            if not open and b.line == 0: b.line = line end
+        end
+    end
+    # An edge from a branch to a block with several ways in gets a block of its
+    # own, so what the branch showed can be used there.
+    count = []
+    for each b in blocks: count.add(0) end
+    for each b in blocks:
+        for each t in b.to: count[t] = count[t] + 1 end
+    end
+    n = len(blocks)
+    i = 0
+    while i < n:
+        b = blocks[i]
+        if len(b.to) == 2:
+            k = 0
+            while k < 2:
+                t = b.to[k]
+                if count[t] > 1:
+                    e = new_rblock(b.ip, blocks[t].trys, blocks[t].loops)
+                    e.term = T_JMP
+                    e.to = [t]
+                    e.line = b.line
+                    b.to[k] = len(blocks)
+                    blocks.add(e)
+                end
+                k += 1
+            end
+        end
+        i += 1
+    end
+    return {
+        blocks: blocks, handlers: handlers.map(when(h): return h.block end),
+        nregs: loop_base + max_loop * 3, max_regs: max_regs, script: script
+    }
+end
+
+# --- SSA ---
+
+# Blocks in reverse postorder. A `try` counts as an edge to its catch block.
+when rorder(blocks, handlers):
+    n = len(blocks)
+    succ = []
+    for each b in blocks:
+        s = b.to.slice(0)
+        i = 0
+        for each op in b.rop:
+            if op == H_TRY: s.add(handlers[b.rx[i]]) end
+            i += 1
+        end
+        s.reverse()
+        succ.add(s)
+    end
+    seen = []
+    repeat n times: seen.add(false) end
+    out = []
+    stack = [0]
+    next = [0]
+    seen[0] = true
+    while len(stack) > 0:
+        top = len(stack) - 1
+        s = succ[stack[top]]
+        k = next[top]
+        if k < len(s):
+            next[top] = k + 1
+            t = s[k]
+            if not seen[t]:
+                seen[t] = true
+                stack.add(t)
+                next.add(0)
+            end
+        else:
+            out.add(stack.pop())
+            next.pop()
+        end
+    end
+    out.reverse()
+    return out
+end
+
+# Registers live at the start of each block, as lists of 60-bit words.
+when liveness(blocks, handlers, nregs, order):
+    words = nregs / 60
+    if type_of(words) != "int": words = (nregs + 60 - nregs % 60) / 60 end
+    if words == 0: words = 1 end
+    n = len(blocks)
+    use_ = []
+    def_ = []
+    live = []
+    exc = []    # handlers whose catch block can be reached from the block
+    zero = []
+    repeat words times: zero.add(0) end
+    for each b in blocks:
+        us = zero.slice(0)
+        ds = zero.slice(0)
+        hs = b.trys.slice(0)
+        i = 0
+        cnt = len(b.rop)
+        while i < cnt:
+            for each r in b.rargs[i]:
+                if r < 100000:
+                    w = 0
+                    k = r
+                    while k >= 60:
+                        k -= 60
+                        w += 1
+                    end
+                    m = bit.shl(1, k)
+                    if bit.band(ds[w], m) == 0: us[w] = bit.bor(us[w], m) end
+                end
+            end
+            r = b.rdst[i]
+            # Inside `try` a write does not end the old value's life: the catch
+            # block sees whichever value was there when the error came.
+            if r >= 0 and r < 100000:
+                w = 0
+                k = r
+                while k >= 60:
+                    k -= 60
+                    w += 1
+                end
+                ds[w] = bit.bor(ds[w], bit.shl(1, k))
+            end
+            if b.rop[i] == H_TRY: hs.add(b.rx[i]) end
+            i += 1
+        end
+        r = b.cond
+        if r >= 0:
+            w = 0
+            k = r
+            while k >= 60:
+                k -= 60
+                w += 1
+            end
+            m = bit.shl(1, k)
+            if bit.band(ds[w], m) == 0: us[w] = bit.bor(us[w], m) end
+        end
+        use_.add(us)
+        def_.add(ds)
+        live.add(us.slice(0))
+        exc.add(hs)
+    end
+    changed = true
+    while changed:
+        changed = false
+        i = len(order) - 1
+        while i >= 0:
+            bi = order[i]
+            b = blocks[bi]
+            lv = live[bi]
+            w = 0
+            while w < words:
+                o = 0
+                for each s in b.to: o = bit.bor(o, live[s][w]) end
+                v = bit.bor(use_[bi][w], bit.band(o, bit.bnot(def_[bi][w])))
+                for each h in exc[bi]:
+                    # Conservative: live at the catch means live before the block,
+                    # unless the block itself opens the handler (then values saved
+                    # at the H_TRY matter, and those may be defined in the block).
+                    if has_int(b.trys, h):
+                        v = bit.bor(v, live[handlers[h]][w])
+                    else:
+                        v = bit.bor(v, bit.band(live[handlers[h]][w], bit.bnot(def_[bi][w])))
+                    end
+                end
+                if v != lv[w]:
+                    lv[w] = v
+                    changed = true
+                end
+                w += 1
+            end
+            i -= 1
+        end
+    end
+    out = []
+    for each lv in live:
+        rs = []
+        w = 0
+        while w < words:
+            v = lv[w]
+            k = w * 60
+            while v != 0:
+                if bit.band(v, 1) == 1: rs.add(k) end
+                v = bit.shr(v, 1)
+                k += 1
+            end
+            w += 1
+        end
+        out.add(rs)
+    end
+    return out
+end
+
+when build(u, fid):
+    if u.funcs[fid] is not none: return u.funcs[fid] end
+    src = u.prog.funcs[fid]
+    ex = expand(u, fid)
+    blocks = ex.blocks
+    handlers = ex.handlers
+    order = rorder(blocks, handlers)
+    n = len(blocks)
+    f = HFunc(
+        id: fid, name: src.name, params: src.params, line: src.spans[0].line,
+        op: [], args: [], x: [], pos: [], bparams: [], binsts: [], bterm: [], bcond: [],
+        bto: [], bargs: [], bline: [], preds: [], handler: [], handlers: handlers,
+        saves: [], save_in: [], order: order, loops: [], loop_of: [], def_block: [],
+        rank: [], uses: [], idom: [], cell_none: []
+    )
+    u.funcs[fid] = f
+    reach = []
+    npred = []
+    for each b in blocks:
+        reach.add(false)
+        npred.add(0)
+        f.bparams.add([])
+        f.binsts.add([])
+        f.bterm.add(b.term)
+        f.bcond.add(-1)
+        f.bto.add(b.to)
+        f.bargs.add([])
+        f.bline.add(b.line)
+        f.preds.add([])
+        f.handler.add(b.handler)
+        f.loop_of.add(-1)
+    end
+    for each bi in order: reach[bi] = true end
+    for each bi in order:
+        for each t in blocks[bi].to:
+            npred[t] = npred[t] + 1
+            f.preds[t].add(bi)
+        end
+    end
+    live = liveness(blocks, handlers, ex.nregs, order)
+
+    op = f.op
+    args = f.args
+    xs = f.x
+    pos = f.pos
+    defb = f.def_block
+    outs = []
+    repeat n times: outs.add(none) end
+    blank = []
+    repeat ex.nregs times: blank.add(-1) end
+    # Registers read before they are written: none, or an unset global.
+    undef = []
+    first_global = ex.max_regs
+    nprom = 0
+    if ex.script:
+        for each r in u.promoted:
+            if r >= 0: nprom += 1 end
+        end
+    end
+    save_of = []        # per handler: [register, save place] pairs
+    for each hb in handlers:
+        pairs = []
+        for each r in live[hb]:
+            pairs.add([r, len(f.saves)])
+            f.saves.add(-1)
+            f.save_in.add([])
+        end
+        save_of.add(pairs)
+    end
+    for each bi in order:
+        b = blocks[bi]
+        insts = f.binsts[bi]
+        cur = none
+        if b.handler >= 0:
+            cur = blank.slice(0)
+            for each p in save_of[b.handler]:
+                v = len(op)
+                op.add(H_HPARAM)
+                args.add([])
+                xs.add(p[1])
+                pos.add(b.line)
+                defb.add(bi)
+                insts.add(v)
+                f.saves[p[1]] = v
+                cur[p[0]] = v
+            end
+        elseif bi == 0:
+            cur = blank.slice(0)
+            for each r in live[bi]:
+                v = len(op)
+                if r >= first_global and r < first_global + nprom:
+                    op.add(H_UNSET)
+                else:
+                    op.add(H_NONE)
+                end
+                args.add([])
+                xs.add(0)
+                pos.add(b.line)
+                defb.add(bi)
+                insts.add(v)
+                cur[r] = v
+            end
+        elseif npred[bi] == 1:
+            p = f.preds[bi][0]
+            cur = outs[p].slice(0)
+            if f.bterm[p] == T_BR:
+                narrow(u, f, bi, cur, f.bcond[p], f.bto[p][0] == bi, b.line)
+            end
+        else:
+            cur = blank.slice(0)
+            ps = f.bparams[bi]
+            for each r in live[bi]:
+                v = len(op)
+                op.add(H_BPARAM)
+                args.add([])
+                xs.add(0)
+                pos.add(b.line)
+                defb.add(bi)
+                ps.add(v)
+                cur[r] = v
+            end
+        end
+        active = b.trys.slice(0)
+        rop = b.rop
+        rdst = b.rdst
+        rargs = b.rargs
+        rx = b.rx
+        rline = b.rline
+        cnt = len(rop)
+        extra = {}
+        i = 0
+        while i < cnt:
+            o = rop[i]
+            d = rdst[i]
+            v = -1
+            if o == 5:
+                v = cur[rargs[i][0]]
+            else:
+                vs = []
+                for each r in rargs[i]:
+                    if r >= 100000:
+                        vs.add(extra["{r}"])
+                    else:
+                        vs.add(cur[r])
+                    end
+                end
+                v = len(op)
+                op.add(o)
+                args.add(vs)
+                xs.add(rx[i])
+                pos.add(rline[i])
+                defb.add(bi)
+                if o == H_TRY:
+                    h = rx[i]
+                    for each p in save_of[h]:
+                        save(f, bi, cur[p[0]], p[1], rline[i])
+                    end
+                    active.add(h)
+                    # The saves come first, so the try itself is listed after them.
+                elseif o == H_END_TRY:
+                    active.pop()
+                end
+                insts.add(v)
+            end
+            if d >= 100000:
+                extra["{d}"] = v
+            elseif d >= 0:
+                cur[d] = v
+                for each h in active:
+                    for each p in save_of[h]:
+                        if p[0] == d: save(f, bi, v, p[1], rline[i]) end
+                    end
+                end
+            end
+            i += 1
+        end
+        if b.cond >= 0: f.bcond[bi] = cur[b.cond] end
+        outs[bi] = cur
+    end
+    for each bi in order:
+        cur = outs[bi]
+        for each t in blocks[bi].to:
+            vs = []
+            if npred[t] > 1:
+                for each r in live[t]: vs.add(cur[r]) end
+            end
+            f.bargs[bi].add(vs)
+        end
+    end
+    prune(f)
+    find_loops(f)
+    count_uses(f)
+    find_idoms(f)
+    find_cell_none(f)
+    return f
+end
+
+when count_uses(f):
+    uses = []
+    for each o in f.op: uses.add(0) end
+    for each b in f.order:
+        for each v in f.binsts[b]:
+            for each a in f.args[v]: uses[a] = uses[a] + 1 end
+        end
+        if f.bcond[b] >= 0: uses[f.bcond[b]] = uses[f.bcond[b]] + 1 end
+        for each vs in f.bargs[b]:
+            for each a in vs: uses[a] = uses[a] + 1 end
+        end
+    end
+    f.uses = uses
+end
+
+# Immediate dominators; a catch block hangs under the block that opens its `try`.
+when find_idoms(f):
+    idom = []
+    for each b in f.bterm: idom.add(-1) end
+    ways = []
+    for each b in f.bterm: ways.add([]) end
+    for each b in f.order:
+        for each t in f.bto[b]: ways[t].add(b) end
+        for each v in f.binsts[b]:
+            if f.op[v] == H_TRY: ways[f.handlers[f.x[v]]].add(b) end
+        end
+    end
+    rank = f.rank
+    idom[0] = 0
+    changed = true
+    while changed:
+        changed = false
+        for each b in f.order:
+            if b != 0:
+                d = -1
+                for each p in ways[b]:
+                    if idom[p] >= 0:
+                        if d < 0:
+                            d = p
+                        else:
+                            q = p
+                            while q != d:
+                                while rank[q] > rank[d]: q = idom[q] end
+                                while rank[d] > rank[q]: d = idom[d] end
+                            end
+                        end
+                    end
+                end
+                if d != idom[b]:
+                    idom[b] = d
+                    changed = true
+                end
+            end
+        end
+    end
+    f.idom = idom
+end
+
+when dominates(f, a, b):
+    while f.rank[b] > f.rank[a]: b = f.idom[b] end
+    return a == b
+end
+
+# A captured variable starts as `none`. When a store comes before every other
+# use, nobody sees that value, and the variable can have a plain type.
+when find_cell_none(f):
+    for each v in f.binsts[0]:
+        if f.op[v] == H_NEW_CELL and f.op[f.args[v][0]] == H_NONE:
+            reg = f.x[v]
+            set_in = -1
+            set_at = -1
+            seen = false
+            for each b in f.order:
+                i = 0
+                for each w in f.binsts[b]:
+                    o = f.op[w]
+                    if o == H_CELL_SET and f.args[w][0] == v:
+                        if set_in < 0:
+                            set_in = b
+                            set_at = i
+                        end
+                    elseif has_int(f.args[w], v) and o != H_SAVE:
+                        if set_in < 0 or not dominates(f, set_in, b) or b == set_in and i < set_at: seen = true end
+                    end
+                    i += 1
+                end
+                for each vs in f.bargs[b]:
+                    if has_int(vs, v): seen = true end
+                end
+            end
+            if len(f.saves) > 0 and set_in < 0: seen = true end
+            if seen: f.cell_none.add(reg) end
+        end
+    end
+end
+
+# After `if x is none` and `if x`, the branch knows more about x.
+when narrow(u, f, bi, cur, cond, taken, line):
+    o = f.op[cond]
+    while o == H_NOT:
+        cond = f.args[cond][0]
+        o = f.op[cond]
+        taken = not taken
+    end
+    what = 0
+    v = cond
+    if o == H_IS_NONE or o == H_IS_NOT_NONE:
+        v = f.args[cond][0]
+        what = S_SOME
+        if (o == H_IS_NONE) == taken: what = S_NONE end
+    elseif o == H_IS_SET:
+        v = f.args[cond][0]
+        what = S_NOT_SET
+        if taken: what = S_SET end
+    elseif o == H_EQ or o == H_NOT_EQ:
+        a = f.args[cond][0]
+        b = f.args[cond][1]
+        if f.op[b] == H_NONE:
+            v = a
+            what = S_SOME
+            if (o == H_EQ) == taken: what = S_NONE end
+        elseif f.op[b] == H_KTEXT and f.op[a] == H_CALL and len(f.args[a]) == 2:
+            g = f.args[a][0]
+            if f.op[g] == H_GLOBAL_GET and f.x[g] == 1 and u.gsets[1] == 0:
+                k = 0
+                for each name in KINDS:
+                    if name == f.x[b]:
+                        v = f.args[a][1]
+                        what = S_IS_NOT + k
+                        if (o == H_EQ) == taken: what = S_IS + k end
+                    end
+                    k += 1
+                end
+            end
+        end
+    elseif taken and o >= H_PARAM and o <= H_HPARAM or taken and o == H_CALL or taken and o == H_GET_FIELD or taken and o == H_CALL_METHOD:
+        what = S_SOME
+    end
+    if what == 0: return end
+    new = -1
+    r = 0
+    n = len(cur)
+    while r < n:
+        if cur[r] == v:
+            if new < 0:
+                new = len(f.op)
+                f.op.add(H_STRIP)
+                f.args.add([v])
+                f.x.add(what)
+                f.pos.add(line)
+                f.def_block.add(bi)
+                f.binsts[bi].add(new)
+            end
+            cur[r] = new
+        end
+        r += 1
+    end
+end
+
+when save(f, bi, v, place, line):
+    s = len(f.op)
+    f.op.add(H_SAVE)
+    f.args.add([v])
+    f.x.add(place)
+    f.pos.add(line)
+    f.def_block.add(bi)
+    f.binsts[bi].add(s)
+    f.save_in[place].add(v)
+end
+
+# Removes block parameters that always receive the same value.
+when prune(f):
+    same = []
+    i = 0
+    n = len(f.op)
+    while i < n:
+        same.add(i)
+        i += 1
+    end
+    when root(v):
+        while same[v] != v:
+            same[v] = same[same[v]]
+            v = same[v]
+        end
+        return v
+    end
+    when base(v):
+        v = root(v)
+        while f.op[v] == H_STRIP: v = root(f.args[v][0]) end
+        return v
+    end
+    changed = true
+    while changed:
+        changed = false
+        for each b in f.order:
+            ps = f.bparams[b]
+            k = 0
+            while k < len(ps):
+                p = ps[k]
+                if same[p] == p:
+                    only = -1
+                    many = false
+                    under = -1          # the same, seen through what branches showed
+                    unders = false
+                    for each q in f.preds[b]:
+                        to = f.bto[q]
+                        e = 0
+                        while e < len(to):
+                            if to[e] == b:
+                                v = root(f.bargs[q][e][k])
+                                if v != p and v != only:
+                                    if only >= 0: many = true end
+                                    only = v
+                                end
+                                v = base(v)
+                                if v != p and v != under:
+                                    if under >= 0: unders = true end
+                                    under = v
+                                end
+                            end
+                            e += 1
+                        end
+                        if unders: break end
+                    end
+                    if many: only = under end
+                    if not unders and only >= 0:
+                        same[p] = only
+                        changed = true
+                    end
+                end
+                k += 1
+            end
+        end
+    end
+    for each b in f.order:
+        ps = f.bparams[b]
+        keep = []
+        gone = false
+        for each p in ps:
+            keep.add(same[p] == p)
+            if same[p] != p: gone = true end
+        end
+        if gone:
+            f.bparams[b] = pick(ps, keep)
+            for each q in f.preds[b]:
+                to = f.bto[q]
+                e = 0
+                while e < len(to):
+                    if to[e] == b and len(f.bargs[q][e]) == len(keep): f.bargs[q][e] = pick(f.bargs[q][e], keep) end
+                    e += 1
+                end
+            end
+        end
+    end
+    for each b in f.order:
+        for each v in f.binsts[b]:
+            as_ = f.args[v]
+            k = 0
+            while k < len(as_):
+                if same[as_[k]] != as_[k]: as_[k] = root(as_[k]) end
+                k += 1
+            end
+        end
+        if f.bcond[b] >= 0: f.bcond[b] = root(f.bcond[b]) end
+        for each vs in f.bargs[b]:
+            k = 0
+            while k < len(vs):
+                vs[k] = root(vs[k])
+                k += 1
+            end
+        end
+    end
+    for each vs in f.save_in:
+        k = 0
+        while k < len(vs):
+            vs[k] = root(vs[k])
+            k += 1
+        end
+    end
+end
+
+when pick(items, keep):
+    out = []
+    i = 0
+    for each v in items:
+        if keep[i]: out.add(v) end
+        i += 1
+    end
+    return out
+end
+
+# Natural loops, outer before inner. Every back edge goes to its loop's head.
+when find_loops(f):
+    rank = f.rank
+    for each b in f.bterm: rank.add(-1) end
+    i = 0
+    for each b in f.order:
+        rank[b] = i
+        i += 1
+    end
+    for each h in f.order:
+        tails = []
+        for each p in f.preds[h]:
+            if rank[p] >= rank[h]: tails.add(p) end
+        end
+        if len(tails) > 0:
+            mark = []
+            for each b in f.bterm: mark.add(false) end
+            mark[h] = true
+            body = [h]
+            while len(tails) > 0:
+                b = tails.pop()
+                if not mark[b]:
+                    mark[b] = true
+                    body.add(b)
+                    for each p in f.preds[b]: tails.add(p) end
+                    # A catch block is reached from the blocks that open its `try`.
+                    if f.handler[b] >= 0:
+                        for each q in f.order:
+                            for each v in f.binsts[q]:
+                                if f.op[v] == H_TRY and f.x[v] == f.handler[b]: tails.add(q) end
+                            end
+                        end
+                    end
+                end
+            end
+            l = HLoop(head: h, parent: f.loop_of[h], blocks: body)
+            li = len(f.loops)
+            f.loops.add(l)
+            for each b in body: f.loop_of[b] = li end
+        end
+    end
+end
+
+# --- text form, for tests and debugging ---
+
+NAMES = {
+    "7": "list", "8": "append", "9": "map", "10": "mapset", "11": "concat", "12": "index", "13": "setindex",
+    "14": "neg", "15": "not", "16": "isnone", "17": "notnone", "18": "add", "19": "sub", "20": "mul",
+    "21": "div", "22": "mod", "23": "pow", "24": "eq", "25": "ne", "26": "lt", "27": "gt", "28": "le",
+    "29": "ge", "30": "in", "31": "call", "36": "print", "37": "show", "38": "assert", "49": "raise",
+    "57": "field", "58": "setfield", "59": "callnamed", "60": "method", "61": "model", "62": "import",
+    "64": "importfile", "70": "param", "72": "hparam", "73": "int", "74": "float", "75": "bool",
+    "76": "text", "77": "none", "78": "unset", "79": "fn", "80": "self", "81": "gget", "82": "gset",
+    "83": "constset", "84": "checkset", "85": "isset", "86": "newcell", "87": "cellget", "88": "cellset",
+    "89": "upget", "90": "upset", "91": "iterlist", "92": "listlen", "93": "iterget", "94": "rawlt",
+    "95": "inc", "96": "dec", "97": "rstart", "98": "rend", "99": "repeat", "100": "try", "101": "endtry",
+    "102": "caught", "103": "save", "104": "upcell", "105": "strip"
+}
+
+when dump(f):
+    out = ["{f.name}:"]
+    when vs(items):
+        return items.map(when(v): return " v{v}" end).join("")
+    end
+    for each b in f.order:
+        head = "b{b}({f.bparams[b].map(when(v): return "v{v}" end).join(" ")})"
+        if f.handler[b] >= 0: head = head + " handler" end
+        if f.loop_of[b] >= 0: head = head + " loop{f.loop_of[b]}" end
+        out.add(head)
+        for each v in f.binsts[b]:
+            x = ""
+            if f.x[v] != 0: x = " #{f.x[v]}" end
+            out.add("  v{v} = {NAMES["{f.op[v]}"]}{vs(f.args[v])}{x}")
+        end
+        t = f.bterm[b]
+        tos = []
+        i = 0
+        for each s in f.bto[b]:
+            tos.add("b{s}({f.bargs[b][i].map(when(v): return "v{v}" end).join(" ")})")
+            i += 1
+        end
+        if t == T_JMP:
+            out.add("  jmp {tos.join(" ")}")
+        elseif t == T_BR:
+            out.add("  br v{f.bcond[b]} {tos.join(" ")}")
+        elseif t == T_RET:
+            out.add("  ret v{f.bcond[b]}")
+        else:
+            out.add("  dead")
+        end
+    end
+    return out.join("\n")
+end

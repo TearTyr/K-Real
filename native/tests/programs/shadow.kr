@@ -1,0 +1,12 @@
+when a(): return b() + 1 end
+when b(): return limit * 2 end
+limit = 4
+print a()
+limit = 6
+print a()
+when set():
+    limit = 1
+    return limit
+end
+print set()
+print limit

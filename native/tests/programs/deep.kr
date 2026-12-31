@@ -1,0 +1,5 @@
+when down(n):
+    return down(n + 1) + 1
+end
+print "start"
+print down(0)

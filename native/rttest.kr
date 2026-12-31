@@ -1,0 +1,163 @@
+# Tests of the runtime (native/rt/*.kr), run by the IR interpreter. The test
+# programs are written in the raw subset, with a function `script`.
+#
+#   kreal test --allow-fs native/rttest.kr
+#   kreal run --allow-fs native/rttest.kr -- program.kr [stress] [arm64] > program.ir
+
+use bit
+use sys
+use sys.fs
+use "./ir.kr"
+use "./rtsig.kr"
+use "./rawlower.kr"
+use "./interp.kr"
+
+LIBRARY = rawlower.read_library("native/rt")
+OWN = {funcs: 0}
+
+# A module that runs `script`. `globals` words of the state area count as variables.
+when build(source, flags = 0, memory = 0, info = {}, arch = "x64"):
+    lib = LIBRARY
+    before = lib.funcs.keys()
+    known = lib.consts.keys()
+    rawlower.add_file(lib, "test", source, true)
+    m = ir.new_module()
+    m.arch = arch
+    script = rawlower.declare(lib, m, "script")
+    m.traps = info.get("traps", [])
+    names = ["script", "rt_start"]
+    globals = ir.state_place(m, "globals", 256)
+    if len(m.traps) > 0: names.add("rt_trap") end
+    if info.get("counted", false): names.add("rt_deep") end
+    rawlower.add_functions(lib, m, names)
+    if info.get("counted", false):
+        for each f in m.funcs: if f.label != "": f.counted = f.name != "script" end end
+    end
+    script.label = "<script>"
+    # the entry function: rt_start(argument block, program info, script)
+    models = info.get("models", [])
+    words = [0, 0, len(models), 0, 32, 0, 0, flags, memory]
+    relocs = []
+    ts = []
+    for each t in m.traps:
+        ts.add(rtsig.trap_number(t.kind))
+        ts.add(t.line)
+    end
+    relocs.add([rtsig.INFO_TRAPS, "d", ir.add_data(m, ts)])
+    table = []
+    links = []
+    for each md in models:
+        d = [0, len(md) - 2, md[1]]
+        rs = [[0, "d", ir.add_text(m, md[0])]]
+        for each f in md.slice(2):
+            rs.add([len(d), "d", ir.add_text(m, f[0])])
+            d.add(0)
+            d.add(f[1])
+        end
+        links.add([len(table), "d", ir.add_data(m, d, rs)])
+        table.add(0)
+    end
+    relocs.add([rtsig.INFO_MODELS, "d", ir.add_data(m, table, links)])
+    ls = []
+    links = []
+    i = 1
+    for each l in source.split("\n"):
+        ls.add(i)
+        links.add([len(ls), "d", ir.add_text(m, l)])
+        ls.add(0)
+        i += 1
+    end
+    relocs.add([rtsig.INFO_LINES, "d", ir.add_data(m, ls, links)])
+    words[rtsig.INFO_NLINES] = i - 1
+    at = ir.add_data(m, words, relocs)
+    e = ir.declare(m, "entry", ["i"], "-")
+    b = ir.new_block(e)
+    args = [ir.add_param(e, b, "i"), ir.emit(e, b, "daddr", [], at), ir.emit(e, b, "faddr", [], script.index)]
+    # the globals' address is known at run time only
+    g = ir.emit(e, b, "saddr", [], globals)
+    ir.emit(e, b, "store", [args[1], g], rtsig.INFO_GLOBALS * 8)
+    ir.emit(e, b, "call", args, m.func_index["rt_start"], "-")
+    m.entry = e.index
+    rawlower.finish(m)
+    # the test's names must not stay in the shared library
+    for each k in lib.funcs.keys(): if not k in before: lib.funcs.remove(k) end end
+    for each k in lib.consts.keys(): if not k in known: lib.consts.remove(k) end end
+    problems = ir.verify(m)
+    assert problems == [], "{problems}"
+    return m
+end
+
+when run_raw(source, flags = 0, memory = 16777216, info = {}):
+    return interp.run(build(source, flags, memory, info), [], {})
+end
+
+when has_name(list, name): return name in list end
+
+argv = sys.args()
+if len(argv) > 0:
+    flags = 3
+    if "stress" in argv: flags = 7 end
+    arch = "x64"
+    if "arm64" in argv: arch = "arm64" end
+    models = []
+    source = fs.read(argv[0])
+    # "#model Name flags field:kind ..." describes a model
+    traps = []
+    counted = false
+    for each l in source.split("\n"):
+        w = l.split(" ")
+        if w[0] == "#model":
+            md = [w[1], num(w[2])]
+            for each f in w.slice(3):
+                kv = f.split(":")
+                md.add([kv[0], num(kv[1])])
+            end
+            models.add(md)
+        elseif w[0] == "#counted":
+            # the program's functions take a step of call depth
+            counted = true
+        elseif w[0] == "#trap":
+            traps.add({kind: w[1], line: num(w[2]), col: 1})
+        end
+    end
+    sys.write(ir.show_module(build(source, flags, 0, {models: models, traps: traps, counted: counted}, arch)))
+end
+
+test "print and exit":
+    r = run_raw("use raw
+when script():
+    rt_print_int(-9223372036854775807 - 1)
+    rt_print_int(0)
+    rt_print_int(1234567)
+    rt_print_bool(1)
+    rt_print_text(raw.text(\"häl\"))
+end
+")
+    assert r.fault is none, r.fault
+    assert r.out == "-9223372036854775808\n0\n1234567\ntrue\nhäl\n", r.out
+    assert r.code == 0
+end
+
+test "an error nobody catches":
+    r = run_raw("use raw
+when script():
+    rt_print_int(42)
+    f(2)
+end
+when f(n):
+    if n == 0: rt_trap(0) end
+    f(n - 1)
+    return 1
+end
+", 0, 16777216, {traps: [{kind: "div_zero", line: 7, col: 1}]})
+    assert r.fault is none, r.fault
+    assert r.out == "42\n" and r.code == 1
+    assert r.err == "RuntimeError at line 7:1 — Division by zero
+     7 |     if n == 0: rt_trap(0) end
+       | ^
+  in f (line 7)
+  in f (line 8)
+  in f (line 8)
+  in <script> (line 4)
+", r.err
+end

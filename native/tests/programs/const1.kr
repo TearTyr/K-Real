@@ -1,0 +1,5 @@
+const A = 5
+print A
+when f(): return A * 2 end
+print f()
+A = 6

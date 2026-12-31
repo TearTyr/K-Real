@@ -6,6 +6,8 @@
 # id of the instruction or block parameter that defines it (SSA). Each block
 # lists its instructions; an id that no block lists is dead.
 
+use bit
+
 # name: [arity, result, flags]   result: "i", "f", "t" (type given), "-" (none)
 # flags: "p" pure (may be removed, merged, moved), "l" reads memory,
 #        "w" writes memory or has effects, "x" can trap, "m" uses imm
@@ -37,7 +39,8 @@ OPS = {
     check: [1, "-", "xm"],
     call: [-1, "t", "wm"], calli: [-1, "t", "w"], syscall: [-1, "i", "w"],
     trypush: [0, "-", "wm"], trypop: [0, "-", "w"],
-    savedsp: [0, "i", "w"], stackcall: [3, "-", "w"]
+    savedsp: [0, "i", "w"], stackcall: [3, "-", "w"], retslot: [0, "i", "w"],
+    keep: [1, "-", "w"]
 }
 
 # Terminators: jmp, br, ret, trap, unwind, dead.
@@ -51,10 +54,13 @@ model Func:
     ty             # per value: "i", "f" or "-"
     args           # per value: list of value ids
     imm            # per value: int (iconst value, float bits, offset, trap id, slot, ...)
-    pos            # per value: line * 1024 + col, or 0
+    # per value: line * 1024 + col, or 0. For memory ops not a place but an alias
+    # class, 1 to 31, or 0 (docs/NATIVE.md, "Alias classes")
+    pos
     blocks         # list of Block
     slots = 0      # number of 8-byte frame slots
     counted = false  # takes one step of call depth (docs/NATIVE.md)
+    label = ""       # name shown in call traces; empty for runtime functions
 end
 
 model Block:
@@ -73,14 +79,20 @@ end
 model Module:
     funcs
     func_index     # name -> index
-    data           # list of {words, relocs}; reloc: [word index, "f" or "d", target]
+    # list of {words, relocs}; reloc: [word index, "f" or "d", target]. The word
+    # becomes the address of the function or data item plus the word's own value.
+    data
     traps          # list of {kind, line, col}
     state = 0      # bytes of zeroed writable memory
     entry = -1
+    arch = "x64"   # or "arm64": system call numbers in the runtime depend on it
+    named          # data items with a fixed meaning: name -> index in `data`
+    texts          # text constants: text -> index in `data` (see add_text)
+    places         # named parts of the state area: name -> offset (see state_place)
 end
 
 when new_module():
-    return Module(funcs: [], func_index: {}, data: [], traps: [])
+    return Module(funcs: [], func_index: {}, data: [], traps: [], named: {}, texts: {}, places: {handler: 0}, state: 8)
 end
 
 # Declares a function. The body may be filled in later.
@@ -102,6 +114,39 @@ end
 when add_data(m, words, relocs = []):
     m.data.add({words: words, relocs: relocs})
     return len(m.data) - 1
+end
+
+# The data item that holds a constant text object (docs/NATIVE.md, "Values"),
+# made once per text. The bytes follow the object, padded to whole words with 0.
+when add_text(m, s):
+    if m.texts.has(s): return m.texts[s] end
+    bytes = s.bytes()
+    words = [3, len(bytes), len(s), 0, 48, 0]
+    i = 0
+    n = len(bytes)
+    while i < n:
+        w = 0
+        k = 0
+        while k < 8 and i + k < n:
+            w = bit.bor(w, bit.shl(bytes[i + k], 8 * k))
+            k += 1
+        end
+        words.add(w)
+        i += 8
+    end
+    d = add_data(m, words, [[4, "d", len(m.data)]])
+    m.texts[s] = d
+    return d
+end
+
+# Offset of a named part of the state area, reserved on first use. Word 0 of the
+# area is the place "handler" of the error handling and always there.
+when state_place(m, name, bytes):
+    if not m.places.has(name):
+        m.places[name] = m.state
+        m.state += bit.band(bytes + 7, -8)
+    end
+    return m.places[name]
 end
 
 when new_block(f):
@@ -183,6 +228,11 @@ end
 
 when has_flag(op, flag):
     return OPS[op][2].contains(flag)
+end
+
+# Loads, stores and `copy`: the ops whose `pos` is an alias class.
+when touches_memory(op):
+    return op.starts_with("load") or op.starts_with("store") or op == "copy"
 end
 
 # Blocks in reverse postorder. Handler blocks are extra roots, after the entry.
@@ -310,6 +360,7 @@ when show_func(m, f):
     mark = ""
     if f.counted: mark = " counted" end
     out.add("func {f.name}({f.ptypes.join(" ")}) {f.ret} slots {f.slots}{mark}")
+    if f.label != "": out.add("label {f.label}") end
     i = 0
     for each b in f.blocks:
         ps = b.params.map(when(v): return "v{v}:{f.ty[v]}" end).join(" ")
@@ -325,6 +376,13 @@ when show_func(m, f):
                 line = line + " @{m.funcs[f.imm[v]].name}"
             elseif has_flag(op, "m"):
                 line = line + " #{f.imm[v]}"
+            end
+            if f.pos[v] != 0:
+                if touches_memory(op):
+                    line = line + " !{f.pos[v]}"
+                else:
+                    line = line + " !{bit.shr(f.pos[v], 10)}:{f.pos[v] % 1024}"
+                end
             end
             out.add(line)
         end
@@ -360,6 +418,7 @@ when show_module(m):
         rs = d.relocs.map(when(r): return " {r[1]}{r[0]}:{r[2]}" end).join("")
         out.add("data {d.words.join(" ")} |{rs}")
     end
+    for each k in m.named: out.add("named {k} {m.named[k]}") end
     for each f in m.funcs: out.add(show_func(m, f)) end
     if m.entry >= 0: out.add("entry {m.funcs[m.entry].name}") end
     return out.join("\n") + "\n"
@@ -432,6 +491,10 @@ when parse_module(source):
                 return [num(p[0]), r[0], num(p[1])]
             end)
             add_data(m, words_of(halves[0]).map(when(w): return num(w) end), relocs)
+        elseif w0 == "named":
+            m.named[ws[1]] = num(ws[2])
+        elseif w0 == "label":
+            f.label = line.slice(6)
         elseif w0 == "entry":
             m.entry = m.func_index[ws[1]]
         elseif w0 == "func":
@@ -480,16 +543,21 @@ when parse_module(source):
             assert OPS.has(op), "ir: unknown instruction '{op}'"
             args = []
             imm = 0
+            pos = 0
             for each w in ws.slice(1):
                 if w[0] == "#":
                     imm = num(w.slice(1))
+                elseif w[0] == "!":
+                    p = w.slice(1).split(":")
+                    pos = num(p[0])
+                    if len(p) > 1: pos = pos * 1024 + num(p[1]) end
                 elseif w[0] == "@":
                     imm = m.func_index[w.slice(1)]
                 else:
                     args.add(val(w))
                 end
             end
-            v = emit(f, cur, op, args, imm, ty)
+            v = emit(f, cur, op, args, imm, ty, pos)
             if dst != "": ids[dst] = v end
         end
     end
@@ -604,6 +672,8 @@ when verify_func(m, f):
                 if callee.ret != f.ty[v]: bad.add("{f.name} v{v}: {callee.name} returns {callee.ret}") end
             elseif op == "sload" or op == "sstore":
                 if f.imm[v] < 0 or f.imm[v] >= f.slots: bad.add("{f.name} v{v}: no slot {f.imm[v]}") end
+            elseif touches_memory(op):
+                if f.pos[v] < 0 or f.pos[v] > 31: bad.add("{f.name} v{v}: no alias class {f.pos[v]}") end
             elseif op == "trypush":
                 if not f.blocks[f.imm[v]].handler: bad.add("{f.name} v{v}: b{f.imm[v]} is not a handler") end
             end
@@ -641,7 +711,10 @@ end
 
 FIB = "state 16
 trapinfo overflow 5 12
+data 7 0 | f1:0
+named demo 0
 func fib(i) i slots 0 counted
+label fib
 b0(v0:i)
   v1:i = iconst #2
   v2:i = lt v0 v1
@@ -651,7 +724,7 @@ b1()
 b2()
   v3:i = iconst #1
   v4:i = subc v0 v3 #0
-  v5:i = call v4 @fib
+  v5:i = call v4 @fib !5:12
   v6:i = subc v0 v1 #0
   v7:i = call v6 @fib
   v8:i = addc v5 v7 #0
@@ -673,6 +746,26 @@ test "text form reads back to itself":
     m = parse_module(FIB)
     assert verify(m) == [], "{verify(m)}"
     assert show_module(m) == FIB, show_module(m)
+end
+
+test "text constants and places in the state area":
+    m = new_module()
+    a = add_text(m, "héllo wörld")
+    assert add_text(m, "héllo wörld") == a and add_text(m, "") != a
+    assert m.data[a].words.slice(0, 6) == [3, 13, 11, 0, 48, 0]
+    assert m.data[a].words[6] == 8583983401238381416, "{m.data[a].words[6]}"
+    assert m.data[a].relocs == [[4, "d", a]]
+    assert len(m.data[a].words) == 8 and len(m.data[a + 1].words) == 6
+    assert state_place(m, "x", 12) == 8 and state_place(m, "y", 8) == 24
+    assert state_place(m, "x", 12) == 8 and m.state == 32
+end
+
+test "alias classes":
+    m = parse_module(FIB.replace("  ret v0", "  v20:i = load v0 #8 !4\n  store v0 v20 #0\n  ret v20"))
+    assert verify(m) == [], "{verify(m)}"
+    assert show_module(m).contains("= load v0 #8 !4\n  store v0 v")
+    m.funcs[0].pos[3] = 5121
+    assert len(verify(m)) == 1, "{verify(m)}"
 end
 
 test "loops, slots and handlers":

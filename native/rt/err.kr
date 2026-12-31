@@ -1,0 +1,180 @@
+# Raising and reporting errors, call traces.
+use raw
+
+const ERR = raw.state("error", 16)          # text and line of the error on its way
+const SKIP = raw.state("skip frame", 8)     # 1: the innermost function is not in the trace
+const CALLBACKS = raw.state("callbacks", 328)  # how many are active, then their stack pointers
+
+when rt_raise(t, line):
+    rec = HANDLER[0]
+    if rec == 0: rt_die(t, line) end
+    HANDLER[0] = rec[0]
+    ERR[0] = t
+    ERR[1] = line
+    SKIP[0] = 0
+    n = CALLBACKS[0]
+    while n > 0 and raw.ult(CALLBACKS[n], rec[1]): n -= 1 end
+    CALLBACKS[0] = n
+    raw.unwind(rec)
+end
+
+when rt_caught():
+    t = ERR[0]
+    rt_sb_begin()
+    rt_sb_text(raw.text("[line:"))
+    rt_sb_int(ERR[1])
+    rt_sb_text(raw.text("] "))
+    rt_sb_text(t)
+    ERR[0] = 0
+    return rt_sb_end()
+end
+
+when rt_trap(id):
+    t = INFO[0][INFO_TRAPS] + 16 * id
+    rt_raise(raw.data("trap_texts")[t[0]], t[1])
+end
+
+# Called at the entry of a function that has no depth left. The error belongs to
+# the line of the call.
+when rt_deep():
+    a = raw.retslot()
+    e = rt_frame(a[0])
+    a += 8 + raw.band(e, 1048575)
+    SKIP[0] = 1
+    rt_raise(raw.text("Maximum call depth (10000) exceeded"), rt_line(a))
+end
+
+when rt_cb_enter(line):
+    n = CALLBACKS[0]
+    if n >= 40: rt_raise(raw.text("Maximum callback depth (40) exceeded"), line) end
+    CALLBACKS[n + 1] = raw.savedsp()
+    CALLBACKS[0] = n + 1
+end
+
+when rt_cb_leave():
+    CALLBACKS[0] -= 1
+end
+
+# --- walking the stack ---
+# `a` is the address of the word that holds a return address (docs/NATIVE.md).
+
+# size + func * 2^20 + line * 2^40 for a return address; 0 when it is not known.
+when rt_frame(ret):
+    t = raw.data("frames")
+    ret -= t      # the table holds distances from itself
+    low = 0
+    high = t[0]
+    while low < high:
+        mid = raw.shr(low + high, 1)
+        at = t[1 + 2 * mid]
+        if at == ret: return t[2 + 2 * mid] end
+        if at < ret:
+            low = mid + 1
+        else:
+            high = mid
+        end
+    end
+    return 0
+end
+
+# The line of the innermost K-Real function above `a`.
+when rt_line(a):
+    while true:
+        e = rt_frame(a[0])
+        if e == 0: return 0 end
+        if rt_label(e) != 0: return raw.shr(e, 40) end
+        a += 8 + raw.band(e, 1048575)
+    end
+end
+
+when rt_label(e):
+    return raw.data("labels")[raw.band(raw.shr(e, 20), 1048575)]
+end
+
+# K-Real functions on the stack above `a`.
+when rt_count_frames(a):
+    n = 0
+    while true:
+        e = rt_frame(a[0])
+        if e == 0: return n end
+        if rt_label(e) != 0: n += 1 end
+        a += 8 + raw.band(e, 1048575)
+    end
+end
+
+when rt_here():
+    a = raw.retslot()
+    return rt_line(a)
+end
+
+# --- the report of an error nobody catches ---
+
+when rt_say(t):
+    rt_out(t[4], t[1])
+end
+
+when rt_die(t, line):
+    rt_flush()
+    OUT_FD[0] = 2
+    rt_say(raw.text("RuntimeError"))
+    if line > 0:
+        rt_say(raw.text(" at line "))
+        rt_out_int(line)
+        rt_say(raw.text(":1"))
+    end
+    rt_say(raw.text(" — "))
+    rt_say(t)
+    rt_out_byte(10)
+    # the line itself
+    p = INFO[0][INFO_LINES]
+    n = INFO[0][INFO_NLINES]
+    while n > 0:
+        if p[0] == line:
+            w = line
+            while w < 1000:
+                rt_out_byte(32)
+                w = w * 10
+            end
+            rt_say(raw.text("  "))
+            rt_out_int(line)
+            rt_say(raw.text(" | "))
+            rt_say(p[1])
+            rt_say(raw.text("\n       | ^\n"))
+            n = 1
+        end
+        p += 16
+        n -= 1
+    end
+    # the calls that led there, at most 20 of them
+    a = raw.retslot()
+    total = rt_count_frames(a)
+    skip = SKIP[0]
+    total -= skip
+    i = 0
+    while true:
+        e = rt_frame(a[0])
+        if e == 0: break end
+        name = rt_label(e)
+        if name != 0:
+            if skip != 0:
+                skip = 0
+            else:
+                if total > 20 and i == 10:
+                    rt_say(raw.text("  ... "))
+                    rt_out_int(total - 20)
+                    rt_say(raw.text(" more calls ...\n"))
+                end
+                if total <= 20 or i < 10 or i >= total - 10:
+                    rt_say(raw.text("  in "))
+                    rt_say(name)
+                    rt_say(raw.text(" (line "))
+                    rt_out_int(raw.shr(e, 40))
+                    rt_say(raw.text(")\n"))
+                end
+                i += 1
+            end
+        end
+        a += 8 + raw.band(e, 1048575)
+    end
+    rt_quit(1)
+end

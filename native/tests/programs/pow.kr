@@ -1,0 +1,6 @@
+print 2 ^ 10
+print 3 ^ 0
+print 2 ^ 62
+print 2 ^ -1
+x = 2
+print x ^ 64

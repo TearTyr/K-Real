@@ -1,0 +1,11 @@
+when even(n):
+    if n == 0: return true end
+    return odd(n - 1)
+end
+when odd(n):
+    if n == 0: return false end
+    return even(n - 1)
+end
+print even(1000)
+print odd(1000)
+print even(20001)
