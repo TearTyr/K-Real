@@ -202,7 +202,7 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 
 CI runs the 25 programs in `benchmarks/suite/` on x86-64 and ARM64, fails if any drops below 0.85 times Python's speed, and posts the timings in the job summary.
 
-The goal is every benchmark at or under 15 ms. **It is not met yet.** These 11 are over that line (30 December 2026, one run on a shared 4-core x86-64 machine, so expect some variation). None was slower than Python:
+The goal is every benchmark at or under 15 ms. **It is not met yet.** These 11 are over that line (30 December 2026, one run on a shared 4-core x86-64 machine, so expect some variation). At these sizes none was slower than Python, but native languages are much faster still ([numbers](docs/PLAN.md#goal)):
 
 | Benchmark | ms |
 |---|---:|

@@ -33,17 +33,36 @@ Work done under the old numbering: real applications in `apps/` (old Phase 5), t
 - **Commit:** `4d778fe` on `main`. [CI run](https://github.com/TearTyr/K-Real/actions/runs/52811591970): every job passed: policy, tests and bootstrap (x86-64, ARM64), fuzz, targets, benchmarks (x86-64, ARM64), Windows and macOS.
 - **Before that:** CI on `main` failed at `4d10dbb` (formatting and one bootstrap step). The merge fixed both.
 - **Binary:** 1,316,624 of 1,320,000 bytes (x86-64, Rust 1.100) with the Phase 1 commands. About 3 KB is left, so the next feature in the core has to pay for itself.
-- **Speed:** the 15 ms target is not met. Over 15 ms, warm `.gec`, one run on a shared 4-core x86-64 cloud machine: `fib` 36, `loop_fn` 34, `map_ops` 28, `loop_top` 25, `nbody` 22, `objects` 22, `list_ops` 21, `trees` 21, `upvalue_hot` 20, `text_ops` 20, `float_math` 19. No benchmark was slower than Python. CI timings are in the `bench-results-*` files of the run above.
+- **Speed:** the 15 ms target is not met. Over 15 ms, warm `.gec`, one run on a shared 4-core x86-64 cloud machine: `fib` 36, `loop_fn` 34, `map_ops` 28, `loop_top` 25, `nbody` 22, `objects` 22, `list_ops` 21, `trees` 21, `upvalue_hot` 20, `text_ops` 20, `float_math` 19. At these sizes no benchmark was slower than Python; at larger sizes `sieve` and `objects` are (1.4x and 1.8x). CI timings are in the `bench-results-*` files of the run above.
+
+### Goal
+
+A language that reads the way you say it, runs as fast as [Blood](https://github.com/anomalyco/blood), stays small, and needs nothing but itself. K-Real gets there first; the rename to Varia, the UI and the Android host come after.
+
+Measured on 30 December 2026 on a shared x86-64 cloud machine: 12 programs, best time of each, geometric means. K-Real ran on its VM, version 0.4.0.
+
+| | K-Real | Python 3.13 | Lua 5.4 | LuaJIT | Blood 0.0.28 | C (Clang -O3) |
+|---|---:|---:|---:|---:|---:|---:|
+| Speed, large programs | 1x | 0.82x | 1.9x | 7.4x | 21x | 19x |
+| Speed, small programs | 1x | 0.53x | 1.7x | 4.3x | 9.1x | 8.3x |
+| Download | 1.3 MB | | 0.4 MB | 0.6 MB | 149.7 MB | 86.2 MB |
+| Compile "hello", nothing cached | 1.9 ms | | | | 586 ms | 55 ms |
+
+K-Real already wins on size and compile time. Speed is the gap, and a faster VM cannot close it: Lua's VM is only twice as fast. Native code can. That sets the order below.
 
 ### Next
 
-K-Real comes first. The rename, the UI and the Android host wait until the language is further along.
-
-1. **Own native compiler** ([NATIVE.md](NATIVE.md)): written in K-Real, straight to x86-64 and ARM64 machine code, with no Clang, C, assembler or linker. The yardstick is Blood on the same programs. Milestones: number code, then lists and models, then text and maps, then the compiler compiling itself.
-2. Speed of the VM: bring the 11 benchmarks above to 15 ms or less. It stays the reference, and it runs scripts and the compiler.
-3. Memory: cheaper allocation. The unmerged branch `perf/phase2-listrepr` has a nursery collector and typed lists to learn from.
-4. Shrink the binary. The standard library's backtrace code is about 160 KB.
-5. Test `use py` on Termux ARM64.
+1. **Own native compiler** ([NATIVE.md](NATIVE.md)): written in K-Real, straight to machine code, with no Clang, C, assembler or linker.
+   1. A real number program (functions, `if`, `while`, `print`) runs on x86-64 with the VM's exact output.
+   2. The same on ARM64, tested in CI and then on a phone in Termux. Phones are the main target, so this comes before more language features.
+   3. Floats, lists and models. Then text, maps, closures and errors.
+   4. The optimizer. Target: within 2x of Blood on the 12 programs, then level with it.
+   5. The compiler compiles itself, and Rust is no longer needed (section Q.2).
+2. **Speed of the VM.** It stays the reference and runs scripts and the compiler. Target: level with Lua, and 15 ms or less on the benchmark suite. Not ahead of item 1.
+3. **Memory:** cheaper allocation, for the VM and the native runtime. Section S rules out hidden collector pauses, and the first native collector stops the program while it works. Measure those pauses on a phone, then choose between collecting in small steps and freeing at once what provably has one owner.
+4. **Language and library growth.** Compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In `std/*.kr` where possible.
+5. **Size.** `kreal` stays under 1,320,000 bytes. New features go into K-Real code before Rust code.
+6. Test `use py` on Termux ARM64.
 
 Later, as Varia:
 
@@ -1631,9 +1650,10 @@ This roadmap replaces the original phase ordering where it conflicts with mobile
 2. *(Done)* Finish the opcode table parity and remaining CLI/project-manifest integration.
 3. *(Done)* Prototype the Python bridge as an isolated process adapter; preserve zero-dependency core.
 4. *(Done)* Write the Varia UI specification and build a minimal retained-tree + layout prototype.
-5. *(Next)* Build a minimal Android surface host that can display Varia-rendered UI and process touch/text/lifecycle events.
-6. Turn that vertical slice into Varia Pocket, with the phone-only workflow as its acceptance test.
-7. Expand integrations and desktop/Web targets only after the Android vertical slice proves the SDK boundary.
+5. *(Next)* K-Real's own native compiler, then the rest of "Next" at the top of this document.
+6. *(Waits for the move to Varia)* Build a minimal Android surface host that can display Varia-rendered UI and process touch/text/lifecycle events.
+7. Turn that vertical slice into Varia Pocket, with the phone-only workflow as its acceptance test.
+8. Expand integrations and desktop/Web targets only after the Android vertical slice proves the SDK boundary.
 
 ## P. Non-negotiable engineering guarantees
 
@@ -1951,7 +1971,7 @@ Rust is temporary bootstrap infrastructure. The final destination is a Varia-wri
 
 Decisions and ideas from the earlier `PLAN.md` that the sections above do not repeat.
 
-- **Ruled out:** lifetime syntax and hidden GC pauses. **Skipped:** explicit allocators, ARC, autofree. LLVM or C output may only ever be optional. Rust's `?` is not needed, because errors already propagate.
+- **Ruled out:** lifetime syntax and hidden GC pauses. **Skipped:** explicit allocators, ARC, autofree. No LLVM, Clang or C output: K-Real's native code comes from its own compiler. Rust's `?` is not needed, because errors already propagate.
 - **`kreal-jit`** stays a separate binary until native code covers loops, `f64` and calls.
 - **Lints:** a check that cannot prove its finding stays quiet, ships with a program it must flag and a near-identical one it must accept, and never applies a fix on its own. Write new lints in `compiler/*.kr` over one shared fact table where possible.
 - **Proposed, not decided:** clause checks in `test` and `build`; real error values with a tag and a message; `unreachable`; unit warnings from names; `@budget`; seeded hashing; escape checks on every call; a `kreald` warm daemon.
