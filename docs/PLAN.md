@@ -200,6 +200,28 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
 | Not tested | anything native on a real phone |
 
+## Spoken syntax
+
+The owner's wish of 31 December 2026: the language should read as people speak. So the word forms came before Rust is gone, but only as other spellings of what exists. The list is in [SPEC.md](SPEC.md#spoken-forms).
+
+- **Where:** `compiler/parser.kr` only. A spoken form gives the same syntax tree as the older spelling, so the bytecode, the native compiler and the runtime do not know about it.
+- **Test:** `tests/cli.kr` compiles each form and its older spelling, and every program of this repository in both (`tools/speak.kr` rewrites them). The bytes must be the same.
+- **Choices:** words for asking, looping and naming; signs for arithmetic and assignment, because people read those aloud without trouble. No spoken word is reserved.
+- **Not yet:** programs in `compiler/`, `native/`, `examples/`, `apps/` and `benchmarks/` keep the older spelling. The seed or Rust must read them. New programs for `kravo` alone (`cli/` from release 0.6.0 on, templates, documentation) use the spoken forms.
+- **After step 9:** `tools/speak.kr` rewrites everything, `kravo fmt` does the same for users, and `kravo check` points at the older spelling. Then there is one way to say each thing again.
+
+Ideas for the next round, each to be read aloud first. The first group needs no new bytecode:
+
+| Idea | Instead of |
+|---|---|
+| `add x to xs`, `remove x from xs` | `xs.add(x)` |
+| `for each n from 10 down to 1:` | `while` and a counter |
+| `until done: ... end` | `while not done:` |
+| `ask "Name? "` | `input("Name? ")` |
+| `each score times 2 in scores` or another short form | `scores.map(when(s): return s * 2 end)` |
+| `age is between 18 and 30` | `age >= 18 and age <= 30`; needs bytecode, or `age` would be worked out twice |
+| `p is a Player` | nothing yet; needs bytecode |
+
 ---
 
 # Part 2: The language
@@ -1205,7 +1227,7 @@ The aspiration is “fast without demanding that beginners become performance en
 ### Q9. Originality and differentiation from Blood and other languages
 
 Treat Blood as a performance inspiration, not a specification to copy. Kravo needs its own coherent identity:
-- **Readable-first syntax:** natural, compact expression with minimal ceremony.
+- **Spoken syntax:** a line read aloud is close to what a person would say ([Spoken syntax](#spoken-syntax)).
 - **Inference-first safety:** strong checks and safe runtime behavior without forcing beginners to annotate everything.
 - **Tiered execution:** quick iteration plus optimized native release builds.
 - **Capability-native integrations:** permissions and foreign calls are visible, typed, and auditable.

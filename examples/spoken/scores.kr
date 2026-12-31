@@ -1,0 +1,28 @@
+# The spoken forms (docs/SPEC.md, section 5). Only `kravo` knows them:
+#   kravo build examples/spoken/scores.kr -o scores
+to greet(name):
+    if name is empty:
+        return "Hello, stranger!"
+    end
+    return "Hello, {name}!"
+end
+
+print greet("")
+print greet("Ada")
+
+scores = [72, 88, 95]
+total = 0
+for each score in scores:
+    total += score
+    if score is at least 90:
+        print "Top score!"
+    else if score is less than 75:
+        print "Keep going"
+    end
+end
+print total
+
+for each n from 1 to 3:
+    print n
+end
+print "Last: {last of scores}"

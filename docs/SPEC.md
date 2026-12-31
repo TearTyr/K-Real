@@ -26,7 +26,7 @@ Notes:
 - `list.sort()` mutates in place; allows all numbers (no `NaN`) or all `text`; errors on mixed types.
 - `text.replace(from, to)` rejects an empty `from` pattern and enforces a 16 MiB size cap.
 
-## 2. Kravobles, Constants & Modules
+## 2. Variables, Constants & Modules
 - `x = 10` (mutable), `const MAX = 100` (immutable).
 - Compound assignment: `+=`, `-=`, `*=`, `/=` (vars, fields, indices).
 - Scope: inside functions, params and new vars are local; assigning to an existing global or enclosing local updates it (closures capture). Loop (`for each`), `catch`, `model`, and `use` names are global at top level and local inside functions.
@@ -36,7 +36,7 @@ Notes:
 1. `or` (short-circuit)
 2. `and` (short-circuit)
 3. `not` (unary)
-4. `==`, `!=`, `<`, `>`, `<=`, `>=`, `in`, `is none`, `is not none`
+4. `==`, `!=`, `<`, `>`, `<=`, `>=`, `in`, `is none`, `is not none`, and the [spoken forms](#spoken-forms) with `is`
 5. `otherwise`
 6. `+`, `-` (`+` joins two `text` values)
 7. `*`, `/`, `%` (integer `/` returns `int` if exact, else `float`)
@@ -62,6 +62,55 @@ Notes:
 - `model Name: field; status = "open"; when method(): ... end end` (methods use `self`).
 - `test "name": ... end` runs under `kreal test`.
 - `try: ... catch err: ... end`, `assert cond, "msg"`.
+
+### Spoken forms
+
+These say the same thing as the older spelling beside them, in words you would use
+aloud. Both give the same bytecode. Only `kravo` knows the spoken ones; the old `kreal`
+does not.
+
+| Say it | Older spelling |
+|---|---|
+| `to greet(name): ... end`, also for methods in a `model` | `when greet(name): ... end` |
+| `else if late:` | `elseif late:` |
+| `for each n from 1 to 10:` (both ends count) | `for each n in range(1, 11):` |
+| `age is 18`, `age is not 18` | `age == 18`, `age != 18` |
+| `age is at least 18`, `age is at most 18` | `age >= 18`, `age <= 18` |
+| `age is more than 18`, `age is less than 18` | `age > 18`, `age < 18` |
+| `name is in names`, `name is not in names` | `name in names`, `not name in names` |
+| `names is empty`, `names is not empty` | `len(names) == 0`, `len(names) != 0` |
+| `x is a text`, `x is not an int` | `type_of(x) == "text"`, `type_of(x) != "int"` |
+| `first of names`, `last of names`, `length of names` | `names[0]`, `names[-1]`, `len(names)` |
+
+```ruby
+to greet(name):
+    if name is empty:
+        return "Hello, stranger!"
+    end
+    return "Hello, {name}!"
+end
+
+for each score in [72, 95]:
+    if score is at least 90:
+        print "Top score!"
+    else if score is less than 75:
+        print "Keep going"
+    end
+end
+```
+
+- Arithmetic and assignment keep their signs: `total += price * 2`.
+- `is not` turns any of them around: `age is not at least 18`.
+- `is` binds like `==`, so `x is a + 1` compares with `a + 1`. The part after `of` is a
+  name with its fields, calls and indexes: `last of game.players` and
+  `(length of names) + 1`, for which `length of names + 1` is enough.
+- `is a` takes a type as [`type_of`](#6-built-ins--standard-modules) names it: `int`, `float`, `text`, `bool`,
+  `list`, `map`, `function`, `model`, `instance`, `module`.
+- `first of` and `last of` an empty list are an error, as `names[0]` is.
+- No word here is reserved. `to = 5`, `first = xs[0]` and `x is a` with a variable `a`
+  still work. For a variable called `empty`, write `x is (empty)`.
+- A function without a name stays `when(x): return x * 2 end`.
+- `tools/speak.kr` rewrites a program from the older spelling.
 
 ## 6. Built-ins & Standard Modules
 - **Built-ins:** `len(x)`, `type_of(x)`, `text(x)`, `num(x)`, `range(end)` / `range(start, end)`, `input(prompt?)`.
@@ -166,13 +215,14 @@ is not reserved, so `example = 1` and `example()` remain valid.
 
 - `input(prompt?)` returns the next line, or `none` at end of input.
 - `sys.write(text)` writes without a newline (`io` capability).
-- `kreal fmt [--write | --check] file.kr...` runs `tools/fmt.kr`.
+- `kravo fmt [--write | --check] file.kr...` sets the indentation and nothing else.
 
-## Projects: `kreal.toml`
+## Projects: `kravo.toml`
 
-`run`, `test`, `check`, `build` and `doc` use the manifest's `entry` when no file is
+`build` and `doc` (and in `kreal`, `run`, `test` and `check`) use the manifest's `entry` when no file is
 named. Without a manifest or an `entry`, that is `main.kr`. Only the current folder
-is searched.
+is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
+only `kreal.toml`.
 
 ```toml
 name = "my-app"
@@ -181,13 +231,13 @@ entry = "src/app.kr"
 ```
 
 - Values are text in double quotes, without `\`. `#` starts a comment.
-- Other keys are ignored, and `kreal doctor` lists them. Everything from the first
+- Other keys are ignored, and `kravo doctor` lists them. Everything from the first
   `[table]` on is left for later versions.
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
-- `kreal build --changed` caches in `.kreal/cache` and does not rewrite an identical
-  output. `kreal clean [--dry-run]` deletes that cache and the entry's `.gec`,
-  `.wasm` and `.elf`, and nothing else.
-- `kreal doc [file.kr] [-o out.md]` lists public functions, models and constants with
+- `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
+  output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec` and its
+  executable if `kravo` made it, and nothing else.
+- `kravo doc [file.kr] [-o out.md]` lists public functions, models and constants with
   the comment lines directly above them. Names starting with `_` are left out.
 - Under `--json`, `check`, `build` and `test` print errors found in the program as
   `{"col", "error", "kind", "line", "ok": false, "path"}` on stdout and exit 1.

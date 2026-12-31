@@ -5,7 +5,8 @@ Concise contributor guide for AI coding agents working on **Kravo**. `kravo` is 
 ## Start here
 The current goal is to remove Rust. Read Part 1 of `docs/PLAN.md`, take the first step that is not done, and do that one only.
 - The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in Kravo.
-- No new syntax or bytecode until Rust is gone. New library functions go into `native/` only.
+- No new bytecode until Rust is gone. New library functions go into `native/` only. New syntax goes into `compiler/parser.kr` only and must give the bytecode of an older spelling (`docs/PLAN.md`, Spoken syntax).
+- `compiler/`, `native/`, `examples/`, `apps/`, `benchmarks/` and `tools/fmt.kr` must stay readable for the released compiler and for Rust: no spoken forms there yet.
 - You do not need Cargo: `bash scripts/build.sh` gets the released compiler (`bootstrap/seed.txt`) and builds `./kravo` and `./k2` from this source.
 
 ## Project Overview
@@ -41,7 +42,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 5. Preserve `Host` trait portability so `src/lib.rs` continues compiling cleanly on `wasm32-unknown-unknown`.
 6. Use `#` for comments and `end` for blocks in `.kr` specs, tests, and examples, with LF line endings.
 7. Any new recursive parser path must count against the nesting limit in `src/parser.rs`.
-8. While both compilers exist (`src/` and `compiler/*.kr`), they must give identical bytes. A fix to one goes into the other.
+8. While both compilers exist (`src/` and `compiler/*.kr`), they must give identical bytes for what both can read. A fix to one goes into the other. The spoken forms are in `compiler/` only.
 9. The release binary stays within 1,320,000 bytes (CI, x86-64).
 10. Test on `dev`: push there, wait for CI, then fast-forward `main`. No pull request or topic branch is needed. A push to `main` with an untagged version publishes a release. Keep `Cargo.lock` in step with `Cargo.toml`.
 11. A speed change must not change program output. Measure it with `benchmarks/ab.sh`; drop it if the gain is within noise.

@@ -37,10 +37,12 @@ Not ready yet: run, test, check, map, repl, dis, dump. Until then kreal, of rele
 const GUIDE = "Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)
 Values:  int float text bool none list map model fn module
 Output:  print expr (raw/fast) | show expr (diagnostic)
-Funcs:   when f(a, b = 1): return a + b end | lambdas: when(x): ... end
-Flow:    if/elseif/else/end | match v: p -> s default -> s end | try/catch/end
-Loops:   for each x in xs: | repeat n times: | while cond: | break | continue
-Models:  model M: field; status = \"open\"; when m(): self.field end end
+Funcs:   to f(a, b = 1): return a + b end | without a name: when(x): ... end
+Ask:     is | is not | is at least | is at most | is more than | is less than
+         is in xs | is empty | is none | is a text | first of xs | last of xs | length of xs
+Flow:    if/else if/else/end | match v: p -> s default -> s end | try/catch/end
+Loops:   for each x in xs: | for each n from 1 to 9: | repeat n times: | while cond: | break | continue
+Models:  model M: field; status = \"open\"; to m(): self.field end end
 Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs)
 Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
@@ -54,14 +56,14 @@ ENTRIES = [
     ["unused-import", "A top-level 'use' binding is never read. Remove or prefix with '_'."],
     ["defer-raise", "An uncaught 'raise' inside 'defer' masks the error in flight."],
     ["empty-test", "A 'test' block has no 'assert' or call. Add an assertion."],
-    ["needs", "Declare host reach on top-level fns: when f() needs \{fs\}: ... end"],
-    ["fails", "Declare raised tags: when f() fails \{bad\}: raise \"bad: msg\" end"],
+    ["needs", "Declare host reach on top-level fns: to f() needs \{fs\}: ... end"],
+    ["fails", "Declare raised tags: to f() fails \{bad\}: raise \"bad: msg\" end"],
     ["provide", "Use in-memory services in tests: test \"t\" provide \{fs, clock\}: ... end"],
     ["comptime", "Use + - * % on integer literals only (no overflow, no % 0, no names)."],
     ["defer", "Cleanup cannot use return, break, continue, defer, const, use, model, test."],
     ["overflow", "Integer math is checked 64-bit signed. Use float or smaller values."],
     ["fuel", "Execution hit --fuel N. Fix the loop or raise the fuel budget."],
-    ["example", "Top-level test sugar: example f(2) == 4 (runs under kravo test)."]
+    ["example", "Top-level test sugar: example f(2) is 4 (runs under kravo test)."]
 ]
 
 when explain(args):

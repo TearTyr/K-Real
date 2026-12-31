@@ -9,42 +9,42 @@ use "./errors.kr"
 # Where `build --changed` keeps results and `clean` looks for them.
 const CACHE = ".kravo/cache"
 
-const NEW_MAIN = "when greet(name):
+const NEW_MAIN = "to greet(name):
     return \"Hello, \{name\}!\"
 end
 
 print greet(\"world\")
 
 test \"greet uses the name\":
-    assert greet(\"Ada\") == \"Hello, Ada!\"
+    assert greet(\"Ada\") is \"Hello, Ada!\"
 end
 "
 
 const NEW_CLI = "use sys
 
-when format_greeting(args) needs \{\} fails \{\}:
-    if len(args) == 0:
+to greeting(args) needs \{\} fails \{\}:
+    if args is empty:
         return \"Hello, world!\"
     end
-    return \"Hello, \{args[0]\}!\"
+    return \"Hello, \{first of args\}!\"
 end
 
-print format_greeting(sys.args())
+print greeting(sys.args())
 
-test \"cli greets default and named arg\":
-    assert format_greeting([]) == \"Hello, world!\"
-    assert format_greeting([\"Kai\"]) == \"Hello, Kai!\"
+test \"greets the world, or who is named\":
+    assert greeting([]) is \"Hello, world!\"
+    assert greeting([\"Kai\"]) is \"Hello, Kai!\"
 end
 "
 
-const NEW_LIB = "when add(a, b) needs \{\} fails \{\}:
+const NEW_LIB = "to add(a, b) needs \{\} fails \{\}:
     return a + b
 end
 
-example add(2, 3) == 5
+example add(2, 3) is 5
 
 test \"add handles negatives\":
-    assert add(-2, 5) == 3
+    assert add(-2, 5) is 3
 end
 "
 

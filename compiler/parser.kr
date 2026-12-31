@@ -49,6 +49,41 @@ EXAMPLE_STARTS = {
     "Not": true
 }
 
+# --- spoken forms ---
+#
+# These read like speech and give exactly the tree of the older spelling, so nothing
+# after the parser knows them. The words are not reserved: they still name things.
+# The Rust parser does not have them (docs/PLAN.md, Spoken syntax).
+#
+#   to f(x):              when f(x):
+#   else if c:            elseif c:
+#   for each n from a to b:     for each n in range(a, b + 1):
+#   a is b                a == b             is not      !=
+#   a is at least b       a >= b             is at most  <=
+#   a is more than b      a > b              is less than  <
+#   a is in xs            a in xs
+#   xs is empty           len(xs) == 0
+#   a is a text           type_of(a) == "text"
+#   first of xs           xs[0]
+#   last of xs            xs[-1]
+#   length of xs          len(xs)
+
+SPOKEN_CMP = {
+    "at least": "GtEq",
+    "at most": "LtEq",
+    "more than": "Gt",
+    "less than": "Lt"
+}
+
+SPOKEN_OF = {"first": true, "last": true, "length": true}
+
+# What `type_of` gives, but for `none`, which has `is none`.
+TYPE_NAMES = ["int", "float", "text", "bool", "list", "map", "function", "model", "instance", "module"]
+
+when call_node(line, name, arg):
+    return Node("Call", line, Node("Var", line, name), [[none, arg]])
+end
+
 model Node:
     kind
     line = 0
@@ -209,6 +244,19 @@ model Parser:
         return self.fail("Expected {label}, found {tok_debug(tok)}", tok.line, tok.col)
     end
 
+    when at_word(word, offset = 0):
+        tok = self.peek(offset)
+        return tok.kind == "Ident" and tok.value == word
+    end
+
+    # `to greet(`: the start of a function.
+    when at_function():
+        if self.current().kind == "When":
+            return self.peek(1).kind != "LParen"
+        end
+        return self.at_word("to") and self.peek(1).kind == "Ident" and self.peek(2).kind == "LParen"
+    end
+
     when expect_ident(label):
         tok = self.current()
         if tok.kind == "Ident":
@@ -349,6 +397,9 @@ model Parser:
                 return Node("Test", line, "example line {line}", body, [])
             end
         end
+        if self.at_function():
+            return self.parse_function(line)
+        end
         if k == "Const":
             return self.parse_const(line)
         elseif k == "Print":
@@ -381,11 +432,6 @@ model Parser:
             return self.parse_repeat(line)
         elseif k == "While":
             return self.parse_while(line)
-        elseif k == "When":
-            if self.peek(1).kind == "LParen":
-                return self.parse_expr_or_assign(line)
-            end
-            return self.parse_function(line)
         elseif k == "Model":
             return self.parse_model(line)
         elseif k == "Try":
@@ -534,8 +580,10 @@ model Parser:
             return none
         end
         branches.add([cond, body])
-        while self.current().kind == "ElseIf":
-            self.advance()
+        while self.current().kind == "ElseIf" or self.current().kind == "Else" and self.peek(1).kind == "If":
+            if self.advance().kind == "Else":
+                self.advance()
+            end
             self.ops = 0
             ec = self.parse_expr()
             if self.error is not none:
@@ -623,10 +671,15 @@ model Parser:
         if vt is none:
             return none
         end
-        if self.expect("In", "'in'") is none:
-            return none
+        iter = none
+        if self.at_word("from"):
+            iter = self.parse_from_to()
+        else:
+            if self.expect("In", "'in'") is none:
+                return none
+            end
+            iter = self.parse_expr()
         end
-        iter = self.parse_expr()
         if self.error is not none:
             return none
         end
@@ -642,6 +695,30 @@ model Parser:
         end
         self.consume_stmt_end()
         return Node("ForEach", line, vt.value, iter, body)
+    end
+
+    # `from 1 to 10`: both ends count.
+    when parse_from_to():
+        line = self.advance().line
+        first = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if not self.at_word("to"):
+            tok = self.current()
+            return self.fail("Expected 'to', found {tok_debug(tok)}", tok.line, tok.col)
+        end
+        self.advance()
+        last = self.parse_expr()
+        if self.error is not none:
+            return none
+        end
+        if last.kind == "Int" and last.a < 9223372036854775807:
+            last = Node("Int", last.line, last.a + 1)
+        else:
+            last = Node("Binary", line, "Add", last, Node("Int", line, 1))
+        end
+        return Node("Call", line, Node("Var", line, "range"), [[none, first], [none, last]])
     end
 
     when parse_repeat(line):
@@ -797,7 +874,7 @@ model Parser:
         fields = []
         methods = []
         while not self.is_eof() and self.current().kind != "End":
-            if self.current().kind == "When":
+            if self.current().kind == "When" or self.at_function():
                 mline = self.advance().line
                 mt = self.expect_ident("method name")
                 if mt is none:
@@ -1010,15 +1087,10 @@ model Parser:
                     return none
                 end
                 self.advance()
-                op = "IsNone"
-                if self.current().kind == "Not":
-                    self.advance()
-                    op = "IsNotNone"
-                end
-                if self.expect("None", "'none'") is none:
+                expr = self.parse_is(line, expr)
+                if self.error is not none:
                     return none
                 end
-                expr = Node("Unary", line, op, expr)
             elseif CMP_OPS.has(k):
                 if not self.count_op():
                     return none
@@ -1034,6 +1106,67 @@ model Parser:
             end
         end
         return expr
+    end
+
+    # What follows `left is`.
+    when parse_is(line, left):
+        no = self.current().kind == "Not"
+        if no:
+            self.advance()
+        end
+        tok = self.current()
+        if tok.kind == "None":
+            self.advance()
+            if no:
+                return Node("Unary", line, "IsNotNone", left)
+            end
+            return Node("Unary", line, "IsNone", left)
+        end
+        op = "Eq"
+        if no:
+            op = "NotEq"
+        end
+        if tok.kind == "Ident" and tok.value == "empty":
+            self.advance()
+            return Node("Binary", line, op, call_node(line, "len", left), Node("Int", line, 0))
+        end
+        # `is a text`; but `is a` and `is a otherwise b` are about a variable `a`.
+        next = self.peek(1)
+        if tok.kind == "Ident" and (tok.value == "a" or tok.value == "an"):
+            if next.kind == "Model" or next.kind == "Ident" and next.value != "otherwise":
+                name = "model"
+                if next.kind == "Ident":
+                    name = next.value
+                end
+                if not name in TYPE_NAMES:
+                    return self.fail("Unknown type '{name}'. Expected {TYPE_NAMES.join(", ")}", next.line, next.col)
+                end
+                self.advance()
+                self.advance()
+                return Node("Binary", line, op, call_node(line, "type_of", left), Node("Text", line, name))
+            end
+        end
+        cmp = none
+        if tok.kind == "In":
+            cmp = "In"
+            self.advance()
+        elseif tok.kind == "Ident" and next.kind == "Ident" and SPOKEN_CMP.has("{tok.value} {next.value}"):
+            cmp = SPOKEN_CMP["{tok.value} {next.value}"]
+            self.advance()
+            self.advance()
+        end
+        right = self.parse_otherwise()
+        if self.error is not none:
+            return none
+        end
+        if cmp is none:
+            return Node("Binary", line, op, left, right)
+        end
+        whole = Node("Binary", line, cmp, left, right)
+        if no:
+            return Node("Unary", line, "Not", whole)
+        end
+        return whole
     end
 
     when parse_add():
@@ -1185,6 +1318,28 @@ model Parser:
             end
         end
         return expr
+    end
+
+    # `last of xs`: takes in what belongs to the name after it, as in `last of a.b`.
+    when parse_of():
+        tok = self.advance()
+        self.advance()
+        if not self.enter() or not self.count_op():
+            return none
+        end
+        what = self.parse_postfix()
+        self.depth -= 1
+        if self.error is not none:
+            return none
+        end
+        if tok.value == "length":
+            return call_node(tok.line, "len", what)
+        end
+        at = Node("Int", tok.line, 0)
+        if tok.value == "last":
+            at = Node("Unary", tok.line, "Neg", Node("Int", tok.line, 1))
+        end
+        return Node("Index", tok.line, what, at)
     end
 
     when parse_plain_args():
@@ -1386,6 +1541,8 @@ model Parser:
                 return self.fail(msg, tok.line, tok.col)
             end
             return Node("Int", line, value)
+        elseif k == "Ident" and SPOKEN_OF.has(tok.value) and self.at_word("of", 1):
+            return self.parse_of()
         elseif k == "Ident":
             self.advance()
             return Node("Var", line, tok.value)

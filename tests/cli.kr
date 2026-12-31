@@ -255,7 +255,7 @@ when test_library():
     equal("arguments arrive as they are", sys.run("printf", ["%s|", "a b", "", "é*"]).output, "a b||é*|")
     equal("ended by a signal", sys.run("sh", ["-c", "kill -9 $$"]).code, 137)
     equal("no input", sys.run("cat", []).output, "")
-    both = sys.run("sh", ["-c", "yes | head -c 300000; yes no | head -c 300000 >&2"])
+    both = sys.run("sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' o; head -c 300000 /dev/zero | tr '\\0' e >&2"])
     equal("much of both outputs", [len(both.output), len(both.error)], [300000, 300000])
     equal("no such program", error_of(when(): sys.run("no-such-program", []) end), "Cannot run 'no-such-program': No such file or directory (os error 2)")
     equal("not a program", error_of(when(): sys.run("/etc/passwd", []) end), "Cannot run '/etc/passwd': Permission denied (os error 13)")
@@ -274,11 +274,87 @@ when test_library():
     equal("of nothing", error_of(when(): fs.full_path("/none") end), "Cannot find '/none': No such file or directory (os error 2)")
 end
 
+# --- the spoken forms ---
+
+# Each pair must give the same bytes; the second is the older spelling.
+PAIRS = [
+    ["to f(a, b = 2) needs \{\} fails \{x\}: return a end\nprint f(1)", "when f(a, b = 2) needs \{\} fails \{x\}: return a end\nprint f(1)"],
+    ["model M:\n    n = 0\n    to add(by): self.n += by end\n    when get(): return self.n end\nend\nm = M()\nm.add(2)", "model M:\n    n = 0\n    when add(by): self.n += by end\n    when get(): return self.n end\nend\nm = M()\nm.add(2)"],
+    ["x = 1\nif x is 1:\n    print 1\nelse if x is not 2:\n    print 2\nelse:\n    print 3\nend", "x = 1\nif x == 1:\n    print 1\nelseif x != 2:\n    print 2\nelse:\n    print 3\nend"],
+    ["x = 1\nif x is 1: print 1 else if x is 2: print 2 else if x is 3: print 3 end", "x = 1\nif x == 1: print 1 elseif x == 2: print 2 elseif x == 3: print 3 end"],
+    ["x = 1\nprint x is at least 1 and x is at most 2 or x is more than 3 or x is less than -4", "x = 1\nprint x >= 1 and x <= 2 or x > 3 or x < -4"],
+    ["x = 1\nprint x is not at least 1 + 2 * 3", "x = 1\nprint not (x >= 1 + 2 * 3)"],
+    ["x = 1\nprint x is in [1, 2]\nprint x is not in [3]", "x = 1\nprint x in [1, 2]\nprint not x in [3]"],
+    ["xs = [1]\nprint xs is empty\nprint xs is not empty and xs is not none", "xs = [1]\nprint len(xs) == 0\nprint len(xs) != 0 and xs is not none"],
+    ["x = 1\nprint x is an int", "x = 1\nprint type_of(x) == \"int\""],
+    ["x = 1\nprint x is not a model or x is a function", "x = 1\nprint type_of(x) != \"model\" or type_of(x) == \"function\""],
+    ["xs = [[1], [2]]\nprint first of xs\nprint last of last of xs\nprint length of xs + 1", "xs = [[1], [2]]\nprint xs[0]\nprint xs[-1][-1]\nprint len(xs) + 1"],
+    ["m = \{a: \{b: [1, 2]\}\}\nprint \"\{last of m.a.b\} \{length of m.a.b\}\"", "m = \{a: \{b: [1, 2]\}\}\nprint \"\{m.a.b[-1]\} \{len(m.a.b)\}\""],
+    ["for each n from 1 to 3: print n end", "for each n in range(1, 4): print n end"],
+    ["to = 4\nfor each n from to - 2 to to * 2:\n    print n\nend", "to = 4\nfor each n in range(to - 2, to * 2 + 1):\n    print n\nend"],
+    # The words still name things.
+    ["a = 1\nb = 2\nprint a is a\nprint b is a otherwise b\nprint b is a and true", "a = 1\nb = 2\nprint a == a\nprint b == (a otherwise b)\nprint b == a and true"],
+    ["to = 1\nfirst = 2\nlast = 3\nlength = 4\nof = 5\nfrom = 6\nempty = 7\nat = 8\nmore = 9\nprint to + first + last + length + of + from + empty + at + more", "to = 1\nfirst = 2\nlast = 3\nlength = 4\nof = 5\nfrom = 6\nempty = 7\nat = 8\nmore = 9\nprint to + first + last + length + of + from + empty + at + more"],
+    ["at = 1\nmore = 1\nprint 1 is at\nprint 1 is more", "at = 1\nmore = 1\nprint 1 == at\nprint 1 == more"],
+    ["example 1 + 1 is 2", "example 1 + 1 == 2"]
+]
+
+when gec(d, file): return kravo(d, ["build", "--target", "gec", file, "-o", file + ".gec"]) end
+
+when test_spoken():
+    d = folder("spoken")
+    for each p in PAIRS:
+        fs.write(d + "/new.kr", p[0] + "\n")
+        fs.write(d + "/old.kr", p[1] + "\n")
+        a = gec(d, "new.kr")
+        b = gec(d, "old.kr")
+        good = a.code == 0 and b.code == 0
+        if good: good = fs.read_bytes(d + "/new.kr.gec") == fs.read_bytes(d + "/old.kr.gec") end
+        check("spoken: {p[0]}", good, "{a.error}{b.error}")
+    end
+    works("a spoken program", kravo(d, ["build", "{top}/examples/spoken/scores.kr", "-o", "scores"]))
+    equal("runs", run_in(d, "./scores", []).output, "Hello, stranger!\nHello, Ada!\nKeep going\nTop score!\n255\n1\n2\n3\nLast: 95\n")
+    works("and is well formatted", kravo(d, ["fmt", "--check", "{top}/examples/spoken/scores.kr"]))
+    for each c in [["print 1 is a strin", "Unknown type 'strin'. Expected int, float, text"], ["for each n from 1:\nend", "Expected 'to', found Colon"], ["print 1 is", "Expected expression"], ["print last of", "Expected expression"], ["to f(:\nend", "Expected parameter name"], ["x = 1\nprint x is not", "line 2:"]]:
+        fs.write(d + "/bad.kr", c[0] + "\n")
+        fails("a mistake: {c[0]}", gec(d, "bad.kr"), c[1])
+    end
+
+    # Every program here, rewritten by tools/speak.kr, gives the same bytes.
+    works("build speak", kravo(top, ["build", "tools/speak.kr", "-o", d + "/speak", "--allow-fs"]))
+    words = ["--write"]
+    files = []
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "cli", "tests"]:
+        fs.mkdir("{d}/new/{at}")
+        for each n in fs.list_dir("{top}/{at}"):
+            if n.ends_with(".kr"):
+                files.add("{at}/{n}")
+                words.add("{at}/{n}")
+                fs.write("{d}/new/{at}/{n}", fs.read("{top}/{at}/{n}"))
+            end
+        end
+    end
+    r = run_in(d + "/new", d + "/speak", words)
+    works("speak", r)
+    check("speak changes most programs", len(r.output.split("rewrote ")) > len(files) / 2, r.output)
+    for each f in files:
+        old = kravo(top, ["build", "--target", "gec", f, "-o", d + "/old.gec"])
+        new = kravo(d + "/new", ["build", "--target", "gec", f, "-o", d + "/new.gec"])
+        if old.code != 0:
+            check("spoken {f}", new.code == 1, "the older spelling: {old.error}")
+        else:
+            good = new.code == 0
+            if good: good = fs.read_bytes(d + "/old.gec") == fs.read_bytes(d + "/new.gec") end
+            check("spoken {f}", good, new.error)
+        end
+    end
+end
+
 # --- the same words as the reference ---
 
 # What kreal prints, with the new names.
 when renamed(s):
-    for each w in [["K-Real (kreal) v0.5.0", "Kravo v0.6.0-dev"], ["K-Real doctor v0.5.0", "Kravo doctor v0.6.0-dev"], ["\"0.5.0\"", "\"0.6.0-dev\""], ["kreal", "kravo"]]:
+    for each w in [["K-Real (kreal) v0.5.0", "Kravo v0.6.0-dev"], ["K-Real doctor v0.5.0", "Kravo doctor v0.6.0-dev"], ["\"0.5.0\"", "\"0.6.0-dev\""], ["kreal", "kravo"], [": when f() ", ": to f() "], ["example f(2) == 4", "example f(2) is 4"]]:
         s = s.replace(w[0], w[1])
     end
     return s
@@ -350,6 +426,7 @@ test_fmt()
 test_project()
 test_build()
 test_library()
+test_spoken()
 if kreal_path is not none: test_reference() end
 sys.run("rm", ["-r", base])
 print "{passed} passed, {failed} failed"
