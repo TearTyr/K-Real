@@ -8,99 +8,30 @@
 #   --emit sizes       print where each function is in the file, its bytes and its name
 #   --allow-fs         the program may read and write files
 #   --allow-env        the program may read environment variables
+#   --allow-run        the program may start other programs
 #   --no-opt           skip the optimizer
 #   --check            for tests: checks what the optimizer made
 #   --stress           for tests: the program collects at every allocation
 #
-# It compiles itself, and the result needs neither kreal nor any other file:
+# The command people use is `kravo build` (cli/). This one is what the released
+# compiler builds first, and what the tests use. It compiles itself, and the result
+# needs neither kreal nor any other file:
 #
 #   kreal run --allow-fs native/build.kr -- native/build.kr -o knative --target arm64 --allow-fs
 
 use sys
 use sys.fs
-use "../compiler/bundler.kr"
-use "./infer.kr"
+use "./compile.kr"
+use "./elf.kr"
 use "./ir.kr"
-use "./lower.kr"
-use "./opt.kr"
 use "./rawlower.kr"
 use "./rtfiles.kr"
-use "./elf.kr"
 
-# Starts the errors that say: this program cannot be compiled.
-const REFUSED = "refused: "
-const USAGE = "usage: build FILE.kr [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env]"
-
-when read_source(path):
-    try: return {source: fs.read(path), error: none}
-    catch e: return {source: none, error: "Cannot read '{path}'"} end
-end
-
-# The runtime's files: the ones inside this program, or those of the folder.
-when runtime_files():
-    if len(rtfiles.FILES) > 0: return rtfiles.FILES end
-    try: return rawlower.read_files("native/rt")
-    catch e: raise "{REFUSED}cannot find the runtime; run this from the folder that holds native/rt" end
-end
-
-# native/rtfiles.kr for a compiler that is a program of its own.
-when packed_files(arch):
-    items = runtime_files().map(when(f):
-        # Comments go, their lines stay: errors name lines.
-        lines = f[1].split("\n").map(when(line):
-            if line.trim().starts_with("#"): return "" end
-            return line
-        end)
-        body = lines.join("\n").replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{").replace("\n", "\\n")
-        return "    [\"{f[0]}\", \"{body}\"]"
-    end)
-    all = items.join(",\n")
-    return "const HOST = \"{arch}\"\nFILES = [\n{all}\n]\n"
-end
+const USAGE = "usage: build FILE.kr [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run]"
 
 when fail(message):
     sys.eprint("native: {message}")
     sys.exit(1)
-end
-
-# An error text without the "[line:N] " the VM puts in front.
-when plain(e):
-    if e.starts_with("[line:"): return e.slice(len(e.split("] ")[0]) + 2) end
-    return e
-end
-
-# The module of a program with everything it needs from the runtime.
-when compile(source, path, opts):
-    r = bundler.compile_bundle(source, path, when(p):
-        if p.ends_with("native/rtfiles.kr"): return {source: packed_files(opts.arch), error: none} end
-        return read_source(p)
-    end)
-    if r.error is not none: raise "{REFUSED}{r.error}" end
-    opts.uses = {}
-    m = none
-    try: m = lower.program(r.program, opts)
-    catch e:
-        if e.ends_with(infer.NO_SUPPORT): raise "{REFUSED}{plain(e)}" end
-        raise "internal error: {e}"
-    end
-    globals = m.state
-    lib = rawlower.lazy_library(runtime_files())
-    needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
-    for each name in needed:
-        try: rawlower.add_functions(lib, m, [name])
-        catch e: raise "{REFUSED}{opts.uses.get(name, "start")}: {plain(e)}" end
-    end
-    if opts.get("optimize", true): opt.run(m, globals) end
-    if opts.get("check", false):
-        wrong = []
-        for each f in m.funcs:
-            if len(f.blocks) > 0:
-                for each x in ir.verify_func(m, f): wrong.add(x) end
-            end
-        end
-        if len(wrong) > 0: raise "internal error: {wrong.slice(0, 5).join("; ")}" end
-    end
-    return m
 end
 
 when main():
@@ -130,11 +61,13 @@ when main():
         elseif a == "--no-opt":
             optimize = false
         elseif a == "--allow-fs":
-            flags += 1
+            flags += compile.ALLOW_FS
         elseif a == "--allow-env":
-            flags += 2
+            flags += compile.ALLOW_ENV
+        elseif a == "--allow-run":
+            flags += compile.ALLOW_RUN
         elseif a == "--stress":
-            flags += 4
+            flags += compile.STRESS
         elseif path is none and not a.starts_with("-"):
             path = a
         else:
@@ -147,13 +80,13 @@ when main():
         out = path.replace(".kr", "")
         if out == path: out = path + ".out" end
     end
-    src = read_source(path)
+    src = compile.read_source(path)
     if src.error is not none: fail(src.error) end
     m = none
-    try: m = compile(src.source, path, {arch: arch, flags: flags, source: src.source, optimize: optimize, check: check})
+    try: m = compile.module_of(src.source, path, {arch: arch, flags: flags, optimize: optimize, check: check})
     catch e:
-        why = plain(e)
-        if why.starts_with(REFUSED): fail("{path}: {why.slice(len(REFUSED))}") end
+        why = compile.plain(e)
+        if why.starts_with(compile.REFUSED): fail("{path}: {why.slice(len(compile.REFUSED))}") end
         fail(why)
     end
     if emit == "ir":

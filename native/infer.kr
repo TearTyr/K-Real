@@ -55,10 +55,10 @@ MODULE_FNS = {
     "math.round": "i", "math.min": "same", "math.max": "same", "math.pow": "f",
     "json.parse": "json", "json.stringify": "t",
     "sys.args": "Lt", "sys.env": "tn", "sys.time_ms": "f", "sys.monotonic_ms": "f", "sys.eprint": "n",
-    "sys.write": "n", "sys.read_line": "tn", "sys.exit": "",
+    "sys.write": "n", "sys.read_line": "tn", "sys.exit": "", "sys.run": "run",
     "fs.read": "t", "fs.read_bytes": "Li", "fs.write_bytes": "n", "fs.write": "n", "fs.append": "n",
     "fs.exists": "b", "fs.list_dir": "Lt", "fs.read_lines": "Lt", "fs.is_dir": "b", "fs.size": "i",
-    "fs.mkdir": "n", "fs.make_runnable": "n", "fs.remove": "n",
+    "fs.mkdir": "n", "fs.make_runnable": "n", "fs.remove": "n", "fs.full_path": "t",
     "path.normalize": "t", "path.join": "t", "path.dirname": "t", "path.basename": "t", "path.ext": "t",
     "random.seed": "n", "random.float": "f", "random.int": "i",
     "bit.band": "i", "bit.bor": "i", "bit.bxor": "i", "bit.shl": "i", "bit.shr": "i", "bit.bnot": "i",
@@ -906,6 +906,12 @@ when letters(w, c, v, code):
     if code == "tn": return TEXT + NONE end
     if code == "": return 0 end
     if code == "json": return json_type(w) end
+    if code == "run":
+        # {code, output, error}
+        if c.cls[v] == 0: c.cls[v] = new_class(w, none) end
+        put_elem(w, c.cls[v], INT + TEXT)
+        return map_type(find(w, c.cls[v]))
+    end
     t = INT
     if code == "Lt": t = TEXT end
     return new_list(w, c, v, t)

@@ -109,7 +109,10 @@ jobs:
             for t in x64:x86_64 arm64:arm64; do
               ./dist/kreal-linux-x86_64 run --allow-fs native/build.kr -- native/build.kr \
                 -o "dist/kn-linux-${t#*:}" --target "${t%:*}" --allow-fs
+              ./dist/kn-linux-x86_64 cli/kravo.kr \
+                -o "dist/kravo-linux-${t#*:}" --target "${t%:*}" --allow-fs --allow-env
             done
+            ./dist/kravo-linux-x86_64 version
             ./dist/kn-linux-x86_64 examples/ticket_system.kr -o ticket
             ./ticket > /dev/null
           fi

@@ -8,7 +8,7 @@ if [ "$branch" = "main" ]; then
   exit 1
 fi
 
-for kr in compiler/*.kr examples/*.kr tools/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
+for kr in compiler/*.kr cli/*.kr native/*.kr native/rt/*.kr tests/*.kr examples/*.kr tools/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
   [ -e "$kr" ] || continue
   if LC_ALL=C grep -q $'\r' "$kr"; then
     echo "CRLF line ending found in $kr" >&2

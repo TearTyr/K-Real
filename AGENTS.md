@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Concise contributor guide for AI coding agents working on **Kravo (`kreal`)**.
+Concise contributor guide for AI coding agents working on **Kravo**. `kravo` is the new command, written in Kravo; `kreal` is the old one, in Rust.
 
 ## Start here
 The current goal is to remove Rust. Read Part 1 of `docs/PLAN.md`, take the first step that is not done, and do that one only.
 - The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in Kravo.
 - No new syntax or bytecode until Rust is gone. New library functions go into `native/` only.
-- You do not need Cargo: `bash scripts/get-seed.sh kn` gets the released compiler for this machine (`bootstrap/seed.txt`).
+- You do not need Cargo: `bash scripts/build.sh` gets the released compiler (`bootstrap/seed.txt`) and builds `./kravo` and `./k2` from this source.
 
 ## Project Overview
 - Zero-dependency Rust 2024 crate implementing the Kravo (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
@@ -59,6 +59,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
 - `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kr` — Self-hosted front end.
+- `cli/` — The `kravo` command, in Kravo. Tests: `tests/cli.kr`.
 - `native/` — Native compiler in Kravo (`docs/NATIVE.md`). It must match the reference or refuse; check with `native/tests/native.py` and `progfuzz.py`.
 - `FILE.kr.out`, `FILE.kr.err` — What the reference prints for `FILE.kr`; `FILE.kr.in` and `FILE.kr.args` are its input and arguments. Only `native.py --save` with the reference writes them. Never save what new code prints.
 - `apps/*.kr`, `apps/lib/ui.kr` — Programs and the UI prototype (`docs/UI.md`), written in Kravo.

@@ -1,7 +1,13 @@
 /target
 /kn
 /k1
+/k2
+/k3
+/kravo
+/kravo2
 /kreal
+/cli-tests
+.kravo/
 /crates/*/target
 __pycache__/
 *.wasm

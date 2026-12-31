@@ -1,0 +1,83 @@
+# SHA-256 (FIPS 180-4).
+use bit
+
+const WORD = 4294967295
+
+K = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+]
+
+when turn(x, n): return bit.band(bit.bor(bit.shr(x, n), bit.shl(x, 32 - n)), WORD) end
+
+# The hash of a list of bytes, as 64 hexadecimal digits.
+when hex(bytes):
+    data = bytes.slice(0)
+    size = len(data)
+    data.add(128)
+    while len(data) % 64 != 56: data.add(0) end
+    for each k in [56, 48, 40, 32, 24, 16, 8, 0]: data.add(bit.band(bit.shr(size * 8, k), 255)) end
+    state = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+    w = []
+    repeat 64 times: w.add(0) end
+    at = 0
+    while at < len(data):
+        i = 0
+        while i < 16:
+            p = at + 4 * i
+            w[i] = data[p] * 16777216 + data[p + 1] * 65536 + data[p + 2] * 256 + data[p + 3]
+            i += 1
+        end
+        while i < 64:
+            x = w[i - 15]
+            y = w[i - 2]
+            s0 = bit.bxor(bit.bxor(turn(x, 7), turn(x, 18)), bit.shr(x, 3))
+            s1 = bit.bxor(bit.bxor(turn(y, 17), turn(y, 19)), bit.shr(y, 10))
+            w[i] = bit.band(w[i - 16] + s0 + w[i - 7] + s1, WORD)
+            i += 1
+        end
+        a = state[0]
+        b = state[1]
+        c = state[2]
+        d = state[3]
+        e = state[4]
+        f = state[5]
+        g = state[6]
+        h = state[7]
+        i = 0
+        while i < 64:
+            s1 = bit.bxor(bit.bxor(turn(e, 6), turn(e, 11)), turn(e, 25))
+            pick = bit.bxor(bit.band(e, f), bit.band(WORD - e, g))
+            t1 = h + s1 + pick + K[i] + w[i]
+            s0 = bit.bxor(bit.bxor(turn(a, 2), turn(a, 13)), turn(a, 22))
+            most = bit.bxor(bit.bxor(bit.band(a, b), bit.band(a, c)), bit.band(b, c))
+            h = g
+            g = f
+            f = e
+            e = bit.band(d + t1, WORD)
+            d = c
+            c = b
+            b = a
+            a = bit.band(t1 + s0 + most, WORD)
+            i += 1
+        end
+        i = 0
+        for each x in [a, b, c, d, e, f, g, h]:
+            state[i] = bit.band(state[i] + x, WORD)
+            i += 1
+        end
+        at += 64
+    end
+    digits = "0123456789abcdef".split("")
+    out = []
+    for each x in state:
+        for each k in [28, 24, 20, 16, 12, 8, 4, 0]: out.add(digits[bit.band(bit.shr(x, k), 15)]) end
+    end
+    return out.join("")
+end

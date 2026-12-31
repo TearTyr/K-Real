@@ -69,8 +69,12 @@ Notes:
 - **`use bit`:** `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` *(zero-fill)*, `chr`, `float_bits`, `float_from_bits`.
 - **`use json`:** `parse`, `stringify`.
 - **`use sys`:** `args()`, `time_ms()`, `env(key)` (needs `--allow-env`).
+- **`sys.run(program, args)`** (needs `--allow-run`; native programs only): starts another program, waits for its end and gives `{code, output, error}`: `sys.run("git", ["status"]).output`.
+  - The arguments are a list of texts and arrive as they are; no shell reads them. A name without `/` is looked up in `PATH`.
+  - The program gets no input. A program ended by signal N has code 128 + N.
+  - It raises an error if the program cannot start, or if its output is not UTF-8 or exceeds 16 MiB. A code other than 0 is not an error.
 - **`use random`:** `seed`, `int`, `float`.
-- **`use sys.fs` (requires `--allow-fs` on CLI; blocked on WASM):** `fs.read(path)`, `fs.write(path, data)`, `fs.append(path, data)`, `fs.exists(path)`, `fs.make_runnable(path)` (whoever may read the file may also run it), `fs.list_dir(path)`, `fs.read_bytes(path)`, `fs.write_bytes(path, list)` *(ints 0–255)*.
+- **`use sys.fs` (requires `--allow-fs` on CLI; blocked on WASM):** `fs.read(path)`, `fs.write(path, data)`, `fs.append(path, data)`, `fs.exists(path)`, `fs.make_runnable(path)` (whoever may read the file may also run it), `fs.full_path(path)` (from `/`, without links; native programs only), `fs.list_dir(path)`, `fs.read_bytes(path)`, `fs.write_bytes(path, list)` *(ints 0–255)*.
 - **`use web.dom` (browser/WASM host; blocked on CLI):** `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, val)`, `dom.clear(id)`, `dom.alert(msg)`, `dom.on_click(id, fn)`. *(Raw HTML injection is intentionally omitted.)*
 
 ## 7. Interactive REPL (`kreal repl [--allow-fs] [--allow-env]`)
@@ -89,12 +93,13 @@ Notes:
 ## 9. `needs` (capability clauses)
 
 `when load(path) needs {fs}:` declares what a top-level function may reach:
-`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`) or `rand`.
+`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `rand` or `run`
+(`sys.run`; `kreal check` does not know this one).
 `needs {}` means no host access. It does not mean the function leaves lists or
 globals unchanged.
 
-`kreal check` enforces it. `kreal run` and `kreal build` do not, and `--allow-fs`
-and `--allow-env` remain the runtime sandbox.
+`kreal check` enforces it. Running and building do not, and `--allow-fs`,
+`--allow-env` and `--allow-run` remain the runtime sandbox.
 
 A file that uses `needs` must keep every call visible:
 

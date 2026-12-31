@@ -2,18 +2,19 @@
 
 `native/` turns Kravo programs into standalone executables. It is written in
 Kravo and uses no outside tool: no Clang, C compiler, assembler, linker or C
-library. It needs `kreal` once, to compile itself. After that it runs on its own:
+library. The released compiler builds this source (`bash scripts/build.sh`), and people use it
+through the command:
 
 ```bash
-kreal run --allow-fs native/build.kr -- native/build.kr -o kn --allow-fs
-./kn app.kr -o app
+kravo build app.kr
+./app
 ```
 
-Without that step, `kreal` can run it directly:
+The compiler alone, with switches for tests (`--emit ir`, `--stress`, `--check`), is
+`native/build.kr`. `scripts/build.sh` leaves it as `k2`. The Rust-built `kreal` can run it too:
 
 ```bash
 kreal run --allow-fs native/build.kr -- app.kr -o app
-./app
 ```
 
 Status: works, and compiles itself. This page is the design; the table at the end says what works.
@@ -42,7 +43,8 @@ Status: works, and compiles itself. This page is the design; the table at the en
 | Write | `native/elf.kr` | bytes → executable |
 | Runtime | `native/rt/*.kr`, `native/rawlower.kr` | Kravo with `raw` → IR |
 | Test oracle | `native/interp.kr` | runs IR with simulated memory |
-| Command | `native/build.kr` | ties it together |
+| All of it | `native/compile.kr` | source → bytes; packs the runtime into a compiler |
+| Commands | `cli/build.kr`, `native/build.kr` | `kravo build`, and the one for tests |
 
 `native/ir.kr` is the contract. It has the data structures, a text form
 (`show_module`, `parse_module`) and a checker (`verify`). Every step must
@@ -247,7 +249,7 @@ kreal run --allow-fs native/build.kr -- native/build.kr -o knative --target arm6
 ```
 
 ```bash
-python3 native/tests/native.py --compiler ./kn                           # programs in native/tests/programs
+python3 native/tests/native.py --compiler ./k2                           # programs in native/tests/programs
 python3 native/tests/native.py --kreal target/release/kreal --reference   # the same programs on kreal itself
 python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # random programs
 python3 native/tests/snippets.py --kreal target/release/kreal           # the programs inside tests/*.rs

@@ -1,0 +1,143 @@
+# `kravo doc`: Markdown from signatures and the comments above them.
+use sys
+use sys.fs
+use bit
+use "../compiler/lexer.kr"
+use "../compiler/parser.kr"
+use "./errors.kr"
+use "./project.kr"
+
+const USAGE = "Usage: kravo doc [file.kr] [-o out.md]"
+
+when command(args):
+    input = none
+    output = none
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "-o" and output is none and i + 1 < len(args):
+            i += 1
+            output = args[i]
+        elseif not arg.starts_with("-") and input is none:
+            input = arg
+        else:
+            errors.stop(USAGE)
+        end
+        i += 1
+    end
+    if input is none: input = project.entry() end
+    source = project.read_file(input)
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: errors.stop(lexed.error) end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none: errors.stop(parsed.error) end
+    result = markdown(input, source, parsed.stmts)
+    if output is none:
+        sys.write(result)
+        return
+    end
+    try: fs.write(output, result)
+    catch e: errors.stop(errors.io("Could not write '{output}': {errors.reason(e)}")) end
+    print "Wrote {output}"
+end
+
+# The public functions, models and constants of a file. The comment lines directly
+# above an item describe it; names that start with `_` are private.
+when markdown(title, source, stmts):
+    lines = source.split("\n")
+    out = ["# {title}"]
+    head = 0
+    while head < len(lines) and lines[head].starts_with("#"): head += 1 end
+    # The comment at the top is about the file, unless an item follows it directly.
+    about_item = false
+    for each s in stmts:
+        if is_public(s) and s.line == head + 1: about_item = true end
+    end
+    if not about_item: add_comment(out, lines.slice(0, head)) end
+    for each group in [["Functions", "Function"], ["Models", "Model"], ["Constants", "Const"]]:
+        found = stmts.filter(when(s): return s.kind == group[1] and is_public(s) end)
+        if len(found) > 0:
+            out.add("")
+            out.add("## {group[0]}")
+        end
+        for each s in found:
+            out.add("")
+            out.add("### `{signature(s)}`")
+            add_comment(out, comment_above(lines, s.line))
+            if s.kind == "Model": add_model(out, lines, s) end
+        end
+    end
+    return out.join("\n") + "\n"
+end
+
+when is_public(s):
+    if not s.kind in ["Function", "Model", "Method", "Const"]: return false end
+    return not s.a.starts_with("_")
+end
+
+when add_model(out, lines, s):
+    if len(s.b) > 0:
+        out.add("")
+        out.add("Fields:")
+        out.add("")
+        for each f in s.b: out.add("- `{with_default(f[0], f[1])}`") end
+    end
+    for each m in s.c:
+        if is_public(m):
+            out.add("")
+            out.add("#### `{signature(m)}`")
+            add_comment(out, comment_above(lines, m.line))
+        end
+    end
+end
+
+when signature(s):
+    if s.kind == "Model": return s.a end
+    if s.kind == "Const": return with_default(s.a, s.b) end
+    params = s.b.map(when(p): return with_default(p[0], p[1]) end)
+    out = "{s.a}({params.join(", ")})"
+    if s.d is not none: out = "{out} needs \{{s.d.join(", ")}\}" end
+    if s.e is not none: out = "{out} fails \{{s.e.join(", ")}\}" end
+    return out
+end
+
+when with_default(name, value):
+    if value is none: return name end
+    return "{name} = {literal(value)}"
+end
+
+# Simple values as written; anything longer is shown as "…".
+when literal(e):
+    k = e.kind
+    if k == "Int" or k == "Bool": return text(e.a) end
+    if k == "Float": return text(bit.float_from_bits(e.a)) end
+    if k == "None": return "none" end
+    if k == "Text" and len(e.a.bytes()) <= 40 and not e.a.contains("`"): return quote(e.a) end
+    if k == "List" and len(e.a) == 0: return "[]" end
+    if k == "Map" and len(e.a) == 0: return "\{\}" end
+    if k == "Unary" and e.a == "Neg": return "-{literal(e.b)}" end
+    return "…"
+end
+
+when quote(s):
+    s = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return "\"{s}\""
+end
+
+when comment_above(lines, line):
+    first = line - 1
+    while first > 0 and lines[first - 1].trim().starts_with("#"): first -= 1 end
+    return lines.slice(first, line - 1)
+end
+
+when add_comment(out, lines):
+    if len(lines) == 0: return end
+    out.add("")
+    for each line in lines:
+        # "  ## text" becomes "text"
+        body = "x{line}".trim().slice(1).trim()
+        while body.starts_with("#"): body = body.slice(1) end
+        if body.starts_with(" "): body = body.slice(1) end
+        out.add(body)
+    end
+end

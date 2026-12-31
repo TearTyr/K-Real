@@ -1,6 +1,6 @@
 # A `try` that ends early leaves later variables unset.
 when f(a): return a end
-when g(): 
+when g():
     v = 1
     try:
         raise "a"

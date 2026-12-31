@@ -45,7 +45,7 @@ jobs:
             echo "Forbidden panic!/todo!/unimplemented!/dbg! found in src/" >&2
             exit 1
           fi
-          for kr in compiler/*.kr examples/*.kr tools/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
+          for kr in compiler/*.kr cli/*.kr native/*.kr native/rt/*.kr tests/*.kr examples/*.kr tools/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
             if LC_ALL=C grep -q $'\r' "$kr"; then
               echo "CRLF line ending found in $kr" >&2
               exit 1
@@ -130,22 +130,26 @@ jobs:
           rm -rf ~/.cargo ~/.rustup
           if command -v cargo rustc rustup; then exit 1; fi
 
-      - name: The seed builds the compiler, which builds itself to the same file
+      - name: The seed builds the compiler and the command, which build themselves to the same files
         run: |
           set -euo pipefail
-          T="$RUNNER_TEMP"
-          bash scripts/get-seed.sh "$T/kn"
-          # k1 may differ from k2: the seed made it, with the machine code of the last release.
-          env -i "$T/kn" native/build.kr -o "$T/k1" --allow-fs
-          env -i "$T/k1" native/build.kr -o "$T/k2" --allow-fs
-          env -i "$T/k2" native/build.kr -o "$T/k3" --allow-fs
-          cmp "$T/k2" "$T/k3"
+          bash scripts/build.sh
+          env -i ./k2 native/build.kr -o k3 --allow-fs
+          cmp k2 k3
+          env -i ./kravo build -o kravo2 --allow-fs --allow-env
+          cmp kravo kravo2
 
       - name: Programs do what the reference did
         run: |
           set -euo pipefail
-          python3 native/tests/native.py --compiler "$RUNNER_TEMP/k2" --strict
-          python3 native/tests/native.py --compiler "$RUNNER_TEMP/k2" --strict benchmarks/suite/*.kr examples/*.kr apps/*.kr
+          python3 native/tests/native.py --compiler ./k2 --strict
+          python3 native/tests/native.py --compiler ./k2 --strict benchmarks/suite/*.kr examples/*.kr apps/*.kr
+
+      - name: The kravo command
+        run: |
+          set -euo pipefail
+          ./kravo build tests/cli.kr -o cli-tests --allow-fs --allow-env --allow-run
+          ./cli-tests ./kravo
 
   test-and-bootstrap:
     needs: [ policy-and-lint ]
@@ -226,6 +230,9 @@ jobs:
           target/release/kreal run --allow-fs native/build.kr -- native/build.kr -o "$T/k1" --target "$target" --allow-fs
           "$T/k1" native/build.kr -o "$T/k2" --allow-fs
           cmp "$T/k1" "$T/k2"
+          "$T/k2" cli/kravo.kr -o "$T/kravo" --allow-fs --allow-env
+          "$T/kravo" build tests/cli.kr -o "$T/cli-tests" --allow-fs --allow-env --allow-run
+          "$T/cli-tests" "$T/kravo" target/release/kreal
           "$T/k2" benchmarks/suite/fib.kr -o "$T/fib"
           [ "$("$T/fib")" = "$(target/release/kreal run benchmarks/suite/fib.kr)" ]
           python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target"

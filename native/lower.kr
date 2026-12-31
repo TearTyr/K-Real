@@ -1137,7 +1137,7 @@ SYS_RT = {
     "sys.args": ["rt_args", "", false, "Lt"], "sys.env": ["rt_env", "t", true, "tn"],
     "sys.time_ms": ["rt_time_ms", "", false, "f"], "sys.monotonic_ms": ["rt_mono_ms", "", false, "f"],
     "sys.eprint": ["rt_eprint", "a", false, "n"], "sys.write": ["rt_write", "a", false, "n"],
-    "sys.read_line": ["rt_read_line", "", true, "tn"]
+    "sys.read_line": ["rt_read_line", "", true, "tn"], "sys.run": ["rt_sys_run", "ta", true, "run"]
 }
 FS_RT = {
     "fs.read": ["rt_fs_read", "t", true, "t"], "fs.read_bytes": ["rt_fs_read_bytes", "t", true, "Li"],
@@ -1145,7 +1145,7 @@ FS_RT = {
     "fs.append": ["rt_fs_append", "tt", true, "n"], "fs.exists": ["rt_fs_exists", "t", true, "b"],
     "fs.list_dir": ["rt_fs_list_dir", "t", true, "Lt"], "fs.read_lines": ["rt_fs_read_lines", "t", true, "Lt"],
     "fs.is_dir": ["rt_fs_is_dir", "t", true, "b"], "fs.size": ["rt_fs_size", "t", true, "i"],
-    "fs.make_runnable": ["rt_fs_make_runnable", "t", true, "n"],
+    "fs.make_runnable": ["rt_fs_make_runnable", "t", true, "n"], "fs.full_path": ["rt_fs_full_path", "t", true, "t"],
     "fs.mkdir": ["rt_fs_mkdir", "t", true, "n"], "fs.remove": ["rt_fs_remove", "t", true, "n"],
     "path.normalize": ["rt_path_normalize", "t", false, "t"], "path.join": ["rt_path_join", "tt", false, "t"],
     "path.dirname": ["rt_path_dirname", "t", false, "t"], "path.basename": ["rt_path_basename", "t", false, "t"],

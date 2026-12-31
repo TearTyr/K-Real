@@ -34,7 +34,7 @@ Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-styl
 - **Zero-dependency & portable:** No external crates in core `Cargo.toml`. Built around a swappable `Host` trait targeting Linux, macOS, Windows, Android/Termux, iOS, and WebAssembly (`wasm32-unknown-unknown`).
 - **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in Kravo (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
 
-> **Honest tradeoffs:** Kravo has a small ecosystem (no package registry or C-extension stack). The native compiler is new: it is not a `kreal` command yet, it does not support `use py` and `use web.dom`, and its garbage collector stops the program while it works. The WebAssembly back end covers pure integer code only.
+> **Honest tradeoffs:** Kravo has a small ecosystem (no package registry or C-extension stack). The native compiler is new: it does not support `use py` and `use web.dom`, and its garbage collector stops the program while it works. The WebAssembly back end covers pure integer code only.
 
 ---
 
@@ -103,7 +103,7 @@ kreal run
 kreal test
 ```
 
-Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`, `kreal_wasm.wasm`, the native compiler as `kn-linux-x86_64` and `kn-linux-arm64`, `SHA256SUMS.txt`) from [Releases](https://github.com/TearTyr/K-Real/releases), or build from source (Rust 1.88+, edition 2024):
+Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`, `kreal_wasm.wasm`, `SHA256SUMS.txt`) from [Releases](https://github.com/TearTyr/K-Real/releases), or build from source (Rust 1.88+, edition 2024):
 
 ```bash
 cargo build --locked --release
@@ -168,18 +168,19 @@ inexactly or recurse too deeply. It takes no `kreal run` flags.
 
 ## Native Compiler
 
-`native/` compiles whole programs (text, lists, maps, models, closures, errors, files, JSON) straight to machine code. Download `kn-linux-x86_64` or `kn-linux-arm64` from [Releases](https://github.com/TearTyr/K-Real/releases) as `kn` and run `chmod +x kn`, or build it from a copy of this repository:
+The compiler in `native/` turns whole programs (text, lists, maps, models, closures, errors, files, JSON) straight into machine code. The `kravo` command has it inside, as one 2.6 MB file that needs nothing else. Until release 0.6.0 you build it from a copy of this repository. That takes about 20 seconds on a PC and needs neither Rust nor a C compiler:
 
 ```sh
-kreal run --allow-fs native/build.kr -- native/build.kr -o kn --allow-fs
+bash scripts/build.sh      # gets the released compiler and makes ./kravo
 ```
-
-`kn` is one 2.4 MB file that needs neither `kreal` nor the repository:
 
 ```sh
-./kn app.kr -o app    # --target arm64 for phones, --allow-fs if the program uses files
-./app
+kravo new hello && cd hello
+kravo build                # main.kr becomes ./main; --target arm64 for phones
+./main
 ```
+
+A program may only do what its build permits: `--allow-fs` for files, `--allow-env` for environment variables, `--allow-run` for starting other programs. `kravo help` lists the other commands. `run`, `test`, `check` and `repl` are not in `kravo` yet; `kreal` has them.
 
 A native program prints what `kreal run` prints, with the same errors and line numbers. Only the last digit of functions such as `math.sin` can differ. What the compiler does not support yet it refuses with a reason. Mean speed on 12 programs, measured on x86-64 on 31 December 2026 ([full table](docs/NATIVE.md#speed)):
 

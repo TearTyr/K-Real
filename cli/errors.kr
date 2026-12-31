@@ -1,0 +1,44 @@
+# How commands fail. Every error is one line for people and has a kind:
+# "ParseError at line 3:7 — message" or "IoError — message".
+use sys
+use json
+
+# Tells why on the error output and ends with exit code 1.
+when stop(message):
+    sys.eprint(message)
+    sys.exit(1)
+end
+
+when io(message): return "IoError — {message}" end
+
+# The text of a caught error, without the "[line:N] " that `catch` puts in front.
+when plain(e):
+    if e.starts_with("[line:"): return e.slice(len(e.split("] ")[0]) + 2) end
+    return e
+end
+
+# Why the system said no: "Cannot open 'x': No such file (os error 2)" without its start.
+when reason(e):
+    parts = plain(e).split("': ")
+    return parts[len(parts) - 1]
+end
+
+# An error as one line of JSON.
+when to_json(message, path):
+    kind = "IoError"
+    line = 0
+    col = 0
+    rest = message
+    parts = message.split(" — ")
+    if len(parts) > 1:
+        rest = parts.slice(1).join(" — ")
+        head = parts[0].split(" at line ")
+        kind = head[0]
+        if len(head) > 1:
+            at = head[1].split(":")
+            line = num(at[0])
+            col = num(at[1])
+        end
+    end
+    return json.stringify({col: col, error: rest, kind: kind, line: line, ok: false, path: path})
+end

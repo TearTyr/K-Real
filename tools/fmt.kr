@@ -11,6 +11,9 @@ INTERP = 2
 INNER = 3
 WORD = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 
+# Words that open a block, which `end` closes. `defer:` does too, and `to name(`.
+OPENERS = ["if", "for", "while", "repeat", "match", "when", "model", "test", "try"]
+
 # Reads one line, starting from the string state left by the one before.
 # `lead` counts closers before anything else; `net` is the change in depth.
 when scan(line, state):
@@ -19,31 +22,32 @@ when scan(line, state):
     lead = 0
     net = 0
     first = ""
-    last = ""
+    last = ""           # the character before, without spaces
+    before = ""         # the word right before, with only spaces between
     word = ""
+    dotted = false
     leading = true
     escaped = false
-    ends = 0
     # The added space finishes a word at the end of the line.
     for each c in (line + " ").split(""):
         if mode == CODE and WORD.contains(c):
+            if word == "": dotted = last == "." end
             word = word + c
             last = c
             continue
         end
         if word != "":
-            if first == "":
-                first = word
-            end
-            if word == "end":
-                ends += 1
-                if leading:
-                    lead += 1
-                    net -= 1
-                end
+            if word == "end" and not dotted:
+                net -= 1
+                if leading: lead += 1 end
             else:
                 leading = false
+                # `else if` goes on with the block of its `if`.
+                if word in OPENERS and not dotted and not (word == "if" and before == "else"): net += 1 end
+                if before == "to" and first == "to" and c == "(": net += 1 end
             end
+            if first == "": first = word end
+            before = word
             word = ""
         end
         if escaped:
@@ -75,6 +79,8 @@ when scan(line, state):
         elseif c == "#":
             break
         elseif c != " " and c != "\t" and c != "\r":
+            if c == ":" and before == "defer" and last == "r": net += 1 end
+            before = ""
             last = c
             if c == ")" or c == "]" or c == "\}":
                 net -= 1
@@ -92,14 +98,6 @@ when scan(line, state):
         end
     end
     middle = first == "else" or first == "elseif" or first == "catch"
-    if middle:
-        # `else: x end` closes the block on the same line.
-        if ends > 0 and last != ":":
-            net -= 1
-        end
-    elseif last == ":" and mode == CODE:
-        net += 1
-    end
     return {mode: mode, braces: braces, lead: lead, net: net, middle: middle}
 end
 

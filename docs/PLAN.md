@@ -17,13 +17,13 @@ For a new session:
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
-You do not need Rust or Cargo on your machine. Get the compiler of the [v0.5.0 release](https://github.com/TearTyr/K-Real/releases/tag/v0.5.0), on a PC or a phone:
+You do not need Rust or Cargo on your machine. This works on a PC and on a phone, and takes about 20 seconds:
 
 ```bash
-bash scripts/get-seed.sh kn               # for this machine; the hash is checked
-./kn native/build.kr -o k1 --allow-fs     # the compiler, built from this source (5 s)
-./k1 app.kr -o app && ./app
-python3 native/tests/native.py --compiler ./k1    # programs do what the reference did
+bash scripts/build.sh                     # gets the released compiler, checks its hash, builds ./k2 and ./kravo
+./kravo build app.kr && ./app
+python3 native/tests/native.py --compiler ./k2    # programs do what the reference did
+./kravo build tests/cli.kr -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo
 ```
 
 The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kreal-linux-x86_64`). It is the reference: until a step says otherwise, new code must behave as it does. What it prints for the programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` stands beside them in `.out` and `.err` files.
@@ -34,18 +34,18 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 
 ## Where it stands
 
-**The compiler is done. The `kreal` command is not.** Tested on 31 December 2026, from a clean copy without Rust, Cargo, a linker or any other program in reach: the compiler builds itself, the result builds itself again, and both are the same file, byte for byte.
+**The compiler is done. The command has begun.** Tested on 31 December 2026, from a clean copy without Rust, Cargo, a linker or any other program in reach: the compiler builds itself, the result builds itself again, and both are the same file, byte for byte.
 
 | Part | Rust | Kravo | State |
 |---|---|---|---|
 | Read a program, make bytecode | `src/lexer.rs`, `parser.rs`, `kir.rs`, `bundle.rs`, `gec.rs` | `compiler/*.kr` | **Done.** Both give the same bytes |
 | Make an executable | | `native/*.kr` | **Done** for Linux x86-64 and ARM64 |
 | Memory, texts, lists, maps, `math`, `json`, `sys`, `sys.fs` | `src/arena.rs`, `value.rs`, `stdlib.rs`, `json.rs`, ... | `native/rt/*.kr` | **Done** |
-| Formatter | runs `tools/fmt.kr` | `tools/fmt.kr` | **Done**, needs a command around it |
-| The `kreal` command | `src/main.rs`, `project.rs` | | Missing |
+| The command: `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain` | `src/main.rs`, `project.rs`, `tools/fmt.kr` | `cli/*.kr` | **Done** |
+| Start other programs: `sys.run` | | `native/rt/sys.kr` | **Done** |
 | `run` without making a file first | `src/vm.rs`, `vm/fast.rs`, `fuse.rs` | | Missing |
 | `test`, `example`, `provide`, `--mutate` | `src/testkit.rs`, `provide.rs`, `mutate.rs` | the parser and `.gec` know them | Missing |
-| `check`, `map`, `explain` | `src/lint.rs`, `needs.rs`, `ownership.rs`, `store.rs` | the parser reads the clauses | Missing |
+| `check`, `map` | `src/lint.rs`, `needs.rs`, `ownership.rs`, `store.rs` | the parser reads the clauses | Missing |
 | `repl`, `--fuel`, running a `.gec` file, `dis` | `src/vm.rs`, `verify.rs`, `lib.rs` | | Missing |
 | `use py` | `src/pybridge.rs` | | Missing |
 | Browser playground, `use web.dom` | `crates/kreal-wasm` | | Missing |
@@ -76,17 +76,21 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 - `bootstrap/seed.txt`: version, file names and SHA-256 of the two compilers and of the `kreal` reference, copied from the release's `SHA256SUMS.txt`. `scripts/get-seed.sh` downloads one and stops if the hash differs.
 - The CI job `without-rust`: the seed builds the compiler (k1), k1 builds k2 and k2 builds k3. k2 and k3 must be the same file. k1 may differ, because the seed makes the machine code of the last release. Then all programs run.
 - What the reference prints for every program in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` is saved as files, with input and arguments for the apps. From here on `native.py` compares with the files. Random programs, and those inside `tests/*.rs`, are still compared with the reference itself.
-- **Open, needs a phone:** run `kn` in Termux once, and write down here how it went. In Termux: `pkg install git curl python`, then the four commands under [Start here](#start-here), in a folder inside Termux's home (`/sdcard` cannot run programs).
+- **Open, needs a phone:** run the compiler in Termux once, and write down here how it went. In Termux: `pkg install git curl python`, then the commands under [Start here](#start-here), in a folder inside Termux's home (`/sdcard` cannot run programs).
 
 **Done when** the new CI job passes on x86-64 and ARM64.
 
 ### 1. The `kravo` command
 
-- `cli/kreal.kr`, compiled by the compiler that `native/build.kr` gives: `version`, `help`, `guide`, `build` (executable, and `.gec` through `compiler/`), `fmt`, `new`, `init`, `clean`, `doc`, `doctor`, `explain`, and reading `kreal.toml`. Same words, output and exit codes as the reference, with `--json` where it exists now.
-- `build` makes an executable by default. `--target gec` gives the old result.
-- Running other programs, as a library function with its own permission (`--allow-run`, `needs {run}`). Name it by the trademark, for example `sys.run("git", ["status"])`. Steps 2, 3 and 7 need it too. It goes into `native/` only. Put it in `SPEC.md`.
+- `cli/kravo.kr`, compiled by the compiler that `native/build.kr` gives: `version`, `help`, `guide`, `build`, `fmt`, `new`, `init`, `clean`, `doc`, `doctor`, `explain`, and reading `kravo.toml`. Same words, output and exit codes as the reference, with `--json` where it exists there. The commands of later steps say that they are not ready, and which step brings them.
+- `build` makes an executable: `app` from `app.kr`, for this machine or `--target x64|arm64`. Permissions are given here, with `--allow-fs`, `--allow-env` and `--allow-run`. `--target gec` gives the old result. The targets `wasm`, `elf-x64` and `elf-arm64` of the reference, for pure integer code, are gone.
+- `build --changed` and `--cache` keep results by the SHA-256 of all source files, the target, the permissions and the compiler itself (`native/sha256.kr`). Step 2 uses the same cache.
+- `clean` deletes the executable only if this compiler made it, and never a link.
+- `sys.run("git", ["status"])` starts other programs, with its own permission (`--allow-run`, `needs {run}`). `fs.full_path` gives the real place of a file. Both are in `native/` only, and in [SPEC.md](SPEC.md#6-built-ins--standard-modules).
+- A compiler now packs the runtime of the source it compiles, not its own. Before, a new runtime function could never have reached the next compiler. So it takes two rounds from the seed: `k1` still has the seed's runtime, `k2` has the new one (`scripts/build.sh`).
+- The tests are written in Kravo: `tests/cli.kr`. With the reference beside it, it also compares texts, `.gec` bytes, manifests and the formatting of every program here.
 
-**Done when** the cases of `tests/cli_tests.rs` for these commands pass on the new `kreal`.
+**Done when** the cases of `tests/cli_tests.rs` for these commands pass on the new command.
 
 ### 2. `kravo run`
 

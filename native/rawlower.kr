@@ -778,8 +778,9 @@ end
 # The files of the runtime. They share one name space; the order does not matter.
 RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode", "json", "sys", "path"]
 
+# The runtime's files in this folder, by the names that error messages give them.
 when read_files(dir):
-    return RT_FILES.map(when(n): return ["{dir}/{n}.kr", fs.read("{dir}/{n}.kr")] end)
+    return RT_FILES.map(when(n): return ["native/rt/{n}.kr", fs.read("{dir}/{n}.kr")] end)
 end
 
 # Adds the runtime functions a program needs, with all they reach. Without names:

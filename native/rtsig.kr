@@ -198,6 +198,7 @@ SIGS = {
     rt_time_ms: ["", "f"],
     rt_mono_ms: ["", "f"],
     rt_env: ["ii", "i"],            # (text, line) any
+    rt_sys_run: ["iii", "i"],      # (program, any arguments, line) map with int and text values
     rt_exit: ["ii", "-"],           # (int, line) sys.exit
     rt_input: ["ii", "i"],          # (any prompt or T_UNSET, line) any
     rt_read_line: ["i", "i"],       # (line) any
@@ -212,6 +213,7 @@ SIGS = {
     rt_fs_list_dir: ["ii", "i"],    # list of PTR
     rt_fs_size: ["ii", "i"],
     rt_fs_make_runnable: ["ii", "-"],
+    rt_fs_full_path: ["ii", "i"],
     rt_fs_mkdir: ["ii", "-"],
     rt_fs_remove: ["ii", "-"],
     rt_path_normalize: ["i", "i"],
@@ -236,7 +238,7 @@ const INFO_GLOBALS = 3      # address of the global variables in the state area 
 const INFO_NGLOBALS = 4     # ... and how many words; roots, scanned like the stack
 const INFO_LINES = 5        # address of [line, text object address] pairs, by line, for the
 const INFO_NLINES = 6       # ... source line in an error report; a line may be missing
-const INFO_FLAGS = 7        # 1 --allow-fs, 2 --allow-env
+const INFO_FLAGS = 7        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run
 const INFO_MEMORY = 8       # memory limit in bytes
 const INFO_WORDS = 9
 

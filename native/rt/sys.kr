@@ -530,6 +530,36 @@ when rt_fs_make_runnable(t, line):
     if n < 0: rt_raise(rt_os_error(raw.text("Cannot make runnable"), t, n), line) end
 end
 
+const FIND_FLAGS = 2621440                  # only to ask where it is, close on exec
+
+# The path from "/", without links, of what is there.
+when rt_fs_full_path(t, line):
+    n = rt_path(raw.text("fs.full_path"), t, line)
+    if n == 0: n = rt_open(FIND_FLAGS) end
+    if n >= 0:
+        # the kernel's own name for the open file
+        fd = n
+        rt_sb_begin()
+        rt_sb_text(raw.text("/proc/self/fd/"))
+        rt_sb_int(fd)
+        rt_sb_byte(0)
+        raw.copy(PATH, ROOTS[ROOT_SB] + 16, 32)
+        p = rt_sb_need(4352) + 16
+        if raw.arch() == 0:
+            n = raw.syscall(267, -100, PATH, p, 4351)
+        else:
+            n = raw.syscall(78, -100, PATH, p, 4351)
+        end
+        if n > 0:
+            raw.copy(PATH, p, n)
+            raw.storex8(PATH, n, 0)
+        end
+        rt_close(fd)
+        if n > 0: return rt_text_c(PATH) end
+    end
+    rt_raise(rt_os_error(raw.text("Cannot find"), t, n), line)
+end
+
 when rt_fs_mkdir(t, line):
     n = rt_path(raw.text("fs.mkdir"), t, line)
     if n == 0: n = rt_make_dirs(t[1]) end
@@ -603,4 +633,259 @@ when rt_fs_list_dir(t, line):
     if n < 0: rt_raise(rt_os_error(raw.text("Directory read error"), 0, n), line) end
     rt_list_sort(r, line)
     return r
+end
+
+# --- other programs ---
+
+const FDS = raw.state("fds", 64)            # three pipes, then the two that are read
+const CLOSE_ON_EXEC = 524288
+const RUN_ROOM = 16785408                   # for each output: FILE_MAX and a page
+
+when rt_pipe(at):
+    if raw.arch() == 0: return raw.syscall(293, at, CLOSE_ON_EXEC) end
+    return raw.syscall(59, at, CLOSE_ON_EXEC)
+end
+
+when rt_read_end(pipe):
+    return raw.band(pipe[0], 4294967295)
+end
+
+when rt_write_end(pipe):
+    return raw.shr(pipe[0], 32)
+end
+
+when rt_dup(from, to):
+    if raw.arch() == 0: return raw.syscall(292, from, to, 0) end
+    return raw.syscall(24, from, to, 0)
+end
+
+when rt_exec(path, argv, env):
+    if raw.arch() == 0: return raw.syscall(59, path, argv, env) end
+    return raw.syscall(221, path, argv, env)
+end
+
+# In the new process: becomes the program, or tells the reason and ends.
+when rt_become(argv, env, name, size, dirs, buf):
+    raw.storex8(PATH, 0, 47)
+    raw.copy(PATH + 1, raw.text("dev/null") + 48, 8)
+    raw.storex8(PATH, 9, 0)
+    fd = rt_open(CLOSE_ON_EXEC)
+    if fd >= 0: rt_dup(fd, 0) end
+    rt_dup(rt_write_end(FDS + 8), 1)
+    rt_dup(rt_write_end(FDS + 16), 2)
+    slash = 0
+    i = 0
+    while i < size:
+        if raw.loadx8(name, i) == 47: slash = 1 end
+        i += 1
+    end
+    if slash:
+        why = rt_exec(name, argv, env)
+    else:
+        # Each folder of PATH in turn. "Not allowed" is told only if it is in no other.
+        why = -2
+        p = dirs
+        more = 1
+        while more:
+            n = 0
+            while raw.loadx8(p, n) != 0 and raw.loadx8(p, n) != 58: n += 1 end
+            more = raw.loadx8(p, n)
+            if n + size < 4300:
+                at = buf
+                if n > 0:
+                    raw.copy(buf, p, n)
+                    raw.storex8(buf, n, 47)
+                    at = buf + n + 1
+                end
+                raw.copy(at, name, size + 1)
+                r = rt_exec(buf, argv, env)
+                if r != -2 and r != -20: why = r end
+            end
+            p += n + 1
+        end
+    end
+    FDS[6] = why
+    rt_write_fd(rt_write_end(FDS), FDS + 48, 8)
+    if raw.arch() == 0: raw.syscall(231, 127) end
+    raw.syscall(94, 127)
+    raw.dead()
+end
+
+# Waits for the process to end; what the kernel says about the end.
+when rt_wait(pid):
+    r = -4
+    while r == -4:
+        FDS[6] = 0
+        if raw.arch() == 0:
+            r = raw.syscall(61, pid, FDS + 48, 0, 0)
+        else:
+            r = raw.syscall(260, pid, FDS + 48, 0, 0)
+        end
+    end
+    return raw.band(FDS[6], 65535)
+end
+
+# sys.run: starts the program, waits for its end, and gives {code, output, error}.
+when rt_sys_run(program, args, line):
+    if program[1] == 0: rt_raise(raw.text("sys.run program cannot be empty"), line) end
+    if raw.band(INFO[0][INFO_FLAGS], 8) == 0:
+        rt_raise(raw.text("Running programs disabled — pass --allow-run to enable sys.run"), line)
+    end
+    # Sizes first: nothing may go wrong once there is memory to give back.
+    good = rt_kind(args) == K_LIST
+    count = 0
+    room = 0
+    if good:
+        count = args[1]
+        kind = rt_list_kind(args)
+        i = 0
+        while i < count and good:
+            x = rt_to_any(rt_list_get(args, i), kind)
+            good = rt_kind(x) == K_TEXT
+            if good: room += x[1] + 1 end
+            i += 1
+        end
+    end
+    if good == 0: rt_raise(raw.text("sys.run needs a list of texts as its second argument"), line) end
+    names = raw.band(8 * (count + 2) + room + program[1] + 1 + 4352 + 4095, -4096)
+    all = names + 2 * RUN_ROOM
+    argv = rt_map(all)
+    if argv == 0: rt_raise(raw.text("Not enough memory for sys.run"), line) end
+    p = argv + 8 * (count + 2)
+    zero = 0
+    i = -1
+    while i < count:
+        x = program
+        if i >= 0: x = rt_list_get(args, i) end
+        n = x[1]
+        argv[i + 1] = p
+        raw.copy(p, x[4], n)
+        j = 0
+        while j < n:
+            if raw.loadx8(p, j) == 0: zero = 1 end
+            j += 1
+        end
+        p += n + 1
+        i += 1
+    end
+    buf = p
+    if zero:
+        rt_unmap(argv, all)
+        rt_raise(raw.text("sys.run cannot pass on a text with a 0 character in it"), line)
+    end
+    env = ARGS[0] + 8 * raw.load(ARGS[0], 0) + 16
+    dirs = raw.text("/bin:/usr/bin") + 48       # zeros fill its last word
+    at = env
+    while at[0] != 0:
+        p = at[0]
+        if raw.loadx8(p, 0) == 80 and raw.loadx8(p, 1) == 65 and raw.loadx8(p, 2) == 84 and raw.loadx8(p, 3) == 72:
+            if raw.loadx8(p, 4) == 61: dirs = p + 5 end
+        end
+        at += 8
+    end
+
+    # Three pipes: why it did not start, its output, its errors.
+    rt_flush()
+    made = 0
+    r = 0
+    while made < 3 and r == 0:
+        r = rt_pipe(FDS + 8 * made)
+        if r == 0: made += 1 end
+    end
+    pid = r
+    if r == 0:
+        if raw.arch() == 0:
+            pid = raw.syscall(56, 17, 0, 0, 0, 0)
+        else:
+            pid = raw.syscall(220, 17, 0, 0, 0, 0)
+        end
+        if pid == 0: rt_become(argv, env, argv[0], program[1], dirs, buf) end
+    end
+    i = 0
+    while i < made:
+        rt_close(rt_write_end(FDS + 8 * i))
+        i += 1
+    end
+    why = pid
+    if pid > 0:
+        n = rt_read_fd(rt_read_end(FDS), FDS + 48, 8)
+        why = 0
+        if n == 8: why = FDS[6] end
+    end
+    if why < 0:
+        i = 0
+        while i < made:
+            rt_close(rt_read_end(FDS + 8 * i))
+            i += 1
+        end
+        if pid > 0: rt_wait(pid) end
+        rt_unmap(argv, all)
+        rt_raise(rt_os_error(raw.text("Cannot run"), program, why), line)
+    end
+    rt_close(rt_read_end(FDS))
+
+    # Both at once: a program that fills one pipe must not wait for the other.
+    out = argv + names
+    used = 0
+    used2 = 0
+    a = rt_read_end(FDS + 8)
+    b = rt_read_end(FDS + 16)
+    big = 0
+    while a >= 0 or b >= 0:
+        FDS[4] = raw.band(a, 4294967295) + 4294967296
+        FDS[5] = raw.band(b, 4294967295) + 4294967296
+        if raw.arch() == 0:
+            r = raw.syscall(271, FDS + 32, 2, 0, 0, 0)
+        else:
+            r = raw.syscall(73, FDS + 32, 2, 0, 0, 0)
+        end
+        if r > 0:
+            if raw.shr(FDS[4], 48) != 0:
+                n = rt_read_fd(a, out + used, FILE_MAX + 1 - used)
+                if n > 0: used += n end
+                if n <= 0 or used > FILE_MAX:
+                    rt_close(a)
+                    a = -1
+                end
+            end
+            if raw.shr(FDS[5], 48) != 0:
+                n = rt_read_fd(b, out + RUN_ROOM + used2, FILE_MAX + 1 - used2)
+                if n > 0: used2 += n end
+                if n <= 0 or used2 > FILE_MAX:
+                    rt_close(b)
+                    b = -1
+                end
+            end
+            if (used > FILE_MAX or used2 > FILE_MAX) and big == 0:
+                big = 1
+                if raw.arch() == 0: raw.syscall(62, pid, 9) else: raw.syscall(129, pid, 9) end
+                if a >= 0: rt_close(a) end
+                if b >= 0: rt_close(b) end
+                a = -1
+                b = -1
+            end
+        end
+    end
+    status = rt_wait(pid)
+    if big:
+        rt_unmap(argv, all)
+        rt_raise("The output of '{program}' exceeds 16 MiB limit", line)
+    end
+    # ended by signal n: 128 + n, as a shell says it
+    code = raw.shr(status, 8)
+    if raw.band(status, 127) != 0: code = 128 + raw.band(status, 127) end
+    good = 0
+    if rt_is_utf8(out, out + used): good = rt_is_utf8(out + RUN_ROOM, out + RUN_ROOM + used2) end
+    if good == 0:
+        rt_unmap(argv, all)
+        rt_raise("The output of '{program}' is not valid UTF-8 text", line)
+    end
+    m = rt_map_new(3)
+    rt_map_set(m, raw.text("code"), 2 * code + 1)
+    t = rt_bytes_text(out, used)
+    rt_map_set(m, raw.text("output"), t)
+    t = rt_bytes_text(out + RUN_ROOM, used2)
+    rt_map_set(m, raw.text("error"), t)
+    rt_unmap(argv, all)
+    return m
 end

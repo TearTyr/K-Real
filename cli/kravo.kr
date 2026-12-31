@@ -1,0 +1,119 @@
+# The `kravo` command.
+#
+#   ./kn cli/kravo.kr -o kravo --allow-fs --allow-env     (docs/PLAN.md, Start here)
+#
+# It holds the whole compiler, so it can build itself: kravo build cli/kravo.kr
+use sys
+use "./build.kr"
+use "./doc.kr"
+use "./errors.kr"
+use "./fmt.kr"
+use "./project.kr"
+
+const VERSION = "0.6.0-dev"         # as in kravo.toml
+
+# Commands that kreal has and this one does not yet, with their step in docs/PLAN.md.
+LATER = {"run": 2, "test": 3, "check": 4, "map": 4, "repl": 5, "dis": 5, "dump": 5}
+
+const HELP = "
+Usage:
+  kravo new [--template app|cli|lib] <dir>
+  kravo init
+  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--cache dir] [--changed] [--json] [file.kr] [-o out]
+  kravo fmt [--write | --check] <file.kr>...
+  kravo doc [file.kr] [-o out.md]
+  kravo clean [--dry-run]
+  kravo doctor [--json]
+  kravo explain [code]
+  kravo version
+  kravo guide
+  kravo help
+
+build makes an executable that needs nothing else. It may only do what an --allow flag permits.
+With no file, build and doc use 'entry' from kravo.toml, or main.kr.
+Not ready yet: run, test, check, map, repl, dis, dump. Until then kreal, of release 0.5.0, has them.
+"
+
+const GUIDE = "Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)
+Values:  int float text bool none list map model fn module
+Output:  print expr (raw/fast) | show expr (diagnostic)
+Funcs:   when f(a, b = 1): return a + b end | lambdas: when(x): ... end
+Flow:    if/elseif/else/end | match v: p -> s default -> s end | try/catch/end
+Loops:   for each x in xs: | repeat n times: | while cond: | break | continue
+Models:  model M: field; status = \"open\"; when m(): self.field end end
+Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs)
+Builtins: len type_of text num range input
+Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
+CLI:     new(--template) init build(--target|--cache|--changed|--json) fmt
+         doc clean doctor(--json) explain version help guide
+"
+
+ENTRIES = [
+    ["use-before-set", "A local may be read before assignment. Assign on every path."],
+    ["dead-code", "Code after return/raise/break/continue never runs. Remove it."],
+    ["unused-import", "A top-level 'use' binding is never read. Remove or prefix with '_'."],
+    ["defer-raise", "An uncaught 'raise' inside 'defer' masks the error in flight."],
+    ["empty-test", "A 'test' block has no 'assert' or call. Add an assertion."],
+    ["needs", "Declare host reach on top-level fns: when f() needs \{fs\}: ... end"],
+    ["fails", "Declare raised tags: when f() fails \{bad\}: raise \"bad: msg\" end"],
+    ["provide", "Use in-memory services in tests: test \"t\" provide \{fs, clock\}: ... end"],
+    ["comptime", "Use + - * % on integer literals only (no overflow, no % 0, no names)."],
+    ["defer", "Cleanup cannot use return, break, continue, defer, const, use, model, test."],
+    ["overflow", "Integer math is checked 64-bit signed. Use float or smaller values."],
+    ["fuel", "Execution hit --fuel N. Fix the loop or raise the fuel budget."],
+    ["example", "Top-level test sugar: example f(2) == 4 (runs under kravo test)."]
+]
+
+when explain(args):
+    if len(args) > 1: errors.stop("Usage: kravo explain [code]") end
+    if len(args) == 0:
+        for each e in ENTRIES:
+            name = e[0]
+            while len(name) < 15: name += " " end
+            print "{name} {e[1]}"
+        end
+        return
+    end
+    for each e in ENTRIES:
+        if e[0] == args[0]:
+            print "{e[0]}: {e[1]}"
+            return
+        end
+    end
+    errors.stop("Unknown code '{args[0]}'. Run 'kravo explain' to list codes.")
+end
+
+when main(args):
+    word = "help"
+    if len(args) > 0: word = args[0] end
+    rest = args.slice(1)
+    if word == "build":
+        build.command(rest)
+    elseif word == "fmt":
+        fmt.command(rest)
+    elseif word == "new":
+        project.new(rest)
+    elseif word == "init":
+        project.init(rest)
+    elseif word == "clean":
+        project.clean(rest)
+    elseif word == "doc":
+        doc.command(rest)
+    elseif word == "doctor":
+        project.doctor(rest, VERSION)
+    elseif word == "explain":
+        explain(rest)
+    elseif word == "guide":
+        sys.write("Kravo v{VERSION} — Quick Reference\n{GUIDE}")
+    elseif word in ["version", "--version", "-V"]:
+        print "Kravo v{VERSION}"
+    elseif word in ["help", "--help", "-h"]:
+        sys.write("Kravo v{VERSION} — \"How you say it is how you code it.\"\n{HELP}")
+    elseif LATER.has(word):
+        errors.stop(errors.io("'kravo {word}' is not ready yet (step {LATER[word]} in docs/PLAN.md). Until then use 'kreal {word}' of release 0.5.0."))
+    else:
+        errors.stop(errors.io("Unknown command '{word}'. Run 'kravo help' for usage."))
+    end
+end
+
+main(sys.args())

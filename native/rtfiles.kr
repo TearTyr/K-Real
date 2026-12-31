@@ -5,4 +5,5 @@
 # file, so that the program works anywhere, with no other files.
 
 const HOST = ""
+const ID = ""       # changes with any change to the compiler; cli/build.kr keeps results by it
 FILES = []          # [path, source] pairs
