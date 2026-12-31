@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks native/rt/math.kv: every result must be the float nearest to the true value.
 
-  python3 native/tests/mathcheck.py --kreal PATH [--arch arm64] [--count N] [--seed S]
+  python3 native/tests/mathcheck.py --kravo ./kravo [--arch arm64] [--count N] [--seed S]
 
 The true values come from Python's whole numbers with several hundred bits. Python's
 own `math` is compared too, to see how often the system's library rounds differently.
@@ -14,8 +14,6 @@ import struct
 import subprocess
 import tempfile
 from fractions import Fraction
-
-import native
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = 1400
@@ -166,7 +164,7 @@ def inputs(name, count, rng):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--kreal", required=True)
+    ap.add_argument("--kravo", required=True)
     ap.add_argument("--arch", default="x64")
     ap.add_argument("--count", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=1)
@@ -188,12 +186,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         kr, ir, out = (os.path.join(tmp, f) for f in ("t.kv", "t.ir", "t.out"))
         open(kr, "w").write(src)
-        env = [a.kreal, "run", "--allow-fs"]
+        env = [a.kravo, "run", "--allow-fs"]
         text = subprocess.run(env + ["native/rttest.kv", "--", kr, a.arch], capture_output=True, text=True, check=True).stdout
         open(ir, "w").write(text)
         subprocess.run(env + ["native/tests/irbuild.kv", "--", a.arch, ir, out], check=True)
         os.chmod(out, 0o755)
-        r = subprocess.run(native.EMULATOR.get(a.arch, []) + [out], capture_output=True, text=True)
+        r = subprocess.run((["qemu-aarch64"] if a.arch == "arm64" and os.uname().machine != "aarch64" else []) + [out], capture_output=True, text=True)
         got = [int(v) for v in r.stdout.split()]
         assert len(got) == len(names) * a.count, r.stderr
     at = bad = 0
