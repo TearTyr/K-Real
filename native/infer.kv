@@ -62,7 +62,7 @@ MODULE_FNS = {
     "kit.printed": "t", "kit.queue": "i", "kit.next": "i", "kit.queue_end": "n", "kit.alive": "b", "kit.fail": "",
     "kit.open": "i", "kit.line": "t", "kit.open_part": "i", "kit.part_file": "t", "kit.wait": "i", "kit.may": "b",
     "kit.become": "i", "kit.move": "i", "kit.private_folder": "b",
-    "kit.env": "tn", "kit.testing": "n", "kit.provide": "n", "kit.any": "any",
+    "kit.env": "tn", "kit.testing": "n", "kit.provide": "n", "kit.with_file": "t", "kit.any": "any",
     "kit.put": "n", "kit.join": "n", "kit.words": "Li", "kit.changed": "i",
     "kit.begin": "i", "kit.over": "i", "kit.apart": "b", "kit.watch": "i", "kit.changes": "b",
     "fs.read": "t", "fs.read_bytes": "Li", "fs.write_bytes": "n", "fs.write": "n", "fs.append": "n",
@@ -1510,11 +1510,14 @@ when refuse(w, what):
     raise "{place(w)}: {what}{NO_SUPPORT}"
 end
 
-# "line 12" or "line 12, in f"
+# "line 12", "line 12, in f" or, in another file, "line 12, lib.kv, in f"
 when place(w):
-    name = w.u.prog.funcs[w.at_func].name
-    if name == "<script>": return "line {w.at}" end
-    return "line {w.at}, in {name}"
+    prog = w.u.prog
+    name = prog.funcs[w.at_func].name
+    out = "line {w.at}"
+    if prog.file_of.has("{w.at_func}"): out += ", " + prog.files[prog.file_of["{w.at_func}"]] end
+    if name == "<script>" or name.starts_with("<module#"): return out end
+    return "{out}, in {name}"
 end
 
 when refuse_files(w, t, what):

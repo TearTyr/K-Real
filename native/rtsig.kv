@@ -238,6 +238,7 @@ SIGS = {
     rt_kit_env: ["ii", "i"],        # (name, line)
     rt_kit_testing: ["i", "-"],     # (path for errors as JSON, or an empty text)
     rt_kit_provide: ["i", "-"],     # (which stand-ins the next test has, or -1)
+    rt_kit_with_file: ["iii", "i"], # (caught text, text, line) text
     # As the rt_fs functions, for programs that run tests
     rt_t_fs_read: ["ii", "i"],
     rt_t_fs_read_lines: ["ii", "i"],
@@ -330,7 +331,7 @@ const INFO_NMODELS = 1
 const INFO_GLOBALS = 2      # address of the global variables in the state area ...
 const INFO_NGLOBALS = 3     # ... and how many words; roots, scanned like the stack
 const INFO_LINES = 4        # address of pairs of 32 bits, by line: the line, and where its text is
-const INFO_NLINES = 5       # ... for the source line in an error report; a line may be missing
+const INFO_NLINES = 5       # ... for the source line in an error report; a line may be missing. Line -K: the name of file K
 const INFO_FLAGS = 6        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run, 16 --allow-py
 const INFO_MEMORY = 7       # memory limit in bytes
 const INFO_WORDS = 8

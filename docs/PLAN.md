@@ -52,7 +52,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (2,798,216 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (2,814,656 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -182,14 +182,6 @@ pages = links.map(fetch) at the same time
 
 `kravo run file.py`; a few lines of another language inside a Kravo file; a sandbox for workers (seccomp, Landlock); a round trip under the 24 µs of today.
 
-## Small things to put right
-
-Found while the guides were brought up to date on 31 December 2026:
-
-- `native/infer.kv`: an unknown module gives "not supported by the native compiler" instead of "Unknown module".
-- An error in an imported file shows the right line number, but the text of that line from the main file.
-- `kravo check` finds a name that is used before it is set in `native/elf.kv`, `native/rt/mem.kv`, `proc.kv`, `sys.kv` and `native/unicode.kv`, and unused imports in `bridge/build.kv`, `native/rttest.kv`, `native/unicode.kv` and `native/tests/stages.kv`. Look at each, then let CI run `kravo check` on the repository.
-
 ## Spoken syntax
 
 The owner's wish of 31 December 2026: the language should read as people speak. The word forms came first as other spellings of what exists. The list is in [SPEC.md](SPEC.md#spoken-forms).
@@ -304,7 +296,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 - Constants, exported names, fields and methods are found in a map, not by walking a list. Type inference follows a call at once and goes on, instead of starting the caller again: 0.4 s instead of 1.5 s for the compiler itself.
 - `native/tests/scale.kv` runs in CI: four times the program may take at most eight times as long.
 - Of the 98 programs here, 93 come out byte for byte the same. Inference meets functions in another order now, so the other five and the compiler itself differ in size, by -2% to +13% (`apps/uidemo.kv`), and print the same. Merging equal copies is part of G8.
-- Tried and dropped: collecting memory less often. No clear gain, up to 60% more memory.
+- Collecting memory less often brought no clear gain and up to 60% more memory for large heaps. So only small heaps wait longer now, up to 64 MB more: the compiler takes 8% less time and 3% more memory. Fetching objects into the cache before they are marked saved 1% and was dropped.
 
 ### G2. The ready-made runtime *(done 31 December 2026)*
 
@@ -348,7 +340,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 - One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
 - `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 62 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
-- The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time.
+- The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time. **Open:** make that code at least half as large, and floats in it faster (`float_math` takes 31 ms, and 1.2 ms in the best build).
 - Nearly every program gets the quick build now: modules and imported files as values, `use` in a function, `use py`, files of languages that are not compiled, and models whose defaults are computed in a function. No program in the tests falls back to the usual build.
 - `kravo test` too: after a change in one of 1,000 files with a test each it takes 30 ms, and 1,700 ms with the usual build.
 
@@ -370,7 +362,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 |---|---:|---:|---:|
 | "Hello" | 5,976 | **2,680** | the same |
 | `apps/todo.kv` | 135,216 | **90,752** | 37,952 |
-| `kravo` | 5,172,992 | **2,760,192** (2,798,216 with G6) | 761,872 |
+| `kravo` | 5,172,992 | **2,760,192** (2,814,656 with G6 and the files in errors) | 777,176 |
 | Generated program, 1,000 files, 15,000 functions | 8,612,224 | **4,418,504** | 189,400 |
 
 The speed of the 25 programs in `benchmarks/suite` is the same on average (0.1% apart; single ones differ by up to 6% either way, because their loops land in other places). What did it:

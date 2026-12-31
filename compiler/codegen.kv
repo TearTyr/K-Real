@@ -189,7 +189,9 @@ when new_program():
         tests: [],
         entry_func: 0,
         modules: [],
-        quiet: {}           # functions that call traces leave out, by number
+        quiet: {},          # functions that call traces leave out, by number
+        files: [""],        # the files of the program as errors name them; the first is the main file
+        file_of: {}         # function -> its number in `files`, for those that are not in the main file
     }
     i = 0
     n = len(BUILTIN_NAMES)

@@ -13,7 +13,7 @@ model Session:
 end
 
 when begin(host, read):
-    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, {}, [], {}))
+    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, {}, [], {}, ""))
 end
 
 # {value, error}: what the last line gives, or a text that tells what is wrong.
@@ -23,7 +23,7 @@ when evaluate(s, source):
     parsed = parser.parse(lexed.tokens)
     if parsed.error is not none: return wrong(parsed.error, source) end
     prog = s.vm.prog
-    old = {consts: len(prog.consts), names: len(prog.global_names), funcs: len(prog.funcs), tests: len(prog.tests), modules: len(prog.modules)}
+    old = {consts: len(prog.consts), names: len(prog.global_names), funcs: len(prog.funcs), tests: len(prog.tests), modules: len(prog.modules), files: len(prog.files)}
     made = codegen.compile_entry(parsed.stmts, prog, 0, true, [])
     problem = made.error
     if problem is none: problem = s.files.link(prog, old.funcs, len(prog.funcs), "") end
@@ -48,6 +48,10 @@ when go_back(s, old):
     machine.shorten(prog.funcs, old.funcs)
     machine.shorten(prog.tests, old.tests)
     machine.shorten(prog.modules, old.modules)
+    machine.shorten(prog.files, old.files)
+    for each id in prog.file_of.keys():
+        if prog.file_of[id] >= old.files: prog.file_of.remove(id) end
+    end
     for each path in s.files.done.keys():
         if s.files.done[path] >= old.modules: s.files.done.remove(path) end
     end

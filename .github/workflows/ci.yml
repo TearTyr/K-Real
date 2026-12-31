@@ -2,7 +2,7 @@ name: Kravo CI
 
 on:
   push:
-    branches: [ "main", "dev", "claude/**" ]
+    branches: [ "main", "dev" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -73,6 +73,14 @@ jobs:
 
       - name: The compiler gives the stored tokens, trees, bytecode and errors
         run: ./kravo run --allow-fs tests/compiler.kv
+
+      - name: kravo check has nothing to say about this repository
+        run: |
+          set -euo pipefail
+          for f in $(git ls-files '*.kv' ':!tests/*/*' ':!native/tests/programs'); do
+            ./kravo check "$f" > out.txt 2>&1 || true
+            [ "$(cat out.txt)" = "OK: $f" ] || { cat out.txt; exit 1; }
+          done
 
       - name: The kravo command
         run: |

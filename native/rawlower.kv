@@ -840,6 +840,8 @@ when finish(m):
     if m.named.has("reader") and m.func_index.has("rt_frame"):
         m.data[m.named["reader"]].relocs = [[0, "f", m.func_index["rt_frame"]]]
     end
+    inlined = {}
+    for each x in m.sites: inlined["{x.func}"] = true end
     if m.named.has("labels"):
         d = m.data[m.named["labels"]]
         d.words = [0]
@@ -847,17 +849,31 @@ when finish(m):
         i = 0
         for each f in m.funcs:
             if i % 2 == 0 and i > 0: d.words.add(0) end
-            if f.label != "" and len(f.blocks) > 0: d.relocs.add([i, "r", ir.add_text(m, f.label)]) end
+            if f.label != "" and (len(f.blocks) > 0 or inlined.has("{i}")): d.relocs.add([i, "r", ir.add_text(m, f.label)]) end
             i += 1
+        end
+    end
+    # 1, then the file of each function, in 16 bits. A single 0 when there is one file.
+    if m.named.has("files"):
+        several = false
+        for each f in m.funcs: if f.file > 0: several = true end end
+        if several:
+            words = [1]
+            i = 1
+            for each f in m.funcs:
+                if i % 4 == 0: words.add(0) end
+                words[len(words) - 1] = bit.bor(words[len(words) - 1], bit.shl(f.file, 16 * (i % 4)))
+                i += 1
+            end
+            words.add(0)
+            m.data[m.named["files"]].words = words
         end
     end
     if m.named.has("sites") and len(m.sites) > 0:
         d = m.data[m.named["sites"]]
-        d.relocs = []
         halves = []
         for each x in m.sites:
-            if m.funcs[x.func].label != "": d.relocs.add([len(halves), "r", ir.add_text(m, m.funcs[x.func].label)]) end
-            halves.add(0)
+            halves.add(x.func)
             halves.add(x.line)
             halves.add(bit.shr(bit.band(ir.frame_owner(x.home, x.outer), 1099511627775), 20))
         end

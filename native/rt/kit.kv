@@ -13,6 +13,7 @@ const KT_LIBRARY = raw.state("kit library", 8)
 const KT_RECORDS = raw.state("kit records", 8)    # per model number: its record, or 0
 const KT_BUILTINS = raw.state("kit builtins", 96)
 const KT_LINE = raw.state("kit line", 48)         # a text object for one line of the source
+const KT_NAME = raw.state("kit file name", 48)    # ... and for the name of a file
 const KT_FOUND = raw.state("kit found", 1024)     # 64 pairs: a page of code, and its object's entry
 
 const KT_WINDOW = 4096                            # bytes above a base that may be in use
@@ -42,6 +43,7 @@ const KE_FUNCTIONS = 1   # number of its first function, model; its own as a mod
 const KE_MODELS = 2
 const KE_MODULE = 3
 const KE_IMPORTS = 4     # numbers of the objects it imports
+const KE_NAME = 5        # the name of its file for reports, and how many bytes that is
 
 # An object: words, then code and tables. Places count from the object, or from its state.
 const KO_BYTES = 0
@@ -97,6 +99,7 @@ when rt_k_main():
     KIT_FRAME[0] = raw.faddr("rt_k_frame")
     KIT_MARK[0] = raw.faddr("rt_k_mark")
     KIT_SOURCE[0] = raw.faddr("rt_k_source")
+    KIT_NAME[0] = raw.faddr("rt_k_name")
     info = INFO[0]
     old = info[INFO_NMODELS]
     n = old + area[KI_MODELS]
@@ -187,17 +190,7 @@ when rt_k_init(e):
         s[KS_GLOBALS + i] = KT_BUILTINS + 16 * i
         i += 1
     end
-    if e[KE_MODULE] == 0:
-        s[KS_LABEL] = raw.text("<script>")
-    else:
-        rt_sb_begin()
-        rt_sb_text(raw.text("<module#"))
-        rt_sb_int(e[KE_MODULE])
-        rt_sb_text(raw.text(">"))
-        # From here on the collector looks at it.
-        s[KS_RUNNING] = 1
-        s[KS_LABEL] = rt_sb_end()
-    end
+    s[KS_LABEL] = raw.text("<script>")
 end
 
 # A model's record: its place, name, number of fields, places of its model info, of the
@@ -229,6 +222,8 @@ when rt_k_import(window, s, k, line):
     if f[KS_RUNNING] == 1: rt_raise(raw.text("Circular import detected"), line) end
     if f[KS_RUNNING] == 0:
         rt_k_init(to)
+        # From here on the collector looks at it.
+        f[KS_RUNNING] = 1
         rt_k_enter(window, 0, from + from[KO_ENTRY])
         n = from[KO_EXPORTS]
         t = from + from[KO_EXPORTS + 1]
@@ -927,6 +922,7 @@ when rt_k_frame(ret):
         if f[2 * mid] <= at: low = mid else: high = mid end
     end
     s = o + area[KI_FAR]
+    KIT_FILE[0] = e[KE_MODULE]
     if o[KO_HIDDEN] != 0:
         KIT_LABEL[0] = 0
     elseif f[2 * low] == o[KO_ENTRY]:
@@ -935,6 +931,17 @@ when rt_k_frame(ret):
         KIT_LABEL[0] = s + raw.load(rt_k_record(o + f[2 * low]), 16)
     end
     return raw.band(w, 511) * 16 + raw.arch() * 8 + raw.shl(LABELLED, 20) + raw.shl(raw.band(raw.shr(w, 9), 8388607), 40)
+end
+
+# The name of a file by its number, as a text object.
+when rt_k_name(file):
+    area = KT_AREA[0]
+    e = area + 8 * (KI_FIRST + KI_ENTRY * file)
+    KT_NAME[0] = K_TEXT
+    KT_NAME[1] = e[KE_NAME + 1]
+    KT_NAME[2] = -1
+    KT_NAME[4] = area + e[KE_NAME]
+    return KT_NAME
 end
 
 # The line of the main file's text, as a text object, or 0.

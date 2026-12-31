@@ -176,7 +176,7 @@ when rt_reraise(v):
             p += 2
             n = rt_text_new(stop - p)
             raw.copy(n + 48, t[4] + t[1] - n[1], n[1])
-            rt_raise(n, line)
+            rt_raise_in(n, line, raw.shr(t[0], 32))
         end
     end
     rt_raise(t, 0)

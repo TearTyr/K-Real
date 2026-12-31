@@ -1,7 +1,7 @@
 # Raising and reporting errors, call traces.
 use raw
 
-const ERR = raw.state("error", 16)          # text and line of the error on its way
+const ERR = raw.state("error", 24)          # text, line and file of the error on its way
 const SKIP = raw.state("skip frame", 8)     # 1: the innermost function is not in the trace
 const CALLBACKS = raw.state("callbacks", 328)  # how many are active, then where each keeps its return address
 
@@ -10,16 +10,25 @@ const HIDDEN_LINE = 8388607
 # These are 0 except in a program of the quick build (native/rt/kit.kv).
 const KIT_FRAME = raw.state("kit frame", 8)   # as rt_frame, for code that is not in its table
 const KIT_LABEL = raw.state("kit label", 8)   # the name of the function that it found last
+const KIT_FILE = raw.state("kit file", 8)     # ... and the number of its file
+const KIT_NAME = raw.state("kit name", 8)     # the name of a file by its number
 const KIT_SOURCE = raw.state("kit source", 8) # the text of a line, or 0
 
 # The hidden line stands for the innermost one that is not in a part the compiler added.
 when rt_raise(t, line):
-    if line == HIDDEN_LINE: line = rt_line(raw.retslot()) end
+    place = 0
+    if line == HIDDEN_LINE or raw.data("files")[0] != 0 or KIT_FRAME[0] != 0: place = rt_place(raw.retslot()) end
+    if line == HIDDEN_LINE: line = raw.band(place, 4294967295) end
+    rt_raise_in(t, line, raw.shr(place, 32))
+end
+
+when rt_raise_in(t, line, file):
     rec = HANDLER[0]
-    if rec == 0: rt_die(t, line) end
+    if rec == 0: rt_die(t, line, file) end
     HANDLER[0] = rec[0]
     ERR[0] = t
     ERR[1] = line
+    ERR[2] = file
     SKIP[0] = 0
     n = CALLBACKS[0]
     while n > 0 and raw.ult(CALLBACKS[n], rec[1]): n -= 1 end
@@ -27,6 +36,8 @@ when rt_raise(t, line):
     raw.unwind(rec)
 end
 
+# The text that `catch` gets. Its header word has the number of the file: `defer` raises it
+# again, and then the error must still be where it was.
 when rt_caught():
     t = ERR[0]
     rt_sb_begin()
@@ -35,7 +46,9 @@ when rt_caught():
     rt_sb_text(raw.text("] "))
     rt_sb_text(t)
     ERR[0] = 0
-    return rt_sb_end()
+    t = rt_sb_end()
+    t[0] += raw.shl(ERR[2], 32)
+    return t
 end
 
 # `what` is the number of the text in `rtsig.TRAPS` + 64 * the line.
@@ -96,7 +109,8 @@ when rt_deep():
     e = rt_frame(a[0])
     a += 8 + raw.band(e, 1048575)
     SKIP[0] = 1
-    rt_raise(raw.text("Maximum call depth (10000) exceeded"), rt_line(a))
+    place = rt_place(a)
+    rt_raise_in(raw.text("Maximum call depth (10000) exceeded"), raw.band(place, 4294967295), raw.shr(place, 32))
 end
 
 when rt_cb_enter(line):
@@ -202,25 +216,40 @@ when rt_near(p, i):
     return p + x
 end
 
-# The line of the innermost Kravo function above `a`.
-when rt_line(a):
+# The line of the innermost Kravo function above `a`, and 2^32 times the number of its file.
+when rt_place(a):
     while true:
         e = rt_frame(a[0])
         if e == 0: return 0 end
         x = e
         while x != 0:
-            if rt_label(x) != 0: return raw.shr(x, 40) end
+            if rt_label(x) != 0: return raw.shr(x, 40) + raw.shl(rt_file(x), 32) end
             x = rt_outer(x)
         end
         a += 8 + raw.band(e, 1048575)
     end
 end
 
-when rt_label(e):
+# The number of the function of a table word.
+when rt_function(e):
     f = raw.band(raw.shr(e, 20), 1048575)
-    if f >= SITES: return rt_near(raw.data("sites"), 3 * (f - SITES)) end
+    if f >= SITES: f = raw.band(raw.load(raw.data("sites") + 12 * (f - SITES), 0), 4294967295) end
+    return f
+end
+
+when rt_label(e):
+    f = rt_function(e)
     if f == LABELLED: return KIT_LABEL[0] end
     return rt_near(raw.data("labels"), f)
+end
+
+# The number of its file, 0 for the main file.
+when rt_file(e):
+    f = rt_function(e)
+    if f == LABELLED: return KIT_FILE[0] end
+    t = raw.data("files")
+    if t[0] == 0: return 0 end
+    return raw.band(raw.load(t + 2 * f, 2), 65535)
 end
 
 # What called the code of `e` when that is a function that was put into another one:
@@ -249,8 +278,7 @@ when rt_count_frames(a):
 end
 
 when rt_here():
-    a = raw.retslot()
-    return rt_line(a)
+    return raw.band(rt_place(raw.retslot()), 4294967295)
 end
 
 # --- the report of an error nobody catches ---
@@ -259,8 +287,8 @@ when rt_say(t):
     rt_out(t[4], t[1])
 end
 
-when rt_die(t, line):
-    if AT_ERROR[0] != 0: raw.calli(AT_ERROR[0], t, line) end
+when rt_die(t, line, file):
+    if AT_ERROR[0] != 0: raw.calli(AT_ERROR[0], rt_with_file(t, file), line) end
     rt_flush()
     OUT_FD[0] = 2
     rt_say(raw.text("RuntimeError"))
@@ -270,9 +298,10 @@ when rt_die(t, line):
         rt_say(raw.text(":1"))
     end
     rt_say(raw.text(" — "))
+    rt_say_file(file)
     rt_say(t)
     rt_out_byte(10)
-    rt_show_source(line)
+    if file == 0: rt_show_source(line) end
     # the calls that led there, at most 20 of them
     a = raw.retslot()
     skip = SKIP[0]
@@ -299,6 +328,11 @@ when rt_die(t, line):
                         rt_say(name)
                         rt_say(raw.text(" (line "))
                         rt_out_int(raw.shr(x, 40))
+                        file = rt_file(x)
+                        if file != 0:
+                            rt_say(raw.text(" of "))
+                            rt_say(rt_file_name(file))
+                        end
                         rt_say(raw.text(")\n"))
                     end
                     i += 1
@@ -309,6 +343,28 @@ when rt_die(t, line):
         a += 8 + raw.band(e, 1048575)
     end
     rt_quit(1)
+end
+
+# The name of file `file`: it stands behind the source lines, as line -`file`.
+when rt_file_name(file):
+    if KIT_NAME[0] != 0: return raw.calli(KIT_NAME[0], file) end
+    p = INFO[0][INFO_LINES]
+    n = 0
+    while raw.band(raw.load(p + 4 * n, 0) + file, 4294967295) != 0: n += 2 end
+    return rt_near(p, n + 1)
+end
+
+when rt_say_file(file):
+    if file != 0:
+        rt_say(rt_file_name(file))
+        rt_say(raw.text(": "))
+    end
+end
+
+when rt_with_file(t, file):
+    if file == 0: return t end
+    name = rt_file_name(file)
+    return "{name}: {t}"
 end
 
 # The source line with this number, if the program has it.

@@ -579,6 +579,53 @@ when test_watch():
     fails("not without a file", kravo(d, ["run", "--watch", "none.kv"]), "Could not read 'none.kv'")
 end
 
+# An error in another file names that file, and never shows a line of the main file.
+when test_files():
+    d = folder("files")
+    fs.mkdir(d + "/app/parts")
+    fs.mkdir(d + "/other")
+    fs.write(d + "/app/lib.kv", "# a library\nwhen half(n):\n    return 10 / n\nend\nwhen raises(): raise \"no luck\" end\n")
+    fs.write(d + "/app/parts/deep.kv", "use \"../lib.kv\" as lib\nwhen go(n):\n    if n == 0: return lib.half(n) end\n    return 1 + go(n - 1)\nend\n")
+    fs.write(d + "/other/far.kv", "use sys\nwhen stop(): sys.exit(3) end\nwhen all(xs): return xs.map(when(x): return 1 / x end) end\n")
+    fs.write(d + "/other/top.kv", "x = 1\nprint x / 0\n")
+    head = "use \"./lib.kv\" as lib\nuse \"./parts/deep.kv\" as deep\nuse \"../other/far.kv\" as far\nwhen tidy(f, x):\n    defer print \"closing\"\n    return f(x)\nend\n"
+    in_lib = "RuntimeError at line 3:1 — lib.kv: Division by zero\n"
+    cases = [
+        ["lib.half(0)", "", in_lib + "  in half (line 3 of lib.kv)\n  in <script> (line 8)\n"],
+        ["tidy(lib.half, 0)", "closing\n", in_lib + "  in tidy (line 5)\n  in <script> (line 8)\n"],
+        ["tidy(when(x): return 1 / x end, 0)", "closing\n", "RuntimeError at line 8:1 — Division by zero\n     8 | tidy(when(x): return 1 / x end, 0)\n       | ^\n  in tidy (line 5)\n  in <script> (line 8)\n"],
+        ["defer print \"bye\"\nlib.half(0)", "bye\n", in_lib + "  in <script> (line 8)\n"],
+        ["deep.go(1)", "", in_lib + "  in half (line 3 of lib.kv)\n  in go (line 3 of parts/deep.kv)\n  in go (line 4 of parts/deep.kv)\n  in <script> (line 8)\n"],
+        ["lib.half(\"a\")", "", "RuntimeError at line 3:1 — lib.kv: '/' expected number, got text\n  in half (line 3 of lib.kv)\n  in <script> (line 8)\n"],
+        ["try: lib.raises()\ncatch e: print e end\nlib.raises()", "[line:5] no luck\n", "RuntimeError at line 5:1 — lib.kv: no luck\n  in raises (line 5 of lib.kv)\n  in <script> (line 10)\n"],
+        ["far.all([1, 0])", "", "RuntimeError at line 3:1 — ../other/far.kv: Division by zero\n  in <lambda> (line 3 of ../other/far.kv)\n  in all (line 3 of ../other/far.kv)\n  in <script> (line 8)\n"],
+        ["use \"../other/top.kv\"", "", "RuntimeError at line 2:1 — ../other/top.kv: Division by zero\n  in <script> (line 2 of ../other/top.kv)\n  in <script> (line 8)\n"]
+    ]
+    app = d + "/app"
+    for each c in cases:
+        fs.write(app + "/main.kv", head + c[0] + "\n")
+        for each how in [["run", "main.kv"], ["run", "--quick", "main.kv"], ["run", "--fuel", "100000", "main.kv"]]:
+            r = kravo(app, how)
+            equal("{how[1]}: {c[0]}", [r.code, r.output, r.error], [1, c[1], c[2]])
+        end
+    end
+    fs.write(app + "/main.kv", head + "test \"half\":\n    lib.half(0)\nend\ntest \"exit\":\n    far.stop()\nend\n")
+    for each how in [["test", "main.kv"], ["test", "--quick", "main.kv"], ["test", "--fuel", "100000", "main.kv"]]:
+        equal("{how[1]} of a program", kravo(app, how).error, "FAIL half: RuntimeError at line 3:1 — lib.kv: Division by zero\nFAIL exit: Exit at line 2:0 — ../other/far.kv: 3\n")
+    end
+    # What the compiler finds.
+    for each c in [
+        ["when f(:\n", "ParseError at line 1:8 — bad.kv: Expected parameter name, found Colon"],
+        ["x = \"abc\n", "LexError at line 1:"],
+        ["\nuse \"./gone.kv\"\n", "CompileError at line 2:1 — bad.kv: Cannot read 'gone.kv'"],
+        ["use nosuch\n", "CompileError at line 1:1 — bad.kv: Unknown module 'nosuch'"]
+        ]:
+        fs.write(app + "/bad.kv", c[0])
+        fs.write(app + "/main.kv", "print 1\nuse \"./bad.kv\"\n")
+        fails("a broken file: {json.stringify(c[0])}", kravo(app, ["run", "main.kv"]), c[1])
+    end
+end
+
 when test_test():
     test_with("test", ["test"])
     test_with("test-quick", ["test", "--quick"])
@@ -593,7 +640,7 @@ when test_test():
     q = kravo(d, ["test", "--quick", "all.kv"])
     check("a quick build", fs.list_dir(kept).filter(when(n): return n.ends_with(".quick") end).len() > 0 and len(fs.list_dir(kept)) == before + 2)
     equal("the same from several files", [q.code, q.output, q.error], [r.code, r.output, r.error])
-    equal("in the order of the files", r.error, "FAIL mine: RuntimeError at line 7:1 — Assertion failed\nFAIL in one: RuntimeError at line 3:1 — Assertion failed\nFAIL in two: RuntimeError at line 2:1 — Division by zero\nFAIL example line 4: RuntimeError at line 4:1 — Assertion failed\n")
+    equal("in the order of the files", r.error, "FAIL mine: RuntimeError at line 7:1 — Assertion failed\nFAIL in one: RuntimeError at line 3:1 — one.kv: Assertion failed\nFAIL in two: RuntimeError at line 2:1 — two.kv: Division by zero\nFAIL example line 4: RuntimeError at line 4:1 — two.kv: Assertion failed\n")
     equal("not in the program itself", kravo(d, ["run", "--quick", "all.kv"]).output, "one\none ends\n[2, 1, 6, <fn#1>, <fn#4>]\n")
 end
 
@@ -1262,6 +1309,7 @@ TESTS = {
     run: test_run,
     quick: test_quick,
     watch: test_watch,
+    files: test_files,
     "test": test_test,
     vm: test_vm,
     mutate: test_mutate,

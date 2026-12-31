@@ -11,6 +11,7 @@
 #   change(path, ...)   only what is new in it
 use bit
 use kit
+use "../compiler/bundler.kv"
 use "../native/compile.kv"
 use "./library.kv"
 use "./quick.kv"
@@ -181,6 +182,15 @@ when index(files, bytes, opts):
         lists.add(8 * len(words))
         for each u in f.numbers: words.add(u) end
     end
+    # The names of the files, as an error in one of them tells it.
+    names = []
+    home = bundler.parent_dir(files[0].path)
+    for each f in files:
+        name = bundler.seen_from(home, f.path).bytes()
+        names.add([8 * len(words), len(name)])
+        name.add(0)
+        for each w in to_words(name): words.add(w) end
+    end
     enter = enter_code(opts.arch)
     words[4] = 8 * len(words)
     words[KI_FRAME] = enter[0]
@@ -195,6 +205,8 @@ when index(files, bytes, opts):
         words[e + 2] = models
         words[e + 3] = i
         words[e + 4] = lists[i]
+        words[e + 5] = names[i][0]
+        words[e + 6] = names[i][1]
         functions += f.functions
         models += f.models
         i += 1
@@ -214,7 +226,7 @@ end
 # Bytes that an index of so many files needs; more than that is left free.
 when index_room(files):
     n = 8 * (KI_FIRST + KI_ENTRY * len(files)) + 512
-    for each f in files: n += 8 * len(f.numbers) end
+    for each f in files: n += 8 * len(f.numbers) + 2 * len(f.path) + 16 end
     return up(n + bit.shr(n, 2), PAGE)
 end
 
