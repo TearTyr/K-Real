@@ -270,11 +270,11 @@ The rest comes with `use`:
 
 `to load(path) needs {fs}:` declares what a top-level function may reach:
 `clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `py`, `rand` or `run`
-(`sys.run`; `kreal check` does not know this one).
+(`sys.run` and the rest that starts programs; `kreal` does not know this one).
 `needs {}` means no host access. It does not mean the function leaves lists or
 globals unchanged.
 
-`kreal check` enforces it, and `kravo check` will. Running and building do not. What a
+`kravo check` enforces it. Running and building do not. What a
 program may really do is decided by `--allow-fs`, `--allow-env` and `--allow-run`.
 
 A file that uses `needs` must keep every call visible:
@@ -313,7 +313,7 @@ Neither word is reserved.
 
 `to f(x) needs {} fails {bad_input}:` lists the tags the function may `raise`.
 A tag is the word before `:` in the raised text, as in `raise "bad_input: {x}"`.
-It comes after `needs` when both are present. `kreal check` rejects a tag that
+It comes after `needs` when both are present. `kravo check` rejects a tag that
 can escape undeclared; errors caught by `try` do not escape. It tracks `raise`
 only, not runtime errors such as division by zero, a failed `assert` or a
 missing file. The visibility rules listed under `needs` apply.
@@ -327,9 +327,9 @@ whole-number literals, must start with a number, and covers the rest of the
 expression. Overflow and `% 0` are compile errors. It cannot call functions or
 read names. `print comptime (5 + 1) * 2` is not `comptime`, because it starts with a bracket.
 
-## 14. `kreal map --caps`
+## 14. `kravo map --caps`
 
-Not in `kravo` yet. Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
+Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
 the capabilities its own body uses directly. Calls are not followed.
 
 ## 15. `example`
@@ -341,7 +341,7 @@ and `example()` remain valid.
 
 ## Projects: `kravo.toml`
 
-`run`, `test`, `build` and `doc` (and in `kreal`, `check`) use the manifest's `entry` when no file is
+`run`, `test`, `check`, `build` and `doc` use the manifest's `entry` when no file is
 named. Without a manifest or an `entry`, that is `main.kv`. Only the current folder
 is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
 only `kreal.toml`.
