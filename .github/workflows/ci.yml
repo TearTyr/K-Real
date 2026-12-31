@@ -94,6 +94,8 @@ jobs:
           ./kravo build tests/keep.kv -o keep-tests --allow-fs --allow-env --allow-run
           ./keep-tests ./kravo
           ./keep-tests ./kravo --speed | tee -a "$GITHUB_STEP_SUMMARY"
+          # More than 1 GB of machine code, and no process with more than 1 GB of memory.
+          ./keep-tests ./kravo --large 250 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Tests that stand in the files of this repository
         run: |

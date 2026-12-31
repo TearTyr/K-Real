@@ -13,6 +13,7 @@ const KT_LIBRARY = raw.state("kit library", 8)
 const KT_RECORDS = raw.state("kit records", 8)    # per model number: its record, or 0
 const KT_BUILTINS = raw.state("kit builtins", 96)
 const KT_LINE = raw.state("kit line", 48)         # a text object for one line of the source
+const KT_FOUND = raw.state("kit found", 1024)     # 64 pairs: a page of code, and its object's entry
 
 const KT_WINDOW = 4096                            # bytes above a base that may be in use
 
@@ -27,7 +28,7 @@ const KI_OBJECTS = 1
 const KI_FLAGS = 2
 const KI_MEMORY = 3
 const KI_ENTER = 4       # code that goes from the runtime to a quick function
-const KI_BYTES = 5       # of the index and all objects
+const KI_BYTES = 5       # from the index to the end of the last object
 const KI_FAR = 6         # an object's state lies so far after its code
 const KI_MODELS = 7
 const KI_SOURCE = 8      # the main file's text, for reports; 0: not there
@@ -787,19 +788,29 @@ when rt_k_frame(ret):
     area = KT_AREA[0]
     at = ret - area
     if not raw.ult(at, area[KI_BYTES]): return 0 end
-    n = area[KI_OBJECTS]
-    e = area + 8 * KI_FIRST
-    while true:
-        # Before the objects there is only KI_ENTER.
-        if n == 0:
-            KIT_LABEL[0] = 0
-            return area[KI_FRAME] + raw.shl(LABELLED, 20)
+    # Objects start on pages of their own. With many of them the search takes a while, and
+    # most frames of a trace are of the same few.
+    page = raw.shr(at, 12)
+    found = KT_FOUND + 16 * raw.band(page, 63)
+    if found[0] != page or page == 0:
+        n = area[KI_OBJECTS]
+        e = area + 8 * KI_FIRST
+        while true:
+            # Before the objects there is only KI_ENTER.
+            if n == 0:
+                KIT_LABEL[0] = 0
+                return area[KI_FRAME] + raw.shl(LABELLED, 20)
+            end
+            o = area + e[KE_CODE]
+            if raw.ult(ret - o, o[KO_BYTES]): break end
+            e += 8 * KI_ENTRY
+            n -= 1
         end
-        o = area + e[KE_CODE]
-        if raw.ult(ret - o, o[KO_BYTES]): break end
-        e += 8 * KI_ENTRY
-        n -= 1
+        found[0] = page
+        found[1] = e
     end
+    e = found[1]
+    o = area + e[KE_CODE]
     at = ret - o
     t = o + o[KO_LINES + 1]
     low = 0
