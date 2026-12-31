@@ -52,7 +52,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (2,814,656 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (2,815,184 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -362,7 +362,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 |---|---:|---:|---:|
 | "Hello" | 5,976 | **2,680** | the same |
 | `apps/todo.kv` | 135,216 | **90,752** | 37,952 |
-| `kravo` | 5,172,992 | **2,760,192** (2,814,656 with G6 and the files in errors) | 777,176 |
+| `kravo` | 5,172,992 | **2,760,192** (2,815,184 with G6 and the files in errors) | 777,176 |
 | Generated program, 1,000 files, 15,000 functions | 8,612,224 | **4,418,504** | 189,400 |
 
 The speed of the 25 programs in `benchmarks/suite` is the same on average (0.1% apart; single ones differ by up to 6% either way, because their loops land in other places). What did it:
