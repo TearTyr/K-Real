@@ -1,0 +1,47 @@
+# Models with defaults, `match`, math.
+use math
+
+model Ticket:
+    id
+    owner
+    status = "open"
+end
+
+t = Ticket(id: 7, owner: "Kai")
+t.status = "done"
+
+match t.status:
+    "open"  -> print "wait"
+    "done"  -> print "ok"
+    default -> print "other"
+end
+
+print math.sqrt(81)
+print t.owner
+
+model Case:
+    id
+    owner
+    status = "open"
+end
+print Case(owner: "Kai", id: 1)
+try: Case(1, "Kai", id: 2) catch e: print e end
+
+model Label:
+    id
+    owner
+    status = "open"
+
+    when close():
+        self.status = "done"
+    end
+
+    when label(prefix = "#"):
+        return "{prefix}{self.id}:{self.owner}:{self.status}"
+    end
+end
+
+t = Label(id: 7, owner: "Kai")
+t.close()
+print t.label()
+print t.label("@")

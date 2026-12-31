@@ -1,0 +1,16 @@
+# sys.read_line, sys.eprint and `path`.
+use sys
+use path
+name = input("> ")
+print "Hi {name}"
+print sys.read_line()
+print sys.read_line()
+sys.eprint("err line")
+print path.normalize("a/b/../c\\d")
+print path.join("a/b", "c.kv")
+print path.join("a/b", "/root.kv")
+print path.dirname("a/b/c.kv")
+print path.dirname("/c.kv")
+print path.basename("a/b/")
+print path.ext("a/b/c.kv")
+print path.ext(".gitignore")

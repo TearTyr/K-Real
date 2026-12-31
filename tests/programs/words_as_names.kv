@@ -1,0 +1,16 @@
+# Words with a meaning can still name things.
+defer = 3
+raise = 4
+print defer + raise
+try:
+    raise "no {raise}"
+catch e:
+    print e
+end
+comptime = 2
+print comptime 60 * 60 * 24
+print comptime 7 - 10 % 4
+print comptime + 1
+otherwise = 5
+print 1 otherwise 1 / 0
+print none otherwise otherwise

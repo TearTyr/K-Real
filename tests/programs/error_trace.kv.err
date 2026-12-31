@@ -1,0 +1,7 @@
+exit 1
+RuntimeError at line 3:1 — Division by zero
+     3 |     x = 1 / 0
+       | ^
+  in inner (line 3)
+  in outer (line 6)
+  in <script> (line 8)

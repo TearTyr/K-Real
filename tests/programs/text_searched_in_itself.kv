@@ -1,0 +1,15 @@
+# A text as the argument of its own method.
+s = "abc" + "def"
+print s.replace(s, "ok")
+print s.split(s)
+
+use json
+s = "é"
+for each i in range(200): s += "ab" end
+t = s
+s += "cd"
+print [s.contains(t), t.contains(s), s.replace(t, "-"), s.split(t), len(s), len(t)]
+j = "["
+for each i in range(200): j += "1," end
+k = j + "2]"
+print [len(json.parse(k)), json.stringify(k).ends_with("2]\"")]

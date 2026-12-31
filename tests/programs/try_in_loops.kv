@@ -1,0 +1,28 @@
+# `break` and `continue` leave a `try` in a loop.
+try:
+    x = 10 / 0
+catch err:
+    print "caught"
+end
+
+total = 0
+for each n in range(1, 10):
+    try:
+        if n == 5:
+            break
+        end
+        if n == 2:
+            continue
+        end
+        total += n
+    catch e:
+        print e
+    end
+end
+print total
+
+r = 0
+repeat 4 times:
+    r += 1
+end
+print r

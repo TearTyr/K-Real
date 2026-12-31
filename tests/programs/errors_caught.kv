@@ -1,0 +1,36 @@
+# What goes wrong at run time, and the line it names.
+when tell(f):
+    try: print f() catch e: print e end
+end
+least = -9223372036854775807 - 1
+most = 9223372036854775807
+tell(when(): return 5 + "hi" end)
+tell(when(): return least / -1 end)
+tell(when(): return least % -1 end)
+tell(when(): return most + 1 end)
+tell(when(): return least + 1 - 300 end)
+tell(when(): return "a" < 5 end)
+tell(when(): return 1.0 / 0.0 end)
+tell(when(): return 5 % 0 end)
+tell(when(): return [1, 2][9] end)
+tell(when(): return [].pop() end)
+tell(when(): return {}["missing"] end)
+tell(when(): return {}.get(123, 0) end)
+tell(when(): return "abc".replace("", "x") end)
+
+use bit
+tell(when(): return bit.shl(1, 64) end)
+tell(when(): return bit.shr(1, -1) end)
+tell(when(): return bit.band(1, "x") end)
+when f(x):
+    return [x].map(f)
+end
+tell(when(): return f(1) end)
+when d(n):
+    if n == 0:
+        return 0
+    end
+    return d(n - 1) + 1
+end
+print d(9000)
+tell(when(): return d(20000) end)

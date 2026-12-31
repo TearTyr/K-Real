@@ -1,0 +1,37 @@
+# Closures share the names around them; list methods with functions.
+when make_counter(start):
+    n = start
+    return when():
+        n += 1
+        return n
+    end
+end
+
+c1 = make_counter(10)
+c2 = make_counter(100)
+print c1()
+print c1()
+print c2()
+
+when pair(init):
+    v = init
+    inc = when(d): v += d end
+    get = when(): return v end
+    return [inc, get]
+end
+p = pair(5)
+p[0](3)
+print p[1]()
+
+when nest(a):
+    return when(b):
+        return when(c):
+            return a + b + c
+        end
+    end
+end
+print nest(1)(2)(3)
+
+nums = [1, 2, 3, 4]
+res = nums.filter(when(x): return x % 2 == 0 end).map(when(x): return x * 10 end)
+print res

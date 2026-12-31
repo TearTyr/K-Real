@@ -1,0 +1,381 @@
+=== constants
+const A = none
+const B = true
+const C = false
+const D = -9223372036854775808
+const E = 0.0
+const F = -0.0
+const G = 3.25
+const H = "é✓"
+print H
+show F
+=== operators
+x = 10
+x += 255
+x -= 256
+x *= 3
+x /= 2
+print x < 0
+print x <= 5
+print x > 5
+print x >= 5
+print x + 256
+print x % 7
+print x ^ 2
+print x and false
+print false or x
+print -x
+print not (x is none)
+print x is not none
+assert true
+assert true, "ok"
+=== places
+a = { b: { c: 1 } }
+a.b.c = 3
+a.b.c += 2
+xs = [1, 2]
+xs[0] = 9
+xs[0] += 1
+print a.b.c
+print xs[0]
+=== nested ifs
+x = 2
+if x == 1:
+    print 1
+elseif x == 2:
+    if true:
+        print 2
+    end
+else:
+    print 3
+end
+=== match
+match 2:
+    1 -> print "a"
+    2 -> print "b"
+    default -> print "d"
+end
+match 9:
+    1 -> print 1
+end
+=== for loops
+s = 0
+for each i in range(5):
+    s += i
+end
+for each j in range(1, 5):
+    if j == 2:
+        continue
+    end
+    s += j
+end
+for each v in [10, 20]:
+    print v
+end
+print s
+=== loops with try
+n = 0
+for each i in range(10):
+    try:
+        try:
+            if i == 2:
+                continue
+            end
+            if i == 5:
+                break
+            end
+            n += i
+        catch e2:
+            print e2
+        end
+    catch e1:
+        print e1
+    end
+end
+repeat 4 times:
+    n += 1
+    if n == 9:
+        continue
+    end
+    break
+end
+while n < 15:
+    n += 1
+    if n == 11:
+        continue
+    end
+    break
+end
+print n
+=== default arguments
+when greet(name, prefix = "hi"):
+    const MSG = prefix
+    return MSG
+end
+when bare():
+    return
+end
+print greet("Kai")
+print greet(prefix: "yo", name: "Mira")
+print "abc".upper()
+=== otherwise
+when city(user, i):
+    return user.homes[i].city.trim() otherwise user.city otherwise "none"
+end
+print city({}, 0) otherwise 1 + 1
+=== nested functions
+when nest(a):
+    count = 0
+    return when(b):
+        return when(c):
+            count += c
+            return a + b + count
+        end
+    end
+end
+print nest(1)(2)(3)
+=== a local like a global
+g = 10
+when f(x):
+    g = 20
+    x = false or x
+    return x + g
+end
+print f(5)
+=== inner functions
+when outer():
+    when inner(n):
+        return n + 1
+    end
+    lam = when(z): return z end
+    return inner(lam(4))
+end
+print outer()
+=== closures in loops
+when counter(start):
+    n = start
+    for each i in range(3):
+        n += i
+    end
+    try:
+        x = n / 1
+    catch e:
+        print e
+    end
+    return when(step = 1):
+        n += step
+        return n
+    end
+end
+c = counter(10)
+print c()
+print c(5)
+=== models, imports and tests
+use sys.fs
+use "./helper.kv"
+use "./bad-name.kv" as bn
+model Ticket:
+    id
+    status = "open"
+    when get_id():
+        return self.id
+    end
+    when raw(self):
+        return true
+    end
+end
+when local_model():
+    model Boxed:
+        v = 1
+    end
+    return Boxed()
+end
+test "smoke":
+    assert true
+end
++++ helper.kv
+when val(): return 1 end
++++ bad-name.kv
+x = 1
+=== a module by itself
+x = 7
+when count(xs):
+    return len(xs)
+end
+=== files that use files
+use "./a.kv"
+use "./b.kv"
+print a.total([1, 2, 3]) + b.extra()
++++ a.kv
+use "./sub/c.kv"
+when total(xs):
+    return c.double(len(xs))
+end
++++ b.kv
+use "./sub/c"
+when extra():
+    return c.double(1)
+end
++++ sub/c.kv
+when double(n):
+    return n * 2
+end
+=== a circle of files
+use "./a.kv"
++++ a.kv
+use "./b.kv"
++++ b.kv
+use "./a.kv"
+=== a file that uses itself
+use "./b.kv"
++++ b.kv
+use "./b.kv"
+=== an example
+when double(n):
+    return n * 2
+end
+example double(2) == 4
+example not false
+=== example as a name
+example = 1
+print example
+=== clauses of a method
+model Store:
+    path
+    when load() needs {fs} fails {bad}:
+        return 1
+    end
+end
+=== imports with names
+use "./a.kv" as a
+use sys.fs
++++ a.kv
+x = 1
+=== the browser
+use web.dom
+dom.set_text("title", "Live")
+print dom.get_text("title")
+dom.clear("title")
+clicks = 0
+dom.on_click("btn", when():
+    clicks += 1
+    dom.set_text("lbl", "clicks={clicks}")
+end)
+=== python
+use py
+print py.call("math", "sqrt", 81)
+=== a constant set again
+const MAX = 10
+MAX = 20
+=== a constant in a loop
+const X = 1
+for each X in [2]:
+    print X
+end
+=== a constant and an import
+const fs = 1
+use sys.fs
+=== a constant added to
+const K = 1
+i = 0
+while i < 3:
+    i += 1
+end
+K += 1
+=== a local constant set again
+when f():
+    const K = 1
+    K = 2
+end
+=== a local constant twice
+when f():
+    const K = 1
+    const K = 2
+end
+=== a constant set by a closure
+when f():
+    const K = 1
+    return when():
+        K = 2
+    end
+end
+=== a method that would capture
+when outer():
+ x = 1
+ model M:
+ when f(): return x end
+ end
+end
+=== a test in a function
+when o():
+    test "bad":
+    end
+end
+=== an example in a function
+when f():
+    example 1 == 1
+end
+=== an example in a defer
+defer example 1 == 1
+=== return in a defer
+when f():
+    defer:
+        return 1
+    end
+end
+=== break in a defer
+while true:
+    defer:
+        break
+    end
+end
+=== defer in a defer
+defer:
+    defer print 1
+end
+=== comptime too large
+print comptime 9223372036854775807 + 1
+=== comptime by zero
+print comptime 1 % 0
+=== comptime with a name
+x = 1
+print comptime 1 + x
+=== an unknown stand-in
+test "x" provide {net}:
+end
+=== stand-ins
+use sys.fs
+test "x" provide {fs, clock}:
+    assert not fs.exists("a")
+end
+=== needs and fails
+use sys.fs
+when load(p) needs {fs} fails {missing}:
+    if not fs.exists(p): raise "missing: {p}" end
+    return fs.read(p)
+end
+print 1
+=== else without an if
+print 1
+else:
+    print 2
+end
+=== two parameters of one name
+when f(a, a):
+    return a
+end
+=== two fields of one name
+model M:
+    a
+    a
+end
+=== try without catch
+try:
+    print 1
+end
+=== raise and catch
+try:
+    raise "bad"
+catch e:
+    print e
+end
