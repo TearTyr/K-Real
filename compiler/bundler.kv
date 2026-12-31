@@ -8,7 +8,7 @@ use "./codegen.kv"
 use "./gec.kv"
 use "./foreign.kv"
 
-const MAX_MODULES = 256
+const MAX_MODULES = 65535
 const HIDDEN_LINE = 8388607
 
 when split_path_segments(path):
@@ -130,7 +130,7 @@ end
 
 model Bundler:
     read_file
-    done
+    done            # path -> its number
     open
     instead         # built-in module -> the file that stands for it
 
@@ -214,7 +214,7 @@ model Bundler:
         if has_source_ending(spec) or foreign.is_foreign(spec):
             return canonical
         end
-        if index_of_str(self.open, canonical) >= 0 or index_of_str(self.done, canonical) >= 0:
+        if index_of_str(self.open, canonical) >= 0 or self.done.has(canonical):
             return canonical
         end
         older = canonical.slice(0, len(canonical) - 1) + "r"
@@ -230,9 +230,8 @@ model Bundler:
         if index_of_str(self.open, canonical) >= 0:
             return {index: 0, error: compile_err("Circular import detected at '{spec}'", line)}
         end
-        existing = index_of_str(self.done, canonical)
-        if existing >= 0:
-            return {index: existing, error: none}
+        if self.done.has(canonical):
+            return {index: self.done[canonical], error: none}
         end
         index = len(self.done)
         if index >= MAX_MODULES:
@@ -257,7 +256,7 @@ model Bundler:
             return {index: 0, error: mres.error}
         end
         end_fn = len(prog.funcs)
-        self.done.add(canonical)
+        self.done[canonical] = index
         builtin = ""        # the built-in module that this one stands for
         for each name in self.instead.keys():
             if self.instead[name] == canonical: builtin = name end
@@ -278,7 +277,7 @@ end
 # It imports the script as "kravo:script" and has a function t0, t1, ... for each test,
 # whose place the test takes. Gives an error or none.
 when surround(b, prog, make):
-    b.done.add("kravo:script")
+    b.done["kravo:script"] = len(b.done)
     prog.modules.add({entry: prog.entry_func, exports: [], builtin: ""})
     parsed = parser.parse(lexer.tokenize(make(prog.tests)).tokens)
     start_fn = len(prog.funcs)
@@ -323,7 +322,7 @@ when compile_bundle(source, entry_path, read_file, outer, instead):
     end
     prog = compiled.program
     canon_entry = normalize_path(entry_path)
-    b = Bundler(read_file, [], [canon_entry], instead)
+    b = Bundler(read_file, {}, [canon_entry], instead)
     link_err = b.link(prog, 0, len(prog.funcs), canon_entry)
     if link_err is none and outer is not none:
         link_err = surround(b, prog, outer)

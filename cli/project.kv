@@ -15,6 +15,9 @@ const CACHE = ".kravo/cache"
 # Where `run` and `test` keep theirs, for all projects.
 when run_folder(): return "{workers.cache_folder()}/run" end
 
+# And where the quick build keeps what it made of each file.
+when objects_folder(): return "{workers.cache_folder()}/objects" end
+
 const NEW_MAIN = "to greet(name):
     return \"Hello, \{name\}!\"
 end
@@ -281,9 +284,16 @@ when clean(args):
     if fs.is_dir(run_folder()):
         for each name in fs.list_dir(run_folder()):
             if name.ends_with(".out"): kept += 1 end
-            if not dry_run: fs.remove("{run_folder()}/{name}") end
+            if name.ends_with(".quick") and not fs.exists("{run_folder()}/{name.slice(0, len(name) - 6)}.out"): kept += 1 end
         end
-        if not dry_run: fs.remove(run_folder()) end
+    end
+    if not dry_run:
+        for each folder in [run_folder(), objects_folder()]:
+            if fs.is_dir(folder):
+                for each name in fs.list_dir(folder): fs.remove("{folder}/{name}") end
+                fs.remove(folder)
+            end
+        end
     end
     if kept > 0:
         verb = "Removed"

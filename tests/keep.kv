@@ -1,0 +1,246 @@
+# Quick builds that keep what they made: a program of 1,000 files is changed in many ways,
+# and after each change the build that keeps must give a program that does the same as one
+# built from nothing.
+#
+#   ./kravo build tests/keep.kv -o keep-tests --allow-fs --allow-env --allow-run
+#   ./keep-tests ./kravo [--files 1000] [--functions 16] [--target arm64] [--speed]
+#
+#   --speed   also: how long a build takes with one worker and with all, after one change,
+#             and with none (docs/PLAN.md, G3, G5, G7)
+use sys
+use sys.fs
+use kit
+use math
+
+model Test:
+    kravo
+    folder
+    files
+    functions
+    target
+    count = 0
+    wrong = 0
+
+    to file(i): return "{self.folder}/src/part{i}.kv" end
+
+    # File i uses 2i + 1 and 2i + 2, so everything is reached from file 0.
+    to source(i):
+        lines = ["# Part {i} of a program that tests/keep.kv made."]
+        children = [2 * i + 1, 2 * i + 2].filter(when(k): return k < self.files end)
+        for each k in children: lines.add("use \"./part{k}.kv\"") end
+        lines.add("const BASE = {i}")
+        lines.add("model Thing{i}:\n    name\n    size = {i % 7}\n    to grow(n): self.size += n end\nend")
+        for each n in range(self.functions):
+            lines.add("to work{i}_{n}(a, b):")
+            lines.add("    total = {n}")
+            lines.add("    for each x in range(a % 5 + 1):")
+            lines.add("        if x is more than b: total += x * {n + 1}")
+            lines.add("        else if x is {n % 4}: total -= 1")
+            lines.add("        else: total += 2 end")
+            lines.add("    end")
+            lines.add("    text = \"\{total\} of \{a\}\"")
+            lines.add("    if length of text is at least 40: return length of text end")
+            lines.add("    return total")
+            lines.add("end")
+        end
+        calls = []
+        for each n in range(self.functions): calls.add("work{i}_{n}({i} + {n}, {n % 3})") end
+        lines.add("to sum():")
+        lines.add("    thing = Thing{i}(\"part {i}\")")
+        lines.add("    thing.grow({calls.join(" + ")})")
+        lines.add("    all = thing.size + BASE")
+        for each k in children: lines.add("    all += part{k}.sum()") end
+        lines.add("    return all")
+        lines.add("end")
+        return lines.join("\n") + "\n"
+    end
+
+    to write_all():
+        fs.mkdir("{self.folder}/src")
+        for each i in range(self.files): fs.write(self.file(i), self.source(i)) end
+        fs.write("{self.folder}/main.kv", "use \"./src/part0.kv\"\nprint part0.sum()\nprint \"done\"\n")
+    end
+
+    # {code, output, error, ms}. `cache` is where it keeps things.
+    to build(cache, out, more = []):
+        words = ["KRAVO_CACHE={self.folder}/{cache}", self.kravo, "build", "--quick", "--target", self.target, "{self.folder}/main.kv", "-o", out]
+        for each w in more: words.add(w) end
+        start = sys.monotonic_ms()
+        r = sys.run("env", words)
+        return {code: r.code, output: r.output.replace(out, "OUT"), error: r.error, ms: sys.monotonic_ms() - start}
+    end
+
+    to run(out):
+        if self.target is "arm64" and sys.run("uname", ["-m"]).output.trim() is not "aarch64": return sys.run("qemu-aarch64", [out]) end
+        return sys.run(out, [])
+    end
+
+    # Builds with what is kept, and from nothing, and compares.
+    to check(what):
+        self.count += 1
+        kept = self.build("kept", "{self.folder}/kept.out")
+        sys.run("rm", ["-rf", "{self.folder}/fresh", "{self.folder}/fresh.out"])
+        fresh = self.build("fresh", "{self.folder}/fresh.out")
+        same = kept.code is fresh.code and kept.error is fresh.error
+        got = "{kept.output}{kept.error}"
+        if same and kept.code is 0:
+            a = self.run("{self.folder}/kept.out")
+            b = self.run("{self.folder}/fresh.out")
+            got = "exit {a.code} {a.output}{a.error}"
+            same = a.code is b.code and a.output is b.output and a.error is b.error
+        end
+        line = "{math.round(kept.ms)} ms, from nothing {math.round(fresh.ms)} ms: {what}: {got.split("\n")[0]}"
+        if same: print "  same  {line}"
+        else:
+            self.wrong += 1
+            print "  WRONG {line}"
+        end
+        return got
+    end
+end
+
+to change(file, old, new):
+    t = fs.read(file)
+    assert t.contains(old), "{file} has no {old}"
+    fs.write(file, t.replace(old, new))
+end
+
+to all_changes(t):
+    last = t.files - 1
+    first = t.check("the first build")
+    assert t.check("nothing changed") is first
+    change(t.file(5), "total = 3\n", "total = 1003\n")
+    assert t.check("the body of a function") is not first
+    change(t.file(5), "total = 1003\n", "total = 3\n")
+    assert t.check("and back") is first
+    change(t.file(last), "const BASE = {last}", "const BASE = {last + 1}")
+    assert t.check("a constant in the last file") is not first
+    fs.write(t.file(last), t.source(last))
+    change(t.file(7), "# Part 7 of", "\n\n# Part seven of")
+    assert t.check("a comment, and the lines below it") is first
+    fs.write(t.file(7), t.source(7))
+    assert t.check("a file written again with the same text") is first
+    change(t.file(9), "to sum()", "to sum_of_all()")
+    got = t.check("another name for an exported function")
+    assert got.contains("map has no method 'sum'")
+    change(t.file(4), "part9.sum()", "part9.sum_of_all()")
+    assert t.check("the same name where it is used") is first
+    fs.write(t.file(9), t.source(9))
+    fs.write(t.file(4), t.source(4))
+    change(t.file(3), "use \"./part7.kv\"\n", "")
+    got = t.check("an import less")
+    assert got.contains(".part7'")
+    change(t.file(3), "    all += part7.sum()\n", "")
+    assert t.check("a whole branch of files less") is not first
+    fs.write(t.file(3), t.source(3))
+    assert t.check("and all of it back") is first
+    fs.write("{t.folder}/src/extra.kv", "to more(): return 1000000 end\n")
+    change(t.file(3), "const BASE", "use \"./extra.kv\"\nconst BASE")
+    change(t.file(3), "return all", "return all + extra.more()")
+    assert t.check("a new file") is not first
+    fs.write(t.file(3), t.source(3))
+    fs.remove("{t.folder}/src/extra.kv")
+    assert t.check("a new file less") is first
+    fs.remove(t.file(6))
+    got = t.check("a file that is deleted")
+    assert got.contains("part6.kv")
+    fs.write(t.file(6), t.source(6))
+    assert t.check("and there again") is first
+    long = []
+    repeat 400 times: long.add("print \"a file that gets much longer\"\n") end
+    fs.write(t.file(8), t.source(8) + long.join(""))
+    assert t.check("a file that no longer fits in its place") is not first
+    fs.write(t.file(8), t.source(8))
+    assert t.check("a file that gets short again") is first
+    change(t.file(2), "return total", "return totals")
+    got = t.check("a mistake that shows when it runs")
+    assert got.contains("totals'")
+    fs.write(t.file(2), t.source(2))
+    change(t.file(1), "to sum():", "to sum(:")
+    got = t.check("a mistake that stops the build")
+    assert got.contains("ParseError")
+    fs.write(t.file(1), t.source(1))
+    change("{t.folder}/main.kv", "print \"done\"", "print part0.sum() * 2")
+    assert t.check("the main file") is not first
+    change("{t.folder}/main.kv", "print part0.sum() * 2", "print \"done\"")
+    fs.write("{t.folder}/kept.out", "not a program")
+    assert t.check("somebody else wrote to the program") is first
+    names = fs.list_dir("{t.folder}/kept/objects")
+    for each i in range(0, 40): fs.write("{t.folder}/kept/objects/{names[i]}", "damaged") end
+    change("{t.folder}/main.kv", "print \"done\"", "print \"Done\"")
+    fs.remove("{t.folder}/kept.out")
+    t.check("40 kept files damaged")
+end
+
+to median(xs):
+    xs.sort()
+    return xs[math.floor(length of xs / 2)]
+end
+
+to speed(t):
+    bytes = 0
+    lines = 0
+    for each i in range(t.files):
+        s = fs.read(t.file(i))
+        bytes += s.len()
+        lines += length of s.split("\n") - 1
+    end
+    print "{t.files} files, {bytes} bytes, {lines} lines"
+    out = "{t.folder}/speed.out"
+    for each n in [1, 2, kit.cores()]:
+        took = []
+        repeat 3 times:
+            sys.run("rm", ["-rf", "{t.folder}/kept", out])
+            took.add(t.build("kept", out, ["--workers", "{n}"]).ms)
+        end
+        ms = median(took)
+        print "from nothing, {n} worker(s): {math.round(ms)} ms, {math.round(lines / ms)} lines per ms"
+    end
+    took = []
+    for each k in range(9):
+        change(t.file(5), "total = {k + 3}\n", "total = {k + 4}\n")
+        took.add(t.build("kept", out).ms)
+    end
+    print "one file changed: {math.round(median(took) * 10) / 10.0} ms"
+    took = []
+    repeat 9 times: took.add(t.build("kept", out).ms) end
+    print "nothing changed: {math.round(median(took) * 10) / 10.0} ms"
+end
+
+to main(args):
+    kravo = ""
+    files = 1000
+    functions = 16
+    target = "x64"
+    fast = false
+    if sys.run("uname", ["-m"]).output.trim() is "aarch64": target = "arm64" end
+    i = 0
+    while i is less than length of args:
+        value = args[i + 1] otherwise ""
+        if args[i] is "--files": files = num(value)
+        else if args[i] is "--functions": functions = num(value)
+        else if args[i] is "--target": target = value
+        else if args[i] is "--speed":
+            fast = true
+            i -= 1
+        else:
+            kravo = fs.full_path(args[i])
+            i -= 1
+        end
+        i += 2
+    end
+    if kravo is "" or files is less than 20:
+        sys.eprint("usage: keep-tests KRAVO [--files N, at least 20] [--functions N] [--target x64|arm64] [--speed]")
+        sys.exit(2)
+    end
+    folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-keep-{math.floor(sys.time_ms())}"
+    fs.mkdir(folder)
+    t = Test(kravo, folder, files, functions, target)
+    t.write_all()
+    if fast: speed(t) else: all_changes(t) end
+    sys.run("rm", ["-rf", folder])
+    if not fast: print "{t.count - t.wrong} same, {t.wrong} wrong" end
+    if t.wrong is more than 0: sys.exit(1) end
+end
+
+main(sys.args())

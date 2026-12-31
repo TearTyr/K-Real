@@ -221,6 +221,15 @@ SIGS = {
     rt_kit_wait: ["ii", "i"],       # (list, line) a place in it
     rt_kit_may: ["i", "i"],         # (flag) 1 when the program has that permission
     rt_kit_become: ["iii", "i"],    # (program, any arguments, line) an error below 0, or it does not return
+    rt_kit_begin: ["iii", "i"],     # (program, any arguments, line) process, or an error below 0
+    rt_kit_over: ["ii", "i"],       # (process, 1: end it now) exit code, or -1 while it runs
+    rt_kit_apart: ["", "i"],        # 1 in the copy
+    rt_kit_watch: ["ii", "i"],      # (any list of folders, line) file, or an error below 0
+    rt_kit_changes: ["ii", "i"],    # (file, milliseconds) 1 if something changed
+    rt_kit_join: ["iiiii", "-"],    # (path, place in the file, path of the other, bytes, line)
+    rt_kit_put: ["iiii", "-"],      # (path, place in the file, any list, line)
+    rt_kit_words: ["iiii", "i"],    # (path, place in the file, how many, line) list of ints
+    rt_kit_changed: ["ii", "i"],    # (path, line) nanoseconds, or 0
     rt_kit_move: ["iii", "i"],      # (path, path, line) 0 or an error below 0
     rt_kit_private_folder: ["ii", "i"],     # (path, line) 1 when only this user may use it
     rt_kit_env: ["ii", "i"],        # (name, line)
@@ -262,14 +271,39 @@ SIGS = {
     rt_path_join: ["ii", "i"],
     rt_path_dirname: ["i", "i"],
     rt_path_basename: ["i", "i"],
-    rt_path_ext: ["i", "i"]
+    rt_path_ext: ["i", "i"],
+
+    # --- for the code of the quick build, which calls them through a table (native/rt/kit.kv) ---
+    # A window is the address of a callee or receiver and its arguments, all of them any.
+    rt_k_start: ["iii", "-"],       # as rt_start
+    rt_k_import: ["iiii", "-"],     # (free window, state, number of the import, line)
+    rt_k_call: ["iii", "i"],        # (window, arguments, line)
+    rt_k_call_of: ["iiii", "i"],    # (window, arguments, name of an imported file, line)
+    rt_k_named: ["iiii", "i"],      # (window, names, state, line)
+    rt_k_method: ["iiiii", "i"],    # (window, what, name, what it remembers, the built-in method)
+    rt_k_each: ["iiiii", "i"],      # (window, 1 for filter, name, what it remembers, line)
+    rt_k_field: ["iii", "i"],       # (any, name, what it remembers)
+    rt_k_field_set: ["iiii", "-"],  # (any, name, any, what it remembers)
+    rt_k_list: ["ii", "i"],         # (window, elements)
+    rt_k_dict: ["ii", "i"],         # (window of keys and values, how many pairs)
+    rt_k_template: ["ii", "i"],     # (window, parts) text
+    rt_k_cell: ["i", "i"],
+    rt_k_closure: ["ii", "i"],      # (function object, cells)
+    rt_k_define: ["iii", "i"],      # (window, state, place of the model's record)
+    rt_k_range: ["iiii", "-"],      # (window, arguments, where the two numbers go, line)
+    rt_k_repeat: ["ii", "i"],       # (any, line) int
+    rt_k_no_ref: ["iii", "-"],      # (name, 1 for a call, line)
+    rt_k_const: ["iiii", "-"],      # (state, global, 1 for a second definition, line)
+    rt_k_unset: ["iii", "-"],       # (state, global, line)
+    rt_k_append: ["ii", "-"]        # (list, any)
 }
 
 # These never come back: what follows a call to one of them is dead.
 NO_RETURN = {
     rt_trap: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1,
     rt_err_expect: 1, rt_err_bin: 1, rt_err_cmp: 1, rt_err_call: 1, rt_err_method: 1,
-    rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1, rt_copy_end: 1, rt_kit_fail: 1
+    rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1, rt_copy_end: 1, rt_kit_fail: 1,
+    rt_k_start: 1, rt_k_no_ref: 1, rt_k_const: 1, rt_k_unset: 1
 }
 
 # Program info: a data item whose address `rt_start` gets. Word positions:

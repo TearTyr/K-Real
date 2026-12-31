@@ -1,0 +1,2694 @@
+# The quick build's code generator: bytecode of one file to one object (docs/NATIVE.md).
+#
+#   compile(prog, arch, source)   Object; `source` is the main file's text, or none
+#
+# One pass, and nothing is worked out about the program: every value is a tagged word in
+# the stack of values, each instruction has the usual case in line, and the rest is out of
+# the way, as calls into the runtime. What is not simple is not done here: an error that
+# starts with UNSUPPORTED says so, and the program gets the usual build.
+#
+# Registers, x86-64 and ARM64: rbx x19 the first register of the function in the stack of
+# values; r14 x20 the table of kit/library.kv; r15 x28 the call depth that is left. Every
+# other register is free between two instructions, but A may hold what slot `acc` holds.
+use bit
+use "../compiler/codegen.kv"
+use "../native/infer.kv"
+use "./library.kv"
+
+const UNSUPPORTED = "quick: "
+const HIDDEN_LINE = 8388607    # stands for the line that the table of lines tells
+const FAR = 1073741824         # an object's state lies so far after its code
+
+# Words of an object and of its state, as native/rt/kit.kv has them.
+const OBJECT_WORDS = 24
+const LABEL = 8
+const GLOBALS = 9
+const NEAR = 128               # r14 points so far into the table
+
+const T_UNSET = 2
+const T_NONE = 10
+const T_FALSE = 18
+const T_TRUE = 26
+
+const K_FLOAT = 1
+const K_INT = 2
+const K_LIST = 4
+const K_FN = 7
+
+model Object:
+    words            # code and tables, 8 bytes each
+    state            # bytes of state
+    functions        # how many
+    models
+    imports          # what `use` names, as it is written
+end
+
+when stop(why):
+    if line > 0: raise "{UNSUPPORTED}{why}, line {line}" end
+    raise UNSUPPORTED + why
+end
+
+# --- ARM64 instructions ---
+
+const LDR = 4181721088           # F9400000
+const STR = 4177526784           # F9000000
+const ADDI = 2432696320          # 91000000
+const SUBI = 3506438144          # D1000000
+const ADD = 2332033024           # 8B000000
+const SUB = 3405774848           # CB000000
+const SUBS = 3942645760          # EB000000
+const ADDS = 2868903936          # AB000000
+const AND = 2315255808           # 8A000000
+const ORR = 2852126720           # AA000000
+const EOR = 3388997632           # CA000000
+const MOV = 2852127712           # AA0003E0
+const MOVZ = 3531603968          # D2800000
+const MOVK = 4068474880          # F2800000
+const MOVN = 2457862144          # 92800000
+const ADRP = 2415919104          # 90000000
+const ADR = 268435456            # 10000000
+const JUMP = 335544320           # 14000000
+const CALL = 2483027968          # 94000000
+const JUMP_IF = 1409286144       # 54000000
+const BLR = 3594452992           # D63F0000
+const BR = 3592355840            # D61F0000
+const RET = 3596551104           # D65F03C0
+const TST1 = 4064280607          # F240001F: tst x, 1
+const TST7 = 4064282655          # F240081F: tst x, 7
+const LDRB = 960495616           # 39400000
+const LDRW = 3107979264          # B9400000
+const LDRX = 4167067648          # F8606800: ldr x, [x, x]
+const STRX = 4162873344          # F8206800
+const LDRX8 = 4167071744         # F8607800: ldr x, [x, x, lsl 3]
+const STRX8 = 4162877440         # F8207800
+const ASR1 = 2470575104          # 9341FC00: asr x, x, 1
+const LSR = 2596283392           # 9AC02400: lsr x, x, x
+const MUL = 2600500224           # 9B007C00
+const SMULH = 2604694528         # 9B407C00
+const SDIV = 2596277248          # 9AC00C00
+const MSUB = 2600501248          # 9B008000
+const PUSH_X0 = 2847899616       # A9BF7FE0: stp x0, xzr, [sp, -16]!
+const PUSH_LR = 2847898623       # A9BF7BFF: stp xzr, x30, [sp, -16]!
+const POP_LR = 2831252479        # A8C17BFF: ldp xzr, x30, [sp], 16
+
+const BASE = 19
+const TABLE = 20
+const DEPTH = 28
+const SP = 31
+
+# --- the buffer: 64-bit words, filled from the low end ---
+
+words = []
+part = 0         # the word that is not full yet
+fill = 0         # its bits
+
+when put(v, bytes):
+    part = bit.bor(part, bit.shl(v, fill))
+    fill += 8 * bytes
+    if fill >= 64:
+        words.add(part)
+        fill -= 64
+        part = 0
+        if fill > 0: part = bit.shr(v, 8 * bytes - fill) end
+    end
+end
+
+when here(): return len(words) * 8 + bit.shr(fill, 3) end
+
+when align8():
+    if fill > 0: put(0, bit.shr(64 - fill, 3)) end
+end
+
+# Changes 4 bytes in words that are full.
+when patch32(at, v):
+    v = bit.band(v, 4294967295)
+    i = bit.shr(at, 3)
+    s = bit.band(at, 7) * 8
+    words[i] = bit.bor(bit.band(words[i], bit.bnot(bit.shl(4294967295, s))), bit.shl(v, s))
+    if s > 32:
+        low = bit.shl(1, s - 32) - 1
+        words[i + 1] = bit.bor(bit.band(words[i + 1], bit.bnot(low)), bit.shr(v, 64 - s))
+    end
+end
+
+# --- registers and conditions, by what they are for ---
+
+arm = false
+const A = 0      # results, first operand: rax x0
+const B = 1      # second operand: rcx x1
+const C = 2      # scratch: rdx x2
+V = 8            # a value to store: r8 x5
+ARGS = [7, 6, 2, 1, 8]
+
+const CC_O = 0
+const CC_B = 2
+const CC_AE = 3
+const CC_E = 4
+const CC_NE = 5
+const CC_BE = 6
+const CC_A = 7
+const CC_S = 8
+const CC_L = 12
+const CC_GE = 13
+const CC_LE = 14
+const CC_G = 15
+
+ARM_CC = [6, 7, 3, 2, 0, 1, 9, 8, 4, 5, 0, 0, 11, 10, 13, 12]
+
+# --- x86-64 instructions ---
+
+# op r, [base + disp]; base is not rsp or r12
+when mem(op, r, base, disp):
+    head = bit.bor(72 + bit.shr(r, 3) * 4 + bit.shr(base, 3), bit.bor(bit.shl(op, 8), bit.shl(bit.band(r, 7) * 8 + bit.band(base, 7), 16)))
+    if disp >= -128 and disp < 128:
+        put(bit.bor(head, bit.bor(4194304, bit.shl(bit.band(disp, 255), 24))), 4)
+    else:
+        put(bit.bor(head, bit.bor(8388608, bit.shl(bit.band(disp, 4294967295), 24))), 7)
+    end
+end
+
+# op r, [rsp + disp]
+when mem_sp(op, r, disp):
+    put(bit.bor(72 + bit.shr(r, 3) * 4, bit.bor(bit.shl(op, 8), bit.bor(bit.shl(bit.band(r, 7) * 8, 16), 612630528))), 4)
+    put(disp, 4)
+end
+
+# op r, [state + off]
+when mem_state(op, r, off):
+    disp = FAR + off - here() - 7
+    put(bit.bor(bit.bor(72 + bit.shr(r, 3) * 4, bit.shl(op, 8)), bit.bor(bit.shl(bit.band(r, 7) * 8 + 5, 16), bit.shl(disp, 24))), 7)
+end
+
+# op to, from; `to` is the r/m operand
+when regs(op, to, from):
+    put(bit.bor(72 + bit.shr(from, 3) * 4 + bit.shr(to, 3), bit.bor(bit.shl(op, 8), bit.shl(192 + bit.band(from, 7) * 8 + bit.band(to, 7), 16))), 3)
+end
+
+# op r, v: op is 0 add, 5 sub, 7 cmp
+when op_imm(op, r, v):
+    head = bit.bor(72 + bit.shr(r, 3), bit.shl(192 + op * 8 + bit.band(r, 7), 16))
+    if v >= -128 and v < 128:
+        put(bit.bor(head, bit.bor(33536, bit.shl(bit.band(v, 255), 24))), 4)
+    else:
+        put(bit.bor(head, bit.bor(33024, bit.shl(bit.band(v, 4294967295), 24))), 7)
+    end
+end
+
+# --- what a slot holds, as far as it is known ---
+
+acc = -1         # register A has the value of this slot, or -1
+gen = 1
+stamp = []       # `kint` counts where this is `gen`
+kint = []        # a tagged int
+cell = []        # the slot holds a cell
+waits = []       # a callee or receiver that waits in the slot: W_..., which one, and since when
+which = []
+since = []
+waiting = []     # the slots where one does
+
+const W_FN = 1
+const W_BUILTIN = 2
+const W_MODULE = 3       # these two are nowhere but here
+const W_FILE = 4
+const W_LOST = 5         # one of them, but not on every way here
+
+when wait(slot, kind, id, ip):
+    if waits[slot] != 0: consumed(slot) end
+    waits[slot] = kind
+    which[slot] = id
+    since[slot] = ip
+    waiting.add(slot)
+end
+
+when forget(slot):
+    if waits[slot] >= W_MODULE: waits[slot] = W_LOST else: consumed(slot) end
+end
+
+when consumed(slot):
+    waits[slot] = 0
+    i = len(waiting) - 1
+    while i >= 0:
+        if waiting[i] == slot:
+            waiting.remove(i)
+            return
+        end
+        i -= 1
+    end
+end
+
+# The slots of a window are read by the runtime.
+when check_window(first, count):
+    for each s in waiting:
+        if s >= first and s < first + count and waits[s] >= W_MODULE: stop("an imported file or module as a value") end
+    end
+end
+
+# --- moves ---
+
+when move(to, from):
+    if arm: put(MOV + bit.shl(from, 16) + to, 4) else: regs(137, to, from) end
+end
+
+when load_at(r, base, disp):
+    if arm: put(LDR + bit.shl(disp, 7) + bit.shl(base, 5) + r, 4) else: mem(139, r, base, disp) end
+end
+
+when store_at(r, base, disp):
+    if arm: put(STR + bit.shl(disp, 7) + bit.shl(base, 5) + r, 4) else: mem(137, r, base, disp) end
+end
+
+when load_slot(r, slot):
+    if arm: put(LDR + bit.shl(slot, 10) + 32 * BASE + r, 4) else: mem(139, r, 3, 8 * slot) end
+end
+
+when store_slot(r, slot):
+    if arm: put(STR + bit.shl(slot, 10) + 32 * BASE + r, 4) else: mem(137, r, 3, 8 * slot) end
+end
+
+when load(r, slot):
+    if acc == slot:
+        if r != A: move(r, A) end
+        return
+    end
+    if waits[slot] >= W_MODULE: stop("an imported file or module as a value") end
+    load_slot(r, slot)
+    if cell[slot]:
+        load_at(r, r, 8)
+        if r == A: acc = -1 end
+    elseif r == A:
+        acc = slot
+    end
+end
+
+# The result, which is in A.
+when store(slot):
+    if cell[slot]:
+        load_slot(C, slot)
+        store_at(A, C, 8)
+        acc = -1
+        return
+    end
+    if waits[slot] != 0: consumed(slot) end
+    store_slot(A, slot)
+    acc = slot
+    stamp[slot] = 0
+end
+
+# x16 = the page of a place in the state
+when page(off):
+    d = bit.shr(FAR + off, 12) - bit.shr(here(), 12)
+    put(ADRP + 16 + bit.shl(bit.band(d, 3), 29) + bit.shl(bit.shr(d, 2), 5), 4)
+end
+
+when load_state(r, off):
+    if arm:
+        page(off)
+        put(LDR + bit.shl(bit.band(off, 4095), 7) + 32 * 16 + r, 4)
+    else:
+        mem_state(139, r, off)
+    end
+end
+
+when store_state(r, off):
+    if arm:
+        page(off)
+        put(STR + bit.shl(bit.band(off, 4095), 7) + 32 * 16 + r, 4)
+    else:
+        mem_state(137, r, off)
+    end
+end
+
+# The address of a place in the state.
+when at_state(r, off):
+    if arm:
+        page(off)
+        put(ADDI + bit.shl(bit.band(off, 4095), 10) + 32 * 16 + r, 4)
+    else:
+        mem_state(141, r, off)
+    end
+end
+
+when at_slot(r, slot):
+    if arm: put(ADDI + bit.shl(8 * slot, 10) + 32 * BASE + r, 4) else: mem(141, r, 3, 8 * slot) end
+end
+
+when at_sp(r, disp):
+    if arm: put(ADDI + bit.shl(disp, 10) + 32 * SP + r, 4) else: mem_sp(141, r, disp) end
+end
+
+when load_sp(r, disp):
+    if arm: put(LDR + bit.shl(disp, 7) + 32 * SP + r, 4) else: mem_sp(139, r, disp) end
+end
+
+when store_sp(r, disp):
+    if arm: put(STR + bit.shl(disp, 7) + 32 * SP + r, 4) else: mem_sp(137, r, disp) end
+end
+
+when constant(r, v):
+    if arm:
+        if v < 0 and v >= -65536:
+            put(MOVN + bit.shl(bit.bnot(v), 5) + r, 4)
+            return
+        end
+        put(MOVZ + bit.shl(bit.band(v, 65535), 5) + r, 4)
+        i = 1
+        while i < 4:
+            w = bit.band(bit.shr(v, 16 * i), 65535)
+            if w != 0: put(MOVK + bit.shl(i, 21) + bit.shl(w, 5) + r, 4) end
+            i += 1
+        end
+    elseif v >= 0 and v < 2147483648:
+        # mov r32, v
+        if r > 7: put(65, 1) end
+        put(bit.bor(184 + bit.band(r, 7), bit.shl(v, 8)), 5)
+    elseif v < 0 and v >= -2147483648:
+        put(bit.bor(12633928 + bit.shr(r, 3) + bit.shl(bit.band(r, 7), 16), bit.shl(bit.band(v, 4294967295), 24)), 7)
+    else:
+        put(72 + bit.shr(r, 3) + 256 * (184 + bit.band(r, 7)), 2)
+        put(v, 8)
+    end
+end
+
+# A tagged word that is known now, without a use of A.
+when store_constant(slot, v):
+    if arm or v >= 2147483648 or v < -2147483648:
+        constant(C, v)
+        store_slot(C, slot)
+    else:
+        # mov qword [rbx + slot], v
+        if slot < 16:
+            put(bit.bor(4441928, bit.shl(8 * slot, 24)), 4)
+        else:
+            put(bit.bor(8636232, bit.shl(8 * slot, 24)), 7)
+        end
+        put(bit.band(v, 4294967295), 4)
+    end
+    if acc == slot: acc = -1 end
+    if waits[slot] != 0: consumed(slot) end
+    stamp[slot] = 0
+end
+
+# r = r + v
+when add_constant(r, v):
+    if not arm:
+        op_imm(0, r, v)
+    elseif v >= 0 and v < 4096:
+        put(ADDI + bit.shl(v, 10) + r * 33, 4)
+    elseif v < 0 and v > -4096:
+        put(SUBI + bit.shl(0 - v, 10) + r * 33, 4)
+    else:
+        constant(16, v)
+        put(ADD + bit.shl(16, 16) + r * 33, 4)
+    end
+end
+
+when compare(a, b):
+    if arm: put(SUBS + bit.shl(b, 16) + bit.shl(a, 5) + 31, 4) else: regs(57, a, b) end
+end
+
+when compare_constant(r, v):
+    if not arm:
+        op_imm(7, r, v)
+    elseif v >= 0 and v < 4096:
+        put(4043309056 + bit.shl(v, 10) + bit.shl(r, 5) + 31, 4)
+    else:
+        constant(16, v)
+        compare(r, 16)
+    end
+end
+
+when test_zero(r):
+    if arm: put(4043309056 + bit.shl(r, 5) + 31, 4) else: regs(133, r, r) end
+end
+
+# --- jumps ---
+
+# A jump whose distance comes later; gives its place.
+when jump():
+    if arm:
+        put(JUMP, 4)
+    else:
+        put(233, 5)
+    end
+    return here() - 4
+end
+
+when jump_if(cc):
+    if arm:
+        put(JUMP_IF + ARM_CC[cc], 4)
+    else:
+        put(32783 + bit.shl(cc, 8), 6)
+    end
+    return here() - 4
+end
+
+when land(at, to):
+    if not arm:
+        patch32(at, to - at - 4)
+        return
+    end
+    i = bit.shr(at, 3)
+    s = bit.band(at, 4) * 8
+    w = bit.band(bit.shr(words[i], s), 4294967295)
+    d = to - at
+    if bit.shr(w, 26) == 5 or bit.shr(w, 26) == 37:
+        w += bit.band(bit.shr(d, 2), 67108863)
+    elseif bit.shr(w, 24) == 16:
+        # adr
+        if d >= 1048576: stop("a function is too long") end
+        w += bit.shl(bit.shr(d, 2), 5)
+    else:
+        if d >= 1048576 or d < -1048576: stop("a function is too long") end
+        w += bit.shl(bit.band(bit.shr(d, 2), 524287), 5)
+    end
+    patch32(at, w)
+end
+
+when jump_back(to):
+    if arm:
+        put(JUMP + bit.band(bit.shr(to - here(), 2), 67108863), 4)
+    else:
+        put(bit.bor(233, bit.shl(bit.band(to - here() - 5, 4294967295), 8)), 5)
+    end
+end
+
+# --- calls and the table of lines ---
+
+lines = []       # for each call: its return address, its line, and what is on the machine's stack
+line = 0
+sp = 0           # words on the machine's stack
+
+when note_call():
+    lines.add(bit.bor(bit.shl(here(), 32), line * 512 + bit.shr(sp, 1)))
+end
+
+# A function of the table.
+when call(k):
+    if arm:
+        put(LDR + bit.shl(k, 10) + 32 * TABLE + 16, 4)
+        put(BLR + 32 * 16, 4)
+    elseif k < 32:
+        # call [r14 + ...]
+        put(bit.bor(5701441, bit.shl(bit.band(8 * k - NEAR, 255), 24)), 4)
+    else:
+        put(bit.bor(9895745, bit.shl(8 * k - NEAR, 24)), 7)
+    end
+    note_call()
+    acc = -1
+end
+
+# Code of this object at a known place.
+when call_here(to):
+    if arm:
+        put(CALL + bit.band(bit.shr(to - here(), 2), 67108863), 4)
+    else:
+        put(bit.bor(232, bit.shl(bit.band(to - here() - 5, 4294967295), 8)), 5)
+    end
+    note_call()
+    acc = -1
+end
+
+# A shared piece of code: it puts A and B where the function wants them.
+when thunk(k, count, more = none):
+    at = here()
+    if count == 3: move(2, V) end
+    if arm:
+        n = count
+        if more is not none:
+            constant(n, more)
+            n += 1
+        end
+        constant(n, HIDDEN_LINE)
+        put(LDR + bit.shl(k, 10) + 32 * TABLE + 16, 4)
+        put(BR + 32 * 16, 4)
+    else:
+        if count > 1: move(6, 1) end
+        move(7, 0)
+        n = count
+        if more is not none:
+            constant(ARGS[n], more)
+            n += 1
+        end
+        constant(ARGS[n], HIDDEN_LINE)
+        put(bit.bor(10944321, bit.shl(bit.band(8 * k - NEAR, 4294967295), 24)), 7)
+    end
+    return at
+end
+
+# --- the object ---
+
+T = {}           # places in the table
+prog = none
+state = 0        # bytes of state used so far
+texts = {}       # text -> its place in the state
+text_places = []  # places and texts of its text objects
+text_values = []
+number_table = []
+const_at = []    # per constant: its place in the state, or 0
+refs = {}        # names of imported files: "import name" -> its place in the state
+ref_table = []
+imports = []
+function_at = [] # per function: its code
+static_at = []   # its function object in the state, or 0
+fn_jumps = []    # calls of functions whose place is not known yet: place, function
+
+# About the globals.
+gkind = []       # W_... when it is set once, to that
+gid = []
+own_range = false # the file sets the name `range`
+gflag = []       # place of the flag of a constant that may be set twice, or 0
+
+# Shared pieces of code.
+t_arith = []
+t_cmp = []
+t_eq = 0
+t_truthy = 0
+t_index = 0
+t_index_set = 0
+t_append = 0
+t_deep = 0
+t_neg = 0
+t_in = 0
+
+when text_at(t):
+    at = texts.get(t)
+    if at is not none: return at end
+    at = state
+    state += 48
+    texts[t] = at
+    text_places.add(at)
+    text_values.add(t)
+    return at
+end
+
+when place(count):
+    at = state
+    state += 8 * count
+    return at
+end
+
+when static_function(id):
+    if static_at[id] == 0: static_at[id] = place(3) end
+    return static_at[id]
+end
+
+# --- code out of the way, after the function ---
+
+stub_kind = []
+stub_back = []   # where it goes on
+stub_line = []
+stub_sp = []
+stub_x = []
+stub_y = []
+stub_z = []
+to_stub = []     # jumps to them: place, stub
+
+const S_CALL = 0         # calls code of this object with A and B; x: where, y: constant for B, or 0
+const S_BOOL = 1         # the same, and makes a bool of the result
+const S_BRANCH = 2       # the same, and goes to z when the result is false (or true: -1 - z)
+const S_UNSET = 3        # a global that is not set; x
+const S_FIELD = 4        # x: name, y: what it remembers
+const S_FIELD_SET = 5
+const S_METHOD = 6       # x: name, y: what it remembers, z: list [window, what, library]
+const S_CALL_ANY = 7     # x: window, y: arguments
+const S_NO_REF = 8       # x: name, y: 1 for a call
+const S_LEAVE = 9        # the end of a loop; x: where to go
+const S_BOX = 10
+const S_CAUGHT = 11      # the start of a catch block; x: global?, y: slot, z: where to go
+const S_CONST = 12       # x: global, y: 1 for a second definition
+const S_ASSERT = 13      # x: message slot or -1
+const S_LEN = 14
+const S_DIVIDE = 15
+const S_TABLE = 16       # calls a function of the table with A and B
+const S_LIST_CALL = 17   # a method after all: x, y, z as for S_METHOD
+
+when stub(kind, x = 0, y = 0, z = 0):
+    stub_kind.add(kind)
+    stub_back.add(0)
+    stub_line.add(line)
+    stub_sp.add(sp)
+    stub_x.add(x)
+    stub_y.add(y)
+    stub_z.add(z)
+    return len(stub_kind) - 1
+end
+
+when away_if(cc, s):
+    to_stub.add(jump_if(cc))
+    to_stub.add(s)
+end
+
+when back_here(s): stub_back[s] = here() end
+
+# Goes to the stub unless A, B or both hold a small int.
+when need_int(r, s):
+    if arm:
+        put(TST1 + 32 * r, 4)
+    elseif r == A:
+        put(424, 2)                  # test al, 1
+    else:
+        put(115190, 3)                # test cl, 1
+    end
+    away_if(CC_E, s)
+end
+
+when need_ints(s):
+    if arm:
+        put(AND + bit.shl(B, 16) + 32 * A + C, 4)
+        put(TST1 + 32 * C, 4)
+    else:
+        put(495840185664137, 7)        # mov edx, eax; and edx, ecx; test dl, 1
+    end
+    away_if(CC_E, s)
+end
+
+# Unless A holds the address of an object.
+when need_object(s):
+    if arm: put(TST7, 4) else: put(1960, 2) end
+    away_if(CC_NE, s)
+end
+
+# Unless the object at A is a list; all lists here have elements of any kind.
+when need_list(s):
+    if arm:
+        put(LDRW + 32 * A + C, 4)
+        compare_constant(C, K_LIST)
+    else:
+        put(276611, 3)                # cmp dword [rax], 4
+    end
+    away_if(CC_NE, s)
+end
+
+# A bool from the flags, tagged.
+when bool_of(cc):
+    if arm:
+        put(2594113504 + bit.shl(bit.bxor(ARM_CC[cc], 1), 12) + A, 4)     # cset x0
+        tag_bool()
+    else:
+        put(12619791 + bit.shl(cc, 8), 3)       # setcc al
+        put(12629519, 3)                        # movzx eax, al
+        tag_bool()
+    end
+end
+
+# 0 or 1 in A
+when tag_bool():
+    if arm:
+        put(MOVZ + bit.shl(T_FALSE, 5) + C, 4)
+        put(ADD + bit.shl(A, 16) + bit.shl(3, 10) + 32 * C + A, 4)
+    else:
+        put(80614821192, 8)              # lea rax, [rax * 8 + 18]
+    end
+end
+
+when tag_int():
+    if arm:
+        put(ADD + 33 * A, 4)
+        put(ADDI + 1024 + 33 * A, 4)
+    else:
+        put(4299459912, 5)                    # lea rax, [rax + rax + 1]
+    end
+end
+
+# --- one function ---
+
+code = []
+fixes = []       # jumps to instructions: place, instruction
+at_ip = []       # where an instruction starts that is jumped to
+lead = []        # 0, or 1 + the first instruction that jumps here
+is_last = []     # 1 for a jump whose register nothing reads after it
+nest_at = []     # what is on the machine's stack there, or -1
+nest = 1         # what is on the machine's stack: 3 bits each, the newest lowest, below a 1
+own_sp = 0       # words that the function itself keeps there
+is_entry = false
+fresh = 0        # the first slot after the function's own
+data_fixes = []  # addresses of words after the function: place, list
+
+const N_ITER = 1
+const N_REPEAT = 2
+const N_RANGE = 3
+const N_TRY = 4
+const TRY_WORDS = 6
+
+when words_of(kind):
+    if kind == N_TRY: return TRY_WORDS end
+    return 2
+end
+
+when stack_of(n):
+    out = own_sp
+    while n > 1:
+        out += words_of(bit.band(n, 7))
+        n = bit.shr(n, 3)
+    end
+    return out
+end
+
+when push_nest(kind):
+    if nest >= 72057594037927936: stop("too many loops in each other") end
+    nest = nest * 8 + kind
+end
+
+when pop_stack(count):
+    if count == 0: return end
+    if not arm:
+        op_imm(0, 4, 8 * count)
+    elseif count > 0:
+        put(ADDI + bit.shl(8 * count, 10) + 33 * SP, 4)
+    else:
+        put(SUBI + bit.shl(-8 * count, 10) + 33 * SP, 4)
+    end
+end
+
+when goto(at, ip):
+    fixes.add(at)
+    fixes.add(ip)
+    if nest_at[ip] < 0: nest_at[ip] = nest end
+end
+
+# Goes to instruction `to` when the condition is false, or true with `if_true`.
+when branch_flags(cc, if_true, to):
+    if not if_true: cc = bit.bxor(cc, 1) end
+    goto(jump_if(cc), to)
+end
+
+when signed_target(if_true, to):
+    if nest_at[to] < 0: nest_at[to] = nest end
+    if if_true: return -1 - to end
+    return to
+end
+
+# The jump right after instruction `ip` that is all that uses register r, or 0.
+when next_jump(ip, r):
+    if lead[ip] != 0: return 0 end
+    w = code[ip]
+    op = bit.band(w, 255)
+    if op != 51 and op != 52: return 0 end
+    if is_last[ip] == 0 or bit.shr(w, 8) != r: return 0 end
+    return op
+end
+
+# After a comparison: a jump, or a bool in slot a. Gives how many words it used up.
+when conclude(cc, ip, a, k, y):
+    op = next_jump(ip, a)
+    if op != 0:
+        s = stub(S_BRANCH, k, y, signed_target(op == 52, code[ip + 1]))
+        return [s, op]
+    end
+    return none
+end
+
+when prepare(f, id):
+    code = f.code
+    n = len(code)
+    while len(lead) <= n:
+        lead.add(0)
+        is_last.add(0)
+        nest_at.add(-1)
+        at_ip.add(0)
+    end
+    i = 0
+    while i <= n:
+        lead[i] = 0
+        is_last[i] = 0
+        nest_at[i] = -1
+        i += 1
+    end
+    for each at in f.last_uses: is_last[at] = 1 end
+    ip = 0
+    captures = false
+    while ip < n:
+        op = bit.band(code[ip], 255)
+        if op >= 50:
+            if op <= 56 or op == 65:
+                to = code[ip + 1]
+                if to <= ip:
+                    lead[to] = 1
+                elseif lead[to] == 0:
+                    lead[to] = ip + 1
+                end
+            elseif op == 63:
+                for each uv in prog.funcs[code[ip + 1]].upvalues:
+                    if uv.is_local:
+                        cell[uv.index] = true
+                        captures = true
+                    end
+                end
+            end
+            ip += 2
+        else:
+            ip += 1
+        end
+    end
+    return captures
+end
+
+when function(id):
+    f = prog.funcs[id]
+    is_entry = id == prog.entry_func
+    captures = prepare(f, id)
+    stub_kind.clear()
+    stub_back.clear()
+    stub_line.clear()
+    stub_sp.clear()
+    stub_x.clear()
+    stub_y.clear()
+    stub_z.clear()
+    to_stub.clear()
+    fixes.clear()
+    data_fixes.clear()
+    acc = -1
+    gen += 1
+    nest = 1
+    own_sp = 0
+    sp = 0
+    fresh = f.max_regs
+    line = f.spans[0].line
+    params = len(f.params)
+
+    # The word in front of the code tells where its record is.
+    align8()
+    record = here()
+    put(record, 8)
+    put(id, 8)
+    put(text_at(f.name), 8)
+    put(params, 8)
+    for each p in f.params:
+        w = text_at(p.name)
+        if p.has_default: w += 4294967296 end
+        put(w, 8)
+    end
+    put(params + bit.shl(here() + 8 - record, 32), 8)
+    function_at[id] = here()
+
+    if not is_entry:
+        if arm:
+            put(PUSH_LR, 4)
+            put(4043310080 + 33 * DEPTH, 4)       # subs x28, x28, 1
+            put(JUMP_IF + 5 + 2 * 32, 4)          # b.pl over the next
+            put(JUMP + bit.band(bit.shr(t_deep - here(), 2), 67108863), 4)
+        else:
+            put(13631305, 3)                      # dec r15
+            put(bit.bor(34831, bit.shl(bit.band(t_deep - here() - 6, 4294967295), 16)), 6)
+        end
+    elseif arm:
+        put(PUSH_LR, 4)
+    end
+    if len(f.upvalues) > 0:
+        # This function's own object, for what it captured.
+        if arm: put(PUSH_X0, 4) else: put(20560, 2) end
+        own_sp = 2
+        sp = 2
+    end
+    locals = f.locals
+    i = 0
+    while i < locals:
+        if cell[i]:
+            if i < params: load_slot(ARGS[0], i) else: constant(ARGS[0], T_NONE) end
+            call(T.rt_k_cell)
+            store_slot(A, i)
+        elseif i >= params:
+            store_constant(i, T_NONE)
+        end
+        i += 1
+    end
+    acc = -1
+
+    body(f, id)
+
+    if len(waiting) > 0:
+        for each s in waiting.slice(0): consumed(s) end
+    end
+    stubs()
+    align8()
+    # What the function says about its named calls stands after it.
+    i = 0
+    while i < len(data_fixes):
+        land(data_fixes[i], here())
+        for each w in data_fixes[i + 1]: put(w, 8) end
+        i += 2
+    end
+    i = 0
+    n = len(fixes)
+    while i < n:
+        land(fixes[i], at_ip[fixes[i + 1]])
+        i += 2
+    end
+    if captures:
+        i = 0
+        while i < locals:
+            cell[i] = false
+            i += 1
+        end
+    end
+end
+
+when stubs():
+    i = 0
+    # Stubs make no stubs, but a catch block can make one for a constant.
+    while i < len(stub_kind):
+        k = stub_kind[i]
+        x = stub_x[i]
+        y = stub_y[i]
+        z = stub_z[i]
+        back = stub_back[i]
+        line = stub_line[i]
+        sp = stub_sp[i]
+        acc = -1
+        stub_back[i] = here()
+        if k <= S_BRANCH:
+            if y != 0: constant(B, y) end
+            call_here(x)
+            if k == S_BOOL:
+                tag_bool()
+                if z == 1: flip_bool() end
+            elseif k == S_BRANCH:
+                test_zero(A)
+                if z >= 0:
+                    fixes.add(jump_if(CC_E))
+                    fixes.add(z)
+                else:
+                    fixes.add(jump_if(CC_NE))
+                    fixes.add(-1 - z)
+                end
+            end
+            jump_back(back)
+        elseif k == S_UNSET:
+            at_state(ARGS[0], 0)
+            constant(ARGS[1], x)
+            constant(ARGS[2], HIDDEN_LINE)
+            call(T.rt_k_unset)
+        elseif k == S_FIELD:
+            if not arm: move(7, 0) end
+            at_state(ARGS[1], x)
+            at_state(ARGS[2], y)
+            call(T.rt_k_field)
+            jump_back(back)
+        elseif k == S_FIELD_SET:
+            if arm: move(2, V) else: move(7, 0) end
+            if not arm: move(2, V) end
+            at_state(ARGS[1], x)
+            at_state(ARGS[3], y)
+            call(T.rt_k_field_set)
+            jump_back(back)
+        elseif k == S_METHOD:
+            slow_method(x, y, z)
+            jump_back(back)
+        elseif k == S_LIST_CALL:
+            s = i
+            window = bit.band(z, 255)
+            if arm: put(LDR + 32 * A + C, 4) else: put(1084232, 3) end        # mov rdx, [rax]
+            skip = kept_call(C, y, window)
+            jump_back(back)
+            for each at in skip: patch_here(at) end
+            slow_method(x, y, z)
+            jump_back(back)
+        elseif k == S_CALL_ANY:
+            at_slot(ARGS[0], x)
+            constant(ARGS[1], y)
+            if z == 0:
+                constant(ARGS[2], HIDDEN_LINE)
+                call(T.rt_k_call)
+            else:
+                at_state(ARGS[2], z)
+                constant(ARGS[3], HIDDEN_LINE)
+                call(T.rt_k_call_of)
+            end
+            jump_back(back)
+        elseif k == S_NO_REF:
+            at_state(ARGS[0], x)
+            constant(ARGS[1], y)
+            constant(ARGS[2], HIDDEN_LINE)
+            call(T.rt_k_no_ref)
+        elseif k == S_LEAVE:
+            pop_stack(2)
+            fixes.add(jump())
+            fixes.add(x)
+        elseif k == S_BOX:
+            if not arm: move(7, 0) end
+            call(T.rt_box_int)
+            jump_back(back)
+        elseif k == S_CAUGHT:
+            if arm:
+                load_sp(BASE, 32)
+                load_sp(TABLE, 40)
+            else:
+                load_sp(3, 32)
+                load_sp(14, 40)
+            end
+            pop_stack(TRY_WORDS)
+            call(T.rt_caught)
+            store_to(x, y)
+            fixes.add(jump())
+            fixes.add(z)
+        elseif k == S_CONST:
+            at_state(ARGS[0], 0)
+            constant(ARGS[1], x)
+            constant(ARGS[2], y)
+            constant(ARGS[3], HIDDEN_LINE)
+            call(T.rt_k_const)
+        elseif k == S_ASSERT:
+            call_here(t_truthy)
+            test_zero(A)
+            to_stub.add(jump_if(CC_NE))
+            to_stub.add(-1 - back)
+            if x < 0:
+                at_state(ARGS[0], text_at("Assertion failed"))
+                constant(ARGS[1], HIDDEN_LINE)
+                call(T.rt_raise)
+            else:
+                load(ARGS[0], x)
+                constant(ARGS[1], HIDDEN_LINE)
+                call(T.rt_raise_any)
+            end
+        elseif k == S_LEN:
+            if not arm: move(7, 0) end
+            constant(ARGS[1], HIDDEN_LINE)
+            call(T.rt_len)
+            tag_int()
+            jump_back(back)
+        elseif k == S_DIVIDE:
+            move(0, 6)
+            move(1, 7)
+            call_here(x)
+            jump_back(back)
+        else:
+            if not arm:
+                move(7, 0)
+                move(6, 1)
+            end
+            call(x)
+            jump_back(back)
+        end
+        i += 1
+    end
+    align8()
+    i = 0
+    n = len(to_stub)
+    while i < n:
+        s = to_stub[i + 1]
+        if s >= 0: land(to_stub[i], stub_back[s]) else: land(to_stub[i], -1 - s) end
+        i += 2
+    end
+end
+
+pending = []
+
+# Lets the jump at `at` go to this place. Its word may not be full yet.
+when patch_here(at):
+    pending.add(at)
+    pending.add(here())
+end
+
+when slow_method(name, kept, z):
+    window = bit.band(z, 255)
+    at_slot(ARGS[0], window)
+    constant(ARGS[1], bit.band(bit.shr(z, 8), 65535))
+    at_state(ARGS[2], name)
+    at_state(ARGS[3], kept)
+    constant(ARGS[4], bit.shr(z, 32))
+    call(T.rt_k_method)
+end
+
+# The method that was found the last time, when register r has the same header now.
+# Gives the jumps for the other case.
+when kept_call(r, kept, window):
+    if arm:
+        load_state(3, kept)
+        compare(r, 3)
+        other = jump_if(CC_NE)
+        load_state(16 + 1, kept + 8)
+        if window > 0: put(ADDI + bit.shl(8 * window, 10) + 33 * BASE, 4) end
+        put(BLR + 32 * 17, 4)
+        note_call()
+        if window > 0: put(SUBI + bit.shl(8 * window, 10) + 33 * BASE, 4) end
+    else:
+        mem_state(59, r, kept)                  # cmp r, [state + kept]
+        other = jump_if(CC_NE)
+        if window > 0: op_imm(0, 3, 8 * window) end
+        put(bit.bor(5631, bit.shl(FAR + kept + 8 - here() - 6, 16)), 6)
+        note_call()
+        if window > 0: op_imm(5, 3, 8 * window) end
+    end
+    acc = -1
+    return [other]
+end
+
+when flip_bool():
+    if arm: put(3531407360 + 33 * A, 4) else: put(149979976, 4) end       # xor rax, 8
+end
+
+# Keeps A in a global or a slot.
+when store_to(is_global, slot):
+    if is_global == 0:
+        store(slot)
+        return
+    end
+    if gflag[slot] != 0:
+        load_state(C, gflag[slot])
+        test_zero(C)
+        away_if(CC_NE, stub(S_CONST, slot, 0))
+    end
+    store_state(A, 8 * (GLOBALS + slot))
+end
+
+# --- instructions ---
+
+when branch_truth(slot, if_true, to):
+    load(A, slot)
+    s = stub(S_BRANCH, t_truthy, 0, signed_target(if_true, to))
+    first = T_FALSE
+    if if_true: first = T_TRUE end
+    compare_constant(A, first)
+    goto(jump_if(CC_E), to)
+    compare_constant(A, T_FALSE + T_TRUE - first)
+    away_if(CC_NE, s)
+    back_here(s)
+    acc = -1
+end
+
+# a = b + y and so on; `y` is a tagged int that is known, or 0 and slot c has the value.
+when arithmetic(op, a, b, c, y):
+    load(A, b)
+    if y == 0: load(B, c) end
+    s = stub(S_CALL, t_arith[op - 18], y)
+    if op == 23:
+        # powers are rare
+        if y != 0: constant(B, y) end
+        call_here(t_arith[5])
+        store(a)
+        back_here(s)
+        return
+    end
+    if op >= 21:
+        if y != 0: constant(B, y) end
+        divide(op, s)
+        store(a)
+        return
+    end
+    if y == 0: need_ints(s) else: need_int(A, s) end
+    if op == 18:
+        if y != 0:
+            move(C, A)
+            if arm:
+                constant(16, y - 1)
+                put(ADDS + bit.shl(16, 16) + 33 * C, 4)
+            else:
+                op_imm(0, C, y - 1)
+            end
+        elseif arm:
+            put(SUBI + 1024 + 32 * A + C, 4)
+            put(ADDS + bit.shl(B, 16) + 33 * C, 4)
+        else:
+            put(56859358328294728, 7)            # lea rdx, [rax - 1]; add rdx, rcx
+        end
+        away_if(CC_O, s)
+        move(A, C)
+    elseif op == 19:
+        if y != 0:
+            move(C, A)
+            if arm:
+                constant(16, y - 1)
+                put(SUBS + bit.shl(16, 16) + 33 * C, 4)
+            else:
+                op_imm(5, C, y - 1)
+            end
+            away_if(CC_O, s)
+            move(A, C)
+        else:
+            if arm:
+                put(SUBS + bit.shl(B, 16) + 32 * A + C, 4)
+            else:
+                put(222278663178568, 6)          # mov rdx, rax; sub rdx, rcx
+            end
+            away_if(CC_O, s)
+            if arm: put(ADDI + 1024 + 32 * C + A, 4) else: put(21138760, 4) end
+        end
+    else:
+        if y != 0: constant(B, y) end
+        if arm:
+            put(SUBI + 1024 + 32 * A + C, 4)
+            put(ASR1 + 32 * B + 3, 4)
+            put(MUL + bit.shl(3, 16) + 32 * C + 4, 4)
+            put(SMULH + bit.shl(3, 16) + 32 * C + 6, 4)
+            put(3951361247, 4)                  # cmp x6, x4, asr 63
+            away_if(CC_NE, s)
+            put(ADDI + 1024 + 32 * 4 + A, 4)
+        else:
+            put(58134791816514888, 7)            # lea rdx, [rax - 1]; mov rsi, rcx
+            put(60428125200109896, 7)            # sar rsi, 1; imul rdx, rsi
+            away_if(CC_O, s)
+            put(21138760, 4)                  # lea rax, [rdx + 1]
+        end
+    end
+    back_here(s)
+    store(a)
+end
+
+when divide(op, s):
+    need_ints(s)
+    if arm:
+        put(ASR1 + 32 * A + C, 4)
+        put(ASR1 + 32 * B + 3, 4)
+        put(ADDI + 1024 + 32 * 3 + 4, 4)
+        compare_constant(4, 1)
+        away_if(CC_BE, s)
+        put(SDIV + bit.shl(3, 16) + 32 * C + 4, 4)
+        put(MSUB + bit.shl(3, 16) + bit.shl(C, 10) + 32 * 4 + 3, 4)
+        if op == 21:
+            test_zero(3)
+            away_if(CC_NE, s)
+            move(A, 4)
+        else:
+            move(A, 3)
+        end
+        tag_int()
+    else:
+        # Both fit in 32 bits and the second is not 0: the short division is much faster.
+        put(222141224225096, 6)                  # mov rdx, rax; or rdx, rcx
+        put(552255816, 4)                      # shr rdx, 32
+        away_if(CC_NE, s)
+        put(129411, 3)                        # cmp ecx, 1
+        away_if(CC_E, s)
+        put(228188538440008, 6)                  # mov rsi, rax; mov rdi, rcx
+        put(3922847953, 4)                      # shr eax, 1; shr ecx, 1
+        put(4059550257, 4)                      # xor edx, edx; div ecx
+        if op == 21:
+            put(53893, 2)                      # test edx, edx
+            z = stub(S_DIVIDE, t_arith[3])
+            away_if(CC_NE, z)
+            tag_int()
+            back_here(z)
+        else:
+            put(4601449800, 5)                # lea rax, [rdx + rdx + 1]
+        end
+    end
+    back_here(s)
+end
+
+COMPARE_CC = [CC_E, CC_NE, CC_L, CC_G, CC_LE, CC_GE]
+COMPARE_OP = [0, 0, 0, 2, 1, 3]
+
+# Gives how many words of the code it did.
+when comparison(op, ip, a, b, c, y):
+    load(A, b)
+    if y == 0: load(B, c) end
+    cc = COMPARE_CC[op - 24]
+    k = t_eq
+    if op > 25: k = t_cmp[COMPARE_OP[op - 24]] end
+    next = next_jump(ip + 1, a)
+    s = 0
+    to = 0
+    if next != 0:
+        to = code[ip + 2]
+        if_true = next == 52
+        # What `!=` calls tells whether they are equal.
+        s = stub(S_BRANCH, k, y, signed_target(if_true != (op == 25), to))
+    else:
+        z = 0
+        if op == 25: z = 1 end
+        s = stub(S_BOOL, k, y, z)
+    end
+    if y == 0:
+        need_ints(s)
+        compare(A, B)
+    else:
+        need_int(A, s)
+        compare_constant(A, y)
+    end
+    if next != 0:
+        branch_flags(cc, next == 52, to)
+        back_here(s)
+        acc = -1
+        return 3
+    end
+    bool_of(cc)
+    back_here(s)
+    store(a)
+    return 1
+end
+
+when return_from():
+    pop_stack(sp)
+    if arm:
+        if not is_entry: put(ADDI + 1024 + 33 * DEPTH, 4) end
+        put(POP_LR, 4)
+        put(RET, 4)
+    elseif is_entry:
+        put(195, 1)
+    else:
+        put(3284664137, 4)                      # inc r15; ret
+    end
+end
+
+when load_constant(a, i):
+    k = prog.consts[i]
+    kind = k.kind
+    if kind == "Text":
+        at_state(A, text_at(k.value))
+        store(a)
+    elseif kind == "Int":
+        v = k.value
+        if v >= -4611686018427387904 and v < 4611686018427387904:
+            immediate(a, 2 * v + 1)
+        else:
+            boxed(a, i, K_INT, v)
+        end
+    elseif kind == "Float":
+        boxed(a, i, K_FLOAT, k.value)
+    elseif kind == "Bool":
+        v = T_FALSE
+        if k.value: v = T_TRUE end
+        immediate(a, v)
+    elseif kind == "Fn":
+        at_state(A, static_function(k.value))
+        store(a)
+    else:
+        immediate(a, T_NONE)
+    end
+end
+
+when immediate(a, v):
+    if cell[a]:
+        constant(A, v)
+        store(a)
+        return
+    end
+    store_constant(a, v)
+    if bit.band(v, 1) == 1 and v < 1073741824 and v > -1073741824:
+        kint[a] = v
+        stamp[a] = gen
+    end
+end
+
+when boxed(a, i, kind, v):
+    if const_at[i] == 0:
+        const_at[i] = place(2)
+        number_table.add(const_at[i] + bit.shl(kind, 32))
+        number_table.add(bit.bor(v, 0))
+    end
+    at_state(A, const_at[i])
+    store(a)
+end
+
+when load_global(a, g, ip):
+    load_state(A, 8 * (GLOBALS + g))
+    acc = -1
+    kind = gkind[g]
+    if g > 5:
+        test_zero(A)
+        away_if(CC_E, stub(S_UNSET, g))
+    end
+    if kind >= W_MODULE:
+        wait(a, kind, gid[g], ip)
+        return
+    end
+    store(a)
+    if kind != 0: wait(a, kind, gid[g], ip) end
+end
+
+# --- calls ---
+
+when call_window(window, argc, ip, of = 0):
+    kind = waits[window]
+    id = which[window]
+    check_window(window + 1, argc)
+    if kind != 0 and kind < W_MODULE: consumed(window) end
+    if kind == W_FN:
+        f = prog.funcs[id]
+        many = len(f.params)
+        good = argc <= many
+        i = argc
+        while i < many:
+            if not f.params[i].has_default: good = false end
+            i += 1
+        end
+        if good:
+            i = argc
+            while i < many:
+                store_constant(window + 1 + i, T_UNSET)
+                i += 1
+            end
+            shift(window + 1)
+            if function_at[id] != 0:
+                call_here(function_at[id])
+            else:
+                if arm: put(CALL, 4) else: put(232, 5) end
+                fn_jumps.add(here() - 4)
+                fn_jumps.add(id)
+                note_call()
+                acc = -1
+            end
+            shift(0 - window - 1)
+            return
+        end
+    elseif kind == W_BUILTIN:
+        call_builtin(id, window, argc)
+        return
+    end
+    load(A, window)
+    s = stub(S_CALL_ANY, window, argc, of)
+    need_object(s)
+    if arm:
+        put(LDRB + 32 * A + C, 4)
+        compare_constant(C, K_FN)
+        away_if(CC_NE, s)
+        put(LDR + 1024 + 32 * A + 17, 4)        # ldr x17, [x0, 8]
+        put(2019524608 + 32 * 17 + C, 4)        # ldurh w2, [x17, -8]
+        compare_constant(C, argc)
+    else:
+        put(473216, 3)                        # cmp byte [rax], 7
+        away_if(CC_NE, s)
+        put(138971976, 4)                      # mov rcx, [rax + 8]
+        put(4168712550 + bit.shl(argc, 32), 6)  # cmp word [rcx - 8], argc
+    end
+    away_if(CC_NE, s)
+    shift(window + 1)
+    if arm: put(BLR + 32 * 17, 4) else: put(53759, 2) end
+    note_call()
+    shift(0 - window - 1)
+    back_here(s)
+    acc = -1
+end
+
+# Moves the base of the function's slots.
+when shift(slots):
+    if slots == 0: return end
+    if arm:
+        if slots > 0: put(ADDI + bit.shl(8 * slots, 10) + 33 * BASE, 4) else: put(SUBI + bit.shl(-8 * slots, 10) + 33 * BASE, 4) end
+    elseif slots > 0:
+        op_imm(0, 3, 8 * slots)
+    else:
+        op_imm(5, 3, -8 * slots)
+    end
+end
+
+when raise_text(t):
+    at_state(ARGS[0], text_at(t))
+    constant(ARGS[1], HIDDEN_LINE)
+    call(T.rt_raise)
+end
+
+when call_builtin(id, window, n):
+    if id == 4:
+        if n < 1 or n > 2:
+            raise_text("range() expected 1 or 2 arguments, got {n}")
+            return
+        end
+        load(ARGS[0], window + 1)
+        if n == 2: load(ARGS[1], window + 2) end
+        if n == 1: call(T.b_range_1) else: call(T.b_range_2) end
+        return
+    end
+    if id == 5:
+        if n > 1:
+            raise_text("input() expected 0 or 1 argument(s), got {n}")
+            return
+        end
+        if n == 1: load(ARGS[0], window + 1) else: constant(ARGS[0], T_UNSET) end
+        constant(ARGS[1], HIDDEN_LINE)
+        call(T.rt_input)
+        return
+    end
+    if n != 1:
+        raise_text("'{codegen.BUILTIN_NAMES[id]}' expected 1 argument(s), got {n}")
+        return
+    end
+    if id == 0:
+        load(A, window + 1)
+        length()
+        return
+    end
+    load(ARGS[0], window + 1)
+    if id == 1:
+        call(T.rt_type_of)
+    elseif id == 2:
+        call(T.rt_text_of)
+    else:
+        constant(ARGS[1], HIDDEN_LINE)
+        call(T.rt_num)
+    end
+end
+
+# A = len(A)
+when length():
+    s = stub(S_LEN)
+    need_object(s)
+    need_list(s)
+    load_at(A, A, 8)
+    tag_int()
+    back_here(s)
+    acc = -1
+end
+
+when call_method(ip, a, argc, c, k):
+    name = prog.consts[k].value
+    check_window(a + 1, argc)
+    kind = waits[a]
+    id = which[a]
+    if kind == W_MODULE:
+        consumed(a)
+        module_call("{infer.MODULES[id]}.{name}", name, a, argc)
+        store(c)
+        return
+    end
+    if kind == W_FILE:
+        consumed(a)
+        if name in ["len", "keys", "values", "has", "get", "remove"]: stop("'{name}' on an imported file") end
+        load_state(A, reference(id, name))
+        acc = -1
+        test_zero(A)
+        away_if(CC_E, stub(S_NO_REF, text_at(name), 1))
+        store(a)
+        call_window(a, argc, ip, text_at(name))
+        store(c)
+        return
+    end
+    if kind != 0 and kind < W_MODULE: consumed(a) end
+    m = library.METHODS.get(name)
+    kept = place(2)
+    what_ = argc
+    lib = 0
+    if m is not none:
+        what_ += m[0] * 256
+        if argc in m[1]:
+            if name == "map" or name == "filter":
+                at_slot(ARGS[0], a)
+                f = 0
+                if name == "filter": f = 1 end
+                constant(ARGS[1], f)
+                at_state(ARGS[2], text_at(name))
+                at_state(ARGS[3], kept)
+                constant(ARGS[4], HIDDEN_LINE)
+                if not arm: move(8, 8) end
+                call(T.rt_k_each)
+                store(c)
+                return
+            end
+            lib = T[library.method_name(name, argc)]
+        end
+    end
+    z = a + what_ * 256 + bit.shl(lib, 32)
+    load(A, a)
+    if name == "add" and argc == 1:
+        s = stub(S_LIST_CALL, text_at(name), kept, z)
+        w = stub(S_METHOD, text_at(name), kept, z)
+        need_object(w)
+        need_list(s)
+        load(B, a + 1)
+        full = stub(S_CALL, t_append)
+        if arm:
+            load_at(C, A, 8)
+            load_at(3, A, 16)
+            compare(C, 3)
+            away_if(CC_GE, full)
+            load_at(3, A, 24)
+            put(STRX8 + bit.shl(C, 16) + 32 * 3 + B, 4)
+            put(ADDI + 1024 + 33 * C, 4)
+            store_at(C, A, 8)
+        else:
+            put(139496264, 4)                  # mov rdx, [rax + 8]
+            put(273693512, 4)                  # cmp rdx, [rax + 16]
+            away_if(CC_GE, full)
+            put(410028872, 4)                  # mov rsi, [rax + 24]
+            put(3591145800, 4)                  # mov [rsi + rdx * 8], rcx
+            put(138477384, 4)                  # inc qword [rax + 8]
+        end
+        back_here(full)
+        constant(A, T_NONE)
+        back_here(s)
+        back_here(w)
+        store(c)
+        return
+    end
+    if name == "len" and argc == 0:
+        s = stub(S_LIST_CALL, text_at(name), kept, z)
+        w = stub(S_METHOD, text_at(name), kept, z)
+        need_object(w)
+        need_list(s)
+        load_at(A, A, 8)
+        tag_int()
+        back_here(s)
+        back_here(w)
+        store(c)
+        return
+    end
+    s = stub(S_METHOD, text_at(name), kept, z)
+    need_object(s)
+    load_at(C, A, 0)
+    for each at in kept_call(C, kept, a):
+        to_stub.add(at)
+        to_stub.add(s)
+    end
+    back_here(s)
+    store(c)
+end
+
+when module_call(full, name, a, argc):
+    counts = library.FUNCTIONS.get(full)
+    if counts is none:
+        raise_text("{full.split(".")[0]} has no function '{name}'")
+        return
+    end
+    if not argc in counts:
+        if full.starts_with("bit."): full = name end
+        if len(counts) == 2:
+            raise_text("{full} expected 0 or 1 argument(s), got {argc}")
+        else:
+            raise_text("'{full}' expected {counts[0]} argument(s), got {argc}")
+        end
+        return
+    end
+    k = T[library.function_name(full, argc)]
+    if argc == 2 and full.starts_with("bit.") and full != "bit.shl":
+        load(A, a + 1)
+        load(B, a + 2)
+        s = stub(S_TABLE, k)
+        need_ints(s)
+        if name == "band":
+            if arm: put(AND + bit.shl(B, 16), 4) else: put(13115720, 3) end
+        elseif name == "bor":
+            if arm: put(ORR + bit.shl(B, 16), 4) else: put(13109576, 3) end
+        elseif name == "bxor":
+            if arm: put(EOR + bit.shl(B, 16), 4) else: put(13119816, 3) end
+            set_tag()
+        else:
+            test_zero(A)
+            away_if(CC_S, s)
+            compare_constant(B, 127)
+            away_if(CC_A, s)
+            if arm:
+                put(ASR1 + 32 * B + C, 4)
+                put(LSR + bit.shl(C, 16), 4)
+            else:
+                put(255994160075080, 6)          # sar rcx, 1; shr rax, cl
+            end
+            set_tag()
+        end
+        back_here(s)
+        acc = -1
+        return
+    end
+    i = 0
+    while i < argc:
+        load(ARGS[i], a + 1 + i)
+        # On ARM64 the first of them is A.
+        acc = -1
+        i += 1
+    end
+    call(k)
+end
+
+# The lowest bit of A
+when set_tag():
+    if arm: put(2990538752, 4) else: put(29918024, 4) end
+end
+
+# The place of a name of an imported file.
+when reference(file, name):
+    key = "{file} {name}"
+    at = refs.get(key)
+    if at is not none: return at end
+    at = place(1)
+    refs[key] = at
+    ref_table.add([hash_of(name), text_at(name), file, at])
+    return at
+end
+
+when hash_of(name):
+    h = 5381
+    for each b in name.bytes(): h = bit.band(h * 33 + b, 281474976710655) end
+    return h
+end
+
+# --- the body ---
+
+when body(f, id):
+    n = len(code)
+    spans = f.spans
+    dead = false
+    ip = 0
+    while ip < n:
+        from = lead[ip]
+        if from != 0:
+            if dead:
+                if nest_at[ip] >= 0:
+                    dead = false
+                    nest = nest_at[ip]
+                    sp = stack_of(nest)
+                end
+            elseif nest_at[ip] < 0:
+                nest_at[ip] = nest
+            end
+            acc = -1
+            gen += 1
+            if len(waiting) > 0:
+                # Set on one way here only, or the code is run again.
+                for each s in waiting.slice(0):
+                    if since[s] >= from - 1: forget(s) end
+                end
+            end
+            at_ip[ip] = here()
+        end
+        w = code[ip]
+        op = bit.band(w, 255)
+        if dead:
+            if op >= 50: ip += 2 else: ip += 1 end
+            continue
+        end
+        a = bit.band(bit.shr(w, 8), 255)
+        b = bit.band(bit.shr(w, 16), 255)
+        c = bit.shr(w, 24)
+        line = spans[ip].line
+        if op < 18:
+            if op == 1:
+                load_constant(a, bit.shr(w, 16))
+            elseif op == 2:
+                load_global(a, bit.shr(w, 16), ip)
+            elseif op == 5 and (waits[b] == W_MODULE or waits[b] == W_FILE):
+                wait(a, waits[b], which[b], ip)
+            elseif op == 5:
+                load(A, b)
+                acc = -1
+                store(a)
+            elseif op == 3:
+                load(A, a)
+                store_to(1, bit.shr(w, 16))
+            elseif op == 6:
+                immediate(a, T_NONE)
+            elseif op == 12:
+                get_index(a, b, c)
+            elseif op == 13:
+                set_index(a, b, c)
+            elseif op == 11:
+                check_window(b, c)
+                at_slot(ARGS[0], b)
+                constant(ARGS[1], c)
+                call(T.rt_k_template)
+                store(a)
+            elseif op == 7:
+                check_window(b, c)
+                at_slot(ARGS[0], b)
+                constant(ARGS[1], c)
+                call(T.rt_k_list)
+                store(a)
+            elseif op == 9:
+                check_window(b, 2 * c)
+                at_slot(ARGS[0], b)
+                constant(ARGS[1], c)
+                call(T.rt_k_dict)
+                store(a)
+            elseif op == 8:
+                load(A, a)
+                load(B, b)
+                call_here(t_append)
+            elseif op == 10:
+                load(ARGS[0], a)
+                load(ARGS[1], b)
+                load(ARGS[2], c)
+                call(T.rt_map_set)
+            elseif op <= 17 and op >= 16 and waits[b] >= W_MODULE and waits[b] != W_LOST:
+                # `sys.env(...) otherwise ...` asks this first. A module is never none.
+                if op == 16: immediate(a, T_FALSE) else: immediate(a, T_TRUE) end
+            elseif op == 16 or op == 17:
+                load(A, b)
+                compare_constant(A, T_NONE)
+                cc = CC_E
+                if op == 17: cc = CC_NE end
+                next = next_jump(ip + 1, a)
+                if next != 0:
+                    branch_flags(cc, next == 52, code[ip + 2])
+                    ip += 2
+                else:
+                    bool_of(cc)
+                    store(a)
+                end
+            elseif op == 15:
+                next = next_jump(ip + 1, a)
+                if next != 0:
+                    branch_truth(b, next == 51, code[ip + 2])
+                    ip += 2
+                else:
+                    load(A, b)
+                    s = stub(S_BOOL, t_truthy, 0, 1)
+                    if arm:
+                        put(2994536448 + 32 * A + C, 4)         # orr x2, x0, 8
+                    else:
+                        put(2474465023920456, 7)                # mov rdx, rax; or rdx, 8
+                    end
+                    compare_constant(C, T_TRUE)
+                    away_if(CC_NE, s)
+                    flip_bool()
+                    back_here(s)
+                    store(a)
+                end
+            elseif op == 14:
+                load(A, b)
+                s = stub(S_CALL, t_neg)
+                need_int(A, s)
+                constant(C, 2)
+                if arm: put(SUBS + bit.shl(A, 16) + 33 * C, 4) else: put(12724552, 3) end
+                away_if(CC_O, s)
+                move(A, C)
+                back_here(s)
+                store(a)
+            elseif op == 4:
+                load(A, a)
+                g = bit.shr(w, 16)
+                if gflag[g] != 0:
+                    load_state(C, gflag[g])
+                    test_zero(C)
+                    away_if(CC_NE, stub(S_CONST, g, 1))
+                    constant(C, 1)
+                    store_state(C, gflag[g])
+                end
+                store_state(A, 8 * (GLOBALS + g))
+            elseif op != 0:
+                stop("instruction {op}")
+            end
+            ip += 1
+        elseif op < 31:
+            y = 0
+            if stamp[c] == gen and not cell[c]: y = kint[c] end
+            if op < 24:
+                arithmetic(op, a, b, c, y)
+                ip += 1
+            elseif op < 30:
+                ip += comparison(op, ip, a, b, c, y)
+            else:
+                load(A, b)
+                load(B, c)
+                call_here(t_in)
+                tag_bool()
+                store(a)
+                ip += 1
+            end
+        elseif op < 50:
+            if op >= 40 and op <= 45:
+                if op == 40:
+                    arithmetic(18, a, b, 0, 2 * c + 1)
+                    ip += 1
+                elseif op == 41:
+                    arithmetic(19, a, b, 0, 2 * c + 1)
+                    ip += 1
+                else:
+                    ip += comparison(LIKE[op - 42], ip, a, b, 0, 2 * c + 1)
+                end
+                continue
+            end
+            if op == 31:
+                call_window(a, b, ip)
+                store(c)
+            elseif op == 39:
+                load(A, a)
+                return_from()
+                dead = true
+            elseif op == 36:
+                load(ARGS[0], a)
+                call(T.rt_print_any)
+            elseif op == 37:
+                load(ARGS[0], a)
+                constant(ARGS[1], line)
+                call(T.rt_show)
+            elseif op == 38:
+                load(A, a)
+                m = -1
+                if c == 1: m = b end
+                s = stub(S_ASSERT, m)
+                compare_constant(A, T_TRUE)
+                away_if(CC_NE, s)
+                back_here(s)
+                acc = -1
+            elseif op == 49:
+                load(ARGS[0], a)
+                if b == 1:
+                    call(T.rt_reraise)
+                else:
+                    constant(ARGS[1], HIDDEN_LINE)
+                    call(T.rt_raise_any)
+                end
+                dead = true
+            elseif op == 46:
+                load_sp(A, 8 * (sp - 2))
+                load_at(A, A, 24 + 8 * b)
+                load_at(A, A, 8)
+                acc = -1
+                store(a)
+            elseif op == 47:
+                load(A, a)
+                load_sp(C, 8 * (sp - 2))
+                load_at(C, C, 24 + 8 * b)
+                store_at(A, C, 8)
+            elseif op == 32 or op == 33:
+                load(ARGS[0], a)
+                constant(ARGS[1], HIDDEN_LINE)
+                kind = N_ITER
+                if op == 32:
+                    call(T.rt_iter)
+                else:
+                    call(T.rt_k_repeat)
+                    kind = N_REPEAT
+                end
+                # A, and 0 above it
+                if arm: put(PUSH_X0, 4) else: put(5242986, 3) end
+                sp += 2
+                push_nest(kind)
+            elseif op == 34:
+                pop_stack(2)
+                sp -= 2
+                nest = bit.shr(nest, 3)
+            elseif op == 35:
+                words_ = 0
+                while bit.band(nest, 7) != N_TRY:
+                    words_ += 2
+                    nest = bit.shr(nest, 3)
+                end
+                nest = bit.shr(nest, 3)
+                # The newest record is the one before this one.
+                load_table(C, T.handler)
+                load_at(B, C, 0)
+                load_at(B, B, 0)
+                store_at(B, C, 0)
+                pop_stack(words_ + TRY_WORDS)
+                sp -= words_ + TRY_WORDS
+            elseif op != 48:
+                stop("instruction {op}")
+            end
+            ip += 1
+        else:
+            aux = code[ip + 1]
+            if op == 50:
+                goto(jump(), aux)
+                dead = true
+            elseif op == 51 or op == 52:
+                branch_truth(a, op == 52, aux)
+            elseif op == 53:
+                load(A, a)
+                compare_constant(A, T_UNSET)
+                goto(jump_if(CC_NE), aux)
+            elseif op == 57:
+                get_field(a, b, bit.band(aux, 65535))
+            elseif op == 58:
+                set_field(a, b, bit.band(aux, 65535))
+            elseif op == 60:
+                call_method(ip, a, b, c, aux)
+            elseif op == 59:
+                named_call(a, f.call_metas[bit.shr(w, 16)].arg_names)
+                store(aux)
+            elseif op == 54 or op == 55:
+                step(a, bit.shr(w, 16), aux)
+            elseif op == 56:
+                push_handler(a, bit.shr(w, 16), aux)
+            elseif op == 61:
+                define_model(f, id, ip, aux)
+                store_to(a, bit.shr(w, 16))
+            elseif op == 62:
+                if a == 0: stop("'use' in a function") end
+                constant(A, T_TRUE)
+                acc = -1
+                store_to(1, bit.shr(w, 16))
+            elseif op == 64:
+                if a == 0: stop("'use' in a function") end
+                at_slot(ARGS[0], fresh)
+                at_state(ARGS[1], 0)
+                constant(ARGS[2], import_number(prog.consts[aux].value))
+                constant(ARGS[3], HIDDEN_LINE)
+                call(T.rt_k_import)
+                constant(A, T_TRUE)
+                store_to(1, bit.shr(w, 16))
+            elseif op == 63:
+                make_closure(a, aux)
+            elseif op == 65 and own_range:
+                # The usual call follows.
+                acc = acc
+            elseif op == 65:
+                check_window(a + 1, b)
+                pop_stack(-2)
+                sp += 2
+                push_nest(N_RANGE)
+                at_slot(ARGS[0], a + 1)
+                constant(ARGS[1], b)
+                at_sp(ARGS[2], 0)
+                constant(ARGS[3], HIDDEN_LINE)
+                call(T.rt_k_range)
+                # `range` itself was loaded for the usual call.
+                if waits[a] != 0: consumed(a) end
+                goto(jump(), aux)
+                dead = true
+            else:
+                stop("instruction {op}")
+            end
+            ip += 2
+        end
+    end
+end
+
+LIKE = [26, 28, 27, 29]        # the comparisons with a constant, as the usual ones
+
+when load_table(r, k):
+    if arm: put(LDR + bit.shl(k, 10) + 32 * TABLE + r, 4) else: mem(139, r, 14, 8 * k - NEAR) end
+end
+
+when get_index(a, b, c):
+    load(A, b)
+    load(B, c)
+    s = stub(S_CALL, t_index)
+    need_object(s)
+    need_int(B, s)
+    need_list(s)
+    if arm:
+        put(ASR1 + 32 * B + C, 4)
+        load_at(3, A, 8)
+        compare(C, 3)
+        away_if(CC_AE, s)
+        load_at(3, A, 24)
+        put(LDRX8 + bit.shl(C, 16) + 32 * 3 + A, 4)
+    else:
+        put(275776776341832, 6)                  # mov rdx, rcx; sar rdx, 1
+        put(139475784, 4)                      # cmp rdx, [rax + 8]
+        away_if(CC_AE, s)
+        put(406883144, 4)                      # mov rax, [rax + 24]
+        put(3489958728, 4)                      # mov rax, [rax + rdx * 8]
+    end
+    back_here(s)
+    acc = -1
+    store(a)
+end
+
+when set_index(a, b, c):
+    load(V, c)
+    load(A, a)
+    load(B, b)
+    s = stub(S_CALL, t_index_set)
+    need_object(s)
+    need_int(B, s)
+    need_list(s)
+    if arm:
+        put(ASR1 + 32 * B + C, 4)
+        load_at(3, A, 8)
+        compare(C, 3)
+        away_if(CC_AE, s)
+        load_at(3, A, 24)
+        put(STRX8 + bit.shl(C, 16) + 32 * 3 + V, 4)
+    else:
+        put(275776776341832, 6)
+        put(139475784, 4)
+        away_if(CC_AE, s)
+        put(406883144, 4)
+        put(3489958220, 4)                      # mov [rax + rdx * 8], r8
+    end
+    back_here(s)
+    acc = -1
+end
+
+when get_field(a, b, k):
+    name = prog.consts[k].value
+    kind = waits[b]
+    if kind == W_FILE:
+        id = which[b]
+        consumed(b)
+        load_state(A, reference(id, name))
+        acc = -1
+        test_zero(A)
+        away_if(CC_E, stub(S_NO_REF, text_at(name), 0))
+        store(a)
+        return
+    end
+    if kind == W_MODULE:
+        if infer.MODULES[which[b]] != "math" or name != "PI" and name != "E": stop("a module as a value") end
+        consumed(b)
+        v = 4614256656552045848
+        if name == "E": v = 4613303445314885481 end
+        at = place(2)
+        number_table.add(at + bit.shl(K_FLOAT, 32))
+        number_table.add(bit.bor(v, 0))
+        at_state(A, at)
+        acc = -1
+        store(a)
+        return
+    end
+    load(A, b)
+    kept = place(2)
+    s = stub(S_FIELD, text_at(name), kept)
+    need_object(s)
+    load_at(B, A, 0)
+    if arm:
+        load_state(C, kept)
+        compare(B, C)
+    else:
+        mem_state(59, B, kept)
+    end
+    away_if(CC_NE, s)
+    load_state(B, kept + 8)
+    if arm: put(LDRX + bit.shl(B, 16) + 32 * A + A, 4) else: put(134515528, 4) end
+    back_here(s)
+    acc = -1
+    store(a)
+end
+
+when set_field(a, b, k):
+    if waits[a] >= W_MODULE: stop("setting a name of an imported file") end
+    load(V, b)
+    load(A, a)
+    kept = place(2)
+    s = stub(S_FIELD_SET, text_at(prog.consts[k].value), kept)
+    need_object(s)
+    load_at(B, A, 0)
+    if arm:
+        load_state(C, kept)
+        compare(B, C)
+    else:
+        mem_state(59, B, kept)
+    end
+    away_if(CC_NE, s)
+    load_state(B, kept + 8)
+    if arm: put(STRX + bit.shl(B, 16) + 32 * A + V, 4) else: put(134515020, 4) end
+    back_here(s)
+    acc = -1
+end
+
+when named_call(window, names):
+    check_window(window, len(names) + 1)
+    if waits[window] != 0: consumed(window) end
+    list = [len(names)]
+    for each n in names:
+        if n is none: list.add(0) else: list.add(text_at(n)) end
+    end
+    at_slot(ARGS[0], window)
+    if arm:
+        put(ADR + 1, 4)
+        data_fixes.add(here() - 4)
+    else:
+        put(3509576, 7)                        # lea rsi, [rip + ...]
+        data_fixes.add(here() - 4)
+    end
+    data_fixes.add(list)
+    at_state(ARGS[2], 0)
+    constant(ARGS[3], HIDDEN_LINE)
+    call(T.rt_k_named)
+end
+
+# The next round of the innermost loop, or its end.
+when step(is_global, slot, to):
+    kind = bit.band(nest, 7)
+    s = stub(S_LEAVE, to)
+    # Where it goes the loop is over.
+    if nest_at[to] < 0: nest_at[to] = bit.shr(nest, 3) end
+    load_sp(A, 0)
+    if kind == N_REPEAT:
+        compare_constant(A, 0)
+        away_if(CC_LE, s)
+        add_constant(A, -1)
+        store_sp(A, 0)
+        acc = -1
+        return
+    end
+    load_sp(B, 8)
+    if kind == N_RANGE:
+        compare(A, B)
+        away_if(CC_GE, s)
+        move(C, A)
+        add_constant(C, 1)
+        store_sp(C, 0)
+        big = stub(S_BOX)
+        if arm:
+            put(ADDS + 32 * A + C, 4)
+        else:
+            put(230902957508936, 6)              # mov rdx, rax; add rdx, rdx
+        end
+        away_if(CC_O, big)
+        if arm: put(ADDI + 1024 + 32 * C + A, 4) else: put(21138760, 4) end
+        back_here(big)
+    else:
+        if arm:
+            load_at(C, A, 8)
+            compare(B, C)
+        else:
+            put(138951496, 4)                  # cmp rcx, [rax + 8]
+        end
+        away_if(CC_GE, s)
+        load_at(A, A, 24)
+        if arm: put(LDRX8 + bit.shl(B, 16) + 32 * A + A, 4) else: put(3355741000, 4) end
+        add_constant(B, 1)
+        store_sp(B, 8)
+    end
+    acc = -1
+    store_to(is_global, slot)
+end
+
+# A record {previous, stack, where to go, depth, base, table}, as native/rt/err.kv has it.
+when push_handler(is_global, slot, to):
+    if nest_at[to] < 0: nest_at[to] = nest end
+    s = stub(S_CAUGHT, is_global, slot, to)
+    pop_stack(0 - TRY_WORDS)
+    sp += TRY_WORDS
+    push_nest(N_TRY)
+    load_table(C, T.handler)
+    load_at(B, C, 0)
+    store_sp(B, 0)
+    at_sp(B, 0)
+    store_sp(B, 8)
+    store_at(B, C, 0)
+    if arm: put(ADR + B, 4) else: put(888136, 7) end              # lea rcx, [rip + ...]
+    to_stub.add(here() - 4)
+    to_stub.add(s)
+    store_sp(B, 16)
+    if arm:
+        store_sp(DEPTH, 24)
+        store_sp(BASE, 32)
+        store_sp(TABLE, 40)
+    else:
+        store_sp(15, 24)
+        store_sp(3, 32)
+        store_sp(14, 40)
+    end
+end
+
+when make_closure(a, child):
+    ups = prog.funcs[child].upvalues
+    at_state(ARGS[0], static_function(child))
+    constant(ARGS[1], len(ups))
+    call(T.rt_k_closure)
+    i = 0
+    for each uv in ups:
+        if uv.is_local:
+            load_slot(C, uv.index)
+        else:
+            load_sp(C, 8 * (sp - 2))
+            load_at(C, C, 24 + 8 * uv.index)
+        end
+        store_at(C, A, 24 + 8 * i)
+        i += 1
+    end
+    store(a)
+end
+
+# --- models ---
+
+model_records = []    # per model of the file: what its record says
+model_base = []       # per function: its first model
+
+when define_model(f, id, ip, k):
+    m = f.model_metas[k]
+    plain = true
+    for each x in m.fields:
+        if x.default_reg is not none: plain = false end
+    end
+    if not plain and (id != prog.entry_func or in_loop(ip)): stop("a model with defaults inside a function or loop") end
+    at_slot(ARGS[0], 0)
+    at_state(ARGS[1], 0)
+    constant(ARGS[2], model_base[id] + k)
+    call(T.rt_k_define)
+end
+
+when in_loop(at):
+    ip = at
+    n = len(code)
+    while ip < n:
+        op = bit.band(code[ip], 255)
+        if op == 50 and code[ip + 1] <= at: return true end
+        if op >= 50: ip += 2 else: ip += 1 end
+    end
+    return false
+end
+
+when import_number(spec):
+    i = 0
+    for each s in imports:
+        if s == spec: return i end
+        i += 1
+    end
+    imports.add(spec)
+    return i
+end
+
+# --- the whole file ---
+
+# What each global gets, and how often.
+when look_at_globals(sets):
+    fi = 0
+    consts = []
+    for each s in sets: consts.add(0) end
+    for each f in prog.funcs:
+        c = f.code
+        n = len(c)
+        ip = 0
+        while ip < n:
+            w = c[ip]
+            op = bit.band(w, 255)
+            if op >= 50:
+                if op == 54 or op == 56 or op == 61 or op == 62 or op == 64:
+                    if bit.band(bit.shr(w, 8), 255) == 1:
+                        g = bit.shr(w, 16)
+                        sets[g] = sets[g] + 1
+                        kind = 0
+                        id = 0
+                        if op == 62:
+                            kind = W_MODULE
+                            id = module_of(prog.consts[c[ip + 1]].value)
+                        elseif op == 64:
+                            kind = W_FILE
+                            id = import_number(prog.consts[c[ip + 1]].value)
+                        end
+                        # The same `use` again changes nothing.
+                        if kind != 0 and gkind[g] == kind and gid[g] == id: sets[g] = sets[g] - 1 end
+                        gkind[g] = kind
+                        gid[g] = id
+                    end
+                end
+                ip += 2
+            else:
+                if op == 3 or op == 4:
+                    g = bit.shr(w, 16)
+                    sets[g] = sets[g] + 1
+                    if op == 4:
+                        consts[g] = consts[g] + 1
+                        # Set a second time it is an error.
+                        if fi != prog.entry_func or loops_around(c, ip): consts[g] = 2 end
+                    elseif fi == prog.entry_func and ip > 0:
+                        before = c[ip - 1]
+                        if bit.band(before, 65535) == 1 + bit.band(w, 65280):
+                            k = prog.consts[bit.shr(before, 16)]
+                            if k.kind == "Fn":
+                                gkind[g] = W_FN
+                                gid[g] = k.value
+                            end
+                        end
+                    end
+                end
+                ip += 1
+            end
+        end
+        fi += 1
+    end
+    g = 0
+    for each s in sets:
+        if s > 1: gkind[g] = 0 end
+        if consts[g] > 0 and s > 1 or consts[g] > 1: gflag[g] = -1 end
+        g += 1
+    end
+end
+
+when loops_around(c, at):
+    ip = at
+    n = len(c)
+    while ip < n:
+        op = bit.band(c[ip], 255)
+        if op == 50 and c[ip + 1] <= at: return true end
+        if op >= 50: ip += 2 else: ip += 1 end
+    end
+    return false
+end
+
+when module_of(name):
+    if name == "sys.fs": name = "fs" end
+    i = 0
+    for each m in infer.MODULES:
+        if m == name and name != "dom" and name != "py" and name != "?": return i end
+        i += 1
+    end
+    stop("'use {name}'")
+end
+
+when set_up(arch):
+    arm = arch == "arm64"
+    if arm:
+        V = 5
+        ARGS = [0, 1, 2, 3, 4]
+    end
+    if not T.has("handler"):
+        i = 0
+        for each name in library.make().names:
+            T[name] = i
+            i += 1
+        end
+    end
+    while len(cell) < 1100:
+        cell.add(false)
+        stamp.add(0)
+        kint.add(0)
+        waits.add(0)
+        which.add(0)
+        since.add(0)
+    end
+end
+
+when compile(program, arch, source):
+    prog = program
+    set_up(arch)
+    # An error may have left something behind.
+    i = 0
+    while i < len(cell):
+        cell[i] = false
+        waits[i] = 0
+        i += 1
+    end
+    waiting = []
+    words = []
+    part = 0
+    fill = 0
+    lines = []
+    texts = {}
+    text_places = []
+    text_values = []
+    number_table = []
+    refs = {}
+    ref_table = []
+    imports = []
+    fn_jumps = []
+    pending = []
+    function_at = []
+    static_at = []
+    model_base = []
+    models = 0
+    for each f in prog.funcs:
+        function_at.add(0)
+        static_at.add(0)
+        model_base.add(models)
+        models += len(f.model_metas)
+    end
+    const_at = []
+    for each k in prog.consts: const_at.add(0) end
+    gkind = []
+    gid = []
+    gflag = []
+    sets = []
+    globals = len(prog.global_names)
+    i = 0
+    while i < globals:
+        k = 0
+        if i < 6: k = W_BUILTIN end
+        gkind.add(k)
+        gid.add(i)
+        gflag.add(0)
+        sets.add(0)
+        i += 1
+    end
+    look_at_globals(sets)
+    i = 0
+    while i < 6:
+        # Before that it is the built-in function.
+        if sets[i] > 0: gkind[i] = 0 end
+        i += 1
+    end
+    own_range = sets[4] > 0
+
+    # The state: words for the runtime, then all that the collector looks at.
+    state = 8 * (GLOBALS + globals)
+    i = 0
+    while i < globals:
+        if gflag[i] != 0: gflag[i] = place(1) end
+        i += 1
+    end
+    snaps = state
+    state += 8 * len(prog.exports)
+    records = []
+    for each f in prog.funcs:
+        for each m in f.model_metas: records.add([m, place(len(m.fields))]) end
+    end
+    roots = bit.shr(state, 3) - LABEL
+
+    i = 0
+    while i < OBJECT_WORDS:
+        put(0, 8)
+        i += 1
+    end
+    t_arith = []
+    for each name in ["rt_add", "rt_sub", "rt_mul", "rt_div", "rt_mod", "rt_pow"]: t_arith.add(thunk(T[name], 2)) end
+    t_cmp = []
+    for each k in [0, 1, 2, 3]: t_cmp.add(thunk(T.rt_cmp, 2, k)) end
+    t_eq = thunk(T.rt_eq, 2)
+    t_truthy = thunk(T.rt_truthy, 1)
+    t_index = thunk(T.rt_index, 2)
+    t_index_set = thunk(T.rt_index_set, 3)
+    t_append = thunk(T.rt_k_append, 2)
+    t_neg = thunk(T.rt_neg, 1)
+    t_in = thunk(T.rt_in, 2)
+    t_deep = here()
+    line = 0
+    sp = 0
+    call(T.rt_deep)
+
+    skipped = {}
+    for each t in prog.tests: skipped["{t.func_id}"] = true end
+    i = 0
+    n = len(prog.funcs)
+    while i < n:
+        # Tests are for `kravo test`.
+        if not skipped.has("{i}"): function(i) end
+        i += 1
+    end
+    align8()
+    i = 0
+    while i < len(fn_jumps):
+        land(fn_jumps[i], function_at[fn_jumps[i + 1]])
+        i += 2
+    end
+    i = 0
+    while i < len(pending):
+        land(pending[i], pending[i + 1])
+        i += 2
+    end
+
+    # Tables. What they name can still ask for texts, which come last.
+    table(6, n)
+    i = 0
+    last = 0
+    while i < n:
+        if function_at[i] == 0: function_at[i] = last end
+        last = function_at[i]
+        put(last, 8)
+        put(bit.shl(static_at[i], 32), 8)
+        i += 1
+    end
+    offsets = []
+    for each r in records:
+        offsets.add(here())
+        m = r[0]
+        many = len(m.fields)
+        info = place(3 + 2 * many)
+        put(here(), 8)
+        put(text_at(m.name), 8)
+        put(many, 8)
+        put(info, 8)
+        put(place(1), 8)
+        put(r[1], 8)
+        put(len(m.methods), 8)
+        put(0, 8)
+        for each x in m.fields:
+            w = text_at(x.name)
+            if x.default_reg is not none: w += bit.shl(x.default_reg + 1, 32) end
+            put(w, 8)
+        end
+        for each x in m.methods:
+            put(text_at(x.name), 8)
+            put(x.func_id, 8)
+        end
+    end
+    table(8, len(offsets))
+    for each at in offsets: put(at, 8) end
+    entries = []
+    for each x in prog.exports: entries.add([hash_of(x.name), text_at(x.name), 8 * (GLOBALS + x.slot)]) end
+    sort_by_hash(entries)
+    table(10, len(entries))
+    for each x in entries:
+        put(x[0], 8)
+        put(x[1], 8)
+        put(x[2], 8)
+    end
+    table(13, len(ref_table))
+    for each x in ref_table:
+        put(x[0], 8)
+        put(x[1], 8)
+        put(x[2] + bit.shl(x[3], 32), 8)
+    end
+    table(15, len(lines))
+    for each w in lines: words.add(w) end
+    table(17, globals)
+    for each name in prog.global_names: put(text_at(own_name(name)), 8) end
+    table(19, bit.shr(len(number_table), 1))
+    for each w in number_table: words.add(w) end
+    count = len(text_places)
+    table(4, count)
+    at = here() + 16 * count
+    i = 0
+    while i < count:
+        size = len(text_values[i].bytes())
+        put(text_places[i] + bit.shl(size, 32), 8)
+        put(at, 8)
+        at += bit.band(size + 7, -8)
+        i += 1
+    end
+    for each t in text_values: put_text(t) end
+    if source is not none:
+        words[21] = here()
+        words[22] = len(source.bytes())
+        put_text(source)
+    end
+    words[0] = here()
+    words[1] = function_at[prog.entry_func]
+    words[2] = state
+    words[3] = roots
+    words[12] = snaps
+    return Object(words, state, n, len(records), imports)
+end
+
+when table(at, count):
+    words[at] = count
+    words[at + 1] = here()
+end
+
+when put_text(t):
+    v = 0
+    n = 0
+    for each b in t.bytes():
+        v = bit.bor(v, bit.shl(b, n))
+        n += 8
+        if n == 64:
+            words.add(v)
+            v = 0
+            n = 0
+        end
+    end
+    if n > 0: words.add(v) end
+end
+
+# "mod#1.name" is a name of the file itself.
+when own_name(name):
+    if name.starts_with("mod#1."): return name.slice(6) end
+    return name
+end
+
+when sort_by_hash(list):
+    # insertion into parts that double, so that long lists take no square of their length
+    n = len(list)
+    width = 1
+    while width < n:
+        out = []
+        i = 0
+        while i < n:
+            a = i
+            b = i + width
+            a_end = b
+            if a_end > n: a_end = n end
+            b_end = b + width
+            if b_end > n: b_end = n end
+            while a < a_end or b < b_end:
+                if b >= b_end or a < a_end and list[a][0] <= list[b][0]:
+                    out.add(list[a])
+                    a += 1
+                else:
+                    out.add(list[b])
+                    b += 1
+                end
+            end
+            i += 2 * width
+        end
+        i = 0
+        while i < n:
+            list[i] = out[i]
+            i += 1
+        end
+        width *= 2
+    end
+end

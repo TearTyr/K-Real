@@ -720,6 +720,8 @@ model FnCompiler:
     ic_count = 0
     # Open handlers, innermost last: none for `try`, else a `defer` block.
     cleanups = []
+    # Jumps whose register nothing reads after them (for kit/quick.kv).
+    last_uses = []
     error = none
 
     when fail(msg, line = 0):
@@ -1081,6 +1083,7 @@ model FnCompiler:
                 return
             end
             false_jmp = self.emit_pair(gec.abc(OP_JMP_IF_FALSE, cond_r, 0, 0), 0, line)
+            self.last_uses.add(false_jmp)
             self.free_temp(cond_r)
             self.compile_block(br[1])
             if self.error is not none:
@@ -1131,6 +1134,7 @@ model FnCompiler:
             end
             self.emit_single(gec.abc(OP_EQ, pat_r, subj_r, pat_r), pat.line)
             next_arm = self.emit_pair(gec.abc(OP_JMP_IF_FALSE, pat_r, 0, 0), 0, pat.line)
+            self.last_uses.add(next_arm)
             self.free_temp(pat_r)
             self.compile_stmt(arm_body)
             if self.error is not none:
@@ -1240,6 +1244,7 @@ model FnCompiler:
             return
         end
         exit_jmp = self.emit_pair(gec.abc(OP_JMP_IF_FALSE, cond_r, 0, 0), 0, line)
+        self.last_uses.add(exit_jmp)
         self.free_temp(cond_r)
         self.compile_loop("While", cond_ip, exit_jmp, body, line)
     end
@@ -1401,11 +1406,13 @@ model FnCompiler:
         self.prog.funcs.add({
             name: name,
             params: param_metas,
+            locals: lr.state.next_reg,      # parameters and local names have the first registers
             max_regs: 1,
             ic_count: 0,
             upvalues: [],
             code: [],
             spans: [],
+            last_uses: [],
             call_metas: [],
             model_metas: []
         })
@@ -1472,6 +1479,7 @@ model FnCompiler:
         slot.upvalues = child.upvalues
         slot.code = child.code
         slot.spans = child.spans
+        slot.last_uses = child.last_uses
         slot.call_metas = child.call_metas
         slot.model_metas = child.model_metas
         return {func_id: func_id, has_uvs: len(child.upvalues) > 0}
@@ -2405,11 +2413,13 @@ when compile_entry(stmts, prog, scope_id, return_last_expr, exports):
     prog.funcs.add({
         name: entry_name,
         params: [],
+        locals: 0,
         max_regs: 1,
         ic_count: 0,
         upvalues: [],
         code: [],
         spans: [],
+        last_uses: [],
         call_metas: [],
         model_metas: []
     })
@@ -2479,6 +2489,7 @@ when compile_entry(stmts, prog, scope_id, return_last_expr, exports):
     slot.ic_count = fc.ic_count
     slot.code = fc.code
     slot.spans = fc.spans
+    slot.last_uses = fc.last_uses
     slot.call_metas = fc.call_metas
     slot.model_metas = fc.model_metas
     return {func_id: func_id, error: none}

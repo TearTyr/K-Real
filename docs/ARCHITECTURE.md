@@ -16,7 +16,9 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 |---|---|
 | `cli/kravo.kv` | Chooses the command. Holds the texts of `help`, `guide` and `explain` |
 | `cli/build.kv` | `kravo build`, with its cache |
-| `cli/run.kv` | `kravo run`: builds, keeps the program and becomes it |
+| `cli/run.kv` | `kravo run`: builds, keeps the program and becomes it; the best build in the background |
+| `cli/watch.kv` | `kravo run --watch` |
+| `cli/quick.kv` | Where the quick builds of `run` and `build --quick` are kept |
 | `cli/test.kv` | `kravo test` |
 | `cli/check.kv`, `map.kv` | `kravo check` and `kravo map` |
 | `cli/vm.kv`, `repl.kv`, `look.kv` | What runs in the small VM; `kravo repl`; `kravo dis` and `kravo dump` |
@@ -79,6 +81,16 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `proc.kv` | Other programs, and the internal module `kit` |
 | `unpack.kv` | The start of a program built with `--small` |
 | `tests.kv` | What only a program under test has: catching its exit, and the stand-ins of `provide` |
+
+`kit/`, the quick build ([NATIVE.md](NATIVE.md#the-quick-build)):
+
+| File | What |
+|---|---|
+| `kit/program.kv` | Brings a program up to date: its plan, the kept objects, the workers |
+| `kit/quick.kv` | One file from bytecode to machine code, in one pass |
+| `kit/link.kv` | Puts objects into a program, or changes them there |
+| `kit/library.kv` | The library functions that such a program can call, made once |
+| `native/rt/kit.kv` | What such a program needs from the runtime |
 
 `vm/`, the small VM, written in Kravo. `repl`, `run --fuel`, `.gec` files and `test --mutate` use it:
 

@@ -1,0 +1,70 @@
+# What `build --quick`, `run` and `run --watch` share: programs of the quick build
+# (kit/program.kv) and the folders where they and their parts are kept.
+use sys
+use sys.fs
+use kit
+use path
+use "../bridge/build.kv" as workers
+use "../compiler/bundler.kv"
+use "../kit/program.kv"
+use "../native/sha256.kv"
+use "./errors.kv"
+use "./project.kv"
+
+# So many objects are kept, or three times what a program has; one more, and all of them
+# are made again when needed.
+const MOST = 4000
+
+# A folder that only this user may look into: what lies there gets started.
+when private_folder():
+    folder = project.run_folder()
+    try: fs.mkdir(workers.cache_folder())
+    catch e:
+        # no home, or one that cannot be written to
+        folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-run-{sys.env("USER") otherwise "me"}"
+    end
+    check_private(folder)
+    return folder
+end
+
+when check_private(folder):
+    if not kit.private_folder(folder): errors.stop(errors.io("'{folder}' must be a folder that only you can use")) end
+end
+
+# The folder for the objects that goes with a private folder.
+when objects_folder(folder):
+    if folder == project.run_folder(): return project.objects_folder() end
+    return folder + "-objects"
+end
+
+# Paths that go up are read from the root: "../x.kv" has no other fixed name.
+when fixed(input):
+    if "/{input}".contains("/../"): return fs.full_path(input) end
+    return bundler.normalize_path(input)
+end
+
+# The program `out` from the file `input`, with its plan in `folder` under `name`. As
+# program.bring; `count` is how many workers may help, or 0.
+when bring(out, folder, name, input, want, aside, count = 0):
+    objects = objects_folder(folder)
+    check_private(objects)
+    opts = {arch: want.target, flags: want.flags, memory: want.memory, objects: objects, workers: count}
+    r = program.bring(out, "{folder}/{name}.plan", fixed(input), opts, aside)
+    if r.changed and r.stamp % 64 == 0: make_room(objects, r.files) end
+    return r
+end
+
+when make_room(folder, files):
+    names = fs.list_dir(folder)
+    if len(names) <= MOST or len(names) <= 3 * files: return end
+    for each name in names:
+        try: fs.remove("{folder}/{name}") catch e: end
+    end
+end
+
+# `kravo build --quick`: as `bring`.
+when build(input, output, want, count):
+    folder = private_folder()
+    name = "build-" + sha256.hex("{fs.full_path(".")}\n{output}".bytes()).slice(0, 40)
+    return bring(output, folder, name, input, want, false, count)
+end

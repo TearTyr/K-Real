@@ -26,7 +26,7 @@ kravo build                    # main.kv becomes ./main
 ./main
 ```
 
-`kravo run app.kv` runs a file at once. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones and `--target gec` gives bytecode. `--small` packs the executable, which then starts a little later. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
+`kravo run app.kv` runs a file at once, and `kravo run --watch app.kv` again after each save. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones and `--target gec` gives bytecode. `--small` packs the executable, which then starts a little later. `--quick` compiles only the files that changed and gives slower code. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
 
 ## The language in one program
 
@@ -260,8 +260,9 @@ app.kv ─► compiler/lexer ─► parser ─► codegen ─► bytecode ─►
 | `compiler/` | Lexer, parser, bytecode (`docs/GEC.md`), imports | No: the released compiler must read it |
 | `native/` | Machine code and the runtime (`docs/NATIVE.md`) | No, the same |
 | `cli/`, `check/`, `vm/` | The `kravo` command; `check` and `map`; the small VM | Yes |
+| `kit/` | The quick build (`docs/NATIVE.md`); only `cli/` may import it | Yes |
 | `bridge/` | Files of other languages, `use py`, the runner of tests | `read.kv`, `make.kv` and `calls.kv` no, the rest yes |
-| `tests/` | `cli.kv` the command, library and spoken forms; `programs.kv` runs programs; `compiler.kv` the bytecode; `random.kv` random programs; `speed.kv` | Yes |
+| `tests/` | `cli.kv` the command, library and spoken forms; `programs.kv` runs programs; `compiler.kv` the bytecode; `random.kv` random programs; `keep.kv` changes in a program of 1,000 files; `speed.kv` | Yes |
 | `apps/`, `examples/`, `benchmarks/`, `tools/` | Programs | Yes; most have the older spelling still |
 
 ### Which spelling where
@@ -278,12 +279,13 @@ Pick by what changed. Independent ones can run side by side.
 | `compiler/`, `native/` | `bash scripts/build.sh`, then `./programs --build "./k2 --check" --strict`, the same with `--build ./k2 --stress` (collects memory at every allocation), `./random-tests ./kravo --count 1000` and `./kravo run --allow-fs tests/compiler.kv` |
 | the compiler's own output | `./k2 native/build.kv -o k3 --allow-fs; ./k3 native/build.kv -o k4 --allow-fs; cmp k3 k4` must find no difference |
 | `cli/`, `check/`, the parser, the library, this page | `./cli-tests ./kravo`, or one part with `--only GROUP` |
+| `kit/`, `compiler/`, `native/rt/` | `./programs --build "./kravo build --quick" --strict`, the same with `--stress` and with `--target arm64`, `./random-tests ./kravo --quick --count 1000`, `./keep-tests ./kravo` |
 | `vm/` | `./random-tests ./kravo --count 1000` and `./cli-tests ./kravo` |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
 | speed of programs | `./speed ./kravo --old OLD_KRAVO` ([how](docs/BENCHMARKS.md)); drop the change if the gain is within the noise |
 | the ARM64 part | CI, or `./programs --build "./k2 --target arm64"` with `qemu-aarch64` |
 
-Build the test programs first: `for t in programs cli:cli-tests random:random-tests speed; do ./kravo build tests/${t%:*}.kv -o ${t#*:} --allow-fs --allow-env --allow-run; done`
+Build the test programs first: `for t in programs cli:cli-tests random:random-tests keep:keep-tests speed; do ./kravo build tests/${t%:*}.kv -o ${t#*:} --allow-fs --allow-env --allow-run; done`
 
 - `tests/programs.kv` compares with `FILE.kv.out` and `FILE.kv.err`. If your output differs, your change is wrong, not the file. For a new program `--save` writes them; read them before you keep them.
 - GitHub Actions decides. `bash scripts/ci-watch.sh` follows a run.

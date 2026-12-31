@@ -13,7 +13,7 @@ model Session:
 end
 
 when begin(host, read):
-    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, [], [], {}))
+    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, {}, [], {}))
 end
 
 # {value, error}: what the last line gives, or a text that tells what is wrong.
@@ -48,7 +48,9 @@ when go_back(s, old):
     machine.shorten(prog.funcs, old.funcs)
     machine.shorten(prog.tests, old.tests)
     machine.shorten(prog.modules, old.modules)
-    machine.shorten(s.files.done, old.modules)
+    for each path in s.files.done.keys():
+        if s.files.done[path] >= old.modules: s.files.done.remove(path) end
+    end
     s.files.open.clear()
 end
 

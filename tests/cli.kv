@@ -388,6 +388,138 @@ when test_run():
     equal("once", kravo(d, ["clean"]).output, "Nothing to clean.\n")
 end
 
+# --- the quick build: build --quick, run of larger programs, run --watch ---
+
+when test_quick():
+    d = folder("quick")
+    kept = base + "/kept/run"
+    fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
+    main = "use sys\nuse \"./helper.kv\"\nprint \"\{helper.val()\} \{sys.args()\}\"\nif len(sys.args()) > 0: sys.exit(7) end\n"
+    fs.write(d + "/main.kv", main)
+    equal("build --quick", kravo(d, ["build", "--quick", "main.kv", "-o", "app"]).output, "Built app\n")
+    r = run_in(d, "./app", ["a"])
+    equal("makes a program", [r.code, r.output, r.error], [7, "1 [\"a\"]\n", ""])
+    sys.run("sleep", ["0.1"])
+    kravo(d, ["build", "--quick", "main.kv", "-o", "app"])
+    equal("nothing changed", kravo(d, ["build", "--quick", "main.kv", "-o", "app"]).output, "Up to date: app\n")
+    r = json.parse(kravo(d, ["build", "--quick", "--json", "main.kv", "-o", "app"]).output)
+    equal("as JSON", [r["ok"], r["changed"], r["bytes"]], [true, false, fs.size(d + "/app")])
+    fs.write(d + "/helper.kv", "when val():\n    return 22\nend\n")
+    equal("another file changed", kravo(d, ["build", "--quick", "main.kv", "-o", "app"]).output, "Built app\n")
+    equal("is in the program", run_in(d, "./app", []).output, "22 []\n")
+    equal("one worker", kravo(d, ["build", "--quick", "--workers", "1", "main.kv", "-o", "app"]).code, 0)
+    equal("other permissions", kravo(d, ["build", "--quick", "--allow-fs", "main.kv", "-o", "app"]).output, "Built app\n")
+    # The program runs while it is made again.
+    fs.write(d + "/wait.kv", "print 1\ninput()\nprint \"old\"\n")
+    works("build wait", kravo(d, ["build", "--quick", "wait.kv", "-o", "wait"]))
+    id = sys.start(d + "/wait", [])
+    equal("it runs", sys.receive(id), "1")
+    fs.write(d + "/wait.kv", "print 1\ninput()\nprint \"new\"\n")
+    works("build a program that runs", kravo(d, ["build", "--quick", "wait.kv", "-o", "wait"]))
+    sys.send(id, "go\n")
+    equal("the old one goes on", sys.receive(id), "old")
+    sys.finish(id)
+    equal("and the new one is there", run_in(d, "sh", ["-c", "echo go | ./wait"]).output, "1\nnew\n")
+
+    fs.write(d + "/part.kv", "use \"./helper.kv\"\nx = helper\nprint x.val()\n")
+    r = kravo(d, ["build", "--quick", "part.kv", "-o", "part"])
+    equal("what it cannot do gets the usual build", r.output, "Built part, not quick: an imported file or module as a value, line 2\n")
+    equal("which works", run_in(d, "./part", []).output, "22\n")
+    fs.write(d + "/bad.kv", "use \"./helper.kv\"\nprint (\n")
+    equal("an error", kravo(d, ["build", "--quick", "bad.kv"]).error, kravo(d, ["build", "bad.kv"]).error)
+    fs.write(d + "/round.kv", "use \"./round.kv\"\nprint 1\n")
+    fails("a file that imports itself", kravo(d, ["build", "--quick", "round.kv"]), "Circular import")
+    fails("not packed", kravo(d, ["build", "--quick", "--small", "main.kv"]), "'--quick' and '--small'")
+    fails("not a .gec file", kravo(d, ["build", "--quick", "--target", "gec", "main.kv"]), "'--quick' is for executables")
+    fails("workers", kravo(d, ["build", "--workers", "2", "main.kv"]), "'--workers' is for '--quick'")
+
+    # `run` makes the quick build of a program that is not small, and the best one once it
+    # runs again without a change.
+    long = []
+    for each i in range(400): long.add("when f{i}(x): return x + {i} end\n") end
+    fs.write(d + "/long.kv", long.join("") + "print f7(f1(1))\n")
+    names = when(ending): return fs.list_dir(kept).filter(when(n): return n.ends_with(ending) end) end
+    equal("run of a long program", kravo(d, ["run", "long.kv"]).output, "9\n")
+    equal("is a quick build", [len(names(".quick")), len(names(".out"))], [1, 0])
+    equal("a second time", kravo(d, ["run", "long.kv"]).output, "9\n")
+    tries = 0
+    while len(names(".deps")) == 0 and tries < 100:
+        sys.run("sleep", ["0.1"])
+        tries += 1
+    end
+    equal("gives the best build", [len(names(".out")), len(names(".deps"))], [1, 1])
+    best = "{kept}/{names(".out")[0]}"
+    works("the usual build", kravo(d, ["build", "long.kv", "-o", "long"]))
+    check("the same as that of kravo build", fs.read_bytes(best) == fs.read_bytes(d + "/long"))
+    equal("a third time", kravo(d, ["run", "long.kv"]).output, "9\n")
+    fs.write(d + "/long.kv", long.join("") + "print f7(f2(1))\n")
+    equal("a change", kravo(d, ["run", "long.kv"]).output, "10\n")
+    fs.write(d + "/long.kv", long.join("") + "print f7(f1(1))\n")
+    equal("and back", kravo(d, ["run", "long.kv"]).output, "9\n")
+    equal("--quick for a small one", kravo(d, ["run", "--quick", "main.kv"]).output, "22 []\n")
+    equal("makes its quick build", len(names(".quick")), 2)
+    # A folder that is full is emptied before the program is made, not after.
+    sys.run("sh", ["-c", "cd {kept} && i=0; while [ $i -lt 2500 ]; do : > x$i.out; i=$((i+1)); done"])
+    fs.write(d + "/long.kv", long.join("") + "print f7(f3(1))\n")
+    equal("a full folder", kravo(d, ["run", "long.kv"]).output, "11\n")
+    check("is emptied", len(fs.list_dir(kept)) < 10)
+    fs.write(d + "/kravo.toml", "name = \"x\"\n")
+    works("clean", kravo(d, ["clean"]))
+    check("clean removes the objects", not fs.exists(base + "/kept/objects") and not fs.exists(kept))
+end
+
+when test_watch():
+    d = folder("watch")
+    fs.write(d + "/part.kv", "when val(): return \"one\" end\n")
+    fs.write(d + "/main.kv", "use sys\nuse \"./part.kv\"\nprint \"\{part.val()\} \{sys.args()\}\"\n")
+    id = sys.start("sh", ["-c", "echo $$; cd {d} && KRAVO_CACHE={base}/kept exec {kravo_path} run --watch main.kv -- a 2>&1"])
+    process = sys.receive(id)
+    ended = "[ended; waiting for a change]"
+    next_is = when(name, wanted):
+        for each w in wanted: equal(name, sys.receive(id), w) end
+    end
+    next_is("it starts", ["one [\"a\"]", ended])
+    fs.write(d + "/part.kv", "when val(): return \"two\" end\n")
+    next_is("a change in another file", ["two [\"a\"]", ended])
+    fs.write(d + "/part.kv", "when val(: return \"two\" end\n")
+    check("a mistake is told", (sys.receive(id) otherwise "").starts_with("ParseError at line 1"))
+    fs.write(d + "/part.kv", "when val(): return 1 / 0 end\n")
+    line = sys.receive(id) otherwise ""
+    while not line.starts_with("[") and line != "": line = sys.receive(id) otherwise "" end
+    equal("an error when it runs", line, "[ended with exit code 1; waiting for a change]")
+    fs.write(d + "/new.kv", "when val(): return \"three\" end\n")
+    fs.write(d + "/part.kv", "use \"./new.kv\"\nwhen val(): return new.val() end\n")
+    next_is("a new file", ["three [\"a\"]", ended])
+    # As an editor saves: another file takes the name.
+    fs.write(d + "/new.tmp", "when val(): return \"four\" end\n")
+    sys.run("mv", [d + "/new.tmp", d + "/new.kv"])
+    next_is("a file in the place of another", ["four [\"a\"]", ended])
+    fs.remove(d + "/new.kv")
+    check("a file that is gone", (sys.receive(id) otherwise "").contains("Cannot read"))
+    fs.write(d + "/new.kv", "when val(): return \"five\" end\n")
+    next_is("and there again", ["five [\"a\"]", ended])
+    # What the usual build has to do.
+    fs.write(d + "/part.kv", "use \"./new.kv\"\nx = new\nwhen val(): return x.val() end\n")
+    next_is("not quick", ["five [\"a\"]", ended])
+    # A program that does not end is ended.
+    fs.write(d + "/part.kv", "use sys\nwhen val():\n    sys.run(\"sh\", [\"-c\", \"echo x > {d}/started\"])\n    while true: 1 end\nend\n")
+    sys.run("kill", [process])
+    sys.finish(id)
+    id = sys.start("sh", ["-c", "echo $$; cd {d} && KRAVO_CACHE={base}/kept exec {kravo_path} run --watch --allow-run main.kv 2>&1"])
+    process = sys.receive(id)
+    tries = 0
+    while not fs.exists(d + "/started") and tries < 100:
+        sys.run("sleep", ["0.1"])
+        tries += 1
+    end
+    fs.write(d + "/part.kv", "when val(): return \"six\" end\n")
+    next_is("a program that does not end", ["six []", ended])
+    sys.run("kill", [process])
+    sys.finish(id)
+    fails("not with fuel", kravo(d, ["run", "--watch", "--fuel", "9", "main.kv"]), "'--watch' needs a .kv file")
+    fails("not without a file", kravo(d, ["run", "--watch", "none.kv"]), "Could not read 'none.kv'")
+end
+
 when test_test():
     d = folder("test")
     ask = when(words):
@@ -771,7 +903,7 @@ when test_spoken():
     works("build speak", kravo(top, ["build", "tools/speak.kv", "-o", d + "/speak", "--allow-fs"]))
     words = ["--write"]
     files = []
-    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "vm", "tests"]:
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "vm", "kit", "tests"]:
         fs.mkdir("{d}/new/{at}")
         for each n in fs.list_dir("{top}/{at}"):
             if n.ends_with(".kv"):
@@ -1037,6 +1169,8 @@ TESTS = {
     fmt: test_fmt,
     project: test_project,
     run: test_run,
+    quick: test_quick,
+    watch: test_watch,
     "test": test_test,
     vm: test_vm,
     mutate: test_mutate,

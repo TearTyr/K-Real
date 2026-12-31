@@ -6,11 +6,14 @@ use kit
 use math
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
+use "../kit/program.kv"
+use "../kit/quick.kv" as quicker
 use "../native/compile.kv"
 use "../native/rtfiles.kv"
 use "../native/sha256.kv"
 use "./errors.kv"
 use "./project.kv"
+use "./quick.kv"
 
 PERMISSIONS = {
     "--allow-fs": compile.ALLOW_FS, "--allow-env": compile.ALLOW_ENV, "--allow-run": compile.ALLOW_RUN,
@@ -60,6 +63,9 @@ when command(args):
     want = Want(this_machine())
     as_json = false
     changed = false
+    fast = false
+    count = 0           # of workers
+    slow = none         # why there is no quick build
     cache = none
     permission = none
     i = 0
@@ -91,6 +97,14 @@ when command(args):
             want.small = true
         elseif arg == "--changed":
             changed = true
+        elseif arg == "--quick":
+            fast = true
+        elseif arg == "--workers":
+            i += 1
+            count = whole_number(arg, args.slice(i, i + 1)[0] otherwise none)
+        elseif arg == "--stress":
+            # for tests: the program collects memory at every allocation
+            if not permission_set(want.flags, compile.STRESS): want.flags += compile.STRESS end
         elseif PERMISSIONS.has(arg):
             permission = arg
             add_permission(want, arg)
@@ -106,6 +120,9 @@ when command(args):
         errors.stop(errors.io("'{permission}' is for executables; a .gec file gets its permissions when it runs"))
     end
     if target == "gec" and want.small: errors.stop(errors.io("'--small' is for executables")) end
+    if target == "gec" and fast: errors.stop(errors.io("'--quick' is for executables")) end
+    if fast and want.small: errors.stop(errors.io("'--quick' and '--small' do not go together")) end
+    if count > 0 and not fast: errors.stop(errors.io("'--workers' is for '--quick'")) end
     if input is none: input = project.entry() end
     if changed and cache is none: cache = project.CACHE end
     if output is none: output = default_output(input, target) end
@@ -121,6 +138,16 @@ when command(args):
     source = ""
     try: source = fs.read(input)
     catch e: fail(errors.io("Could not read '{input}': {errors.reason(e)}")) end
+    if fast:
+        made = quick.build(input, output, want, count)
+        if made.error is none:
+            tell(as_json, output, target, fs.size(output), made.changed)
+            return
+        end
+        slow = made.error
+        # The usual build tells better what is wrong with a program. It also does what
+        # the quick one cannot.
+    end
     result = none
     key = ""
     if cache is not none:
@@ -141,12 +168,20 @@ when command(args):
         try: write(output, result.bytes, target)
         catch e: fail(errors.io("Could not write '{output}': {errors.reason(e)}")) end
     end
-    if as_json:
-        print json.stringify({bytes: len(result.bytes), changed: not fresh, ok: true, output: output, target: target})
-    elseif fresh:
-        print "Up to date: {output}"
-    else:
+    tell(as_json, output, target, len(result.bytes), not fresh, slow)
+end
+
+when tell(as_json, output, target, bytes, changed, slow = none):
+    if slow is not none and not as_json:
+        why = slow
+        if why.starts_with(quicker.UNSUPPORTED): why = why.slice(len(quicker.UNSUPPORTED)) end
+        print "Built {output}, not quick: {why}"
+    elseif as_json:
+        print json.stringify({bytes: bytes, changed: changed, ok: true, output: output, target: target})
+    elseif changed:
         print "Built {output}"
+    else:
+        print "Up to date: {output}"
     end
 end
 
@@ -170,14 +205,15 @@ when write(output, bytes, target):
     if target != "gec": fs.make_runnable(output) end
 end
 
-# {bytes, error, used}: `used` has the text of each file that the program names, or none
-# for one that only the compiler of another language read.
+# {bytes, error, used, time}: `used` has the text of each file that the program names, or none
+# for one that only the compiler of another language read. `time` is when it began.
 when make(source, input, want):
     target = want.target
     # Paths that go up are read from the root: "../x.kv" has no other fixed name.
     path = input
     if "/{input}".contains("/../"): path = fs.full_path(input) end
     used = {}
+    time = program.now()
     read = when(p):
         r = compile.read_source(p)
         if r.error is none: used[p] = r.source end
@@ -207,7 +243,7 @@ when make(source, input, want):
         bytes = workers.attach(bytes, r.parts)
         for each p in others.files: used[p] = none end
     end
-    return {bytes: bytes, error: none, used: used}
+    return {bytes: bytes, error: none, used: used, time: time}
 end
 
 # What the native compiler refuses it tells as "line 3, in f: 'x' is not supported".
@@ -230,6 +266,9 @@ end
 # per used file: its hash and its path. The key covers the program's own text, what is
 # asked for, and this compiler. `build` names a result after its key, `run` after its
 # program, so that a program that changes does not leave its old results behind.
+#
+# Beside each hash stands when the file changed last. As long as that is so, `run` does not
+# read it.
 
 when key_of(source, input, want):
     return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory} {want.tests} {want.small}\n{input}\n{source}".bytes())
@@ -237,24 +276,42 @@ end
 
 # The kept result, or none when something it was made from has changed.
 when load(folder, name, key):
-    if not fs.exists("{folder}/{name}.deps"): return none end
+    if not is_kept(folder, name, key): return none end
+    try: return fs.read_bytes("{folder}/{name}.out")
+    catch e: return none end
+end
+
+when is_kept(folder, name, key):
+    if not fs.exists("{folder}/{name}.deps"): return false end
     try:
         lines = fs.read_lines("{folder}/{name}.deps")
         head = lines[0].split("\t")
-        if head[1] != key: return none end
+        if head[1] != key: return false end
+        if not same_file("{folder}/{name}.out", head[0], head[2]): return false end
         for each line in lines.slice(1):
             parts = line.split("\t")
-            if sha256.hex(fs.read_bytes(parts[1])) != parts[0]: return none end
+            if not same_file(parts[2], parts[0], parts[1]): return false end
         end
-        bytes = fs.read_bytes("{folder}/{name}.out")
-        if sha256.hex(bytes) != head[0]: return none end
-        return bytes
-    catch e: return none end
+        return true
+    catch e: return false end
+end
+
+when same_file(path, hash, changed):
+    if "{kit.changed(path)}" == changed: return true end
+    return sha256.hex(fs.read_bytes(path)) == hash
+end
+
+# When it changed last, or "-" if that was just now: it may change again at the same time by
+# the clock of the system.
+when settled(path, time):
+    changed = kit.changed(path)
+    if changed + program.MOMENT > time: return "-" end
+    return "{changed}"
 end
 
 # Keeps what `make` gave. False when that is not possible, which is no reason to fail.
 when keep(folder, name, key, made):
-    lines = ["{sha256.hex(made.bytes)}\t{key}"]
+    lines = []
     paths = made.used.keys()
     paths.sort()
     part = "{folder}/{name}.{math.floor(sys.time_ms())}"
@@ -262,7 +319,7 @@ when keep(folder, name, key, made):
         for each p in paths:
             source = made.used[p]
             if source is none: source = fs.read(p) end
-            lines.add("{sha256.hex(source.bytes())}\t{p}")
+            lines.add("{sha256.hex(source.bytes())}\t{settled(p, made.time)}\t{p}")
         end
         fs.mkdir(folder)
         # Others may read or start the old ones just now, so the new ones take their place
@@ -270,7 +327,8 @@ when keep(folder, name, key, made):
         fs.write_bytes(part, made.bytes)
         fs.make_runnable(part)
         moved = kit.move(part, "{folder}/{name}.out")
-        fs.write(part, lines.join("\n") + "\n")
+        head = "{sha256.hex(made.bytes)}\t{key}\t{kit.changed("{folder}/{name}.out")}\n"
+        fs.write(part, head + lines.join("\n") + "\n")
         return moved == 0 and kit.move(part, "{folder}/{name}.deps") == 0
     catch e: return false end
 end

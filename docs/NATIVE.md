@@ -59,6 +59,65 @@ every test program.
 A compiler makes this code with the back end it runs with. So after a change to `native/`
 one round is not enough: `scripts/build.sh` does it right.
 
+### The quick build
+
+`kravo run` and `kravo build --quick` use another way from bytecode to machine code (`kit/`). It
+knows nothing about the whole program, only one file at a time, so a file can be kept as an
+*object* and used again. The machine code is slower than that of the usual build, and what it
+prints is the same.
+
+```text
+app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─► object ─► kit/link.kv ─► executable
+                                          kit/library.kv, native/rt ─► base image ─┘
+```
+
+- **One pass** goes over the bytecode of a function and writes x86-64 or ARM64 code at once. Each
+  value is a tagged word in a stack of its own, beside the machine's stack; the collector looks
+  through it. Whole numbers, comparisons, lists and calls of known functions are done in place.
+  Everything else calls the runtime, through a table.
+- **The base image** is an ordinary program with the runtime and the library functions that a
+  program could call. It is made once for each version of `kravo` and each machine, and copied.
+- **After it comes the area:** an index, and each object in a room of its own, whole pages with
+  some space to grow. An object finds its state (constants, globals, function objects) at a fixed
+  distance after its code, and has no address in it that must be patched. Only the index
+  (`native/rt/kit.kv` describes its words) says where objects are and which imports which.
+- **Kept objects** lie in `~/.cache/kravo/objects`, named after the SHA-256 of the compiler, the machine
+  and the text. The last word is a sum over all others; a damaged one is made again. A **plan** for
+  each program tells its files, when each was changed last, and where its object is.
+- **To bring a program up to date** (`kit/program.kv`), files with the time that the plan has are not
+  even read. The others are read, compiled if there is no object for their text, and put into their
+  rooms, or at the end if they no longer fit. The first word of the index is 0 while that goes on,
+  and a stamp makes sure that plan and program belong together. The file is written anew when more
+  than half of it is waste, or when it is running just now.
+- A file that changed less than 50 ms before it was read is looked at again the next time: it may
+  have changed twice at the same time by the system's clock. Linux 6.11 and 6.12 let a program be
+  changed while it runs, so there it is always written anew.
+- **Workers** are copies of the compiler (`kit.copy`). They take files from a queue, the largest first,
+  and write the objects; one for each 100 KB of source, at most one for each core, and at most one
+  for each 300 MB of free memory.
+- `kravo run` changes a copy and moves it into its place, since somebody may start the program at the same
+  time. `--watch` waits for the system to tell of a change (inotify), and looks at the times four times a
+  second where it cannot.
+
+**What it leaves to the usual build:** `use py`, `use dom`, files of other languages, an imported file
+or module as a value, setting a name of an imported file, `use` in a function, a model with
+defaults that are computed inside a function or loop, functions of more than 1 MB on ARM64,
+and the compiler itself. `kravo build --quick` then says why. An error in a program also goes
+there, so its text is always the same.
+
+The other way round there is one case: the usual build refuses to call a name of an imported file that
+is set more than once, and the quick build does it, as the small VM does.
+
+Measured on x86-64 with four cores, a program of 1,000 files with 191,000 lines (`./keep-tests ./kravo --speed`):
+
+| | ms |
+|---|---:|
+| from nothing, one worker | 1,000 to 1,300 |
+| from nothing, four workers | 325 to 350 |
+| one file changed | 13 |
+| nothing changed | 5 |
+| `kravo run --watch`, from saving to the first line it prints | 32 |
+
 ### Small files
 
 `--small` packs the finished program (`native/pack.kv`) into a small program of its own that

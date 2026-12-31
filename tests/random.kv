@@ -2,8 +2,9 @@
 # nothing may crash, whatever is in a source file or a .gec file.
 #
 #   ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
-#   ./random-tests ./kravo [--count 300] [--seed 1] [--only KIND] [--vm OTHER_KRAVO] [--print]
+#   ./random-tests ./kravo [--count 300] [--seed 1] [--only KIND] [--vm OTHER_KRAVO] [--quick] [--print]
 #
+# --quick: with the quick build in the place of the usual one.
 # Kinds: typed, mixed, loops, grammar, broken.
 # The numbers from --seed on choose the programs, so each one can be made again. A
 # program that shows a difference is made smaller before it is printed.
@@ -601,7 +602,7 @@ MAKERS = {typed: typed, mixed: mixed, loops: loops, grammar: grammar}
 KINDS = ["typed", "mixed", "loops", "grammar", "broken"]
 const FUEL = "200000"
 const TOO_MUCH = -1    # instead of the exit code: it prints without end
-const USAGE = "usage: random-tests KRAVO [--count N] [--seed N] [--only typed|mixed|loops|grammar|broken] [--print]"
+const USAGE = "usage: random-tests KRAVO [--count N] [--seed N] [--only typed|mixed|loops|grammar|broken] [--quick] [--print]"
 
 model Options:
     kravo = ""
@@ -611,6 +612,7 @@ model Options:
     seed = 1
     only = none
     show_them = false
+    quick = false
     part = 0            # this process takes every number that leaves this rest
     parts = 0           # when it is divided by the number of processes; 0: it starts them
 end
@@ -629,6 +631,9 @@ to read_options(args):
         i += 2
         if arg is "--print":
             o.show_them = true
+            i -= 1
+        else if arg is "--quick":
+            o.quick = true
             i -= 1
         else if arg is "--count": o.count = num(value)
         else if arg is "--seed": o.seed = num(value)
@@ -690,7 +695,9 @@ to try_out(o, source, file):
     why = crash(slow)
     if why is not "": return {word: "WRONG", text: "the VM: {why}"} end
     if slow.error.contains("Fuel budget exhausted"): return {word: "endless", text: ""} end
-    fast = did(o, ["run", file])
+    words = ["run", file]
+    if o.quick: words = ["run", "--quick", file] end
+    fast = did(o, words)
     why = crash(fast)
     if why is not "": return {word: "WRONG", text: "native: {why}"} end
     if fast.error.contains("is not supported by the native compiler"): return {word: "refused", text: fast.error} end

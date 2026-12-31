@@ -11,7 +11,9 @@
 #   --stress           with a compiler that has this option (k2), each program collects
 #                      memory at every allocation. Leaves out the programs that would take
 #                      too long: benchmarks/suite and those with "# stress: no"
-#   --strict           a program that the compiler refuses counts as wrong
+#   --strict           a program that the compiler refuses counts as wrong; and with
+#                      "kravo build --quick" one that gets the usual build instead, unless
+#                      it is in NOT_QUICK
 #   --save             writes the files for programs that have none; read them before you
 #                      keep them
 #
@@ -34,6 +36,9 @@ use math
 const LONGEST = 120
 
 const PLACES = ["tests/programs", "native/tests/programs", "benchmarks/suite", "examples", "apps"]
+
+# These use a module as a value, which the quick build leaves to the usual one.
+const NOT_QUICK = ["native/tests/programs/any1.kv", "native/tests/programs/json1.kv"]
 
 model Options:
     build = none
@@ -192,6 +197,10 @@ to judge(o, job, answer):
         return "saved"
     end
     wrong = difference("exit code and error text", content(job.path + ".err"), text) + difference("output", fs.read(job.path + ".out"), output)
+    if wrong is "" and o.strict and o.build is not none:
+        made = content("{job.folder}/made")
+        if made.contains(", not quick: ") and not job.path is in NOT_QUICK: return made.trim() end
+    end
     if wrong is "": return "same" end
     return "DIFFERENT{wrong}"
 end

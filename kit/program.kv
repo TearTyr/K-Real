@@ -1,0 +1,682 @@
+# Quick builds that keep what they made (docs/NATIVE.md).
+#
+#   bring(out, plan, main, opts)   makes the program `out` from the file `main`, or brings it
+#                                  up to date
+#
+# Each file is compiled by itself. Its object is kept under a hash of its text, so a file is
+# compiled once, whatever program it is in. The plan of a program tells which files it
+# has, when each was changed last and where its object is in the finished program, so what
+# did not change is not even read.
+use bit
+use kit
+use math
+use sys
+use sys.fs
+use "../compiler/bundler.kv"
+use "../compiler/codegen.kv"
+use "../compiler/foreign.kv"
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "../native/compile.kv"
+use "../native/rtfiles.kv"
+use "../native/sha256.kv"
+use "./link.kv"
+use "./quick.kv"
+
+# A file that changed less than this many nanoseconds before it was read may have
+# changed again at the same time by the clock of the system.
+const MOMENT = 50000000
+
+# One worker for so many bytes of source; and what each may need, for so many.
+const SHARE = 100000
+const WORKER_MEMORY = 300000000
+
+model File:
+    path
+    changed = 0         # when, as kit.changed tells it
+    key = ""            # names its object
+    uses = []           # what it imports, as it is written
+    bytes = 0           # its object
+    state = 0
+    functions = 0
+    models = 0
+    source_at = 0       # the main file's text in its object
+    source_bytes = 0
+    place = 0           # in the finished program
+    room = 0
+    numbers = []        # of the files it imports
+    source = none       # its text, when that was read
+    problem = none      # why it could not be compiled
+    good = false        # its object was made or looked at just now
+end
+
+model Plan:
+    files = []
+    bytes = 0
+    stamp = 0
+    room = 0
+    out_changed = 0
+    time = 0
+end
+
+# --- the plan ---
+#
+# A line for the program, then one for each file, with tabs between.
+
+when head_of(main, opts): return "{rtfiles.ID} {opts.arch} {opts.flags} {opts.memory} {main}" end
+
+when read_plan(path, head):
+    if not fs.exists(path): return none end
+    try:
+        lines = fs.read_lines(path)
+        if lines[0] != head: return none end
+        x = lines[1].split("\t").map(when(w): return num(w) end)
+        plan = Plan([], x[0], x[1], x[2], x[3], x[4])
+        for each line in lines.slice(2):
+            w = line.split("\t")
+            f = File(w[0], num(w[1]), w[2])
+            f.bytes = num(w[3])
+            f.state = num(w[4])
+            f.functions = num(w[5])
+            f.models = num(w[6])
+            f.source_at = num(w[7])
+            f.source_bytes = num(w[8])
+            f.place = num(w[9])
+            f.room = num(w[10])
+            f.uses = w.slice(11)
+            plan.files.add(f)
+        end
+        return plan
+    catch e: return none end
+end
+
+when write_plan(path, head, plan):
+    lines = [head, "{plan.bytes}\t{plan.stamp}\t{plan.room}\t{plan.out_changed}\t{plan.time}"]
+    for each f in plan.files:
+        line = "{f.path}\t{f.changed}\t{f.key}\t{f.bytes}\t{f.state}\t{f.functions}\t{f.models}\t{f.source_at}\t{f.source_bytes}\t{f.place}\t{f.room}"
+        for each u in f.uses: line += "\t" + u end
+        lines.add(line)
+    end
+    part = "{path}.{stamp()}"
+    fs.write(part, lines.join("\n") + "\n")
+    kit.move(part, path)
+end
+
+when now(): return math.floor(sys.time_ms()) * 1000000 end
+
+when stamp(): return math.floor(sys.time_ms() * 1000.0) end
+
+when same_since(f, plan): return kit.changed(f.path) == f.changed and f.changed + MOMENT < plan.time end
+
+# An older name of a file counts only as long as there is none with the new one.
+when newer_name(path): return path.ends_with(".kr") and fs.exists(path.slice(0, len(path) - 1) + "v") end
+
+# Whether the program is what the plan says and all its files are too.
+when nothing_changed(out, plan):
+    if plan is none: return false end
+    if kit.changed(out) != plan.out_changed: return false end
+    for each f in plan.files:
+        if not same_since(f, plan) or newer_name(f.path): return false end
+    end
+    return true
+end
+
+# --- one file ---
+
+when key_of(source, is_main, arch):
+    return sha256.hex("{rtfiles.ID} {arch} {is_main}\n{source}".bytes()).slice(0, 40)
+end
+
+when check_name(path):
+    if foreign.is_library(path) or foreign.is_foreign(path): quick.stop("files of other languages") end
+    # The compiler itself makes these two while it is compiled (native/compile.kv).
+    if path.ends_with("native/rtfiles.kv") or path.ends_with("native/rtcode.kv"): quick.stop("this compiler itself") end
+    if path.contains("\t") or path.contains("\n"): quick.stop("such a file name") end
+end
+
+# Compiles the text of `f` and notes in it what the linker needs to know.
+when compile_file(f, is_main, arch):
+    lexed = lexer.tokenize(f.source)
+    if lexed.error is not none: raise lexed.error end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none: raise parsed.error end
+    keep = none
+    if is_main:
+        r = codegen.compile_program(parsed.stmts)
+        if r.error is not none: raise r.error end
+        prog = r.program
+        prog.exports = []
+        keep = f.source
+    else:
+        prog = codegen.new_program()
+        r = codegen.compile_module_into(parsed.stmts, prog, 1)
+        if r.error is not none: raise r.error end
+        prog.exports = r.exports
+        prog.entry_func = r.func_id
+    end
+    o = quick.compile(prog, arch, keep)
+    for each u in o.imports: check_name(u) end
+    note(f, o.words, o.state, o.functions, o.models, o.imports)
+    return o.words
+end
+
+when note(f, words, state, functions, models, uses):
+    f.bytes = 8 * len(words)
+    f.state = state
+    f.functions = functions
+    f.models = models
+    f.source_at = words[21]
+    f.source_bytes = words[22]
+    f.uses = uses
+end
+
+# --- kept objects ---
+#
+# The words of the object, then its imports as text, then: bytes of that text, words of
+# the object, functions, models, and a sum over all words before it.
+
+const TAIL = 5
+
+when sum_of(words, n):
+    s = n
+    i = 0
+    while i < n:
+        s = bit.bxor(bit.bor(bit.shl(s, 7), bit.shr(s, 57)), words[i])
+        i += 1
+    end
+    return s
+end
+
+when keep_object(folder, f, words):
+    out = words.slice(0)
+    t = f.uses.join("\n")
+    for each w in link.to_words(t.bytes()): out.add(w) end
+    out.add(len(t.bytes()))
+    out.add(len(words))
+    out.add(f.functions)
+    out.add(f.models)
+    out.add(sum_of(out, len(out)))
+    part = "{folder}/{f.key}.{stamp()}"
+    kit.put(part, 0, out)
+    kit.move(part, "{folder}/{f.key}")
+end
+
+# The words of a kept object, or none. With `whole` the notes in `f` come from it too.
+when kept_object(folder, f, whole):
+    path = "{folder}/{f.key}"
+    if not fs.exists(path): return none end
+    try:
+        n = bit.shr(fs.size(path), 3)
+        all = kit.words(path, 0, n)
+        if n < TAIL + quick.OBJECT_WORDS or len(all) != n: return none end
+        if sum_of(all, n - 1) != all[n - 1]: return none end
+        size = all[n - 4]
+        words = all.slice(0, size)
+        if whole:
+            uses = []
+            many = all[n - 5]
+            if many > 0:
+                letters = []
+                i = 0
+                while i < many:
+                    letters.add(bit.band(bit.shr(all[size + bit.shr(i, 3)], 8 * bit.band(i, 7)), 255))
+                    i += 1
+                end
+                uses = text_of(letters).split("\n")
+            end
+            note(f, words, words[2], all[n - 3], all[n - 2], uses)
+        end
+        return words
+    catch e: return none end
+end
+
+# Text of bytes in UTF-8.
+when text_of(bytes):
+    out = []
+    i = 0
+    n = len(bytes)
+    while i < n:
+        c = bytes[i]
+        i += 1
+        more = 0
+        if c >= 240:
+            c = bit.band(c, 7)
+            more = 3
+        elseif c >= 224:
+            c = bit.band(c, 15)
+            more = 2
+        elseif c >= 192:
+            c = bit.band(c, 31)
+            more = 1
+        end
+        while more > 0:
+            c = c * 64 + bit.band(bytes[i], 63)
+            i += 1
+            more -= 1
+        end
+        out.add(bit.chr(c))
+    end
+    return out.join("")
+end
+
+# --- many files ---
+
+# How many workers for so many bytes of source: as many as there are cores, and fewer when
+# memory is short.
+when workers_for(bytes, files):
+    n = bytes / SHARE + 1
+    if n > files: n = files end
+    if n > 1:
+        cores = kit.cores()
+        if n > cores: n = cores end
+        try:
+            for each line in fs.read_lines("/proc/meminfo"):
+                if line.starts_with("MemAvailable:"):
+                    kb = num(line.slice(13).replace("kB", "").trim())
+                    most = kb * 1024 / WORKER_MEMORY
+                    if n > most: n = most end
+                end
+            end
+        catch e: end
+    end
+    if n < 1: n = 1 end
+    return math.floor(n)
+end
+
+# Sees to it that there is an object for the text of `f`. What is wrong is noted in it: the file
+# may turn out not to belong to the program.
+when finish(f, main, opts):
+    try:
+        f.key = key_of(f.source, f.path == main, opts.arch)
+        if kept_object(opts.objects, f, true) is none: keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch)) end
+        f.good = true
+    catch e: f.problem = compile.plain(e) end
+end
+
+# The same for many files. Large work is divided among copies of this program; each takes
+# the next file when it is done with one.
+when finish_all(list, main, opts):
+    bytes = 0
+    for each f in list: bytes += len(f.source) end
+    n = opts.get("workers", 0)
+    if n == 0: n = workers_for(bytes, len(list)) end
+    if n > len(list): n = len(list) end
+    if n < 2:
+        for each f in list: finish(f, main, opts) end
+        return
+    end
+    # The largest first, so that no core is left with one at the end.
+    order = []
+    i = 0
+    for each f in list:
+        order.add(len(f.source) * 65536 + i)
+        i += 1
+    end
+    order.sort()
+    order.reverse()
+    # A queue has at most 8192 places, so more files than that go in groups.
+    groups = bit.shr(len(list), 13) + 1
+    queue = kit.queue(math.floor((len(list) + groups - 1) / groups))
+    copies = []
+    while len(copies) < n:
+        id = kit.copy(1)
+        if id == 0: work(list, order, groups, queue, main, opts) end
+        copies.add(id)
+    end
+    kit.queue_end(queue)
+    # Something to do meanwhile.
+    opts.base = base_of(opts.objects, opts.arch)
+    for each id in copies:
+        for each line in kit.answer(id, true).split("\n"):
+            w = line.split("\t")
+            if len(w) > 7:
+                f = list[num(w[0])]
+                f.bytes = num(w[1])
+                f.state = num(w[2])
+                f.functions = num(w[3])
+                f.models = num(w[4])
+                f.source_at = num(w[5])
+                f.source_bytes = num(w[6])
+                f.key = w[7]
+                f.uses = w.slice(8)
+                f.good = true
+            elseif len(w) == 2:
+                list[num(w[0])].problem = w[1]
+            end
+        end
+    end
+    # A copy that did not get to the end, for want of memory perhaps.
+    for each f in list:
+        if not f.good and f.problem is none: finish(f, main, opts) end
+    end
+end
+
+# In a copy: does not come back.
+when work(list, order, groups, queue, main, opts):
+    out = []
+    k = kit.next(queue)
+    while k >= 0:
+        at = k * groups
+        while at < (k + 1) * groups and at < len(order):
+            i = bit.band(order[at], 65535)
+            f = list[i]
+            finish(f, main, opts)
+            if f.problem is not none:
+                out.add("{i}\t{f.problem.replace("\n", " ").replace("\t", " ")}")
+            else:
+                line = "{i}\t{f.bytes}\t{f.state}\t{f.functions}\t{f.models}\t{f.source_at}\t{f.source_bytes}\t{f.key}"
+                for each u in f.uses: line += "\t" + u end
+                out.add(line)
+            end
+            at += 1
+        end
+        k = kit.next(queue)
+    end
+    kit.give(out.join("\n"))
+end
+
+# --- a program ---
+
+# What looks like an import in the text. This is only a guess, so that files that import each
+# other in a chain are compiled at the same time all the same.
+when guess_uses(source):
+    out = []
+    for each part in source.split("use \"").slice(1): out.add(part.split("\"")[0]) end
+    return out
+end
+
+model Maker:
+    main
+    opts                # arch, flags, memory, objects: the folder for them, workers: 0 or how many
+    olds                # path -> File of the plan
+    plan                # the old one, or none
+    files = {}          # path -> File
+    paths = {}          # "from-folder spec" -> path
+
+    when find(from, spec):
+        key = "{bundler.parent_dir(from)}\t{spec}"
+        path = self.paths.get(key)
+        if path is not none: return path end
+        path = bundler.resolve_module_path(from, spec)
+        if not bundler.has_source_ending(spec) and not self.files.has(path):
+            # as bundler.find_module
+            older = path.slice(0, len(path) - 1) + "r"
+            if not fs.exists(path) and fs.exists(older): path = older end
+        end
+        self.paths[key] = path
+        return path
+    end
+
+    # The file as it is now. Its `source` is there if somebody has to look into it.
+    when look_at(path):
+        old = self.olds.get(path)
+        if old is not none:
+            if same_since(old, self.plan): return old end
+        end
+        f = File(path, kit.changed(path))
+        f.source = fs.read(path)
+        if old is not none:
+            f.place = old.place
+            f.room = old.room
+        end
+        return f
+    end
+
+    # All files that the program needs, and perhaps some that only look like it.
+    when gather():
+        todo = [self.main]
+        seen = {}
+        seen[self.main] = true
+        while len(todo) > 0:
+            batch = []
+            i = 0
+            while i < len(todo):
+                path = todo[i]
+                i += 1
+                f = self.look_at(path)
+                self.files[path] = f
+                uses = f.uses
+                sure = f.source is none
+                if not sure:
+                    batch.add(f)
+                    uses = guess_uses(f.source)
+                end
+                for each spec in uses:
+                    if not sure and (spec == "" or foreign.is_library(spec) or foreign.is_foreign(spec) or spec.contains("\n")): continue end
+                    to = self.find(path, spec)
+                    if seen.has(to) or not sure and not fs.exists(to): continue end
+                    seen[to] = true
+                    todo.add(to)
+                end
+            end
+            if len(batch) > 0: finish_all(batch, self.main, self.opts) end
+            todo = []
+            for each f in batch:
+                f.source = none
+                for each spec in f.uses:
+                    to = self.find(f.path, spec)
+                    if not seen.has(to):
+                        seen[to] = true
+                        todo.add(to)
+                    end
+                end
+            end
+        end
+    end
+
+    # The files that the main one imports, and so on, in the order in which the usual build
+    # numbers them (compiler/bundler.kv).
+    when order():
+        out = []
+        number = {}
+        open = {}
+        when visit(path):
+            f = self.files[path]
+            if f.problem is not none: raise f.problem end
+            check_name(path)
+            f.numbers = []
+            number[path] = len(out)
+            out.add(f)
+            open[path] = true
+            for each spec in f.uses:
+                to = self.find(path, spec)
+                if open.has(to): quick.stop("files that import each other") end
+                if not number.has(to): visit(to) end
+                f.numbers.add(number[to])
+            end
+            open.remove(path)
+        end
+        visit(self.main)
+        return out
+    end
+end
+
+# The base image, which is made once for each version of this command.
+when base_of(folder, arch):
+    path = "{folder}/{rtfiles.ID.slice(0, 16)}.{arch}.base"
+    if rtfiles.ID != "" and fs.exists(path):
+        all = kit.words(path, 0, bit.shr(fs.size(path), 3))
+        n = len(all)
+        if n > 4:
+            if sum_of(all, n - 1) == all[n - 1]: return link.Base(all.slice(0, n - 4), all[n - 4], all[n - 3], all[n - 2]) end
+        end
+    end
+    b = link.base(arch)
+    all = b.words.slice(0)
+    for each w in [b.area, b.address, b.headers]: all.add(w) end
+    all.add(sum_of(all, len(all)))
+    part = "{path}.{stamp()}"
+    kit.put(part, 0, all)
+    kit.move(part, path)
+    return b
+end
+
+# Linux 6.11 and 6.12 let a program be changed while it runs, which could break it.
+when may_change():
+    try:
+        v = fs.read("/proc/sys/kernel/osrelease").split(".")
+        return v[0] != "6" or not v[1] in ["11", "12"]
+    catch e: return false end
+end
+
+# {error, changed, stamp, files}: `error` is none, or why there is no quick build of this program; then
+# the usual build does it, which also tells what is wrong with the program. `changed` is
+# false when it was up to date, `stamp` tells this build from others. `opts` are those of Maker. With `aside` others may start the
+# old program at any time, so a new one takes its place in one step.
+when bring(out, plan_path, main, opts, aside = false):
+    head = head_of(main, opts)
+    plan = read_plan(plan_path, head)
+    if nothing_changed(out, plan): return done(plan, false) end
+    try:
+        fs.mkdir(opts.objects)
+        time = now()
+        olds = {}
+        if plan is not none:
+            for each f in plan.files: olds[f.path] = f end
+        end
+        m = Maker(main, opts, olds, plan)
+        m.gather()
+        files = m.order()
+        intact = false
+        if plan is not none: intact = kit.changed(out) == plan.out_changed end
+        if intact and same_files(files, plan.files):
+            # Saved again, but with the same text.
+            plan.files = files
+            plan.time = time
+            write_plan(plan_path, head, plan)
+            return done(plan, false)
+        end
+        b = opts.get("base", none)
+        if b is none: b = base_of(opts.objects, opts.arch) end
+        opts.stamp = stamp()
+        load = when(f, to, at):
+            if not f.good:
+                # not seen since an earlier build, and perhaps gone
+                if kept_object(opts.objects, f, false) is none:
+                    f.source = fs.read(f.path)
+                    if key_of(f.source, f.path == main, opts.arch) != f.key: quick.stop("a file that changes just now") end
+                    keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch))
+                    f.source = none
+                end
+                f.good = true
+            end
+            kit.join(to, at, "{opts.objects}/{f.key}", f.bytes)
+        end
+        bytes = 0
+        room = 0
+        if intact and may_change():
+            new = files.filter(when(f):
+                old = olds.get(f.path)
+                if old is none: return true end
+                return old.key != f.key
+            end)
+            to = out
+            if aside:
+                to = "{out}.{opts.stamp}"
+                kit.join(to, 0, out, fs.size(out))
+            end
+            try:
+                bytes = link.change(to, b, files, new, plan, opts, load)
+                room = plan.room
+            catch e:
+                # It runs just now.
+                if not e.contains("(os error 26)"): raise e end
+            end
+            if aside:
+                if bytes == 0: fs.remove(to) else: put_there(to, out) end
+            end
+        end
+        if bytes == 0:
+            to = out
+            if aside:
+                to = "{out}.{opts.stamp}"
+            elseif fs.exists(out):
+                fs.remove(out)
+            end
+            bytes = link.write(to, b, files, opts, load)
+            if aside: put_there(to, out) else: fs.make_runnable(to) end
+            room = link.index_room(files)
+        end
+        plan = Plan(files, bytes, opts.stamp, room, kit.changed(out), time)
+        # Somebody else may have made the same program just now. The plan is only for this one.
+        if link.stamp_of(out, b) == opts.stamp and kit.changed(out) == plan.out_changed: write_plan(plan_path, head, plan) end
+        return done(plan, true)
+    catch e: return {error: compile.plain(e), changed: false, stamp: 0, files: 0} end
+end
+
+when put_there(part, out):
+    fs.make_runnable(part)
+    kit.move(part, out)
+end
+
+when same_files(a, b):
+    if len(a) != len(b): return false end
+    i = 0
+    while i < len(a):
+        if a[i].path != b[i].path or a[i].key != b[i].key: return false end
+        i += 1
+    end
+    return true
+end
+
+when done(plan, changed): return {error: none, changed: changed, stamp: plan.stamp, files: len(plan.files)} end
+
+# Whether the files of a program have no more than `most` bytes together, by what looks like
+# an import.
+when is_small(main, source, most):
+    left = most
+    todo = [main]
+    i = 0
+    while i < len(todo):
+        path = todo[i]
+        if i > 0:
+            source = ""
+            try:
+                if fs.size(path) > left: return false end
+                source = fs.read(path)
+            catch e: end
+        end
+        i += 1
+        left -= len(source)
+        if left < 0: return false end
+        for each spec in guess_uses(source):
+            if spec == "" or spec.contains("\n") or foreign.is_library(spec): continue end
+            to = bundler.resolve_module_path(path, spec)
+            if fs.exists(to) and not to in todo: todo.add(to) end
+        end
+    end
+    return true
+end
+
+# [path, when it changed last] for the files of a program by its plan, or none.
+when files_of(plan_path):
+    try:
+        return fs.read_lines(plan_path).slice(2).map(when(line):
+            w = line.split("\t")
+            return [w[0], num(w[1])]
+        end)
+    catch e: return none end
+end
+
+# The same by what looks like an import, for a program with an error in it. A file that
+# changed after `time` counts as not seen yet, and one that is not there may come.
+when guess_files(main, time):
+    out = []
+    todo = [main]
+    i = 0
+    while i < len(todo):
+        path = todo[i]
+        i += 1
+        changed = kit.changed(path)
+        if changed > time: changed = 0 end
+        out.add([path, changed])
+        source = ""
+        try: source = fs.read(path) catch e: end
+        for each spec in guess_uses(source):
+            if spec == "" or spec.contains("\n") or foreign.is_library(spec): continue end
+            to = bundler.resolve_module_path(path, spec)
+            if not to in todo: todo.add(to) end
+        end
+    end
+    return out
+end

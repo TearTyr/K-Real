@@ -355,12 +355,23 @@ entry = "src/app.kv"
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
 - `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
   another folder), which only you can read, and start that the next time if nothing changed.
+- `kravo run` gives a program of more than 8 KB, with its files, the *quick build*, which is made
+  at once but runs slower. If nothing changed when you run it again, the best build is made in the
+  background and used from then on. Both print the same. `kravo run --quick` always uses the quick one.
+- `kravo run --watch` starts the program, and starts it again each time one of its files is saved.
+  A program that still runs is ended first. An error in the source is shown, and the next save
+  tries again. Not for `.gec` files and `--fuel`.
+- `kravo build --quick` makes the quick build. What did not change since the last time is not compiled
+  again, and many files are compiled by several workers at once: as many as there are cores, or
+  `--workers N`. A program that it cannot do (`use py`, `use dom`, files of other languages, an
+  imported file as a value) gets the usual build, and the answer says why.
 - `kravo build --small` makes a file of a third to a sixth of the size, which unpacks itself
   into memory at each start. The program does the same. A start takes longer: about 3 ms for
   a small program, 50 ms for one of 5 MB. A file that would not get smaller stays as it is.
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
   output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec`, its
-  executable if `kravo` made it, and what `run` keeps, and nothing else.
+  executable if `kravo` made it, and what `run` and
+  `--quick` keep, and nothing else.
 - `kravo doc [file.kv] [-o out.md]` lists public functions, models and constants with
   the comment lines directly above them. Names starting with `_` are left out.
 - Under `--json`, `check`, `build` and `test` print errors found in the program as
