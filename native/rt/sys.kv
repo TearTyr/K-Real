@@ -119,6 +119,11 @@ when rt_env(key, line):
     if raw.band(INFO[0][INFO_FLAGS], 2) == 0:
         rt_raise(raw.text("Environment access disabled — pass --allow-env to enable sys.env"), line)
     end
+    return rt_kit_env(key, line)
+end
+
+# kit.env: as sys.env, for what the user sets to choose a program.
+when rt_kit_env(key, line):
     # the variables stand after the arguments and a 0
     at = ARGS[0] + 8 * raw.load(ARGS[0], 0) + 16
     n = key[1]

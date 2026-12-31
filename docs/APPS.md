@@ -13,7 +13,7 @@ and `uidemo` do not need it. Every app but `uidemo` explains itself with `help`,
 when you give them no words at all.
 
 The apps have tests inside. `kravo test` will run them; until then a `kreal` built from this source
-does: `kreal test apps/textkit.kv`.
+does: `kravo test apps/textkit.kv`.
 
 ## textkit: text processing
 

@@ -62,7 +62,7 @@ MODULE_FNS = {
     "kit.printed": "t", "kit.queue": "i", "kit.next": "i", "kit.queue_end": "n", "kit.alive": "b", "kit.fail": "",
     "kit.open": "i", "kit.line": "t", "kit.open_part": "i", "kit.part_file": "t", "kit.wait": "i", "kit.may": "b",
     "kit.become": "i", "kit.move": "i", "kit.private_folder": "b",
-    "kit.testing": "n", "kit.provide": "n",
+    "kit.env": "tn", "kit.testing": "n", "kit.provide": "n",
     "fs.read": "t", "fs.read_bytes": "Li", "fs.write_bytes": "n", "fs.write": "n", "fs.append": "n",
     "fs.exists": "b", "fs.list_dir": "Lt", "fs.read_lines": "Lt", "fs.is_dir": "b", "fs.size": "i",
     "fs.mkdir": "n", "fs.make_runnable": "n", "fs.remove": "n", "fs.full_path": "t",
@@ -1219,7 +1219,8 @@ when method_type(w, c, v, t, name, vs):
                 end
             end
         elseif kind == A_FILE:
-            if name == "len" or name == "keys" or name == "values" or name == "has" or name == "get" or name == "remove":
+            of_map = name == "len" or name == "keys" or name == "values" or name == "has" or name == "get" or name == "remove"
+            if of_map and w.u.prog.modules[id].builtin == "":
                 refuse(w, "'{name}' on an imported file")
             end
             slot = export_slot(w, id, name)

@@ -20,6 +20,7 @@ const ALLOW_FS = 1
 const ALLOW_ENV = 2
 const STRESS = 4            # for tests: it collects at every allocation
 const ALLOW_RUN = 8
+const ALLOW_PY = 16
 
 when read_source(path):
     try: return {source: fs.read(path), error: none}
@@ -35,7 +36,7 @@ end
 
 # What programs carry that use files of other languages or run their tests, from the
 # folder bridge/.
-OTHER_FILES = ["bridge.kv", "testing.kv", "adapters/python.py", "adapters/javascript.js", "adapters/lua.lua", "adapters/ruby.rb",
+OTHER_FILES = ["bridge.kv", "testing.kv", "py.kv", "py.py", "adapters/python.py", "adapters/javascript.js", "adapters/lua.lua", "adapters/ruby.rb",
     "adapters/php.php", "adapters/perl.pl", "adapters/shell.sh", "adapters/c.c", "adapters/c.h", "adapters/cpp.cpp",
     "adapters/rust.rs", "adapters/go.go", "adapters/zig.zig", "adapters/java.java", "adapters/csharp.cs"]
 
@@ -51,7 +52,9 @@ end
 when program_reader(read, opts):
     return when(p):
         if foreign.is_library(p):
-            return {source: other_file("{p.split(":")[1]}.kv"), error: none}
+            library = other_file("{p.split(":")[1]}.kv")
+            if p == "kravo:py": library += "const CODE = {bridge.quoted(other_file("py.py"))}\n" end
+            return {source: library, error: none}
         end
         r = read(p)
         if r.error is not none or not foreign.is_foreign(p): return r end
@@ -152,7 +155,7 @@ when module_of(source, path, opts):
     r = bundler.compile_bundle(source, path, when(p):
         if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read), error: none} end
         return read_program(p)
-    end, outer)
+        end, outer, {py: "kravo:py"})
     if r.error is not none: raise "{REFUSED}{r.error}" end
     opts.source = source
     opts.uses = {}

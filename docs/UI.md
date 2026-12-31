@@ -75,8 +75,7 @@ A frame runs four steps, and each one skips what did not change:
 
 ## Tests
 
-The tests in `ui.kv` need no display. `kreal test apps/lib/ui.kv` runs them until `kravo test`
-is there, with a `kreal` built from this source. The main one makes
+The tests in `ui.kv` need no display. `kravo test apps/lib/ui.kv` runs them. The main one makes
 120 random edits, resizes and focus moves. After each it checks that the partial
 repaint equals a full repaint, and that the tree equals one built from nothing.
 Any new skip or cache must keep that test passing.
