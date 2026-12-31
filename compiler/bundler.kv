@@ -341,6 +341,10 @@ when surround(b, prog, make):
         prog.funcs[fi] = prog.funcs[of_test]
         prog.funcs[of_test] = old
         prog.quiet.remove("{fi}")
+        if prog.file_of.has("{of_test}"):
+            prog.file_of["{fi}"] = prog.file_of["{of_test}"]
+            prog.file_of.remove("{of_test}")
+        end
         prog.tests[i].func_id = fi
         i += 1
     end
