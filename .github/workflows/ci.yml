@@ -134,9 +134,11 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build.sh
+          # k2 still has the seed's runtime in its own machine code; k3 has this one.
           env -i ./k2 native/build.kv -o k3 --allow-fs
-          cmp k2 k3
-          env -i ./kravo build -o kravo2 --allow-fs --allow-env
+          env -i ./k3 native/build.kv -o k4 --allow-fs
+          cmp k3 k4
+          env -i ./kravo build -o kravo2 --allow-fs --allow-env --allow-run
           cmp kravo kravo2
 
       - name: Programs do what the reference did

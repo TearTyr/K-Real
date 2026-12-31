@@ -283,7 +283,7 @@ Pick by what changed. Independent ones can run side by side.
 |---|---|
 | anything | `bash scripts/prepush-check.sh` |
 | `compiler/`, `native/` | `bash scripts/build.sh`, then `python3 native/tests/native.py --compiler ./k2 --strict` and the same with `--stress` (collects memory at every allocation) |
-| the compiler's own output | `./k2 native/build.kv -o k3 --allow-fs && cmp k2 k3` must be silent |
+| the compiler's own output | `./k2 native/build.kv -o k3 --allow-fs; ./k3 native/build.kv -o k4 --allow-fs; cmp k3 k4` must find no difference |
 | `cli/`, the parser, the library, this page | `./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo [kreal]` |
 | `compiler/`, with Cargo at hand | `cargo test --locked --release --test selfhost_tests` (same bytes as Rust) |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
