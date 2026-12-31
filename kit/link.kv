@@ -53,9 +53,9 @@ when to_words(bytes):
 end
 
 # The headers and the area's place come into it here; the size of the area later.
-when base(arch):
+when base(arch, tests = none):
     lib = library.make()
-    image = compile.base_image(lib.source, lib.names, arch)
+    image = compile.base_image(lib.source, lib.names, arch, tests)
     words = to_words(image.bytes)
     headers = up(len(image.bytes), 16)
     area = up(headers + 56 * (3 + 2 * BANKS), PART)

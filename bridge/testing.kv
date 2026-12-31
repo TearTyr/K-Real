@@ -1,5 +1,6 @@
 # Runs the tests of a program and tells how they went. The compiler puts this and a call
-# of `one` for each test around the script (native/compile.kv, `around`).
+# of `one` for each test around the script (native/compile.kv, `around`). In a quick build
+# each file adds its own, and the main file ends with `run_all` (kit/program.kv, `with_tests`).
 use sys
 use json
 use kit
@@ -36,6 +37,24 @@ when reason(problem):
     why = problem.slice(8 + len(line))
     if line.starts_with("-"): return "Exit at line {line.slice(1)}:0 — {why}" end
     return "RuntimeError at line {line}:1 — {why}"
+end
+
+ORDER = []                  # the number of each test: that of its function
+TESTS = {}                  # "<fn#number>" -> [name, stand-ins, function]
+
+when add(name, stand_ins, test_):
+    ORDER.add(num("{test_}".slice(4).replace(">", "")))
+    TESTS["{test_}"] = [name, stand_ins, test_]
+end
+
+# In the order of the files as the program first names them, whichever ran first.
+when run_all(as_json):
+    ORDER.sort()
+    for each number in ORDER:
+        t = TESTS["<fn#{number}>"]
+        one(t[0], t[1], t[2])
+    end
+    finish(as_json)
 end
 
 when finish(as_json):

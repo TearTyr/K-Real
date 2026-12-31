@@ -65,7 +65,7 @@ end
 #
 # A line for the program, then one for each file, with tabs between.
 
-when head_of(main, opts): return "{rtfiles.ID} {opts.arch} {opts.flags} {opts.memory} {main}" end
+when head_of(main, opts): return "{rtfiles.ID} {opts.arch} {opts.flags} {opts.memory} {opts.tests} {main}" end
 
 when read_plan(path, head):
     if not fs.exists(path): return none end
@@ -141,10 +141,16 @@ when text_at(path, tools):
     return r.source
 end
 
-when key_of(source, path, main, arch):
+# Perhaps: a file without them is the same as in the program itself.
+when may_have_tests(source): return source.contains("test") or source.contains("example") end
+
+when key_of(source, path, main, opts):
     kind = path == main
     if is_added(path): kind = "added" end
-    return sha256.hex("{rtfiles.ID} {arch} {kind}\n{source}".bytes()).slice(0, 40)
+    if opts.tests is not none and not is_added(path):
+        if path == main: kind = "{opts.tests} {path}" elseif may_have_tests(source): kind = "tests" end
+    end
+    return sha256.hex("{rtfiles.ID} {opts.arch} {kind}\n{source}".bytes()).slice(0, 40)
 end
 
 when check_name(path):
@@ -153,34 +159,77 @@ when check_name(path):
     if path.contains("\t") or path.contains("\n"): quick.stop("such a file name") end
 end
 
+# Adds to a file's own code what makes its tests known to bridge/testing.kv, and to the main
+# file what runs them all. It uses names that the text does not have.
+when with_tests(f, stmts, is_main, opts):
+    name = "testing_"
+    while f.source.contains(name): name += "_" end
+    before = "use \"{TESTING}\" as {name}\n"
+    after = ""
+    n = 0
+    for each s in stmts:
+        # It would run after the tests, and not before them.
+        if s.kind == "Defer" and is_main: quick.stop("a 'defer' outside the functions of a program with tests") end
+        if s.kind == "Test":
+            after += "when {name}{n}(): return none end\n{name}.add({make.quoted(s.a)}, {compile.stand_ins(s.c)}, {name}{n})\n"
+            n += 1
+        end
+    end
+    if is_main:
+        path = ""
+        if opts.tests == "json": path = f.path end
+        before += "{name}.begin({make.quoted(path)})\n"
+        after += "{name}.run_all({opts.tests == "json"})\n"
+    end
+    out = parser.parse(lexer.tokenize(before).tokens).stmts
+    for each s in stmts: out.add(s) end
+    for each s in parser.parse(lexer.tokenize(after).tokens).stmts: out.add(s) end
+    return out
+end
+
+# The empty functions of `with_tests` are the last ones. The test itself is used in the place of each.
+when place_tests(prog):
+    n = len(prog.tests)
+    first = len(prog.funcs) - n
+    for each c in prog.consts:
+        if c.kind == "Fn" and c.value >= first: c.value = prog.tests[c.value - first].func_id end
+    end
+    while len(prog.funcs) > first: prog.funcs.pop() end
+    prog.tests = []
+end
+
 # Compiles the text of `f` and notes in it what the linker needs to know.
-when compile_file(f, is_main, arch):
+when compile_file(f, is_main, opts):
     lexed = lexer.tokenize(f.source)
     if lexed.error is not none: raise lexed.error end
     parsed = parser.parse(lexed.tokens)
     if parsed.error is not none: raise parsed.error end
+    added = is_added(f.path)
+    stmts = parsed.stmts
+    testing = opts.tests is not none and not added and (is_main or may_have_tests(f.source))
+    if testing: stmts = with_tests(f, stmts, is_main, opts) end
     keep = none
     if is_main:
-        r = codegen.compile_program(parsed.stmts)
+        r = codegen.compile_program(stmts)
         if r.error is not none: raise r.error end
         prog = r.program
         prog.exports = []
         keep = f.source
     else:
         prog = codegen.new_program()
-        r = codegen.compile_module_into(parsed.stmts, prog, 1)
+        r = codegen.compile_module_into(stmts, prog, 1)
         if r.error is not none: raise r.error end
         prog.exports = r.exports
         prog.entry_func = r.func_id
     end
-    added = is_added(f.path)
+    if testing: place_tests(prog) end
     if added:
         # The line of an error there is the one that called it, as in compiler/bundler.kv.
         for each one in prog.funcs:
             for each s in one.spans: s.line = quick.HIDDEN_LINE end
         end
     end
-    o = quick.compile(prog, arch, keep)
+    o = quick.compile(prog, opts.arch, keep)
     if added: o.words[23] = 1 end
     for each u in o.imports: check_name(u) end
     note(f, o.words, o.state, o.functions, o.models, o.imports)
@@ -203,6 +252,9 @@ end
 # the object, functions, models, and a sum over all words before it.
 
 const TAIL = 5
+
+# bridge/testing.kv
+const TESTING = "kravo:testing"
 
 when sum_of(words, n):
     s = n
@@ -315,8 +367,8 @@ end
 when finish(f, main, opts):
     try:
         f.source = text_at(f.path, opts.tools)
-        f.key = key_of(f.source, f.path, main, opts.arch)
-        if kept_object(opts.objects, f, true) is none: keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch)) end
+        f.key = key_of(f.source, f.path, main, opts)
+        if kept_object(opts.objects, f, true) is none: keep_object(opts.objects, f, compile_file(f, f.path == main, opts)) end
         f.good = true
     catch e: f.problem = compile.plain(e) end
     f.source = none
@@ -354,7 +406,7 @@ when finish_all(list, main, opts):
     end
     kit.queue_end(queue)
     # Something to do meanwhile.
-    opts.base = base_of(opts.objects, opts.arch)
+    opts.base = base_of(opts.objects, opts.arch, opts.tests)
     for each id in copies:
         for each line in kit.answer(id, true).split("\n"):
             w = line.split("\t")
@@ -417,6 +469,7 @@ end
 model Maker:
     main
     opts                # arch, flags, memory, objects: the folder for them, workers: 0 or how many,
+    #                     tests: none, or "text" or "json" for a program that runs them,
     #                     tools: for files of other languages (bridge/make.kv)
     olds                # path -> File of the plan
     plan                # the old one, or none
@@ -508,6 +561,11 @@ model Maker:
             out.add(f)
             open[path] = true
             for each spec in f.uses:
+                # What runs the tests comes last: it is not there in the program itself.
+                if spec == TESTING:
+                    f.numbers.add(0)
+                    continue
+                end
                 to = self.find(path, spec)
                 if open.has(to): quick.stop("files that import each other") end
                 if not number.has(to): visit(to) end
@@ -516,13 +574,26 @@ model Maker:
             open.remove(path)
         end
         visit(self.main)
+        if self.opts.tests is not none:
+            visit(TESTING)
+            for each used in out:
+                at = 0
+                for each spec in used.uses:
+                    if spec == TESTING: used.numbers[at] = number[TESTING] end
+                    at += 1
+                end
+            end
+        end
         return out
     end
 end
 
-# The base image, which is made once for each version of this command.
-when base_of(folder, arch):
-    path = "{folder}/{rtfiles.ID.slice(0, 16)}.{arch}.base"
+# The base image, which is made once for each version of this command; and another one for
+# programs that run their tests, with stand-ins for files and clocks.
+when base_of(folder, arch, tests):
+    kind = arch
+    if tests is not none: kind += ".tests" end
+    path = "{folder}/{rtfiles.ID.slice(0, 16)}.{kind}.base"
     if rtfiles.ID != "" and fs.exists(path):
         all = kit.words(path, 0, bit.shr(fs.size(path), 3))
         n = len(all)
@@ -530,7 +601,7 @@ when base_of(folder, arch):
             if sum_of(all, n - 1) == all[n - 1]: return link.Base(all.slice(0, n - 4), all[n - 4], all[n - 3], all[n - 2]) end
         end
     end
-    b = link.base(arch)
+    b = link.base(arch, tests)
     all = b.words.slice(0)
     for each w in [b.area, b.address, b.headers]: all.add(w) end
     all.add(sum_of(all, len(all)))
@@ -576,15 +647,15 @@ when bring(out, plan_path, main, opts, aside = false):
             return done(plan, false)
         end
         b = opts.get("base", none)
-        if b is none: b = base_of(opts.objects, opts.arch) end
+        if b is none: b = base_of(opts.objects, opts.arch, opts.tests) end
         opts.stamp = stamp()
         load = when(f, to, at):
             if not f.good:
                 # not seen since an earlier build, and perhaps gone
                 if kept_object(opts.objects, f, false) is none:
                     f.source = text_at(f.path, opts.tools)
-                    if key_of(f.source, f.path, main, opts.arch) != f.key: quick.stop("a file that changes just now") end
-                    keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch))
+                    if key_of(f.source, f.path, main, opts) != f.key: quick.stop("a file that changes just now") end
+                    keep_object(opts.objects, f, compile_file(f, f.path == main, opts))
                     f.source = none
                 end
                 f.good = true

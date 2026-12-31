@@ -102,11 +102,14 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
 - `kravo run` changes a copy and moves it into its place, since somebody may start the program at the same
   time. `--watch` waits for the system to tell of a change (inotify), and looks at the times four times a
   second where it cannot.
+- For `kravo test`, a file with tests has an object of its own in which it tells `bridge/testing.kv` its tests, and the main
+  file ends with the call that runs them. The base image is another one too: in it `sys.fs` has the stand-ins.
 
 **What it leaves to the usual build:** `use dom`, files of languages that are compiled (C, C++, Rust, Go,
 Zig, C#, Java), `lib.name = value` and `lib.remove(...)`, functions of more than 1 MB on ARM64, files that
-import each other, a file name with a tab in it, and the compiler itself. `kravo build --quick` then
-says why. An error in a program also goes there, so its text is always the same.
+import each other, a file name with a tab in it, tests of a program with a `defer` outside its functions, and the
+compiler itself. `kravo build --quick` then says why. An error in a program also goes there, so its text is
+always the same.
 
 **What it can do and the usual build refuses**, as the small VM does it:
 
