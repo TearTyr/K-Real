@@ -70,13 +70,13 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 Each step works by itself, goes to `dev` with green CI, and leaves everything before it working. The names of new files are suggestions.
 
-### 0. Freeze and record *(first)*
+### 0. Freeze and record *(done 31 December 2026; the phone run is still open)*
 
 - Release 0.5.0 is out with `kn-linux-x86_64` and `kn-linux-arm64`.
-- Add `bootstrap/seed.txt`: version, file names and SHA-256 of the two compilers and of the `kreal` reference, copied from the release's `SHA256SUMS.txt`. Add a short script that downloads one and stops if the hash differs.
-- Add a CI job without Rust: download the seed, build the compiler with it twice, compare the two files, run `native/tests/programs`.
-- Save what the reference prints for every program in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` as files. From here on the tests compare with the files.
-- Run `kn` on a phone in Termux once, and write down how it went. In Termux: `pkg install git curl python`, then the four commands under [Start here](#start-here), in a folder inside Termux's home (`/sdcard` cannot run programs).
+- `bootstrap/seed.txt`: version, file names and SHA-256 of the two compilers and of the `kreal` reference, copied from the release's `SHA256SUMS.txt`. `scripts/get-seed.sh` downloads one and stops if the hash differs.
+- The CI job `without-rust`: the seed builds the compiler (k1), k1 builds k2 and k2 builds k3. k2 and k3 must be the same file. k1 may differ, because the seed makes the machine code of the last release. Then all programs run.
+- What the reference prints for every program in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` is saved as files, with input and arguments for the apps. From here on `native.py` compares with the files. Random programs, and those inside `tests/*.rs`, are still compared with the reference itself.
+- **Open, needs a phone:** run `kn` in Termux once, and write down here how it went. In Termux: `pkg install git curl python`, then the four commands under [Start here](#start-here), in a folder inside Termux's home (`/sdcard` cannot run programs).
 
 **Done when** the new CI job passes on x86-64 and ARM64.
 
@@ -191,7 +191,7 @@ Do not call K-Real independent of Rust before all of this holds, on Linux x86-64
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | 0 |
+| Current step | 1 (of step 0, the run on a phone is open) |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
 | Not tested | anything native on a real phone |
