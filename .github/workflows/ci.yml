@@ -189,6 +189,7 @@ jobs:
           chmod +x "$T/k1"
           "$T/k1" native/build.kr -o "$T/k2" --allow-fs
           cmp "$T/k1" "$T/k2"
+          chmod +x "$T/k2"
           "$T/k2" benchmarks/suite/fib.kr -o "$T/fib"
           chmod +x "$T/fib"
           [ "$("$T/fib")" = "$(target/release/kreal run benchmarks/suite/fib.kr)" ]
