@@ -32,7 +32,7 @@ Work done under the old numbering: real applications in `apps/` (old Phase 5), t
 
 - **Commit:** `4d778fe` on `main`. [CI run](https://github.com/TearTyr/K-Real/actions/runs/52811591970): every job passed: policy, tests and bootstrap (x86-64, ARM64), fuzz, targets, benchmarks (x86-64, ARM64), Windows and macOS.
 - **Before that:** CI on `main` failed at `4d10dbb` (formatting and one bootstrap step). The merge fixed both.
-- **Binary:** 1,280,824 of 1,320,000 bytes (x86-64, Rust 1.100).
+- **Binary:** 1,187,656 of 1,320,000 bytes (x86-64, Rust 1.100).
 - **Speed:** the 15 ms target is not met. On 31 December the VM got a fast loop (`src/vm/fast.rs`): 36% fewer instructions on average over the suite, half or less on number loops, calls and fields. Still over 15 ms on a busy x86-64 cloud machine: `fib` 31, `map_ops` 30, `text_ops` 30, `trees` 23, `loop_fn` 22, `json_records` 20, `list_ops` 18, `loop_top` 18, `nbody` 16. At these sizes no benchmark was slower than Python. The comparison under "Goal" is from before this change.
 
 ### Goal
@@ -60,7 +60,7 @@ K-Real already won on size and compile time. Speed was the gap, and a faster VM 
    5. *(Compiles itself since 31 December, on x86-64 and ARM64)* The compiler compiles itself, and Rust is no longer needed (section Q.2). Still in Rust: the `kreal` command with its VM, tests, formatter and package tools.
 2. **Speed of the VM.** It stays the reference and runs scripts and the compiler. Target: level with Lua, and 15 ms or less on the benchmark suite. Not ahead of item 1.
 3. **Memory:** cheaper allocation, for the VM and the native runtime. Section S rules out hidden collector pauses, and the first native collector stops the program while it works. Measure those pauses on a phone, then choose between collecting in small steps and freeing at once what provably has one owner.
-4. **Language and library growth.** Compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In `std/*.kr` where possible.
+4. **Language and library growth.** Compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In `std/*.kr` where possible. First one: `user.address.city otherwise "unknown"`.
 5. **Size.** `kreal` stays under 1,320,000 bytes. New features go into K-Real code before Rust code.
 6. Test `use py` on Termux ARM64.
 
@@ -332,7 +332,7 @@ Intentional cross-layer edges:
 
 - **Memory & GC (`src/arena.rs`, `src/value.rs`, `src/shape.rs`, `src/intern.rs`)**:
   - Iterative tri-color mark-sweep collector with cycle collection and `scanned` work accounting.
-  - 16-byte `Copy` `Value`, 31-byte `InlineText` (zero heap allocation), symbol `Interner` with memoized FNV-1a hashes, hidden-class `ShapeTable` (up to 16 keys before dictionary promotion), and cached `TextIndex` for >64-byte string indexing.
+  - 16-byte `Copy` `Value`, 31-byte `InlineText` (zero heap allocation), symbol `Interner` with memoized hashes, hidden-class `ShapeTable` (up to 16 keys before dictionary promotion), and cached `TextIndex` for >64-byte string indexing.
 - **VM optimizations (`src/vm.rs`, `src/fuse.rs`)**:
   - 9 load-time superinstructions (`K_ADD`, `K_SUB`, `K_MUL`, `K_MOD`, `K_EQ`, `K_LT`, `INC_G`, `G2`, `G_K_LT`) running on a private code copy with exact fallback to original bytecode.
   - Per-site polymorphic field ICs (`IcState`), 256-slot method IC (`MethodIcEntry`), 128-slot map literal IC (`MapIcEntry`), `EnterRange` zero-allocation loops, `branch_after` fused comparison branching, `bytes_contains` prefilter, `fast_mod_pos`, and pure `map`/`filter` kernels (`FilterModEq`, `MapAddInt`, `MapSubInt`, `MapMulInt`, and register-only `Bytecode` fast path).

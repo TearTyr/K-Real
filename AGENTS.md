@@ -49,6 +49,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/fuse.rs` — Load-time superinstructions. A new one needs a fallback to the original code and a case in `benchmarks/difftest.py`.
 - `src/needs.rs`, `src/provide.rs` — Clause checks and test stand-ins.
 - `src/project.rs` — `kreal.toml` and `kreal doc`.
+- `build.rs` — Leaves unwind tables out of the release binary on glibc Linux.
 - `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
 - `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kr` — Self-hosted front end.
