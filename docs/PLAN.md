@@ -288,7 +288,7 @@ These numbers come from the projects themselves and were not checked here.
 
 Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
-### G1. No squares
+### G1. No squares *(done 31 December 2026)*
 
 - Constants, exported names, fields and methods are found in a map, not by walking a list. Type inference follows a call at once and goes on, instead of starting the caller again: 0.4 s instead of 1.5 s for the compiler itself.
 - `native/tests/scale.kr` runs in CI: four times the program may take at most eight times as long.
@@ -356,7 +356,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1, G2, [step 2](#2-kravo-run) (`kravo run`), G3, G4, G5, G6, G7, then steps 3 to 9 of Part 1, then G8 to G10. `kravo run` comes early because everything after it makes it faster, and every day.
+G1 (done), G2, [step 2](#2-kravo-run) (`kravo run`), G3, G4, G5, G6, G7, then steps 3 to 9 of Part 1, then G8 to G10. `kravo run` comes early because everything after it makes it faster, and every day.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 
