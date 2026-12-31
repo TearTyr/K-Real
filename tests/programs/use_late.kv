@@ -1,0 +1,5 @@
+# A name of an imported file is not there before its `use`.
+when f(): return m.two() end
+try: print f() catch e: print e end
+use "./lib/two.kv" as m
+print f()

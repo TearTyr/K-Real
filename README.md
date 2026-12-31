@@ -94,8 +94,8 @@ Kravo is young and changes often. This is where it stands on 31 December 2026, i
 
 | | |
 |---|---|
-| **Works** | The language, and programs for Linux on x86-64 and ARM64. The commands `new`, `init`, `run`, `build`, `fmt`, `doc`, `clean`, `doctor`, `explain` and `guide`. |
-| **Not in `kravo` yet** | `test`, `check`, `map`, `repl`, `dis` and `dump`. The old command has them, see below. |
+| **Works** | The language, and programs for Linux on x86-64 and ARM64. The commands `new`, `init`, `run`, `test`, `build`, `fmt`, `doc`, `clean`, `doctor`, `explain` and `guide`. |
+| **Not in `kravo` yet** | `check`, `map`, `repl`, `dis` and `dump`. The old command has them, see below. |
 | **Only in the old command** | Windows, macOS and the browser, and [calling Python](docs/PYTHON.md) with `use py`. |
 | **Not tried yet** | A real phone. The programs for ARM64 are tested on Linux servers. |
 | **Missing** | A place to share packages, and app screens (there is an [experiment](docs/UI.md)). |

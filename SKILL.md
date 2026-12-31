@@ -207,7 +207,7 @@ cleaned up
 
 - `defer` runs when the block around it ends, also after an error. For more than one line, write `defer:` with a block and `end`.
 - `raise` takes a text that starts with a tag. `fails {tag}` promises which tags leave the function, `needs {fs}` what it reaches: `clock`, `dom`, `env`, `fs`, `io` (also `print`), `rand`, `run`. Write `needs` before `fails`. `kreal check` proves them; building does not.
-- `test` and `example` run only under `kreal test`, never in a built program.
+- `test` and `example` run only under `kravo test`, never in a built program.
 - `show x` prints the time, line, depth and type beside the value. Use it for debugging, `print` for output.
 
 ## Library

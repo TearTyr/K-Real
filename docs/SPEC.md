@@ -125,7 +125,7 @@ end
 - `model Name: field; status = "open"; to method(): ... end end`. A field without a default must be given: `Name(1)` or `Name(field: 1)`. Methods reach the fields through `self`.
 - `try: ... catch err: ... end`. `err` is a text that starts with `[line:N] `.
 - `assert cond` or `assert cond, "message"` is an error when `cond` counts as false.
-- `test "name": ... end` holds a test. `kreal test` runs it, and `kravo test` will; a normal run skips it.
+- `test "name": ... end` holds a test. `kravo test` runs it after the program itself; a normal run skips it.
 
 ### Spoken forms
 
@@ -289,6 +289,8 @@ A file that uses `needs` must keep every call visible:
 filesystem, so it needs no `--allow-fs` and touches no real file. `clock` stops
 time. Only `fs` and `clock` are supported, and only on `test` blocks. Code
 outside the test, including the file's top level, still uses the real host.
+Every such test starts with no files; all of them together may hold 16 MiB.
+`fs.list_dir` names files and folders in alphabetical order, as on a real disk.
 `.gec` files do not carry `provide`; run tests from source.
 
 ## 11. `defer` and `raise`
@@ -331,13 +333,13 @@ the capabilities its own body uses directly. Calls are not followed.
 ## 15. `example`
 
 `example double(2) is 4` is a short way to write a `test` block with one `assert`.
-`kreal test` runs it, a normal run skips it. It must stand at the top level, not
+`kravo test` runs it, a normal run skips it. It must stand at the top level, not
 inside functions or `defer`. The word `example` is not reserved, so `example = 1`
 and `example()` remain valid.
 
 ## Projects: `kravo.toml`
 
-`run`, `build` and `doc` (and in `kreal`, `test` and `check`) use the manifest's `entry` when no file is
+`run`, `test`, `build` and `doc` (and in `kreal`, `check`) use the manifest's `entry` when no file is
 named. Without a manifest or an `entry`, that is `main.kv`. Only the current folder
 is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
 only `kreal.toml`.
@@ -352,8 +354,8 @@ entry = "src/app.kv"
 - Other keys are ignored, and `kravo doctor` lists them. Everything from the first
   `[table]` on is left for later versions.
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
-- `kravo run` keeps the program it made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
-  another folder), which only you can read, and starts that the next time if nothing changed.
+- `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
+  another folder), which only you can read, and start that the next time if nothing changed.
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
   output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec`, its
   executable if `kravo` made it, and what `run` keeps, and nothing else.

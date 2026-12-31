@@ -152,7 +152,7 @@ when module_of(source, path, opts):
     r = bundler.compile_bundle(source, path, when(p):
         if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read), error: none} end
         return read_program(p)
-    end, outer)
+        end, outer)
     if r.error is not none: raise "{REFUSED}{r.error}" end
     opts.source = source
     opts.uses = {}
