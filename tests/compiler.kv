@@ -1,12 +1,14 @@
 # Checks that the compiler still gives the same tokens, syntax trees, bytecode and errors.
 # Run it from the top folder of the repository:
 #
-#   ./kravo run --allow-fs --allow-run tests/compiler.kv
-#   ./kravo run --allow-fs --allow-run tests/compiler.kv -- --save KREAL
+#   ./kravo run --allow-fs tests/compiler.kv
+#   ./kravo run --allow-fs tests/compiler.kv -- --save
 #
-# tests/compiler/results.txt has what the Rust compiler gave, as the first 32 digits of a
-# SHA-256, or the text of its error. --save writes the lines that are missing there with
-# KREAL, the kreal of release 0.5.0. A line for a program that changed is removed first.
+# tests/compiler/results.txt has, as the first 32 digits of a SHA-256, what the compiler of
+# release 0.5.0 gave, or the text of its error. It was written in Rust, so these are the
+# results of another program than this one. --save adds a line for each program that has
+# none, from this compiler: look at `kravo dis` first. A line for a program that changed is
+# removed by hand before that.
 #
 # Checked are the programs in tests/compiler/cases.txt, the lists below, random texts, and
 # every program that tests/programs.kv runs.
@@ -223,27 +225,6 @@ to by_this_compiler(case):
     return out
 end
 
-to by_reference(case, kreal):
-    top = "/tmp/kravo-compiler"
-    folder = top
-    if case.files is empty: folder = "." else: sys.run("rm", ["-rf", top]) end
-    for each p in case.files:
-        if p.contains("/"): fs.mkdir("{folder}/{p.split("/")[0]}") else: fs.mkdir(folder) end
-        fs.write("{folder}/{p}", case.files[p])
-    end
-    script = "cd {folder} && for w in 'dump --tokens' 'dump --ast' build; do o=; [ \"$w\" = build ] && o='-o {top}.gec'; \"$0\" $w \"$1\" $o > {top}.out 2> {top}.err || \{ cat {top}.err; exit 1; \}; f={top}.out; [ \"$w\" = build ] && f={top}.gec; sha256sum < $f; done"
-    r = sys.run("sh", ["-c", script, kreal, case.main])
-    # an error can have more than one line, and is the last thing
-    out = []
-    rest = r.output
-    while rest.slice(64, 68) is "  -\n":
-        out.add(rest.slice(0, 32))
-        rest = rest.slice(68)
-    end
-    if rest is not empty: out.add(rest.slice(0, -1)) end
-    return out
-end
-
 # name -> result, as in the file: the parts of a program, or one hash for a random block.
 to results_of(cases, give):
     out = {}
@@ -331,9 +312,8 @@ to main():
     end
     if args[0] otherwise "" is "--save":
         new = cases.filter(when(c): return not stored.has(c.block otherwise c.name) end)
-        kreal = fs.full_path(args[1])
-        found = results_of(new, when(c): return by_reference(c, kreal) end)
-        lines = ["# What the reference gives for each program: tokens, tree, bytecode. Written by tests/compiler.kv --save."]
+        found = results_of(new, by_this_compiler)
+        lines = [fs.read_lines(RESULTS)[0]]
         for each name in stored: lines.add("{name}\t{stored[name]}") end
         for each name in found: lines.add("{name}\t{found[name]}") end
         fs.write(RESULTS, lines.join("\n") + "\n")

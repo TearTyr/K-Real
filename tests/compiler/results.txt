@@ -1,4 +1,4 @@
-# What the reference gives for each program: tokens, tree, bytecode. Written by tests/compiler.kv --save.
+# For each program: tokens, syntax tree, bytecode, or the error. See tests/compiler.kv.
 constants	1896b0d3a5bbada47660258e44695ea4	170914b114a0ce29aa5c81760590d6ef	395093b38b3c22cedb507ccde2b1e8a3
 operators	d3232b7a580f24c25a8105e56db06dc4	331a17a02c7b5b7f842269b2ea807836	269bb8143b2680ccb1718a25b8ae0dbc
 places	3da4e7e021c8e77c1e2df024d2786e47	69eb595038ae5f9ad49a376d35bd61c2	fa43c7fbc3d800b85b75b6028726282b
