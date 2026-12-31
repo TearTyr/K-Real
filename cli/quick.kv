@@ -3,10 +3,11 @@
 use sys
 use sys.fs
 use kit
-use path
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
 use "../kit/program.kv"
+use "../native/compile.kv"
+use "../native/rtfiles.kv"
 use "../native/sha256.kv"
 use "./errors.kv"
 use "./project.kv"
@@ -14,6 +15,22 @@ use "./project.kv"
 # So many objects are kept, or three times what a program has; one more, and all of them
 # are made again when needed.
 const MOST = 4000
+
+# Makes the workers of files that must be compiled.
+when builder(target):
+    host = rtfiles.HOST
+    if host == "": host = target end
+    return workers.Builder(target, host, when(name): return compile.other_file("adapters/{name}") end)
+end
+
+# What a program with files of other languages needs (bridge/make.kv). Only here: a second
+# function under one of these names would make their calls slower and larger.
+when tools(others):
+    return {
+        full_path: when(p): return fs.full_path(p) end,
+        build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
+    }
+end
 
 # A folder that only this user may look into: what lies there gets started.
 when private_folder():
@@ -48,7 +65,7 @@ end
 when bring(out, folder, name, input, want, aside, count = 0):
     objects = objects_folder(folder)
     check_private(objects)
-    opts = {arch: want.target, flags: want.flags, memory: want.memory, objects: objects, workers: count}
+    opts = {arch: want.target, flags: want.flags, memory: want.memory, objects: objects, workers: count, tools: tools(builder(want.target))}
     r = program.bring(out, "{folder}/{name}.plan", fixed(input), opts, aside)
     if r.changed and r.stamp % 64 == 0: make_room(objects, r.files) end
     return r

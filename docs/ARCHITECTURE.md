@@ -117,7 +117,7 @@ The rest:
 |---|---|
 | `bootstrap/seed.txt` | Which released compiler builds this source, with its hashes |
 | `scripts/` | `build.sh` makes `./kravo`; `get-seed.sh` gets the released compiler; `prepush-check.sh` and `ci-watch.sh` go with a push |
-| `tests/programs.kv`, `tests/programs/` | Runs every program with a stored result, natively or in the VM, and compares |
+| `tests/programs.kv`, `tests/programs/`, `tests/quick/` | Runs every program with a stored result, natively or in the VM, and compares. Those in `tests/quick` are for the quick build and the VM only |
 | `tests/cli.kv`, `tests/cli/`, `tests/check/`, `tests/bridge/` | The `kravo` command, with stored answers, cases for `check` and `map`, and files of other languages |
 | `tests/compiler.kv`, `tests/compiler/` | Tokens, syntax trees, bytecode and errors, compared with stored ones |
 | `tests/random.kv` | Random programs, native against the VM, and broken files |

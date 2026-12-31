@@ -22,18 +22,20 @@ const FAR = 1073741824         # an object's state lies so far after its code
 # Words of an object and of its state, as native/rt/kit.kv has them.
 const OBJECT_WORDS = 24
 const LABEL = 8
-const GLOBALS = 9
+const GLOBALS = 10
 const NEAR = 128               # r14 points so far into the table
 
 const T_UNSET = 2
 const T_NONE = 10
 const T_FALSE = 18
 const T_TRUE = 26
+const T_FILE = 8194            # 8 * k more: import k, in the global that `use` sets
 
 const K_FLOAT = 1
 const K_INT = 2
 const K_LIST = 4
 const K_FN = 7
+const K_MODULE = 12
 
 model Object:
     words            # code and tables, 8 bytes each
@@ -208,9 +210,11 @@ waiting = []     # the slots where one does
 
 const W_FN = 1
 const W_BUILTIN = 2
-const W_MODULE = 3       # these two are nowhere but here
-const W_FILE = 4
-const W_LOST = 5         # one of them, but not on every way here
+const W_MODULE = 3
+const W_FILE = 4         # an imported file
+const W_AWAY = 5         # the same, but its map is not in the slot
+const W_GONE = 6         # one was used without its map
+gone = false             # some slot has W_GONE
 
 when wait(slot, kind, id, ip):
     if waits[slot] != 0: consumed(slot) end
@@ -220,8 +224,53 @@ when wait(slot, kind, id, ip):
     waiting.add(slot)
 end
 
-when forget(slot):
-    if waits[slot] >= W_MODULE: waits[slot] = W_LOST else: consumed(slot) end
+# Puts the map of the file that waits there into the slot.
+when settle(slot):
+    id = which[slot]
+    at = since[slot]
+    file_map(id)
+    store(slot)
+    if not cell[slot]: wait(slot, W_FILE, id, at) end
+end
+
+# A = the map of import `id`: its names and their values.
+when file_map(id):
+    at_state(ARGS[0], 0)
+    constant(ARGS[1], id)
+    call(T.rt_k_file)
+end
+
+# A temporary slot has said which file it is, and nobody asks for the file itself.
+when used_up(slot):
+    if waits[slot] != W_AWAY: return end
+    consumed(slot)
+    waits[slot] = W_GONE
+    gone = true
+end
+
+# Sees to it that this instruction, and the place it jumps to, finds the maps they need.
+when settle_for(ip, op, a, b, c):
+    to = -1
+    if op >= 50:
+        if op <= 56 or op == 65: to = code[ip + 1] end
+        if op > 53: a = -1 end
+        c = -1
+        if op != 58: b = -1 end
+    else:
+        if op == 1 or op == 2 or op == 5 or op == 6 or op == 16 or op == 17: a = -1 end
+        if op <= 6 or op == 16 or op == 17:
+            b = -1
+            c = -1
+        end
+        if ip + 1 < len(code):
+            next = bit.band(code[ip + 1], 255)
+            if next == 51 or next == 52: to = code[ip + 2] end
+        end
+    end
+    for each s in waiting.slice(0):
+        if waits[s] != W_AWAY: continue end
+        if s == a or s == b or s == c or to >= 0 and since[s] >= lead[to] - 1: settle(s) end
+    end
 end
 
 when consumed(slot):
@@ -238,8 +287,9 @@ end
 
 # The slots of a window are read by the runtime.
 when check_window(first, count):
-    for each s in waiting:
-        if s >= first and s < first + count and waits[s] >= W_MODULE: stop("an imported file or module as a value") end
+    if len(waiting) == 0: return end
+    for each s in waiting.slice(0):
+        if s >= first and s < first + count and waits[s] == W_AWAY: settle(s) end
     end
 end
 
@@ -270,7 +320,7 @@ when load(r, slot):
         if r != A: move(r, A) end
         return
     end
-    if waits[slot] >= W_MODULE: stop("an imported file or module as a value") end
+    if waits[slot] >= W_AWAY: stop("an imported file as a value here") end
     load_slot(r, slot)
     if cell[slot]:
         load_at(r, r, 8)
@@ -544,6 +594,7 @@ texts = {}       # text -> its place in the state
 text_places = []  # places and texts of its text objects
 text_values = []
 number_table = []
+module_at = []   # per module: its place as a value, or 0
 const_at = []    # per constant: its place in the state, or 0
 refs = {}        # names of imported files: "import name" -> its place in the state
 ref_table = []
@@ -722,6 +773,7 @@ nest = 1         # what is on the machine's stack: 3 bits each, the newest lowes
 own_sp = 0       # words that the function itself keeps there
 is_entry = false
 fresh = 0        # the first slot after the function's own
+locals = 0       # so many slots are the function's variables; the others are temporary
 data_fixes = []  # addresses of words after the function: place, list
 
 const N_ITER = 1
@@ -916,6 +968,14 @@ when function(id):
 
     body(f, id)
 
+    if gone:
+        i = 0
+        while i <= f.max_regs:
+            waits[i] = 0
+            i += 1
+        end
+        gone = false
+    end
     if len(waiting) > 0:
         for each s in waiting.slice(0): consumed(s) end
     end
@@ -1399,12 +1459,16 @@ when load_global(a, g, ip):
         test_zero(A)
         away_if(CC_E, stub(S_UNSET, g))
     end
-    if kind >= W_MODULE:
-        wait(a, kind, gid[g], ip)
-        return
+    if kind == W_FILE:
+        # Mostly it is there only to say which file `lib.name` means.
+        if a >= locals:
+            wait(a, W_AWAY, gid[g], ip)
+            return
+        end
+        file_map(gid[g])
     end
     store(a)
-    if kind != 0: wait(a, kind, gid[g], ip) end
+    if kind != 0 and not cell[a]: wait(a, kind, gid[g], ip) end
 end
 
 # --- calls ---
@@ -1413,7 +1477,7 @@ when call_window(window, argc, ip, of = 0):
     kind = waits[window]
     id = which[window]
     check_window(window + 1, argc)
-    if kind != 0 and kind < W_MODULE: consumed(window) end
+    if kind != 0: consumed(window) end
     if kind == W_FN:
         f = prog.funcs[id]
         many = len(f.params)
@@ -1552,9 +1616,11 @@ when call_method(ip, a, argc, c, k):
         store(c)
         return
     end
-    if kind == W_FILE:
-        consumed(a)
-        if name in ["len", "keys", "values", "has", "get", "remove"]: stop("'{name}' on an imported file") end
+    if kind >= W_FILE and name in ["len", "keys", "values", "has", "get", "remove"]:
+        if name == "remove": stop("'remove' on an imported file") end
+        if kind == W_AWAY: settle(a) end
+    elseif kind >= W_FILE:
+        used_up(a)
         load_state(A, reference(id, name))
         acc = -1
         test_zero(A)
@@ -1564,7 +1630,7 @@ when call_method(ip, a, argc, c, k):
         store(c)
         return
     end
-    if kind != 0 and kind < W_MODULE: consumed(a) end
+    if kind != 0: consumed(a) end
     m = library.METHODS.get(name)
     kept = place(2)
     what_ = argc
@@ -1731,6 +1797,14 @@ when body(f, id):
     while ip < n:
         from = lead[ip]
         if from != 0:
+            if len(waiting) > 0:
+                # Set on one way here only, or the code is run again.
+                for each s in waiting.slice(0):
+                    if since[s] < from - 1: continue end
+                    if waits[s] == W_AWAY and not dead: settle(s) end
+                    consumed(s)
+                end
+            end
             if dead:
                 if nest_at[ip] >= 0:
                     dead = false
@@ -1742,12 +1816,6 @@ when body(f, id):
             end
             acc = -1
             gen += 1
-            if len(waiting) > 0:
-                # Set on one way here only, or the code is run again.
-                for each s in waiting.slice(0):
-                    if since[s] >= from - 1: forget(s) end
-                end
-            end
             at_ip[ip] = here()
         end
         w = code[ip]
@@ -1760,17 +1828,23 @@ when body(f, id):
         b = bit.band(bit.shr(w, 16), 255)
         c = bit.shr(w, 24)
         line = spans[ip].line
+        if len(waiting) > 0: settle_for(ip, op, a, b, c) end
         if op < 18:
             if op == 1:
                 load_constant(a, bit.shr(w, 16))
             elseif op == 2:
                 load_global(a, bit.shr(w, 16), ip)
-            elseif op == 5 and (waits[b] == W_MODULE or waits[b] == W_FILE):
-                wait(a, waits[b], which[b], ip)
+            elseif op == 5 and waits[b] == W_AWAY and a >= locals:
+                wait(a, W_AWAY, which[b], ip)
             elseif op == 5:
+                if waits[b] == W_AWAY: settle(b) end
+                kind = 0
+                if waits[b] == W_MODULE or waits[b] == W_FILE: kind = waits[b] end
+                of = which[b]
                 load(A, b)
                 acc = -1
                 store(a)
+                if kind != 0 and not cell[a]: wait(a, kind, of, ip) end
             elseif op == 3:
                 load(A, a)
                 store_to(1, bit.shr(w, 16))
@@ -1807,8 +1881,8 @@ when body(f, id):
                 load(ARGS[1], b)
                 load(ARGS[2], c)
                 call(T.rt_map_set)
-            elseif op <= 17 and op >= 16 and waits[b] >= W_MODULE and waits[b] != W_LOST:
-                # `sys.env(...) otherwise ...` asks this first. A module is never none.
+            elseif op <= 17 and op >= 16 and waits[b] == W_AWAY:
+                # A file is never none.
                 if op == 16: immediate(a, T_FALSE) else: immediate(a, T_TRUE) end
             elseif op == 16 or op == 17:
                 load(A, b)
@@ -2002,20 +2076,33 @@ when body(f, id):
             elseif op == 61:
                 define_model(f, id, ip, aux)
                 store_to(a, bit.shr(w, 16))
-            elseif op == 62:
-                if a == 0: stop("'use' in a function") end
-                constant(A, T_TRUE)
-                acc = -1
-                store_to(1, bit.shr(w, 16))
-            elseif op == 64:
-                if a == 0: stop("'use' in a function") end
-                at_slot(ARGS[0], fresh)
-                at_state(ARGS[1], 0)
-                constant(ARGS[2], import_number(prog.consts[aux].value))
-                constant(ARGS[3], HIDDEN_LINE)
-                call(T.rt_k_import)
-                constant(A, T_TRUE)
-                store_to(1, bit.shr(w, 16))
+            elseif op == 62 or op == 64:
+                name = prog.consts[aux].value
+                slot = bit.shr(w, 16)
+                spec = imported(op, name)
+                if spec == "":
+                    which_ = module_of(name)
+                    at_state(A, module_object(which_))
+                    acc = -1
+                    store_to(a, slot)
+                    if a == 0 and not cell[slot]: wait(slot, W_MODULE, which_, ip) end
+                else:
+                    which_ = import_number(spec)
+                    at_slot(ARGS[0], fresh)
+                    at_state(ARGS[1], 0)
+                    constant(ARGS[2], which_)
+                    constant(ARGS[3], HIDDEN_LINE)
+                    call(T.rt_k_import)
+                    known = false
+                    if a == 1: known = gkind[slot] == W_FILE end
+                    if known:
+                        constant(A, T_FILE + 8 * which_)
+                    else:
+                        file_map(which_)
+                    end
+                    store_to(a, slot)
+                    if a == 0 and not cell[slot]: wait(slot, W_FILE, which_, ip) end
+                end
             elseif op == 63:
                 make_closure(a, aux)
             elseif op == 65 and own_range:
@@ -2044,6 +2131,23 @@ when body(f, id):
 end
 
 LIKE = [26, 28, 27, 29]        # the comparisons with a constant, as the usual ones
+
+# The file that this `use` names, or "" for a module. `use py` stands for a file of the compiler.
+when imported(op, name):
+    if op == 64: return name end
+    if name == "py": return "kravo:py" end
+    return ""
+end
+
+# The place of a module as a value.
+when module_object(id):
+    if module_at[id] == 0:
+        module_at[id] = place(2)
+        number_table.add(module_at[id] + bit.shl(K_MODULE, 32))
+        number_table.add(id)
+    end
+    return module_at[id]
+end
 
 when load_table(r, k):
     if arm: put(LDR + bit.shl(k, 10) + 32 * TABLE + r, 4) else: mem(139, r, 14, 8 * k - NEAR) end
@@ -2104,9 +2208,9 @@ end
 when get_field(a, b, k):
     name = prog.consts[k].value
     kind = waits[b]
-    if kind == W_FILE:
+    if kind == W_FILE or kind == W_AWAY:
         id = which[b]
-        consumed(b)
+        used_up(b)
         load_state(A, reference(id, name))
         acc = -1
         test_zero(A)
@@ -2114,8 +2218,7 @@ when get_field(a, b, k):
         store(a)
         return
     end
-    if kind == W_MODULE:
-        if infer.MODULES[which[b]] != "math" or name != "PI" and name != "E": stop("a module as a value") end
+    if kind == W_MODULE and infer.MODULES[which[b]] == "math" and (name == "PI" or name == "E"):
         consumed(b)
         v = 4614256656552045848
         if name == "E": v = 4613303445314885481 end
@@ -2147,7 +2250,7 @@ when get_field(a, b, k):
 end
 
 when set_field(a, b, k):
-    if waits[a] >= W_MODULE: stop("setting a name of an imported file") end
+    if waits[a] >= W_FILE: stop("setting a name of an imported file") end
     load(V, b)
     load(A, a)
     kept = place(2)
@@ -2292,12 +2395,17 @@ when define_model(f, id, ip, k):
     m = f.model_metas[k]
     plain = true
     for each x in m.fields:
-        if x.default_reg is not none: plain = false end
+        if x.default_reg is not none:
+            plain = false
+            check_window(x.default_reg, 1)
+        end
     end
-    if not plain and (id != prog.entry_func or in_loop(ip)): stop("a model with defaults inside a function or loop") end
     at_slot(ARGS[0], 0)
     at_state(ARGS[1], 0)
     constant(ARGS[2], model_base[id] + k)
+    again = 0
+    if not plain and (id != prog.entry_func or in_loop(ip)): again = 1 end
+    constant(ARGS[3], again)
     call(T.rt_k_define)
 end
 
@@ -2337,18 +2445,22 @@ when look_at_globals(sets):
             w = c[ip]
             op = bit.band(w, 255)
             if op >= 50:
+                spec = ""
+                if op == 62 or op == 64: spec = imported(op, prog.consts[c[ip + 1]].value) end
+                # Here for all of them, so that files get the same numbers as in the usual build.
+                if spec != "": import_number(spec) end
                 if op == 54 or op == 56 or op == 61 or op == 62 or op == 64:
                     if bit.band(bit.shr(w, 8), 255) == 1:
                         g = bit.shr(w, 16)
                         sets[g] = sets[g] + 1
                         kind = 0
                         id = 0
-                        if op == 62:
+                        if spec != "":
+                            kind = W_FILE
+                            id = import_number(spec)
+                        elseif op == 62:
                             kind = W_MODULE
                             id = module_of(prog.consts[c[ip + 1]].value)
-                        elseif op == 64:
-                            kind = W_FILE
-                            id = import_number(prog.consts[c[ip + 1]].value)
                         end
                         # The same `use` again changes nothing.
                         if kind != 0 and gkind[g] == kind and gid[g] == id: sets[g] = sets[g] - 1 end
@@ -2404,7 +2516,7 @@ when module_of(name):
     if name == "sys.fs": name = "fs" end
     i = 0
     for each m in infer.MODULES:
-        if m == name and name != "dom" and name != "py" and name != "?": return i end
+        if m == name and name != "dom" and name != "?": return i end
         i += 1
     end
     stop("'use {name}'")
@@ -2443,6 +2555,7 @@ when compile(program, arch, source):
         waits[i] = 0
         i += 1
     end
+    gone = false
     waiting = []
     words = []
     part = 0
@@ -2468,6 +2581,7 @@ when compile(program, arch, source):
         model_base.add(models)
         models += len(f.model_metas)
     end
+    module_at = infer.MODULES.map(when(m): return 0 end)
     const_at = []
     for each k in prog.consts: const_at.add(0) end
     gkind = []
@@ -2521,7 +2635,7 @@ when compile(program, arch, source):
     t_eq = thunk(T.rt_eq, 2)
     t_truthy = thunk(T.rt_truthy, 1)
     t_index = thunk(T.rt_index, 2)
-    t_index_set = thunk(T.rt_index_set, 3)
+    t_index_set = thunk(T.rt_k_index_set, 3)
     t_append = thunk(T.rt_k_append, 2)
     t_neg = thunk(T.rt_neg, 1)
     t_in = thunk(T.rt_in, 2)
@@ -2574,7 +2688,7 @@ when compile(program, arch, source):
         put(text_at(m.name), 8)
         put(many, 8)
         put(info, 8)
-        put(place(1), 8)
+        put(place(2), 8)
         put(r[1], 8)
         put(len(m.methods), 8)
         put(0, 8)
@@ -2591,7 +2705,12 @@ when compile(program, arch, source):
     table(8, len(offsets))
     for each at in offsets: put(at, 8) end
     entries = []
-    for each x in prog.exports: entries.add([hash_of(x.name), text_at(x.name), 8 * (GLOBALS + x.slot)]) end
+    # In bits 32 to 63 of the name's place stands which one it is, for the file as a map.
+    i = 0
+    for each x in prog.exports:
+        entries.add([hash_of(x.name), text_at(x.name) + bit.shl(i, 32), 8 * (GLOBALS + x.slot)])
+        i += 1
+    end
     sort_by_hash(entries)
     table(10, len(entries))
     for each x in entries:

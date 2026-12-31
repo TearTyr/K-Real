@@ -1,0 +1,43 @@
+# 'use' inside functions, of modules and of files.
+when f(x):
+    use math
+    return math.sqrt(x)
+end
+print f(9)
+print f(16)
+
+when more(x):
+    use "./lib/small.kv" as lib
+    return lib.add(x, lib.A)
+end
+print more(9)
+when later(x):
+    use "./lib/small.kv" as z
+    try: return z.none_there(x) catch e: print e end
+    return z.P(3).y
+end
+print later(1)
+
+when area(r):
+    use math
+    total = 0
+    for each i in range(3):
+        if i > 0: total += math.floor(r) else: total += math.PI end
+    end
+    inner = when(x): return math.max(x, total) end
+    return inner(2)
+end
+print area(2.5)
+when parts(p):
+    use "./lib/small.kv" as lib
+    use path
+    out = []
+    for each q in p:
+        if q != "": out.add(lib.add(path.basename(q), "!")) end
+    end
+    while len(out) < 4: out.add(lib.names[0]) end
+    try: lib.add(1) catch e: out.add(e) end
+    return out
+end
+print parts(["/a/b", "", "c/d"])
+print type_of(area)

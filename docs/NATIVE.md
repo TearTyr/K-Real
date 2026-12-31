@@ -103,14 +103,20 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   time. `--watch` waits for the system to tell of a change (inotify), and looks at the times four times a
   second where it cannot.
 
-**What it leaves to the usual build:** `use py`, `use dom`, files of other languages, an imported file
-or module as a value, setting a name of an imported file, `use` in a function, a model with
-defaults that are computed inside a function or loop, functions of more than 1 MB on ARM64,
-and the compiler itself. `kravo build --quick` then says why. An error in a program also goes
-there, so its text is always the same.
+**What it leaves to the usual build:** `use dom`, files of languages that are compiled (C, C++, Rust, Go,
+Zig, C#, Java), `lib.name = value` and `lib.remove(...)`, functions of more than 1 MB on ARM64, files that
+import each other, a file name with a tab in it, and the compiler itself. `kravo build --quick` then
+says why. An error in a program also goes there, so its text is always the same.
 
-The other way round there is one case: the usual build refuses to call a name of an imported file that
-is set more than once, and the quick build does it, as the small VM does.
+**What it can do and the usual build refuses**, as the small VM does it:
+
+- an imported file as a value: `x = lib`, `lib["name"]`, `lib.keys()`, `print lib`. It is a map of its names,
+  made when somebody looks at it, and there is one for each file. Nobody can change it: that is an error
+  with its line, since `lib.name` does not look there
+- `use "./x.kv"` inside a function, also in an `if`, a loop or a `try`, or with a name that gets another
+  value later. The file still runs once, when the program starts
+- a call of a name of an imported file that is set more than once
+- a model with defaults that are computed inside a function or loop. Each run makes a model with its own
 
 Measured on x86-64 with four cores, a program of 1,000 files with 191,000 lines (`./keep-tests ./kravo --speed`):
 

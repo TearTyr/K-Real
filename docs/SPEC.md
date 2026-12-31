@@ -363,8 +363,9 @@ entry = "src/app.kv"
   tries again. Not for `.gec` files and `--fuel`.
 - `kravo build --quick` makes the quick build. What did not change since the last time is not compiled
   again, and many files are compiled by several workers at once: as many as there are cores, or
-  `--workers N`. A program that it cannot do (`use py`, `use dom`, files of other languages, an
-  imported file as a value) gets the usual build, and the answer says why.
+  `--workers N`. A program that it cannot do (with files of a language that must be compiled, for
+  example) gets the usual build, and the answer says why. The quick build also takes a few things that
+  the usual one refuses, such as an imported file as a value; `docs/NATIVE.md` lists them.
 - `kravo build --small` makes a file of a third to a sixth of the size, which unpacks itself
   into memory at each start. The program does the same. A start takes longer: about 3 ms for
   a small program, 50 ms for one of 5 MB. A file that would not get smaller stays as it is.

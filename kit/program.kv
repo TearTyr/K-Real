@@ -12,6 +12,7 @@ use kit
 use math
 use sys
 use sys.fs
+use "../bridge/make.kv"
 use "../compiler/bundler.kv"
 use "../compiler/codegen.kv"
 use "../compiler/foreign.kv"
@@ -124,12 +125,29 @@ end
 
 # --- one file ---
 
-when key_of(source, is_main, arch):
-    return sha256.hex("{rtfiles.ID} {arch} {is_main}\n{source}".bytes()).slice(0, 40)
+# What the compiler adds to a program: the module that calls a file of another language, and
+# those with the names "kravo:...". Traces leave them out.
+when is_added(path): return foreign.is_library(path) or foreign.is_foreign(path) end
+
+# The Kravo text of a file.
+when text_at(path, tools):
+    if not is_added(path): return fs.read(path) end
+    if foreign.is_foreign(path) and not make.RUN.has(foreign.language(path)):
+        quick.stop("files in {foreign.language(path)}")
+    end
+    read = compile.program_reader(compile.read_source, {tools: tools})
+    r = read(path)
+    if r.error is not none: raise quick.UNSUPPORTED + r.error end
+    return r.source
+end
+
+when key_of(source, path, main, arch):
+    kind = path == main
+    if is_added(path): kind = "added" end
+    return sha256.hex("{rtfiles.ID} {arch} {kind}\n{source}".bytes()).slice(0, 40)
 end
 
 when check_name(path):
-    if foreign.is_library(path) or foreign.is_foreign(path): quick.stop("files of other languages") end
     # The compiler itself makes these two while it is compiled (native/compile.kv).
     if path.ends_with("native/rtfiles.kv") or path.ends_with("native/rtcode.kv"): quick.stop("this compiler itself") end
     if path.contains("\t") or path.contains("\n"): quick.stop("such a file name") end
@@ -155,7 +173,15 @@ when compile_file(f, is_main, arch):
         prog.exports = r.exports
         prog.entry_func = r.func_id
     end
+    added = is_added(f.path)
+    if added:
+        # The line of an error there is the one that called it, as in compiler/bundler.kv.
+        for each one in prog.funcs:
+            for each s in one.spans: s.line = quick.HIDDEN_LINE end
+        end
+    end
     o = quick.compile(prog, arch, keep)
+    if added: o.words[23] = 1 end
     for each u in o.imports: check_name(u) end
     note(f, o.words, o.state, o.functions, o.models, o.imports)
     return o.words
@@ -288,8 +314,8 @@ end
 # may turn out not to belong to the program.
 when finish(f, main, opts):
     try:
-        f.source = fs.read(f.path)
-        f.key = key_of(f.source, f.path == main, opts.arch)
+        f.source = text_at(f.path, opts.tools)
+        f.key = key_of(f.source, f.path, main, opts.arch)
         if kept_object(opts.objects, f, true) is none: keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch)) end
         f.good = true
     catch e: f.problem = compile.plain(e) end
@@ -390,7 +416,8 @@ end
 
 model Maker:
     main
-    opts                # arch, flags, memory, objects: the folder for them, workers: 0 or how many
+    opts                # arch, flags, memory, objects: the folder for them, workers: 0 or how many,
+    #                     tools: for files of other languages (bridge/make.kv)
     olds                # path -> File of the plan
     plan                # the old one, or none
     files = {}          # path -> File
@@ -400,8 +427,9 @@ model Maker:
         key = "{bundler.parent_dir(from)}\t{spec}"
         path = self.paths.get(key)
         if path is not none: return path end
-        path = bundler.resolve_module_path(from, spec)
-        if not bundler.has_source_ending(spec) and not self.files.has(path):
+        path = spec
+        if not foreign.is_library(spec): path = bundler.resolve_module_path(from, spec) end
+        if not bundler.has_source_ending(spec) and not is_added(spec) and not self.files.has(path):
             # as bundler.find_module
             older = path.slice(0, len(path) - 1) + "r"
             if not fs.exists(path) and fs.exists(older): path = older end
@@ -418,7 +446,7 @@ model Maker:
             if same_since(old, self.plan): return old end
         end
         f = File(path, kit.changed(path))
-        text = fs.read(path)
+        text = text_at(path, self.opts.tools)
         f.size = len(text)
         f.uses = guess_uses(text)
         if old is not none:
@@ -444,9 +472,9 @@ model Maker:
                 sure = f.size < 0
                 if not sure: batch.add(f) end
                 for each spec in f.uses:
-                    if not sure and (spec == "" or foreign.is_library(spec) or foreign.is_foreign(spec) or spec.contains("\n")): continue end
+                    if not sure and (spec == "" or spec.contains("\n")): continue end
                     to = self.find(path, spec)
-                    if seen.has(to) or not sure and not fs.exists(to): continue end
+                    if seen.has(to) or not sure and (is_added(to) or not fs.exists(to)): continue end
                     seen[to] = true
                     todo.add(to)
                 end
@@ -554,8 +582,8 @@ when bring(out, plan_path, main, opts, aside = false):
             if not f.good:
                 # not seen since an earlier build, and perhaps gone
                 if kept_object(opts.objects, f, false) is none:
-                    f.source = fs.read(f.path)
-                    if key_of(f.source, f.path == main, opts.arch) != f.key: quick.stop("a file that changes just now") end
+                    f.source = text_at(f.path, opts.tools)
+                    if key_of(f.source, f.path, main, opts.arch) != f.key: quick.stop("a file that changes just now") end
                     keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch))
                     f.source = none
                 end
@@ -659,7 +687,7 @@ when files_of(plan_path):
         return fs.read_lines(plan_path).slice(2).map(when(line):
             w = line.split("\t")
             return [w[0], num(w[1])]
-        end)
+        end).filter(when(f): return not foreign.is_library(f[0]) end)
     catch e: return none end
 end
 
