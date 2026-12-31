@@ -67,20 +67,22 @@ const SITES = 524288      # function numbers from here on are places in "sites"
 # size + func * 2^20 + line * 2^40 for a return address; 0 when it is not known.
 when rt_frame(ret):
     t = raw.data("frames")
-    ret -= t      # the table holds distances from itself
+    ret -= t + t[1]
+    n = t[0]
+    # the first place that ends at or after `ret`
     low = 0
-    high = t[0]
+    high = n
     while low < high:
         mid = raw.shr(low + high, 1)
-        at = t[1 + 2 * mid]
-        if at == ret: return t[2 + 2 * mid] end
-        if at < ret:
+        end_ = raw.band(raw.shr(t[2 + raw.shr(mid, 1)], 32 * raw.band(mid, 1)), 4294967295)
+        if end_ < ret:
             low = mid + 1
         else:
             high = mid
         end
     end
-    return 0
+    if low == n: return 0 end
+    return t[2 + raw.shr(n + 1, 1) + low]
 end
 
 # The line of the innermost Kravo function above `a`.

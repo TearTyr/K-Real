@@ -62,6 +62,7 @@ model Func:
     counted = false  # takes one step of call depth (docs/NATIVE.md)
     solid = {}       # values that are objects wherever they are defined, as text -> true
     label = ""       # name shown in call traces; empty for runtime functions
+    ready = none     # its machine code, if that is made already (native/ready.kv)
 end
 
 model Block:
@@ -226,6 +227,28 @@ when frame_owner(func, pos):
     col = bit.band(pos, 1023)
     if col > 1: func = 524288 + col - 2 end
     return bit.shl(func, 20) + bit.shl(bit.shr(pos, 10), 40)
+end
+
+# The words of the frame table. `rows` has, in order, the distance of each return address
+# from some base, and its upper part above with the size of the frame: 0 where a walk up
+# the stack ends, as it does at the first row. The caller fills in word 1, the base.
+when frame_words(rows):
+    runs = []
+    for each r in rows:
+        assert r[0] < 4294967296, "too much code for the frame table"
+        # Neighbours that say the same share a place, which ends at the last one.
+        if len(runs) > 0 and runs[-1][1] == r[1]: runs[-1] = r else: runs.add(r) end
+    end
+    out = [len(runs), 0]
+    i = 0
+    while i < len(runs):
+        w = runs[i][0]
+        if i + 1 < len(runs): w = bit.bor(w, bit.shl(runs[i + 1][0], 32)) end
+        out.add(w)
+        i += 2
+    end
+    for each r in runs: out.add(r[1]) end
+    return out
 end
 
 # --- facts passes need ---

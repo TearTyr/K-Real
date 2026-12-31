@@ -59,10 +59,20 @@ SHARED = {
     MODEL_FLAGS: rtsig.MODEL_FLAGS, MODEL_FIELDS: rtsig.MODEL_FIELDS
 }
 
+const GAP = 4096     # between places of the state area, while native/ready.kv works
+
+model Need:
+    what             # as native/ready.kv writes it
+    at               # its number in the module, or its address in the state area
+    bytes = 0
+end
+
 model Library:
     funcs = {}       # name -> {fn, prog, file}
     consts = {}      # name -> int, text, {place, bytes} or {table, words}
     later = {}       # name -> {file, text}: not compiled until a program needs it
+    needs = none     # for native/ready.kv: function -> what it names
+    tables = []      # ... and the tables that any of them uses
 end
 
 when bad(file, line, what):
@@ -276,6 +286,7 @@ model Lowering:
     known            # constant -> value id in this block
     kind = []        # per register: S_*
     what = []        # ... and its name or text
+    needs = []       # what this function names
 
     when stop(what):
         bad(self.src.file, self.line, what)
@@ -366,9 +377,10 @@ model Lowering:
             elseif k == "text":
                 self.mark(dst, S_TEXT, v)
             elseif v.has("place"):
-                self.set(dst, self.emit("saddr", [], ir.state_place(self.m, v.place, v.bytes)))
+                self.set(dst, self.emit("saddr", [], self.place(v.place, v.bytes)))
             else:
-                self.set(dst, self.emit("daddr", [], table_data(self.m, v)))
+                if not v.table in self.lib.tables: self.lib.tables.add(v.table) end
+                self.set(dst, self.emit("daddr", [], self.need("b" + v.table, table_data(self.m, v))))
             end
         else:
             self.stop("unknown name '{name}'")
@@ -378,7 +390,26 @@ model Lowering:
     when callee(name):
         f = declare(self.lib, self.m, name)
         if len(f.blocks) == 0: self.work.add(name) end
+        self.need("f" + name, f.index)
         return f
+    end
+
+    when need(what, at):
+        if self.lib.needs is not none: self.needs.add(Need(what, at)) end
+        return at
+    end
+
+    when text_at(t): return self.need("t" + t, ir.add_text(self.m, t)) end
+
+    when place(name, bytes):
+        new = not self.m.places.has(name)
+        at = ir.state_place(self.m, name, bytes)
+        # Room between them, so that an address tells its place.
+        if self.lib.needs is not none:
+            if new: self.m.state += GAP end
+            self.needs.add(Need("s{bytes} {name}", at, bytes))
+        end
+        return at
     end
 
     when call(name, args):
@@ -402,11 +433,11 @@ model Lowering:
     when raw_call(name, r, argc, dst):
         m = self.m
         if name == "text":
-            v = self.emit("daddr", [], ir.add_text(m, self.text_arg(r)))
+            v = self.emit("daddr", [], self.text_at(self.text_arg(r)))
         elseif name == "state":
-            v = self.emit("saddr", [], ir.state_place(m, self.text_arg(r), self.const_arg(r + 1)))
+            v = self.emit("saddr", [], self.place(self.text_arg(r), self.const_arg(r + 1)))
         elseif name == "data":
-            v = self.emit("daddr", [], named_data(m, self.text_arg(r)))
+            v = self.emit("daddr", [], self.need("n" + self.text_arg(r), named_data(m, self.text_arg(r))))
         elseif name == "faddr":
             fname = self.what[r]
             if self.kind[r] != S_FN and self.kind[r] != S_TEXT: self.stop("raw.faddr needs a function") end
@@ -489,7 +520,7 @@ model Lowering:
         while i < count:
             r = first + i
             if self.kind[r] == S_TEXT:
-                parts.add(self.emit("daddr", [], ir.add_text(self.m, self.what[r])))
+                parts.add(self.emit("daddr", [], self.text_at(self.what[r])))
             else:
                 parts.add(self.get(r))
             end
@@ -649,7 +680,7 @@ model Lowering:
             i = 1
             while i <= b:
                 if self.kind[a + i] == S_TEXT:
-                    args.add(self.emit("daddr", [], ir.add_text(self.m, self.what[a + i])))
+                    args.add(self.emit("daddr", [], self.text_at(self.what[a + i])))
                 else:
                     args.add(self.get(a + i))
                 end
@@ -717,23 +748,31 @@ end
 
 when declare(lib, m, name):
     if m.func_index.has(name): return m.funcs[m.func_index[name]] end
-    if rtsig.known(name):
-        return ir.declare(m, name, rtsig.ptypes(name), rtsig.result(name))
-    end
+    if rtsig.known(name): return signature(m, name, [], "") end
     if not find(lib, lib.funcs, name): raise "the runtime has no function '{name}'" end
     fn = lib.funcs[name].fn
     ret = "i"
     if returns_nothing(fn): ret = "-" end
-    return ir.declare(m, name, fn.params.map(when(p): return "i" end), ret)
+    return signature(m, name, fn.params.map(when(p): return "i" end), ret)
+end
+
+# Declares a runtime function. native/rtsig.kv wins over what its source looks like.
+when signature(m, name, ptypes, ret):
+    if rtsig.known(name): return ir.declare(m, name, rtsig.ptypes(name), rtsig.result(name)) end
+    return ir.declare(m, name, ptypes, ret)
+end
+
+when table_words(t):
+    return t.words.map(when(w):
+        if type_of(w) == "float": return bit.float_bits(w) end
+        return w
+    end)
 end
 
 when table_data(m, t):
     key = "table:{t.table}"
     if not m.named.has(key):
-        m.named[key] = ir.add_data(m, t.words.map(when(w):
-            if type_of(w) == "float": return bit.float_bits(w) end
-            return w
-        end))
+        m.named[key] = ir.add_data(m, table_words(t))
     end
     return m.named[key]
 end
@@ -770,7 +809,9 @@ when add_functions(lib, m, names):
             types = []
             while len(types) < src.fn.max_regs: types.add("i") end
             if src.traced: f.label = name end
-            Lowering(lib, m, f, src, work, ssabuild.start(f, types), 0, 0, {}).run()
+            low = Lowering(lib, m, f, src, work, ssabuild.start(f, types), 0, 0, {})
+            low.run()
+            if lib.needs is not none: lib.needs[name] = low.needs end
         end
     end
 end

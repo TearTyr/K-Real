@@ -61,6 +61,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `native/rtsig.kv` | The list of runtime functions that programs may call |
 | `native/rawlower.kv` | Compiles the runtime |
 | `native/interp.kv` | Runs the IR with simulated memory, for tests |
+| `native/ready.kv`, `rtcode.kv` | The ready-made runtime inside a compiler: makes it, and puts it into programs |
 | `native/ssabuild.kv`, `word.kv`, `sha256.kv`, `rtfiles.kv`, `unicode.kv`, `rttest.kv` | Helpers, and the tests of the runtime |
 
 `native/rt/`, the runtime that goes into every program: only what the program needs.

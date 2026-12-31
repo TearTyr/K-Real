@@ -29,10 +29,11 @@ when rt_start(args, info, script):
     # Room for the deepest recursion with the largest frame of the program.
     t = raw.data("frames")
     n = t[0]
+    t += 16 + 8 * raw.shr(n + 1, 1)
     big = 512
     i = 0
     while i < n:
-        size = raw.band(t[2 + 2 * i], 1048575)
+        size = raw.band(t[i], 1048575)
         if size > big: big = size end
         i += 1
     end

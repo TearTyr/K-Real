@@ -1558,6 +1558,8 @@ when call_effects(m):
     for each f in m.funcs:
         if QUIET_CALLS.has(f.name):
             out.add(bit.bor(QUIET_CALLS[f.name], RUNTIME_STATE))
+        elseif f.ready is not none:
+            out.add(f.ready.effects)
         elseif len(f.blocks) == 0:
             out.add(1)
         else:
@@ -2639,6 +2641,11 @@ when drop_unused(m, last):
         if not seen[x]:
             seen[x] = true
             f = m.funcs[x]
+            if f.ready is not none:
+                for each x in f.ready.fixups:
+                    if x[2] == 0 and x[3] >= 0: work.add(x[3]) end
+                end
+            end
             for each b in f.blocks:
                 for each v in b.insts:
                     if f.op[v] == "call" or f.op[v] == "faddr": work.add(f.imm[v]) end
@@ -2653,6 +2660,7 @@ when drop_unused(m, last):
             b = f.blocks[ir.new_block(f)]
             b.params = f.blocks[0].params
             f.blocks = [b]
+            f.ready = none
         end
         i += 1
     end
@@ -2681,7 +2689,8 @@ when improve(m, f, effects):
 end
 
 # Optimizes all functions that have a body. QUIET_CALLS says more about the runtime's.
-# The program's globals are the first `globals` bytes of the state.
+# The program's globals are the first `globals` bytes of the state. Gives the alias
+# classes that each function may write.
 when run(m, globals):
     own_state = globals
     last = len(m.funcs)
@@ -2691,7 +2700,7 @@ when run(m, globals):
     order = call_order(m, last)
     for each i in order:
         f = m.funcs[i]
-        if len(f.blocks) > 0:
+        if len(f.blocks) > 0 and f.ready is none:
             inline_calls(m, f, able)
             improve(m, f, effects)
             able[i] = can_inline(f)
@@ -2699,4 +2708,5 @@ when run(m, globals):
     end
     drop_unused(m, last)
     for each i in order: keep_bases(m.funcs[i]) end
+    return effects
 end

@@ -13,6 +13,7 @@
 
 use bit
 use "./ir.kv"
+use "./ready.kv"
 use "./regalloc.kv" as ra
 
 const ADD = 2332033024           # 8B000000
@@ -1607,7 +1608,8 @@ when emit_stackcall(v):
     buf.add(4162784304)                            # str x16, [x1, -16]!
     buf.add(ADDI + 1 * 32 + SP)                    # mov sp, x1
     buf.add(BLR + T3 * 32)
-    # Not in the frame table: a walk up the stack ends here.
+    # A walk up the stack ends here.
+    note_return(0, -1)
     buf.add(LDR + SP * 32 + T1)
     buf.add(ADDI + T1 * 32 + SP)
     bring_back(W.save[v])
@@ -2111,12 +2113,17 @@ when compile(m):
     buf.add(ADDI + SP * 32)
     mov_ri(DEPTH, 9999)
     call_code(m.entry)
+    note_return(0, -1)
     if m.funcs[m.entry].ret != "i": mov_ri(0, 0) end
     mov_ri(8, 94)
     buf.add(SVC)
     append_function(0)
     for each f in m.funcs:
-        if len(f.blocks) > 0:
+        if f.ready is not none:
+            align_code(4)
+            starts.add(len(code))
+            append_ready(f)
+        elseif len(f.blocks) > 0:
             compile_func(m, f)
             align_code(4)
             starts.add(len(code))
@@ -2129,6 +2136,69 @@ when compile(m):
     copy_at = len(code)
     for each x in COPY: code.add(x) end
     return {code: code, fixups: fixups, starts: starts, copy_at: copy_at, calls: calls_out, pool: pool, size: 4 * len(code)}
+end
+
+# --- the ready-made runtime (native/ready.kv) ---
+
+# Each function that was compiled: its bytes, fixups and calls, with positions from its
+# start. Here a position counts instructions; the calls' count bytes.
+when parts(c, m):
+    out = []
+    j = 0
+    k = 1       # the first is the call of the entry code
+    for each f in m.funcs:
+        start = c.starts[f.index]
+        if start < 0: continue end
+        stop = c.copy_at
+        i = f.index + 1
+        while i < len(m.funcs):
+            if c.starts[i] >= 0:
+                stop = c.starts[i]
+                break
+            end
+            i += 1
+        end
+        fixes = []
+        while j < len(c.fixups) and c.fixups[j][0] < stop:
+            x = c.fixups[j]
+            j += 1
+            if x[0] < start: continue end
+            space = {"0": ready.CODE, "1": ready.DATA, "2": ready.STATE, "3": ready.POOL}["{x[2]}"]
+            to = x[3]
+            if space == ready.POOL: to = c.pool[to] end
+            fixes.add([x[0] - start, x[1], space, to, x[4]])
+        end
+        rets = []
+        while k < len(c.calls) and c.calls[k][2] == f.index:
+            rets.add([c.calls[k][0] - 4 * start, c.calls[k][1]])
+            k += 1
+        end
+        bytes = []
+        for each x in c.code.slice(start, stop):
+            bytes.add(bit.band(x, 255))
+            bytes.add(bit.band(bit.shr(x, 8), 255))
+            bytes.add(bit.band(bit.shr(x, 16), 255))
+            bytes.add(bit.shr(x, 24))
+        end
+        out.add(ready.Part(f, bytes, fixes, rets))
+    end
+    return out
+end
+
+when append_ready(f):
+    base = len(code)
+    b = ready.unpack(f.ready.code)
+    i = 0
+    while i < len(b):
+        code.add(b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216)
+        i += 4
+    end
+    for each x in f.ready.fixups:
+        to = x[3]
+        if x[2] == ready.POOL: to = pool_slot(to) end
+        fixups.add([base + x[0], x[1], [TO_CODE, TO_DATA, TO_STATE, TO_POOL][x[2]], to, x[4]])
+    end
+    for each x in f.ready.calls: calls_out.add([4 * base + x[0], x[1], f.index, 0]) end
 end
 
 # Address of a function relative to the code.

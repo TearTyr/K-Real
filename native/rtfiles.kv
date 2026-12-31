@@ -1,10 +1,9 @@
-# The runtime's source text, and the machine this compiler was built for.
+# What a compiler carries with it, and the machine it was built for.
 #
-# Empty here: the files are then read from native/rt. When native/build.kv is
-# compiled to a program of its own it puts the real values in place of this
-# file, so that the program works anywhere, with no other files.
+# Empty here: the files are then read from the folder. When a compiler is compiled to a
+# program of its own, the real values take the place of this file, so that it works
+# anywhere, with no other files. The runtime is in native/rtcode.kv in the same way.
 
 const HOST = ""
 const ID = ""       # changes with any change to the compiler; cli/build.kv keeps results by it
-FILES = []          # [path, source] pairs
-OTHERS = []         # the same for what programs with files of other languages need
+OTHERS = []         # [name, source]: what programs with files of other languages need
