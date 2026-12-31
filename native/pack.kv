@@ -630,22 +630,20 @@ when set_word(s, i, x):
 end
 
 # The other direction of rt_unpack_code: addresses in the code count from the start of the
-# program, whatever place uses them. Gives the places after the calls.
+# program, whatever place uses them.
 when settle(s, at, stop, total, arch):
-    calls = []
     if arch == "arm64":
         while at < stop:
             x = word_at(s, at)
             if bit.shr(x, 26) == 37:
                 set_word(s, at, 2483027968 + bit.band(x + bit.shr(at, 2), 67108863))
-                calls.add(at + 4)
             elseif bit.band(x, 2667577344) == 2415919104:
                 n = bit.band(bit.shr(x, 29), 3) + 4 * bit.band(bit.shr(x, 5), 524287) + bit.shr(at, 12)
                 set_word(s, at, bit.band(x, 2667577375) + bit.shl(bit.band(n, 3), 29) + 32 * bit.band(bit.shr(n, 2), 524287))
             end
             at += 4
         end
-        return calls
+        return none
     end
     stop -= 6
     while at < stop:
@@ -665,66 +663,8 @@ when settle(s, at, stop, total, arch):
         elseif x >= total - next and x < total:
             set_word(s, at, x - total)
         end
-        if n == 1: calls.add(next) end
         at = next
     end
-    return calls
-end
-
-# Whole numbers from 0 on: 7 bits in a byte, the lowest first; 128 more: another follows.
-when add_number(out, x):
-    while x > 127:
-        out.add(128 + bit.band(x, 127))
-        x = bit.shr(x, 7)
-    end
-    out.add(x)
-end
-
-# The frame table as bytes, which rt_unpack_table reads. Its places are after calls, so
-# they are counted: one byte says how many calls further the next one is, or 0 and the
-# place follows. Then the line, as the step from the line before plus 128, or 0 and the
-# step to another function (twice its size, 1 more when it goes back), the words of its
-# frame and the line follow.
-when table_bytes(s, positions, owners, n, code_at, calls):
-    out = []
-    next = 0
-    size = 0
-    owner = 0
-    line = 0
-    i = 0
-    while i < n:
-        x = word_at(s, positions + 4 * i) + code_at
-        k = next
-        while k < len(calls) and calls[k] < x: k += 1 end
-        if k < len(calls) and calls[k] == x and k - next < 255:
-            out.add(k - next + 1)
-            next = k + 1
-        else:
-            out.add(0)
-            add_number(out, x)
-            while next < len(calls) and calls[next] <= x: next += 1 end
-        end
-        low = word_at(s, owners + 8 * i)
-        high = word_at(s, owners + 8 * i + 4)
-        new_size = bit.band(low, 1048575)
-        new_owner = bit.bor(bit.shr(low, 20), bit.shl(bit.band(high, 255), 12))
-        new_line = bit.shr(high, 8)
-        step = new_line - line + 128
-        if new_size == size and new_owner == owner and step > 0 and step < 256:
-            out.add(step)
-        else:
-            assert bit.band(new_size, 7) == 0, "a frame of {new_size} bytes"
-            out.add(0)
-            if new_owner >= owner: add_number(out, 2 * (new_owner - owner)) else: add_number(out, 2 * (owner - new_owner) + 1) end
-            add_number(out, bit.shr(new_size, 3))
-            add_number(out, new_line)
-        end
-        size = new_size
-        owner = new_owner
-        line = new_line
-        i += 1
-    end
-    return out
 end
 
 # n rising numbers become their steps.
@@ -749,30 +689,17 @@ when small(image, arch, table):
         s[i] = 0
         i += 1
     end
-    calls = settle(s, image.code_at, image.code_end, bit.band(image.total, -1), arch)
+    settle(s, image.code_at, image.code_end, bit.band(image.total, -1), arch)
     steps(s, image.relocs_at, bit.band(image.relocs, -1))
-    # In memory: room for the list of calls, the frame table as bytes, up to a multiple of
-    # 64 KB; then the program, with zeros where the table goes.
-    flat = table_bytes(s, image.frames_at, image.owners_at, bit.band(image.frames, -1), image.code_at, calls)
-    room = 4 * (len(calls) + 2)
-    while bit.band(room + len(flat), 65535) != 0: flat.add(0) end
-    lead = room + len(flat)
-    i = image.frames_at
-    while i < image.owners_at + 8 * image.frames:
-        s[i] = 0
-        i += 1
-    end
-    for each x in s: flat.add(x) end
-    packed = pack(flat, arch)
-    words = [0, len(flat), image.total, image.code_at, image.code_end, image.relocs_at, image.relocs,
-        image.data_at, image.frames_at, image.owners_at, image.frames, image.start, room, lead]
+    packed = pack(s, arch)
+    words = [0, len(s), image.total, image.code_at, image.code_end, image.relocs_at, image.relocs, image.data_at, image.start]
     if len(packed) % 2 == 1: packed.add(0) end
     i = 0
     while i < len(packed):
         words.add(bit.bor(packed[i], bit.shl(packed[i + 1], 32)))
         i += 2
     end
-    words[0] = len(words) - 14
+    words[0] = len(words) - 9
     m = ir.new_module()
     m.arch = arch
     f = ir.declare(m, "start", ["i"], "-")

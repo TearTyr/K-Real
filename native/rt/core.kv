@@ -22,21 +22,42 @@ const AT_EXIT = raw.state("at exit", 8)     # what sys.exit does instead
 const AT_ERROR = raw.state("at error", 8)   # what an error does that nobody catches
 const STOPPED = raw.state("stopped", 8)     # 1: the clocks stand still
 
+# The program's own texts lie in the file one after another (native/elf.kv, `image`): their
+# length, twice, and 1 more where the number of characters follows; the bytes, and a 0. This
+# makes the objects, in the state area.
+when rt_texts():
+    t = raw.data("texts")
+    n = t[0]
+    to = t + t[1]
+    p = t + 16
+    while n > 0:
+        n -= 1
+        k = rt_number(p)
+        p += raw.shr(k, 56)
+        size = raw.shr(raw.band(k, NUMBER), 1)
+        chars = size
+        if raw.band(k, 1) != 0:
+            chars = rt_number(p)
+            p += raw.shr(chars, 56)
+            chars = raw.band(chars, NUMBER)
+        end
+        to[0] = K_TEXT
+        to[1] = size
+        to[2] = chars
+        to[4] = p
+        to += 48
+        p += size + 1
+    end
+end
+
 when rt_start(args, info, script):
+    rt_texts()
     INFO[0] = info
     ARGS[0] = args
     T_START[0] = rt_clock(1)
     # Room for the deepest recursion with the largest frame of the program.
-    t = raw.data("frames")
-    n = t[0]
-    t += 16 + 8 * raw.shr(n + 1, 1)
-    big = 512
-    i = 0
-    while i < n:
-        size = raw.band(t[i], 1048575)
-        if size > big: big = size end
-        i += 1
-    end
+    big = raw.data("frames")[2]
+    if big < 512: big = 512 end
     bytes = raw.band((big + 8) * (FRAMES_MAX + 100) + 2097152, -65536)
     p = rt_map(bytes)
     if p == 0: rt_fatal(raw.text("Cannot reserve memory for the stack")) end
@@ -199,11 +220,20 @@ when rt_print_bool(v):
     end
 end
 
+# "00" to "99", 8 characters in a word.
+const PAIRS = raw.table([
+    3688503277381496880, 3976738051646829616, 3544667369688283184, 3832902143785906737, 4121136918051239473,
+    3689066235924983858, 3977301010190316594, 3545230328231770162, 3833465102329393715, 4121699876594726451,
+    3689629194468470836, 3977863968733803572, 3545793286775257140, 3834028060872880693, 4122262835138213429,
+    3690192153011957814, 3978426927277290550, 3546356245318744118, 3834591019416367671, 4122825793681700407,
+    3690755111555444792, 3978989885820777528, 3546919203862231096, 3835153977959854649, 4123388752225187385
+])
+
 # Writes the digits of v so that they end before `stop`; returns their start.
 when rt_itoa(v, stop):
     m = v
     if v < 0: m = 0 - v end
-    pairs = raw.text("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899") + 48
+    pairs = PAIRS
     p = stop
     while not raw.ult(m, 100):
         # m / 100, unsigned

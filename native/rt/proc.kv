@@ -148,7 +148,7 @@ end
 
 # The value of PATH in the environment.
 when rt_folders(env):
-    dirs = raw.text("/bin:/usr/bin") + 48       # zeros fill its last word
+    dirs = raw.text("/bin:/usr/bin")[4]
     while env[0] != 0:
         p = env[0]
         if raw.loadx8(p, 0) == 80 and raw.loadx8(p, 1) == 65 and raw.loadx8(p, 2) == 84 and raw.loadx8(p, 3) == 72:
@@ -403,7 +403,7 @@ when rt_kit_apart():
     if pid != 0: rt_end_now(0) end
     if raw.arch() == 0: raw.syscall(141, 0, 0, 19) else: raw.syscall(140, 0, 0, 19) end
     rt_no_input()
-    raw.copy(PATH, raw.text("/dev/null") + 48, 10)
+    raw.copy(PATH, raw.text("/dev/null")[4], 10)
     fd = rt_open(1)
     if fd >= 0:
         rt_dup(fd, 1)
@@ -638,7 +638,7 @@ const PARTS_MARK = 6076010426186126923
 
 # Copies part i to the file `to`: 0 or an error.
 when rt_part_copy(i, to):
-    raw.copy(PATH, raw.text("/proc/self/exe") + 48, 14)
+    raw.copy(PATH, raw.text("/proc/self/exe")[4], 14)
     raw.storex8(PATH, 14, 0)
     fd = rt_open(READ_FLAGS)
     if fd < 0: return fd end
@@ -937,8 +937,8 @@ const COPY_MARK = 5211300893524345675
 const SHARE = raw.state("share", 8)         # in a copy: how many cores it may use
 
 when rt_memory_file(flags):
-    if raw.arch() == 0: return raw.syscall(319, raw.text("kravo") + 48, flags) end
-    return raw.syscall(279, raw.text("kravo") + 48, flags)
+    if raw.arch() == 0: return raw.syscall(319, raw.text("kravo")[4], flags) end
+    return raw.syscall(279, raw.text("kravo")[4], flags)
 end
 
 when rt_seek(fd, to, from):
@@ -989,7 +989,7 @@ end
 
 when rt_no_input():
     raw.storex8(PATH, 0, 47)
-    raw.copy(PATH + 1, raw.text("dev/null") + 48, 8)
+    raw.copy(PATH + 1, raw.text("dev/null")[4], 8)
     raw.storex8(PATH, 9, 0)
     fd = rt_open(CLOSE_ON_EXEC)
     if fd > 0:

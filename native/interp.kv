@@ -24,6 +24,7 @@
 
 use bit
 use "./ir.kv"
+use "./rtsig.kv"
 use "./word.kv"
 
 const MIN = -9223372036854775807 - 1
@@ -732,6 +733,14 @@ when place_data(vm, at, words, relocs):
     end
     for each r in relocs:
         to = 0
+        if r[1] == "r":
+            # 32 bits: how far the item is from this one
+            at_word = at + 8 * bit.shr(r[0], 1)
+            half = 32 * bit.band(r[0], 1)
+            to = bit.shl(bit.band(vm.data_addr[r[2]] - at, 4294967295), half)
+            poke(vm, at_word, bit.bor(peek(vm, at_word), to))
+            continue
+        end
         if r[1] == "f":
             to = FUNC_BASE + r[2] * 16
         else:
@@ -778,7 +787,7 @@ when frame_table(vm):
         end
         fi += 1
     end
-    return ir.frame_words(out)
+    return ir.frame_words(out, 1)
 end
 
 when new_frame(vm, fi, args, up, pc, sp):
@@ -1209,6 +1218,7 @@ when exec(vm, fi, args, sp, depth):
                 if not vm.m.func_index.has(name) or len(vm.m.funcs[vm.m.func_index[name]].blocks) == 0:
                     return {value: none, trap: id, at: here}
                 end
+                if id >= 0: args = [rtsig.trap_word(vm.m.traps[id])] end
                 if op == 53 and vm.m.funcs[regs[4]].name == name:
                     return {value: none, fault: "{here}: trap inside {name}"}
                 end
@@ -1449,7 +1459,7 @@ end
 
 # The shape of the runtime's error handling: rt_trap pops the record and unwinds.
 CATCH = "state 64
-trapinfo overflow 1 1
+trapinfo ovf_add 1 1
 func rt_trap(i) - slots 0
 b0(v0:i)
   v1:i = saddr #0
@@ -1518,8 +1528,9 @@ entry main
 test "errors unwind to the handler":
     m = ir.parse_module(CATCH)
     assert ir.verify(m) == [], "{ir.verify(m)}"
+    # 55 + 1 for the depth, and 64 * the line of the trap
     r = run(m, [])
-    assert r.code == 56 and r.fault is none, "{r}"
+    assert r.code == 56 + 64 and r.fault is none, "{r}"
     r = call(m, "fall", [0])
     assert r.code == 7, "{r}"
     # depth is restored after each error
@@ -1609,84 +1620,4 @@ test "broken rules are reported":
     assert broken("  v2:f = fconst #4890909195324358656\n  v3:i = ftoi v2").contains("out of range")
     r = call(ir.parse_module("state 0\nfunc f(i) i slots 0\nb0(v0:i)\n  jmp b1()\nb1()\n  jmp b1()\nend\nentry f\n"), "f", [0], {fuel: 1000})
     assert r.fault == "out of fuel"
-end
-
-test "frame table and return addresses":
-    m = ir.parse_module("state 8
-trapinfo overflow 9 1
-data 0 |
-named frames 0
-func main(i) i slots 0
-label main
-b0(v0:i)
-  v1:i = call v0 @mid
-  ret v1
-end
-func mid(i) i slots 0 counted
-label mid
-b0(v0:i)
-  v1:i = addc v0 v0 #0
-  v2:i = call v1 @walk
-  ret v2
-end
-func rt_trap(i) - slots 0
-b0(v0:i)
-  v1:i = call v0 @walk
-  v2:i = iconst #60
-  v3:i = syscall v2 v1
-  dead
-end
-func walk(i) i slots 0
-b0(v0:i)
-  v1:i = retslot
-  v2:i = load v1 #0
-  v3:i = daddr #0
-  v4:i = load v3 #0
-  v5:i = iconst #0
-  v6:i = iconst #1
-  v7:i = iconst #1048575
-  v8:i = iconst #8
-  jmp b1(v1 v5)
-b1(v10:i v11:i)
-  v12:i = load v10 #0
-  v26:i = load v3 #8
-  v27:i = sub v12 v3
-  v28:i = sub v27 v26
-  br v12 b2(v5) b4()
-b2(v13:i)
-  v14:i = shr v13 v6
-  v15:i = loadx v3 v14 #16
-  v16:i = band v13 v6
-  v17:i = iconst #32
-  v29:i = mul v16 v17
-  v30:i = shr v15 v29
-  v31:i = iconst #4294967295
-  v32:i = band v30 v31
-  v33:i = ge v32 v28
-  v34:i = add v13 v6
-  br v33 b3() b2(v34)
-b3()
-  v35:i = add v4 v6
-  v36:i = shr v35 v6
-  v37:i = add v36 v13
-  v18:i = loadx v3 v37 #16
-  v19:i = band v18 v7
-  v20:i = add v10 v8
-  v21:i = add v20 v19
-  v22:i = add v11 v6
-  v23:i = iconst #40
-  v24:i = shr v18 v23
-  v25:i = add v22 v24
-  jmp b1(v21 v25)
-b4()
-  ret v11
-end
-entry main
-")
-    assert ir.verify(m) == [], "{ir.verify(m)}"
-    # walk, mid, main: two calls to follow
-    assert call(m, "main", [4]).value == 2
-    # rt_trap, mid (its line is 9), main
-    r = call(m, "main", [9223372036854775807])
-    assert r.fault is none and r.code == 3 + 9, "{r}"
 end

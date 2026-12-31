@@ -2,7 +2,7 @@
 use raw
 
 when rt_path_slashes(t):
-    if rt_find(t[4], t[4] + t[1], raw.text("\\") + 48, 1) == 0: return t end
+    if rt_find(t[4], t[4] + t[1], raw.text("\\")[4], 1) == 0: return t end
     return rt_text_replace(t, raw.text("\\"), raw.text("/"), 0)
 end
 

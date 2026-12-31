@@ -51,7 +51,7 @@ SHARED = {
     K_BUF: rtsig.K_BUF, K_WORDS: rtsig.K_WORDS, K_BUILTIN: rtsig.K_BUILTIN,
     K_MODULE: rtsig.K_MODULE, K_MODEL_DEF: rtsig.K_MODEL_DEF,
     T_UNSET: rtsig.T_UNSET, T_NONE: rtsig.T_NONE, T_FALSE: rtsig.T_FALSE, T_TRUE: rtsig.T_TRUE,
-    INFO_TRAPS: rtsig.INFO_TRAPS, INFO_MODELS: rtsig.INFO_MODELS, INFO_NMODELS: rtsig.INFO_NMODELS,
+    INFO_MODELS: rtsig.INFO_MODELS, INFO_NMODELS: rtsig.INFO_NMODELS,
     INFO_GLOBALS: rtsig.INFO_GLOBALS, INFO_NGLOBALS: rtsig.INFO_NGLOBALS,
     INFO_LINES: rtsig.INFO_LINES, INFO_NLINES: rtsig.INFO_NLINES, INFO_FLAGS: rtsig.INFO_FLAGS,
     INFO_MEMORY: rtsig.INFO_MEMORY,
@@ -779,15 +779,15 @@ end
 
 when named_data(m, name):
     if not m.named.has(name):
-        d = ir.add_data(m, [0])
+        d = ir.add_data(m, [0, 0])
         m.named[name] = d
         if name == "trap_texts":
             i = 0
             used = {}
             for each t in m.traps: used[t.kind] = true end
             for each t in rtsig.TRAPS:
-                if i > 0: m.data[d].words.add(0) end
-                if used.has(t[0]): m.data[d].relocs.add([i, "d", ir.add_text(m, t[1])]) end
+                if i % 2 == 0 and i > 0: m.data[d].words.add(0) end
+                if used.has(t[0]): m.data[d].relocs.add([i, "r", ir.add_text(m, t[1])]) end
                 i += 1
             end
         end
@@ -842,29 +842,22 @@ when finish(m):
         d.relocs = []
         i = 0
         for each f in m.funcs:
-            if i > 0: d.words.add(0) end
-            if f.label != "": d.relocs.add([i, "d", ir.add_text(m, f.label)]) end
+            if i % 2 == 0 and i > 0: d.words.add(0) end
+            if f.label != "" and len(f.blocks) > 0: d.relocs.add([i, "r", ir.add_text(m, f.label)]) end
             i += 1
-        end
-    end
-    if m.named.has("trap_list") and len(m.traps) > 0:
-        d = m.data[m.named["trap_list"]]
-        d.words = []
-        for each t in m.traps:
-            d.words.add(rtsig.trap_number(t.kind))
-            d.words.add(t.line)
         end
     end
     if m.named.has("sites") and len(m.sites) > 0:
         d = m.data[m.named["sites"]]
-        d.words = []
         d.relocs = []
+        halves = []
         for each x in m.sites:
-            if m.funcs[x.func].label != "": d.relocs.add([len(d.words), "d", ir.add_text(m, m.funcs[x.func].label)]) end
-            d.words.add(0)
-            d.words.add(x.line)
-            d.words.add(bit.shr(bit.band(ir.frame_owner(x.home, x.outer), 1099511627775), 20))
+            if m.funcs[x.func].label != "": d.relocs.add([len(halves), "r", ir.add_text(m, m.funcs[x.func].label)]) end
+            halves.add(0)
+            halves.add(x.line)
+            halves.add(bit.shr(bit.band(ir.frame_owner(x.home, x.outer), 1099511627775), 20))
         end
+        d.words = ir.pairs(halves)
     end
 end
 

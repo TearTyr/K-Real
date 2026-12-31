@@ -69,7 +69,10 @@ when rt_k_start(args, info, library):
     d = raw.data("kit area")
     area = d + d[0]
     KT_AREA[0] = area
-    if area[0] != 1: rt_fatal(raw.text("This program was not finished; build it again")) end
+    if area[0] != 1:
+        rt_texts()
+        rt_fatal(raw.text("This program was not finished; build it again"))
+    end
     info[INFO_FLAGS] = area[KI_FLAGS]
     info[INFO_MEMORY] = area[KI_MEMORY]
     rt_start(args, info, raw.faddr("rt_k_main"))
