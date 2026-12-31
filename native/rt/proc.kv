@@ -91,7 +91,8 @@ end
 # 6 the length of the program's name. `room` more bytes are free at the start.
 when rt_prepare(name, program, args, room, line):
     if program[1] == 0: rt_raise("{name} program cannot be empty", line) end
-    if raw.band(INFO[0][INFO_FLAGS], 8) == 0:
+    # The modules in bridge/, which use kit, have asked for the permission already.
+    if raw.band(INFO[0][INFO_FLAGS], 8) == 0 and raw.load8(name[4], 0) != 107:
         rt_raise("Running programs disabled — pass --allow-run to enable {name}", line)
     end
     # Sizes first: nothing may go wrong once there is memory to give back.

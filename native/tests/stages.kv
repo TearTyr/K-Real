@@ -55,7 +55,7 @@ say("parse", t0)
 lexed = none
 parsed = none
 t0 = sys.monotonic_ms()
-r = bundler.compile_bundle(fs.read(file), file, read, none)
+r = bundler.compile_bundle(fs.read(file), file, read, none, {})
 if r.error is not none: raise r.error end
 say("lex, parse, bytecode, link", t0, "({len(r.program.funcs)} functions)")
 

@@ -1153,7 +1153,7 @@ SYS_RT = {
     "kit.wait": ["rt_kit_wait", "a", true, "i"], "kit.may": ["rt_kit_may", "i", false, "b"],
     "kit.become": ["rt_kit_become", "ta", true, "i"], "kit.move": ["rt_kit_move", "tt", true, "i"],
     "kit.private_folder": ["rt_kit_private_folder", "t", true, "b"],
-    "kit.testing": ["rt_kit_testing", "t", false, "n"], "kit.provide": ["rt_kit_provide", "i", false, "n"]
+    "kit.env": ["rt_kit_env", "t", true, "tn"], "kit.testing": ["rt_kit_testing", "t", false, "n"], "kit.provide": ["rt_kit_provide", "i", false, "n"]
 }
 FS_RT = {
     "fs.read": ["rt_fs_read", "t", true, "t"], "fs.read_bytes": ["rt_fs_read_bytes", "t", true, "Li"],
@@ -1529,6 +1529,8 @@ end
 
 when file_call(l, v, id, name, args, line):
     none_such = "map has no method '{name}'"
+    instead_of = l.w.u.prog.modules[id].builtin
+    if instead_of != "": none_such = "{instead_of} has no function '{name}'" end
     slot = infer.export_slot(l.w, id, name)
     if slot < 0: return fail_text(l, none_such, line) end
     t = global_type(l, slot)
