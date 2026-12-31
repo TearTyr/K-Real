@@ -1,7 +1,5 @@
 # `kravo repl`: runs what you type, line by line.
 use sys
-use "../compiler/foreign.kv"
-use "../native/compile.kv"
 use "../vm/session.kv"
 use "../vm/values.kv"
 use "./build.kv"
@@ -53,8 +51,5 @@ NOTES = {
 }
 
 when begin(want):
-    return session.begin(vm.host_of(want, []), when(p):
-        if foreign.is_foreign(p): return {source: none, error: vm.OTHER_LANGUAGE} end
-        return compile.read_source(p)
-    end)
+    return session.begin(vm.host_of(want, []), vm.read_source)
 end

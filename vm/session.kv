@@ -13,7 +13,7 @@ model Session:
 end
 
 when begin(host, read):
-    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, [], []))
+    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, [], [], {}))
 end
 
 # {value, error}: what the last line gives, or a text that tells what is wrong.

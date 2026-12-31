@@ -18,8 +18,9 @@ FLIPS = {
     Gt: ["GtEq", ">", ">="], GtEq: ["Gt", ">=", ">"], And: ["Or", "and", "or"], Or: ["And", "or", "and"]
 }
 
+# `link` puts the files that a program uses into it, or gives an error.
 # {killed, survived}: `survived` has {from, line, to} for each change that no test noticed.
-when run(source, fuel):
+when run(source, fuel, link):
     killed = 0
     survived = []
     # The parser may use one part of the tree twice, as in `xs[i] += 1`.
@@ -39,6 +40,7 @@ when run(source, fuel):
         end
         made = codegen.compile_program(tree)
         node.a = old
+        if made.error is none: made.error = link(made.program) end
         if made.error is none: made.error = verify.check(made.program) end
         if made.error is not none: continue end
         vm = machine.create(made.program, library.Host(false, false, false, [], true))

@@ -245,7 +245,7 @@ The rest comes with `use`:
 
 ## 7. Interactive REPL
 
-`kreal repl [--allow-fs] [--allow-env]` runs what you type, line by line. `kravo` does not have it yet.
+`kravo repl [--allow-fs] [--allow-env] [--allow-run]` runs what you type, line by line.
 
 - Keeps variables, constants, functions, and models across prompts.
 - Waits for the `end` of a block before it runs it.
@@ -302,7 +302,7 @@ falling through, `return`, `break`, `continue` or an error. Several run last
 first. A returned value is computed before cleanup runs. An error raised by
 cleanup replaces the one in flight. Cleanup cannot contain `return`, `break`,
 `continue`, `defer`, `const`, `use`, `model` or `test`. Errors that `try` cannot
-catch skip cleanup, such as running out of `kreal run --fuel`.
+catch skip cleanup, such as running out of `kravo run --fuel`.
 
 `raise "message"` (or `raise name`) raises a runtime error that `try` catches. What
 follows must start with a text or a name: `raise "bad: " + reason`.
