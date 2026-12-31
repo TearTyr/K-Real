@@ -65,7 +65,7 @@ end
 when bring(out, folder, name, input, want, aside, count = 0):
     objects = objects_folder(folder)
     check_private(objects)
-    opts = {arch: want.target, flags: want.flags, memory: want.memory, objects: objects, workers: count, tools: tools(builder(want.target))}
+    opts = {arch: want.target, flags: want.flags, memory: want.memory, tests: want.tests, objects: objects, workers: count, tools: tools(builder(want.target))}
     r = program.bring(out, "{folder}/{name}.plan", fixed(input), opts, aside)
     if r.changed and r.stamp % 64 == 0: make_room(objects, r.files) end
     return r

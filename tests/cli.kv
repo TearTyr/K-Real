@@ -534,9 +534,28 @@ when test_watch():
 end
 
 when test_test():
-    d = folder("test")
+    test_with("test", ["test"])
+    test_with("test-quick", ["test", "--quick"])
+    # Several files, with names that the compiler itself would take, and a test in each.
+    d = base + "/test"
+    fs.write(d + "/one.kv", "use \"./two.kv\"\nwhen val(): return 1 end\ntest \"in one\": assert two.val() == 7 end\nprint \"one\"\ndefer print \"one ends\"\n")
+    fs.write(d + "/two.kv", "when val(): return 2 end\ntest \"in two\": 1 / 0 end\nexample val() == 2\nexample val() == 3\n")
+    fs.write(d + "/all.kv", "testing_ = 5\ntesting__0 = 6\nwhen f():\n    use \"./two.kv\"\n    return two.val()\nend\ntest \"mine\": assert f() == testing_ end\nuse \"./one.kv\"\nprint [f(), one.val(), testing__0, f, one.val]\n")
+    kept = base + "/kept/run"
+    r = kravo(d, ["test", "all.kv"])
+    before = len(fs.list_dir(kept))
+    q = kravo(d, ["test", "--quick", "all.kv"])
+    check("a quick build", fs.list_dir(kept).filter(when(n): return n.ends_with(".quick") end).len() > 0 and len(fs.list_dir(kept)) == before + 2)
+    equal("the same from several files", [q.code, q.output, q.error], [r.code, r.output, r.error])
+    equal("in the order of the files", r.error, "FAIL mine: RuntimeError at line 7:1 — Assertion failed\nFAIL in one: RuntimeError at line 3:1 — Assertion failed\nFAIL in two: RuntimeError at line 2:1 — Division by zero\nFAIL example line 4: RuntimeError at line 4:1 — Assertion failed\n")
+    equal("not in the program itself", kravo(d, ["run", "--quick", "all.kv"]).output, "one\none ends\n[2, 1, 6, <fn#1>, <fn#4>]\n")
+end
+
+# `command` is `kravo test` as a list, with the flags that come first.
+when test_with(name, command):
+    d = folder(name)
     ask = when(words):
-        all = ["test"]
+        all = command.slice(0)
         for each w in words: all.add(w) end
         return kravo(d, all)
     end

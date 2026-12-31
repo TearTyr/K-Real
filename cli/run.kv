@@ -93,7 +93,7 @@ when start(o, source, kind, fail, fast = false):
     name = sha256.hex("{kind} {o.want.flags} {o.want.memory} {o.want.tests}\n{o.path}\n{fs.full_path(o.path)}".bytes())
     key = build.key_of(source, o.path, o.want)
     if fast or not build.is_kept(folder, name, key):
-        if fast or kind == "run" and not program.is_small(o.path, source, SMALL):
+        if fast or not program.is_small(o.path, source, SMALL):
             file = "{folder}/{name}.quick"
             make_room(folder)
             r = quick.bring(file, folder, name, o.path, o.want, true)
