@@ -1,5 +1,8 @@
 # Calling Python
 
+`use py` works only in the old command, `kreal`. `kravo build` refuses a program that calls
+Python and names the line.
+
 ```
 use py
 
@@ -52,7 +55,8 @@ long loops.
 
 ## Errors and limits
 
-- Python exceptions arrive as catchable `python: Type: message (file.py:line)`.
+- Python exceptions arrive as catchable `python: Type: message (file.py:line)`, without the
+  last part when they come from code that is not a Python file.
 - Python's own output goes to stderr, and its stdin is empty.
 - A call costs roughly 0.1 ms, so pass one big list instead of making many calls.
 - Replies are limited to 16 MiB.

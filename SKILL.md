@@ -287,7 +287,7 @@ Pick by what changed. Independent ones can run side by side.
 | `cli/`, the parser, the library, this page | `./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo [kreal]` |
 | `compiler/`, with Cargo at hand | `cargo test --locked --release --test selfhost_tests` (same bytes as Rust) |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
-| speed of programs | `benchmarks/ab.sh`; drop the change if the gain is within the noise |
+| speed of programs | `benchmarks/versus/run.sh` with the old and the new `k2` ([how](docs/BENCHMARKS.md#native-programs)), `benchmarks/ab.sh` for two builds of `kreal`; drop the change if the gain is within the noise |
 | the ARM64 part | CI, or `--target arm64` and `qemu-aarch64-static` (`native.py` looks for it under the name `qemu-aarch64`) |
 
 - `native.py` compares with `FILE.kv.out` and `FILE.kv.err`. Only `native.py --save` with the reference may write those: the released `kreal`, or one built from this source if the program uses other files (the released one cannot find `.kv` files). If your output differs, your change is wrong, not the file.
