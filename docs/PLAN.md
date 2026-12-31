@@ -11,7 +11,7 @@
 
 ---
 
-## Current status (30 December 2026)
+## Current status (31 December 2026)
 
 This section says what is built. Update it with each merge. The rest of the document says what is wanted.
 
@@ -32,8 +32,8 @@ Work done under the old numbering: real applications in `apps/` (old Phase 5), t
 
 - **Commit:** `4d778fe` on `main`. [CI run](https://github.com/TearTyr/K-Real/actions/runs/52811591970): every job passed: policy, tests and bootstrap (x86-64, ARM64), fuzz, targets, benchmarks (x86-64, ARM64), Windows and macOS.
 - **Before that:** CI on `main` failed at `4d10dbb` (formatting and one bootstrap step). The merge fixed both.
-- **Binary:** 1,316,624 of 1,320,000 bytes (x86-64, Rust 1.100) with the Phase 1 commands. About 3 KB is left, so the next feature in the core has to pay for itself.
-- **Speed:** the 15 ms target is not met. Over 15 ms, warm `.gec`, one run on a shared 4-core x86-64 cloud machine: `fib` 36, `loop_fn` 34, `map_ops` 28, `loop_top` 25, `nbody` 22, `objects` 22, `list_ops` 21, `trees` 21, `upvalue_hot` 20, `text_ops` 20, `float_math` 19. At these sizes no benchmark was slower than Python; at larger sizes `sieve` and `objects` are (1.4x and 1.8x). CI timings are in the `bench-results-*` files of the run above.
+- **Binary:** 1,280,824 of 1,320,000 bytes (x86-64, Rust 1.100).
+- **Speed:** the 15 ms target is not met. On 31 December the VM got a fast loop (`src/vm/fast.rs`): 36% fewer instructions on average over the suite, half or less on number loops, calls and fields. Still over 15 ms on a busy x86-64 cloud machine: `fib` 31, `map_ops` 30, `text_ops` 30, `trees` 23, `loop_fn` 22, `json_records` 20, `list_ops` 18, `loop_top` 18, `nbody` 16. At these sizes no benchmark was slower than Python. The comparison under "Goal" is from before this change.
 
 ### Goal
 

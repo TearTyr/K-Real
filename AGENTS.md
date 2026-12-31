@@ -45,6 +45,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/ast.rs`, `src/parser.rs`, `src/dump.rs` — Grammar, AST & parity dumps.
 - `src/regcode.rs`, `src/kir.rs`, `src/gec.rs`, `src/verify.rs`, `src/bundle.rs` — Bytecode, compiler, `.gec` codec, verifier, bundler.
 - `src/arena.rs`, `src/intern.rs`, `src/shape.rs`, `src/value.rs`, `src/stdlib.rs`, `src/vm.rs` — GC arena, interner, shapes, stdlib, VM.
+- `src/vm/fast.rs` — Fast loop for plain cases; `Vm::step` in `src/vm.rs` handles the rest and defines the behavior.
 - `src/fuse.rs` — Load-time superinstructions. A new one needs a fallback to the original code and a case in `benchmarks/difftest.py`.
 - `src/needs.rs`, `src/provide.rs` — Clause checks and test stand-ins.
 - `src/project.rs` — `kreal.toml` and `kreal doc`.

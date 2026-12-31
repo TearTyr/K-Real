@@ -86,6 +86,7 @@ Remaining intentional cross-layer edges:
 | `src/json.rs` | Zero-copy JSON parser and escaped serializer (16 MiB, depth 64). | Uses `value::itoa`; cycle-safe. |
 | `src/stdlib.rs` | Built-ins plus `math`, `bit`, `json`, `sys`, `fs`, `random`, `dom`. | No implicit coercion; `checked_*` integer math. |
 | `src/vm.rs` | Register VM, shape/field/method/map ICs, pure kernels, fuel. | Hot dispatch stays isolated from cold ops. |
+| `src/vm/fast.rs` | The fast loop: plain cases of common instructions. | Leaves no trace when it cannot finish; `Vm::step` then runs the same instruction. Never allocates or raises errors. |
 | `src/store.rs` | FIPS 180-4 SHA-256 hashing, iface/body hashes, capability inference. | Deterministic sorted-key JSON output. |
 | `src/cache.rs` | `.krs` content-addressed cache codec (12-byte header + 16 MiB cap). | CLI always re-verifies cached `.gec` bytes. |
 | `src/needs.rs` | `needs`/`fails` static checker, `map --caps`, and `map --diff`. | Enforces visible-call rules when clauses are present. |
@@ -135,9 +136,9 @@ Remaining intentional cross-layer edges:
   - Native/WASM emitters still target pure `i64` code only; loops over ranges, globals,
     heap values, and VM deoptimization are Phase 3 work.
 - **Bytecode format evolution:** see `docs/GEC.md` (*Evaluation: `.gec` v3 vs. potential v4*).
-- **Large module backlog:** `src/vm.rs` (4,800 lines, `run_until_depth` ~1,165 lines) is
-  intentionally left intact until profiler-guided Phase 3 changes justify splitting cold
-  helpers without risking hot-loop codegen regressions.
+- **Two loops, one meaning:** `src/vm/fast.rs` runs plain cases and `Vm::step` in `src/vm.rs`
+  runs everything. A change to an instruction must keep both the same; check it with
+  `benchmarks/difftest.py` against an older build.
 
 ## Portability & Safety
 

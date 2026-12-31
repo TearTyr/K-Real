@@ -202,18 +202,17 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 
 CI runs the 25 programs in `benchmarks/suite/` on x86-64 and ARM64, fails if any drops below 0.85 times Python's speed, and posts the timings in the job summary.
 
-The goal is every benchmark at or under 15 ms. **It is not met yet.** These 11 are over that line (30 December 2026, one run on a shared 4-core x86-64 machine, so expect some variation). At these sizes none was slower than Python, but native languages are much faster still ([numbers](docs/PLAN.md#goal)):
+The goal is every benchmark at or under 15 ms. **It is not met yet.** These 9 are over that line (31 December 2026, a busy 4-core x86-64 machine, so expect some variation). At these sizes none was slower than Python, but native languages are much faster still ([numbers](docs/PLAN.md#goal)):
 
 | Benchmark | ms |
 |---|---:|
-| `fib` | 36 |
-| `loop_fn` | 34 |
-| `map_ops` | 28 |
-| `loop_top` | 25 |
-| `nbody`, `objects` | 22 |
-| `list_ops`, `trees` | 21 |
-| `text_ops`, `upvalue_hot` | 20 |
-| `float_math` | 19 |
+| `fib` | 31 |
+| `map_ops`, `text_ops` | 30 |
+| `trees` | 23 |
+| `loop_fn` | 22 |
+| `json_records` | 20 |
+| `list_ops`, `loop_top` | 18 |
+| `nbody` | 16 |
 
 Run the suite with `bash benchmarks/run_suite.sh`. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
