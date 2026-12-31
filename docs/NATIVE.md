@@ -16,12 +16,12 @@ kreal run --allow-fs native/build.kr -- app.kr -o app
 ./app
 ```
 
-Status: being built. This page is the design; the table at the end says what works.
+Status: works, and compiles itself. This page is the design; the table at the end says what works.
 
 ## Why this shape
 
 - **Written in K-Real.** The plan's goal is a compiler that does not need Rust
-  (PLAN.md, section Q.2). Writing it in Rust first would mean writing it twice.
+  (PLAN.md, Part 1). Writing it in Rust first would mean writing it twice.
   The self-hosted front end compiles its own 5,080 lines in 0.33 s on the VM, so
   the speed is good enough, and it gets faster once it compiles itself. It also
   works on a phone without Cargo.

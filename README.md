@@ -267,7 +267,8 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
 - [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
 - [x] **v0.5, own native compiler:** whole programs to x86-64 and ARM64 without outside tools; it compiles itself.
-- [ ] **Next, in K-Real:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, every VM benchmark at or under 15 ms, and native programs and `use py` tested on a phone in Termux.
+- [ ] **Next, no more Rust:** the compiler is already written in K-Real and builds itself. The `kreal` command, tests and releases follow ([steps](docs/PLAN.md#steps)).
+- [ ] **Then, in K-Real:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, and native programs and `use py` tested on a phone in Termux.
 - [ ] **Later, as Varia:** the new name, app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).

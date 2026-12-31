@@ -2,6 +2,12 @@
 
 Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 
+## Start here
+The current goal is to remove Rust. Read Part 1 of `docs/PLAN.md`, take the first step that is not done, and do that one only.
+- The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in K-Real.
+- No new syntax or bytecode until Rust is gone. New library functions go into `native/` only.
+- You do not need Cargo: the v0.5.0 release has the compiler (`kn-linux-x86_64`, `kn-linux-arm64`).
+
 ## Project Overview
 - Zero-dependency Rust 2024 crate implementing the K-Real (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
 - Self-hosted front end in `compiler/*.kr`, checked against Rust by a 3-stage bootstrap (`A == B == C`).
@@ -35,7 +41,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 5. Preserve `Host` trait portability so `src/lib.rs` continues compiling cleanly on `wasm32-unknown-unknown`.
 6. Use `#` for comments and `end` for blocks in `.kr` specs, tests, and examples, with LF line endings.
 7. Any new recursive parser path must count against the nesting limit in `src/parser.rs`.
-8. Every syntax or bytecode change goes into both compilers (`src/` and `compiler/*.kr`); the bootstrap must stay identical.
+8. While both compilers exist (`src/` and `compiler/*.kr`), they must give identical bytes. A fix to one goes into the other.
 9. The release binary stays within 1,320,000 bytes (CI, x86-64).
 10. Test on `dev`: push there, wait for CI, then fast-forward `main`. No pull request or topic branch is needed. A push to `main` with an untagged version publishes a release. Keep `Cargo.lock` in step with `Cargo.toml`.
 11. A speed change must not change program output. Measure it with `benchmarks/ab.sh`; drop it if the gain is within noise.
