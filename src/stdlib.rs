@@ -1097,6 +1097,14 @@ pub fn call_fs(
                 .map_err(|_| KError::runtime("File size exceeds int range", line))?;
             Ok(Value::Int(sz_i64))
         }
+        "make_runnable" => {
+            expect_argc("fs.make_runnable", 1, args.len(), line)?;
+            let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.make_runnable", line)?;
+            ctx.host
+                .fs_make_runnable(path)
+                .map_err(|e| KError::runtime(e.message, line))?;
+            Ok(Value::None)
+        }
         "mkdir" => {
             expect_argc("fs.mkdir", 1, args.len(), line)?;
             let path = non_empty_path(args[0], ctx.arena, ctx.intern, "fs.mkdir", line)?;

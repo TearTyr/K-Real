@@ -2689,6 +2689,34 @@ end
 }
 
 #[test]
+#[cfg(unix)]
+fn make_runnable_lets_readers_run_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("kreal_runnable_{}", std::process::id()));
+    std::fs::write(&path, "x").expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).expect("mode");
+    let src = format!(
+        "use sys.fs\nfs.make_runnable(\"{}\")\nfs.make_runnable(\"/no/such/file\")\n",
+        path.display()
+    );
+    let mut host = kreal::NativeHost::with_fs(true);
+    let err = run_source(&src, &mut host).expect_err("the second file does not exist");
+    let mode = std::fs::metadata(&path).expect("file").permissions().mode() & 0o777;
+    std::fs::remove_file(&path).expect("remove");
+    assert_eq!(mode, 0o750);
+    let text = err.to_string();
+    assert!(
+        text.contains("Cannot make runnable '/no/such/file'"),
+        "{text}"
+    );
+
+    let mut locked = BufferHost::new();
+    locked.allow_fs = false;
+    let err = run_source("use sys.fs\nfs.make_runnable(\"x\")\n", &mut locked).expect_err("no");
+    assert!(err.to_string().contains("--allow-fs"));
+}
+
+#[test]
 fn track3_fs_metadata_mkdir_remove_and_read_lines() {
     let src = r#"
 use sys.fs

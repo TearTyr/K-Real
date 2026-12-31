@@ -190,6 +190,13 @@ impl Host for Provided<'_> {
             .ok_or_else(|| KError::runtime(format!("Cannot stat '{path}': not found"), 0))
     }
 
+    fn fs_make_runnable(&mut self, path: &str) -> Result<(), KError> {
+        if !self.fake(FS) {
+            return self.real.fs_make_runnable(path);
+        }
+        self.get(path).map(|_| ())
+    }
+
     fn fs_mkdir(&mut self, path: &str) -> Result<(), KError> {
         if !self.fake(FS) {
             return self.real.fs_mkdir(path);

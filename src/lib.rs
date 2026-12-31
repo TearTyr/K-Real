@@ -138,6 +138,11 @@ pub trait Host {
         Err(KError::runtime("sys.fs is not supported on this host", 0))
     }
 
+    /// Lets whoever may read the file also run it. Nothing to do on systems without such a mark.
+    fn fs_make_runnable(&mut self, _path: &str) -> Result<(), KError> {
+        Err(KError::runtime("sys.fs is not supported on this host", 0))
+    }
+
     fn fs_remove(&mut self, _path: &str) -> Result<(), KError> {
         Err(KError::runtime("sys.fs is not supported on this host", 0))
     }
@@ -507,6 +512,22 @@ impl Host for NativeHost {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn fs_make_runnable(&mut self, path: &str) -> Result<(), KError> {
+        self.require_fs()?;
+        let done = std::fs::metadata(path).and_then(|_meta| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut allow = _meta.permissions();
+                allow.set_mode(allow.mode() | (allow.mode() & 0o444) >> 2);
+                std::fs::set_permissions(path, allow)?;
+            }
+            Ok(())
+        });
+        done.map_err(|e| KError::runtime(format!("Cannot make runnable '{path}': {e}"), 0))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn fs_remove(&mut self, path: &str) -> Result<(), KError> {
         self.require_fs()?;
         let p = std::path::Path::new(path);
@@ -757,6 +778,16 @@ impl Host for BufferHost {
             self.dirs.insert(clean.to_string());
         }
         Ok(())
+    }
+
+    fn fs_make_runnable(&mut self, path: &str) -> Result<(), KError> {
+        if self.fs_exists(path)? {
+            return Ok(());
+        }
+        Err(KError::runtime(
+            format!("Cannot make runnable '{path}': not found"),
+            0,
+        ))
     }
 
     fn fs_remove(&mut self, path: &str) -> Result<(), KError> {
