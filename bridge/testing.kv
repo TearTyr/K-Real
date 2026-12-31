@@ -34,7 +34,7 @@ end
 # exit there.
 when reason(problem):
     line = problem.slice(6).split("]")[0]
-    why = problem.slice(8 + len(line))
+    why = kit.with_file(problem, problem.slice(8 + len(line)))
     if line.starts_with("-"): return "Exit at line {line.slice(1)}:0 — {why}" end
     return "RuntimeError at line {line}:1 — {why}"
 end

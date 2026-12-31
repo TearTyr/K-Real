@@ -85,7 +85,8 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
 - **After it comes the area:** an index, and each object in a room of its own, whole pages with
   some space to grow. An object finds its state (constants, globals, function objects) at a fixed
   distance after its code, and has no address in it that must be patched. Only the index
-  (`native/rt/kit.kv` describes its words) says where objects are and which imports which.
+  (`native/rt/kit.kv` describes its words) says where objects are, which imports which, and how
+  errors name their files.
 - **Banks:** in memory an object's state lies 1 GB after its code. So the area is loaded in banks:
   the first GB of it, room for its state, the next GB, and so on, up to 32. Each has two program headers,
   and no object crosses from one to the next. The index holds addresses as they are in memory.
@@ -327,7 +328,11 @@ the frame, and walking looks the same on both.
   that entry, and the runtime prints the lines of trace that the call would have had.
 
 `m.named` also has `"labels"`: per function where its label is, or 0. `rawlower.finish(m)`
-fills it after the optimizer and before the backend.
+fills it after the optimizer and before the backend. With several files, `"files"` has the number
+of each function's file in 16 bits, 0 for the main file, and the names of the files stand behind
+the source lines of `INFO_LINES`, name N as line -N. An error keeps the number of its file, and so
+does the text that `catch` gets, in its header word: when `defer` raises it again, the report still
+names the right file. Only lines of the main file are in the program.
 
 ### Data and addresses
 
@@ -385,7 +390,8 @@ plain ints, so its elements are not scanned. For models, the runtime table
 
 ## Memory
 
-A non-moving mark and sweep collector. The stack and saved registers are scanned
+A non-moving mark and sweep collector. It runs when a program has made twice as much as was alive
+after the last run (at least 4 MB, and in a large heap 64 MB more than was alive). The stack and saved registers are scanned
 conservatively: any word that is the start address of a live block counts.
 Objects are scanned exactly, by kind. So compiled code needs no root lists, and
 one rule: **the start address of an object must stay in a register or slot while

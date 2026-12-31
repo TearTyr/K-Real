@@ -62,6 +62,7 @@ model Func:
     counted = false  # takes one step of call depth (docs/NATIVE.md)
     solid = {}       # values that are objects wherever they are defined, as text -> true
     label = ""       # name shown in call traces; empty for runtime functions
+    file = 0         # ... and the number of its file, 0 for the main file
     ready = none     # its machine code, if that is made already (native/ready.kv)
 end
 

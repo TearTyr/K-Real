@@ -95,7 +95,10 @@ when add_need(m, name):
     return m.func_index[name]
 end
 
-when keep_line(l, line): l.s.lines["{line}"] = line end
+# Only lines of the main file are shown.
+when keep_line(l, line):
+    if l.f.file == 0: l.s.lines["{line}"] = line end
+end
 
 # Runtime functions that never ask for memory, so they cannot fail. (Nor can those
 # that give a float.)
@@ -1174,7 +1177,8 @@ SYS_RT = {
     "kit.changed": ["rt_kit_changed", "t", true, "i"],
     "kit.begin": ["rt_kit_begin", "ta", true, "i"], "kit.over": ["rt_kit_over", "ii", false, "i"], "kit.apart": ["rt_kit_apart", "", false, "b"],
     "kit.watch": ["rt_kit_watch", "a", true, "i"], "kit.changes": ["rt_kit_changes", "ii", false, "b"],
-    "kit.env": ["rt_kit_env", "t", true, "tn"], "kit.testing": ["rt_kit_testing", "t", false, "n"], "kit.provide": ["rt_kit_provide", "i", false, "n"]
+    "kit.env": ["rt_kit_env", "t", true, "tn"], "kit.testing": ["rt_kit_testing", "t", false, "n"], "kit.provide": ["rt_kit_provide", "i", false, "n"],
+    "kit.with_file": ["rt_kit_with_file", "tt", true, "t"]
 }
 FS_RT = {
     "fs.read": ["rt_fs_read", "t", true, "t"], "fs.read_bytes": ["rt_fs_read_bytes", "t", true, "Li"],
@@ -2860,7 +2864,10 @@ when program(prog, opts = {}):
         r = "-"
         if t != 0 and not infer.is_unit(w, t): r = type_name(infer.rep(t)) end
         f = ir.declare(m, name, ps, r)
+        if prog.file_of.has("{c.fid}"): f.file = prog.file_of["{c.fid}"] end
         if not prog.quiet.has("{c.fid}"): f.label = fn.name end
+        # A trace names the file.
+        if f.label.starts_with("<module#"): f.label = "<script>" end
     end
     counted = find_counted(w)
     for each id in w.live:
@@ -2924,6 +2931,14 @@ when lay_out_state(s):
     s.globals = ir.state_place(s.m, "globals", at - base)
 end
 
+# Can a call trace name this file?
+when named_file(m, file):
+    for each f in m.funcs:
+        if f.file == file and f.label != "": return true end
+    end
+    return false
+end
+
 when add_start(s, opts):
     w = s.w
     m = s.m
@@ -2973,6 +2988,16 @@ when add_start(s, opts):
             ls.add(n)
             ls.add(0)
         end
+    end
+    # After them the names of the other files, each with its number as a line below 0.
+    k = 0
+    for each name in w.u.prog.files:
+        if k > 0 and named_file(m, k):
+            links.add([len(ls) + 1, "r", ir.add_text(m, name)])
+            ls.add(4294967296 - k)
+            ls.add(0)
+        end
+        k += 1
     end
     relocs.add([rtsig.INFO_LINES, "d", ir.add_data(m, ir.pairs(ls), links)])
     words[rtsig.INFO_NLINES] = len(ls) / 2

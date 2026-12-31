@@ -44,8 +44,10 @@ when normalize_path(path):
             i += 1
             continue
         elseif seg == "..":
-            if len(out) > 0:
+            if len(out) > 0 and out[len(out) - 1] != "..":
                 out.pop()
+            elseif not is_abs:
+                out.add(seg)
             end
         else:
             out.add(seg)
@@ -128,11 +130,42 @@ when compile_err(msg, line = 0):
     return "CompileError — {msg}"
 end
 
+# How the folder `home` sees the file `path`: "lib.kv", "../other/lib.kv".
+when seen_from(home, path):
+    a = split_path_segments(home)
+    b = split_path_segments(path)
+    same = 0
+    while same < len(a) and same < len(b) - 1 and a[same] == b[same]: same += 1 end
+    out = []
+    repeat len(a) - same times: out.add("..") end
+    while same < len(b):
+        out.add(b[same])
+        same += 1
+    end
+    return out.join("/")
+end
+
+# An error with the file that its line is in: "ParseError at line 1:8 — lib.kv: why".
+when in_file(error, name):
+    if name == "": return error end
+    head = error.split(" — ")[0]
+    return "{head} — {name}: {error.slice(len(head) + 3)}"
+end
+
 model Bundler:
     read_file
     done            # path -> its number
     open
     instead         # built-in module -> the file that stands for it
+    home            # the folder of the main file
+    names = {}      # path -> the name of the file in an error, for all but the main file
+
+    # An error about the import at this line of `from_path`.
+    when wrong(msg, line, from_path):
+        name = ""
+        if self.names.has(from_path): name = self.names[from_path] end
+        return {index: 0, error: in_file(compile_err(msg, line), name)}
+    end
 
     when link(prog, start_fn, end_fn, from_path):
         fi = start_fn
@@ -228,6 +261,7 @@ model Bundler:
     when load_module(prog, spec, from_path, line):
         canonical = self.find_module(from_path, spec)
         if index_of_str(self.open, canonical) >= 0:
+            # It names a file of the circle already.
             return {index: 0, error: compile_err("Circular import detected at '{spec}'", line)}
         end
         if self.done.has(canonical):
@@ -235,27 +269,36 @@ model Bundler:
         end
         index = len(self.done)
         if index >= MAX_MODULES:
-            return {index: 0, error: compile_err("Too many imported modules", line)}
+            return self.wrong("Too many imported modules", line, from_path)
         end
         read_fn = self.read_file
         rres = read_fn(canonical)
         if rres.error is not none:
-            return {index: 0, error: compile_err(rres.error, line)}
+            return self.wrong(rres.error, line, from_path)
         end
+        name = seen_from(self.home, canonical)
+        if foreign.is_library(canonical): name = canonical end
+        self.names[canonical] = name
         lexed = lexer.tokenize(rres.source)
         if lexed.error is not none:
-            return {index: 0, error: lexed.error}
+            return {index: 0, error: in_file(lexed.error, name)}
         end
         parsed = parser.parse(lexed.tokens)
         if parsed.error is not none:
-            return {index: 0, error: parsed.error}
+            return {index: 0, error: in_file(parsed.error, name)}
         end
         start_fn = len(prog.funcs)
         mres = codegen.compile_module_into(parsed.stmts, prog, index + 1)
         if mres.error is not none:
-            return {index: 0, error: mres.error}
+            return {index: 0, error: in_file(mres.error, name)}
         end
         end_fn = len(prog.funcs)
+        fi = start_fn
+        while fi < end_fn:
+            prog.file_of["{fi}"] = len(prog.files)
+            fi += 1
+        end
+        prog.files.add(name)
         self.done[canonical] = index
         builtin = ""        # the built-in module that this one stands for
         for each name in self.instead.keys():
@@ -322,7 +365,7 @@ when compile_bundle(source, entry_path, read_file, outer, instead):
     end
     prog = compiled.program
     canon_entry = normalize_path(entry_path)
-    b = Bundler(read_file, {}, [canon_entry], instead)
+    b = Bundler(read_file, {}, [canon_entry], instead, parent_dir(canon_entry))
     link_err = b.link(prog, 0, len(prog.funcs), canon_entry)
     if link_err is none and outer is not none:
         link_err = surround(b, prog, outer)

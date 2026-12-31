@@ -31,10 +31,17 @@ when rt_kit_provide(what):
     AT_EXIT[0] = raw.faddr("rt_test_exit")
 end
 
+# The second text, with the name of the file before it that the caught error is from.
+when rt_kit_with_file(caught, t, line):
+    return rt_with_file(t, raw.shr(caught[0], 32))
+end
+
 # sys.exit fails a test, past every `try` and `defer` in it; a line below 0 tells it from
 # an error. Before the tests it is an error: they would not run.
 when rt_test_exit(code, line):
-    if line == HIDDEN_LINE: line = rt_line(raw.retslot()) end
+    place = rt_place(raw.retslot())
+    file = raw.shr(place, 32)
+    if line == HIDDEN_LINE: line = raw.band(place, 4294967295) end
     n = rt_text_int(code)
     if IN_TEST[0]:
         rec = HANDLER[0]
@@ -42,15 +49,16 @@ when rt_test_exit(code, line):
         HANDLER[0] = rec
         rt_raise(n, 0 - line)
     end
-    if AT_ERROR[0] != 0: rt_say_json(n, raw.text("Exit"), 0, line) end
+    if AT_ERROR[0] != 0: rt_say_json(rt_with_file(n, file), raw.text("Exit"), 0, line) end
     rt_flush()
     OUT_FD[0] = 2
     rt_say(raw.text("Exit at line "))
     rt_out_int(line)
     rt_say(raw.text(":0 — "))
+    rt_say_file(file)
     rt_say(n)
     rt_out_byte(10)
-    rt_show_source(line)
+    if file == 0: rt_show_source(line) end
     rt_quit(1)
 end
 

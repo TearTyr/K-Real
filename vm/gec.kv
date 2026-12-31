@@ -137,7 +137,7 @@ when read(bytes):
     if size != len(payload): raise "Corrupted .gec payload length" end
     if sum != writer.crc32(payload): raise "Corrupted .gec checksum mismatch" end
     r = Reader(payload)
-    prog = {global_names: [], consts: [], entry_func: 0, tests: [], modules: [], funcs: [], quiet: {}}
+    prog = {global_names: [], consts: [], entry_func: 0, tests: [], modules: [], funcs: [], quiet: {}, files: [""], file_of: {}}
     repeat r.u16() times: prog.global_names.add(r.text_()) end
     repeat r.count(MOST, "constant pool") times: prog.consts.add(constant(r)) end
     prog.entry_func = r.u32()

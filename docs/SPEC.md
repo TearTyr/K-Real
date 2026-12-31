@@ -122,6 +122,7 @@ end
 - A function must be there before a line at the top of the file calls it. Inside a function you may call one that comes later.
 - `model Name: field; status = "open"; to method(): ... end end`. A field without a default must be given: `Name(1)` or `Name(field: 1)`. Methods reach the fields through `self`.
 - `try: ... catch err: ... end`. `err` is a text that starts with `[line:N] `.
+- An error that nobody catches ends the program with exit code 1. It is told as `RuntimeError at line 3:1 — Division by zero`, with that line of the main file and the calls that led there. An error in another file names the file instead: `RuntimeError at line 3:1 — lib.kv: Division by zero`, and in the calls `in half (line 3 of lib.kv)`. The path is as the folder of the main file sees it. A compiler's error in another file names it in the same way; a circle of files is told by the file that closes it. A `.gec` file does not keep the names of files.
 - `assert cond` or `assert cond, "message"` is an error when `cond` counts as false.
 - `test "name": ... end` holds a test. `kravo test` runs it after the program itself; a normal run skips it.
 

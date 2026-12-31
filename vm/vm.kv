@@ -53,6 +53,7 @@ model Frame:
     loops
     pc = 0
     open = none             # cells whose variable is a register now, by register
+    came = none             # the files of the errors that it caught, by where their text is
 end
 
 model Loop:
@@ -91,8 +92,9 @@ model Vm:
     raised = false
     error = ""
     line = 0
-    left = []               # [function, pc] of callbacks that an error has left
-    trace = []              # [name, line] of the calls, outermost first
+    file = 0                # the number of its file in `prog.files`
+    left = []               # [function, pc] of callbacks and files that an error has left
+    trace = []              # [name, line, file] of the calls, outermost first
 end
 
 when create(prog, host):
@@ -222,12 +224,21 @@ when run_own(vm, id):
         if depth == 0:
             make_trace(vm)
         else:
-            shorten(vm.frames, depth)
-            shorten(vm.handlers, handlers)
-            shorten(vm.loops, loops)
+            leave(vm, depth, handlers, loops)
         end
         raise vm.error
     end
+end
+
+# An error leaves these frames, and the trace is to name them.
+when leave(vm, depth, handlers, loops):
+    left = []
+    for each f in vm.frames.slice(depth): left.add([f.func, f.pc]) end
+    for each f in vm.left: left.add(f) end
+    vm.left = left
+    shorten(vm.frames, depth)
+    shorten(vm.handlers, handlers)
+    shorten(vm.loops, loops)
 end
 
 # An error that `run` did not see belongs to line 0.
@@ -236,9 +247,18 @@ when keep_error(vm, e):
     vm.raised = true
     vm.error = plain(e)
     vm.line = 0
+    vm.file = 0
 end
 
-when plain(e): return e.slice(len(e.split("] ")[0]) + 2) end
+# The number of the file that a function is in, 0 for the main file.
+when file_of(vm, func): return vm.prog.file_of.get("{func.id}", 0) end
+
+# The message without its line, and without advice that does not hold here.
+when plain(e):
+    e = e.slice(len(e.split("] ")[0]) + 2)
+    if e.starts_with("Memory limit ("): e = e.replace(" — raise it with --max-memory", "") end
+    return e
+end
 
 when make_trace(vm):
     all = []
@@ -247,7 +267,7 @@ when make_trace(vm):
     vm.trace = []
     if vm.exit is none:
         for each f in all:
-            if not vm.prog.quiet.has("{f[0].id}"): vm.trace.add([f[0].name, line_at(f[0], f[1] - 1)]) end
+            if not vm.prog.quiet.has("{f[0].id}"): vm.trace.add([f[0].name, line_at(f[0], f[1] - 1), file_of(vm, f[0])]) end
         end
     end
     vm.left = []
@@ -258,11 +278,13 @@ end
 
 # "RuntimeError at line 3:1 — why", for the error that came last.
 when error_text(vm):
+    from = ""
+    if vm.file > 0: from = vm.prog.files[vm.file] + ": " end
     if vm.exit is not none:
-        if vm.line > 0: return "Exit at line {vm.line}:0 — {vm.exit}" end
+        if vm.line > 0: return "Exit at line {vm.line}:0 — {from}{vm.exit}" end
         return "Exit — {vm.exit}"
     end
-    if vm.line > 0: return "RuntimeError at line {vm.line}:1 — {vm.error}" end
+    if vm.line > 0: return "RuntimeError at line {vm.line}:1 — {from}{vm.error}" end
     return "RuntimeError — {vm.error}"
 end
 
@@ -270,6 +292,7 @@ end
 when diagnostic(vm, source):
     col = 1
     if vm.exit is not none: col = 0 end
+    if vm.file > 0: source = none end
     return with_source(error_text(vm), vm.line, col, source) + calls_text(vm)
 end
 
@@ -294,8 +317,14 @@ when calls_text(vm):
     i = 0
     while i < total:
         call = vm.trace[total - 1 - i]
+        name = call[0]
+        place = "{call[1]}"
+        if call[2] > 0:
+            place += " of {vm.prog.files[call[2]]}"
+            if name.starts_with("<module#"): name = "<script>" end
+        end
         if total > TRACE_LINES and i == half: out.add("  ... {total - TRACE_LINES} more calls ...\n") end
-        if total <= TRACE_LINES or i < half or i >= total - half: out.add("  in {call[0]} (line {call[1]})\n") end
+        if total <= TRACE_LINES or i < half or i >= total - half: out.add("  in {name} (line {place})\n") end
         i += 1
     end
     return out.join("")
@@ -319,13 +348,7 @@ when call(vm, callee, args):
     catch e:
         vm.callbacks -= 1
         keep_error(vm, e)
-        left = []
-        for each f in vm.frames.slice(depth): left.add([f.func, f.pc]) end
-        for each f in vm.left: left.add(f) end
-        vm.left = left
-        shorten(vm.frames, depth)
-        shorten(vm.handlers, handlers)
-        shorten(vm.loops, loops)
+        leave(vm, depth, handlers, loops)
         raise vm.error
     end
 end
@@ -900,6 +923,8 @@ when run(vm, stop):
                     elseif op == c.OP_CLOSE_UPVALS:
                         close_cells(f, a)
                     else:
+                        vm.file = file_of(vm, f.func)
+                        if b == 1 and f.came is not none: vm.file = came_from(f, code, at, a) end
                         again(vm, v.shown(regs[a]), b == 1, line_at(f.func, at))
                     end
                 elseif op < 66:
@@ -1035,6 +1060,7 @@ when run(vm, stop):
             if not vm.raised:
                 vm.error = with_types(plain(e), f, at)
                 vm.line = line_at(f.func, at)
+                vm.file = file_of(vm, f.func)
             end
             caught = false
             if vm.exit is none and not vm.spent and len(vm.handlers) > 0: caught = vm.handlers[-1].frames > stop end
@@ -1053,6 +1079,10 @@ when run(vm, stop):
             pc = h.at
             at = pc
             message = "[line:{vm.line}] {vm.error}"
+            if len(vm.prog.files) > 1:
+                if f.came is none: f.came = {} end
+                f.came["{h.is_global} {h.slot}"] = vm.file
+            end
             if h.is_global: store_global(vm, h.slot, message) else: regs[h.slot] = message end
         end
     end
@@ -1075,6 +1105,16 @@ when module_value(name):
     if MODULES.has(name): return MODULES[name] end
     if name == "py" or name == "kit": raise "'{name}' only works in a compiled program" end
     raise "Unknown module '{name}'"
+end
+
+# The file of the error that `defer` raises again: its text is in the register or in the
+# global variable that the instruction before has read.
+when came_from(f, code, at, register):
+    before = code[at - 1]
+    if bit.band(before, 255) == c.OP_LOAD_G and bit.band(bit.shr(before, 8), 255) == register:
+        return f.came["true {bit.shr(before, 16)}"]
+    end
+    return f.came["false {register}"]
 end
 
 # `raise`. A caught message, "[line:N] why", keeps its line when it is raised again.
