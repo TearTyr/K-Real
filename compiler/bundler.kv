@@ -132,6 +132,7 @@ model Bundler:
     read_file
     done
     open
+    instead         # built-in module -> the file that stands for it
 
     when link(prog, start_fn, end_fn, from_path):
         fi = start_fn
@@ -148,6 +149,18 @@ model Bundler:
                 end
                 if op >= codegen.OP_FIRST_AUX and ip + 1 >= clen:
                     return compile_err("Truncated instruction while bundling")
+                end
+                if op == codegen.OP_IMPORT:
+                    file = self.instead.get(prog.consts[code[ip + 1]].value)
+                    if file is not none:
+                        res = add_text_const(prog, file)
+                        if res.error is not none:
+                            return res.error
+                        end
+                        op = codegen.OP_IMPORT_FILE
+                        code[ip] = word - codegen.OP_IMPORT + op
+                        code[ip + 1] = res.idx
+                    end
                 end
                 if op == codegen.OP_IMPORT_FILE:
                     aux = code[ip + 1]
@@ -245,7 +258,11 @@ model Bundler:
         end
         end_fn = len(prog.funcs)
         self.done.add(canonical)
-        prog.modules.add({entry: mres.func_id, exports: mres.exports})
+        builtin = ""        # the built-in module that this one stands for
+        for each name in self.instead.keys():
+            if self.instead[name] == canonical: builtin = name end
+        end
+        prog.modules.add({entry: mres.func_id, exports: mres.exports, builtin: builtin})
         self.open.add(canonical)
         link_err = self.link(prog, start_fn, end_fn, canonical)
         self.open.pop()
@@ -262,7 +279,7 @@ end
 # whose place the test takes. Gives an error or none.
 when surround(b, prog, make):
     b.done.add("kravo:script")
-    prog.modules.add({entry: prog.entry_func, exports: []})
+    prog.modules.add({entry: prog.entry_func, exports: [], builtin: ""})
     parsed = parser.parse(lexer.tokenize(make(prog.tests)).tokens)
     start_fn = len(prog.funcs)
     made = codegen.compile_module_into(parsed.stmts, prog, len(b.done))
@@ -289,8 +306,9 @@ when surround(b, prog, make):
 end
 
 # Returns {program, error}. `error` is none on success. Unless `outer` is none, the
-# program runs its tests: see `surround`.
-when compile_bundle(source, entry_path, read_file, outer):
+# program runs its tests: see `surround`. `instead` has the file that stands for a
+# built-in module, as {py: "kravo:py"}.
+when compile_bundle(source, entry_path, read_file, outer, instead):
     lexed = lexer.tokenize(source)
     if lexed.error is not none:
         return {program: none, error: lexed.error}
@@ -305,7 +323,7 @@ when compile_bundle(source, entry_path, read_file, outer):
     end
     prog = compiled.program
     canon_entry = normalize_path(entry_path)
-    b = Bundler(read_file, [], [canon_entry])
+    b = Bundler(read_file, [], [canon_entry], instead)
     link_err = b.link(prog, 0, len(prog.funcs), canon_entry)
     if link_err is none and outer is not none:
         link_err = surround(b, prog, outer)
@@ -318,7 +336,7 @@ end
 
 # Returns {bytes, error}. `error` is none on success.
 when build_bytes(source, entry_path, read_file):
-    res = compile_bundle(source, entry_path, read_file, none)
+    res = compile_bundle(source, entry_path, read_file, none, {})
     if res.error is not none:
         return {bytes: none, error: res.error}
     end

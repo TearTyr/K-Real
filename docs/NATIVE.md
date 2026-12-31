@@ -236,11 +236,11 @@ Only runtime functions that a program reaches are compiled into it.
 
 | Part | State |
 |---|---|
-| IR, text form, checker | works (`kreal test native/ir.kv`) |
+| IR, text form, checker | works (`kravo test native/ir.kv`) |
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
 | `json`, `sys`, `sys.fs`, `random`, `path` | work, with starting other programs (`sys.run`) |
-| `py`, `web.dom` and a few rare things | refused with the line, see [below](#what-it-refuses) |
+| `web.dom` and a few rare things | refused with the line, see [below](#what-it-refuses) |
 | Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
 | Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.6 MB file, byte for byte |
 | A real phone | not tried yet |
@@ -278,7 +278,7 @@ never be compiled wrongly instead.
 
 | In the source | Do this until then |
 |---|---|
-| Calls to `py` and `dom` | Stay with `kreal` |
+| Calls to `dom` | Only in the browser |
 | An imported file as a value: `print lib`, `lib["name"]`, `lib.keys()`, `for each name in lib` | Name what you need: `lib.name` |
 | Setting a name of an imported file: `lib.count = 5` | Give the file a function that sets it and one that returns it |
 | Calling a name of an imported file that is set more than once | Give the file one function that chooses |

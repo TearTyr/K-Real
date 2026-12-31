@@ -1,0 +1,8 @@
+# Adding to a text and emptying a map take the same time for each step.
+# Otherwise this takes minutes.
+s = ""
+for each i in range(300000): s = s + "0123456789" end
+m = {}
+for each i in range(100000): m[text(i)] = i end
+for each i in range(100000): m.remove(text(i)) end
+print [len(s), len(m)]

@@ -1,0 +1,19 @@
+# Adding to a text never changes a copy that somebody else holds.
+base = ""
+for each i in range(300): base += "x" end
+a = base + "1"
+b = base + "2"
+c = a + "3"
+d = a + "4"
+keep = c
+c += "5"
+c += "6"
+print [a.slice(299), b.slice(299), keep.slice(299), c.slice(299), d.slice(299)]
+print [len(base), len(a), len(c), a == b, a + "3" == keep, keep in [c, keep]]
+m = {}
+m[c] = 1
+print [m.has(c), m.has(keep), c.starts_with(keep), c.replace("x", "")]
+
+n = []
+for each c in "aé😀a": n.add(c) end
+print [n, n[0] == n[3]]

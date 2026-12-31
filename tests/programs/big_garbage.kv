@@ -1,0 +1,10 @@
+# 300 MB of short-lived text with room for 48 MB.
+# needs: --max-memory 48
+s = "x"
+for each i in range(20): s = s + s end
+n = 0
+for each i in range(300):
+    t = s + "y"
+    n += len(t)
+end
+print n

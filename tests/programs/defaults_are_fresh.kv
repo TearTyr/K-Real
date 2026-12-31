@@ -1,0 +1,8 @@
+# A default list is made anew for each call.
+when collect(val, items = []):
+    items.add(val)
+    return len(items)
+end
+
+print collect("a")
+print collect("b")

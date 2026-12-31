@@ -1,0 +1,11 @@
+true
+hello kreal
+["note.txt"]
+["a.txt"]
+true
+18
+["alpha", "beta", "gamma"]
+false
+false
+[line:24] Cannot make runnable '/no/such/file': No such file or directory (os error 2)
+[line:25] fs.write_bytes needs a list of ints from 0 to 255

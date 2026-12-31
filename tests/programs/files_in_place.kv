@@ -1,0 +1,25 @@
+# sys.fs writes, reads and lists real files. A folder name does not match a longer one.
+# needs: --allow-fs
+use sys.fs
+fs.write("note.txt", "hello")
+fs.append("note.txt", " kreal")
+print fs.exists("note.txt")
+print fs.read("note.txt")
+print fs.list_dir(".")
+
+fs.mkdir("dir")
+fs.mkdir("dir_other")
+fs.write("dir/a.txt", "1")
+fs.write("dir_other/b.txt", "2")
+print fs.list_dir("dir")
+fs.mkdir("sub")
+print fs.is_dir("sub")
+fs.write("sub/data.txt", "alpha\r\nbeta\ngamma\n")
+print fs.size("sub/data.txt")
+print fs.read_lines("sub/data.txt")
+fs.remove("sub/data.txt")
+print fs.exists("sub/data.txt")
+fs.remove("sub")
+print fs.is_dir("sub")
+try: fs.make_runnable("/no/such/file") catch e: print e end
+try: fs.write_bytes("o", [256]) catch e: print e end

@@ -1,0 +1,22 @@
+# Places in long texts, with and without letters of more than one byte.
+a = "abcdefghij"
+while len(a) < 200:
+    a = a + a
+end
+u = "héllo✓" + a
+print a[0] + a[-1] + a.slice(1, 4)
+print u[1] + u[5] + u[6] + u[-1]
+print "{len(u)} {u.len()}"
+print u.slice(4, 8)
+
+base = "é"
+while len(base) < 100:
+    base = base + base
+end
+i = 0
+while i < 3000:
+    t = base + text(i)
+    assert t[len(base)] == text(i)[0], "stale index"
+    i += 1
+end
+print "ok"

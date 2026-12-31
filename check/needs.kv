@@ -1,0 +1,428 @@
+# `to f() needs {fs} fails {not_found}:` promises what a function can reach on the
+# computer and which errors it can `raise`. Errors of the runtime itself (division by
+# zero, a missing file) are not followed.
+#
+# A file with one of these clauses gives up functions as values, so that every call can be
+# seen in the text. What cannot be followed is an error.
+
+use "./summary.kv"
+use "./tree.kv"
+
+const CAPS = ["clock", "dom", "env", "fs", "io", "py", "rand", "run"]
+const HOST_MODULES = ["dom", "fs", "py", "random", "sys"]
+const PURE_MODULES = ["bit", "json", "math", "path"]
+const PURE_BUILTINS = ["len", "num", "range", "text", "type_of"]
+const ONLY = "A file using 'needs' or 'fails'"
+
+# What a part of `sys` is; all others are "env".
+SYS_CAPS = {
+    time_ms: "clock", monotonic_ms: "clock", eprint: "io", read_line: "io", write: "io",
+    run: "run", start: "run", send: "run", receive: "run", finish: "run", stop: "run"
+}
+
+when fail(message, line): raise "CompileError at line {line}:0 — {message}" end
+
+# Raises the first error.
+when check(stmts):
+    any = false
+    outside = false
+    tree.visit(stmts, when(s):
+        for each f in declarations([s]):
+            if has_clause(f): any = true end
+        end
+    end)
+    if not any: return end
+    for each f in declarations(stmts):
+        if has_clause(f): outside = true end
+    end
+    if not outside: fail("'needs' and 'fails' are only for top-level functions and model methods", 1) end
+    file = File()
+    for each s in stmts:
+        if s.kind == "Function":
+            file.top[s.a] = s
+        elseif s.kind == "Model":
+            for each m in s.c:
+                if not file.clauses.has(m.a): file.clauses[m.a] = [] end
+                file.clauses[m.a].add(m)
+            end
+        end
+    end
+    file.collect(stmts)
+    for each s in stmts:
+        if s.kind == "Function" and has_clause(s):
+            file.promise(s, s.a, {})
+        else:
+            file.stmt(s, none)
+        end
+    end
+end
+
+# The functions and methods that these statements define.
+when declarations(stmts):
+    out = []
+    for each s in stmts:
+        if s.kind == "Function":
+            out.add(s)
+        elseif s.kind == "Model":
+            for each m in s.c: out.add(m) end
+        end
+    end
+    return out
+end
+
+when has_clause(f): return f.d is not none or f.e is not none end
+
+# The tag of `raise "tag: detail"`, or none when the text does not show it.
+when raised_tag(e):
+    t = none
+    if e.kind == "Text": t = e.a end
+    if e.kind == "Template" and len(e.a) > 0:
+        if e.a[0].kind == "Literal": t = e.a[0].a end
+    end
+    if t is none: return none end
+    if not t.contains(":"): return none end
+    tag = t.split(":")[0]
+    if tag == "": return none end
+    for each c in tag:
+        if not (c >= "a" and c <= "z" or c >= "A" and c <= "Z" or c >= "0" and c <= "9" or c == "_"): return none end
+    end
+    return tag
+end
+
+# Adds the names that the statements give a value.
+when bound_names(stmts, out):
+    tree.visit(stmts, when(s):
+        if s.kind == "Assign":
+            if s.b.kind == "ToVar": out[s.b.a] = true end
+        elseif s.kind == "Const" or s.kind == "ForEach":
+            out[s.a] = true
+        elseif s.kind == "Try":
+            out[s.b] = true
+        end
+    end)
+end
+
+when with_names(names, params):
+    out = {}
+    for each n in names.keys(): out[n] = true end
+    for each p in params: out[p[0]] = true end
+    return out
+end
+
+# The function that is checked.
+model Scope:
+    name
+    needs                   # what it declares; none without the clause
+    fails
+    locals
+    caught = false          # inside `try`, where an error cannot leave the function
+
+    # Does it promise which errors leave it here?
+    when promises(): return self.fails is not none and not self.caught end
+
+    when need(cap, line):
+        if self.needs is none: return end
+        if not cap in self.needs: fail("'{self.name}' uses '{cap}' but does not declare it in needs", line) end
+    end
+
+    when may_raise(tag, line):
+        if not self.promises(): return end
+        if not tag in self.fails: fail("'{self.name}' raises '{tag}' but does not declare it in fails", line) end
+    end
+
+    # The promises of a function that is called here must be among those of this one.
+    when covers(callee, what, line):
+        if self.needs is not none:
+            if callee.d is none: fail("{what} is called here, so it needs a needs \{…} clause", line) end
+            for each cap in callee.d: self.need(cap, line) end
+        end
+        if self.promises():
+            if callee.e is none: fail("{what} is called here, so it needs a fails \{…} clause", line) end
+            for each tag in callee.e: self.may_raise(tag, line) end
+        end
+    end
+end
+
+model File:
+    top = {}                # functions at the top level
+    clauses = {}            # methods by name; x.m() must fit all of them
+    functions = {}
+    models = {}
+    methods = {}
+    rebound = {}
+
+    when collect(stmts):
+        found = {message: "", line: 0}
+        problem = when(message, line):
+            found.message = "{ONLY} {message}"
+            found.line = line
+        end
+        bound_names(stmts, self.rebound)
+        tree.visit(stmts, when(s):
+            if s.kind == "UseFile":
+                problem("cannot import other files", s.line)
+            elseif s.kind == "Function":
+                if self.functions.has(s.a): problem("cannot redefine a function", s.line) end
+                self.functions[s.a] = true
+                for each p in s.b: self.rebound[p[0]] = true end
+            elseif s.kind == "Model":
+                self.models[s.a] = true
+                for each d in tree.defaults(s.b):
+                    if not d.kind in ["Int", "Float", "Text", "Bool", "None"]:
+                        problem("allows only literal field defaults", s.line)
+                    end
+                end
+                for each m in s.c:
+                    if m.a == "map" or m.a == "filter": problem("cannot define 'map' or 'filter' methods", m.line) end
+                    self.methods[m.a] = true
+                    for each p in m.b: self.rebound[p[0]] = true end
+                end
+            end
+        end)
+        # Such a name would hide which calls reach the computer.
+        for each m in HOST_MODULES:
+            if self.rebound.has(m) or self.functions.has(m) or self.models.has(m): fail("{ONLY} cannot rebind '{m}'", 1) end
+        end
+        if found.line > 0: fail(found.message, found.line) end
+    end
+
+    # Checks a function or method with a clause.
+    when promise(f, name, locals):
+        if f.d is not none:
+            for each cap in f.d:
+                if not cap in CAPS: fail("Unknown capability '{cap}'", f.line) end
+            end
+        end
+        for each p in f.b: locals[p[0]] = true end
+        bound_names(f.c, locals)
+        scope = Scope(name, f.d, f.e, locals)
+        self.block(f.c, scope)
+        for each d in tree.defaults(f.b): self.expr(d, scope, f.line) end
+    end
+
+    # `scope` is none outside a function that promises something.
+    when block(stmts, scope):
+        for each s in stmts: self.stmt(s, scope) end
+    end
+
+    when stmt(s, scope):
+        k = s.kind
+        line = s.line
+        inside = scope is not none
+        if k == "Function":
+            if has_clause(s): fail("'needs' and 'fails' are only for top-level functions", line) end
+            if inside: fail("A 'needs' function cannot define functions", line) end
+            for each d in tree.defaults(s.b): self.expr(d, scope, line) end
+            self.block(s.c, none)
+        elseif k == "Model":
+            if inside: fail("A 'needs' function cannot define models", line) end
+            for each m in s.c:
+                if has_clause(m): self.promise(m, "{s.a}.{m.a}", {self: true}) else: self.block(m.c, none) end
+            end
+        elseif k == "Use" or k == "UseFile":
+            if inside: fail("A 'needs' function cannot contain 'use'", line) end
+        elseif k == "Test":
+            self.block(s.b, scope)
+        elseif k == "If" or k == "Match":
+            pairs = s.a
+            last = s.b
+            if k == "Match":
+                self.expr(s.a, scope, line)
+                pairs = s.b.map(when(arm): return [arm[0], [arm[1]]] end)
+                last = none
+                if s.c is not none: last = [s.c] end
+            end
+            for each p in pairs:
+                self.expr(p[0], scope, line)
+                self.block(p[1], scope)
+            end
+            if last is not none: self.block(last, scope) end
+        elseif k == "Try":
+            caught = none
+            if inside: caught = Scope(scope.name, scope.needs, scope.fails, scope.locals, true) end
+            self.block(s.a, caught)
+            self.block(s.c, scope)
+        elseif k == "Defer":
+            self.block(s.b, scope)
+            self.block(s.a, scope)
+        else:
+            if inside:
+                if k == "Print" or k == "Show": scope.need("io", line) end
+                if k == "Raise" and scope.promises():
+                    tag = raised_tag(s.a)
+                    if tag is none: fail("In a 'fails' function, raise text that starts with \"tag:\"", line) end
+                    scope.may_raise(tag, line)
+                end
+            end
+            for each e in tree.expressions(s): self.expr(e, scope, line) end
+            for each b in tree.blocks(s): self.block(b, scope) end
+        end
+    end
+
+    when expr(e, scope, line):
+        k = e.kind
+        if k == "Var":
+            if e.a == "input" or self.functions.has(e.a) or e.a in HOST_MODULES:
+                fail("{ONLY} cannot use '{e.a}' as a value", line)
+            end
+        elseif k == "Lambda":
+            fail("{ONLY} allows lambdas only inside map() and filter()", line)
+        elseif k == "Field":
+            if self.methods.has(e.b): fail("{ONLY} cannot use method '{e.b}' as a value", line) end
+            self.expr(e.a, scope, line)
+        elseif k == "Call":
+            if e.a.kind != "Var":
+                if scope is not none: fail("A 'needs' function can only call named functions", line) end
+                self.expr(e.a, scope, line)
+            elseif scope is not none:
+                self.call(e.a.a, scope, line)
+            end
+            for each arg in e.b: self.expr(arg[1], scope, line) end
+        elseif k == "MethodCall":
+            self.method_call(e, scope, line)
+        else:
+            for each p in tree.parts(e): self.expr(p, scope, line) end
+        end
+    end
+
+    when method_call(e, scope, line):
+        module = ""
+        if e.a.kind == "Var":
+            if not self.rebound.has(e.a.a): module = e.a.a end
+        end
+        if module in HOST_MODULES:
+            if scope is not none:
+                if module == "dom" and e.b == "on_click": fail("A 'needs' function cannot register callbacks", line) end
+                cap = module
+                if module == "random": cap = "rand" end
+                if module == "sys": cap = SYS_CAPS.get(e.b, "env") end
+                scope.need(cap, line)
+            end
+            for each arg in e.c: self.expr(arg, scope, line) end
+            return
+        end
+        if not module in PURE_MODULES:
+            self.expr(e.a, scope, line)
+            if scope is not none and self.methods.has(e.b):
+                if scope.needs is not none or scope.promises():
+                    if not self.clauses.has(e.b): fail("Cannot verify call to model method '{e.b}'", line) end
+                    for each m in self.clauses[e.b]: scope.covers(m, "Model method '{e.b}'", line) end
+                end
+            end
+        end
+        takes_function = e.b == "map" or e.b == "filter"
+        for each arg in e.c:
+            if takes_function and arg.kind == "Lambda":
+                if len(tree.defaults(arg.a)) > 0: fail("Lambda defaults are not allowed here", line) end
+                own = none
+                if scope is not none:
+                    own = Scope(scope.name, scope.needs, scope.fails, with_names(scope.locals, arg.a), scope.caught)
+                end
+                self.block(arg.b, own)
+            elseif takes_function and arg.kind == "Var" and self.top.has(arg.a):
+                if scope is not none: self.call(arg.a, scope, line) end
+            else:
+                self.expr(arg, scope, line)
+            end
+        end
+    end
+
+    when call(name, scope, line):
+        if scope.locals.has(name): fail("Cannot verify call to local '{name}'", line) end
+        if self.top.has(name):
+            scope.covers(self.top[name], "'{name}'", line)
+        elseif self.models.has(name) or name in PURE_BUILTINS:
+            return
+        elseif name == "input":
+            scope.need("io", line)
+        elseif scope.needs is not none or not scope.caught:
+            fail("Cannot verify call to '{name}'", line)
+        end
+    end
+end
+
+# --- kravo map ---
+
+# [name, what it uses] for every function at the top level. Calls are not followed.
+when uses(stmts, found):
+    by_name = {}
+    for each s in found.symbols:
+        if not by_name.has(s.name): by_name[s.name] = s.caps end
+    end
+    out = []
+    for each s in stmts:
+        if s.kind != "Function": continue end
+        names = summary.cap_names(by_name.get(s.a, 0))
+        # The summary counts only `input` as io; the check counts output too.
+        writes = false
+        tree.visit(s.c, when(x):
+            if x.kind == "Print" or x.kind == "Show": writes = true end
+        end)
+        if writes and not "io" in names:
+            names.add("io")
+            names.sort()
+        end
+        out.add([s, names])
+    end
+    return out
+end
+
+# A line for each function at the top level: what it declares, then what its own
+# statements use.
+when report(stmts, found):
+    out = ""
+    for each u in uses(stmts, found):
+        f = u[0]
+        line = f.a
+        for each c in [["needs", f.d], ["fails", f.e]]:
+            if c[1] is none: line += "  {c[0]} ?" else: line += "  {c[0]} \{{c[1].join(", ")}}" end
+        end
+        out += "{line}  uses \{{u[1].join(", ")}}\n"
+    end
+    return out
+end
+
+# What the functions of the new version use that those of the old one did not, and the
+# other way round. `widened` is true if any uses more, a new function included.
+when difference(old_stmts, old_found, new_stmts, new_found):
+    # Of a name that stands there twice, the last counts.
+    by_name = when(stmts, found):
+        out = {}
+        for each u in uses(stmts, found): out[u[0].a] = u[1] end
+        return out
+    end
+    sorted = when(m):
+        names = m.keys()
+        names.sort()
+        return names
+    end
+    before = by_name(old_stmts, old_found)
+    now = by_name(new_stmts, new_found)
+    out = ""
+    widened = false
+    for each name in sorted(now):
+        new_uses = now[name]
+        if not before.has(name):
+            if len(new_uses) > 0:
+                widened = true
+                out += "+ {name}  \{{new_uses.join(", ")}}\n"
+            end
+            continue
+        end
+        parts = []
+        for each c in new_uses:
+            if not c in before[name]:
+                widened = true
+                parts.add("+{c}")
+            end
+        end
+        for each c in before[name]:
+            if not c in new_uses: parts.add("-{c}") end
+        end
+        if len(parts) > 0: out += "~ {name}  {parts.join(" ")}\n" end
+    end
+    for each name in sorted(before):
+        if not now.has(name) and len(before[name]) > 0: out += "- {name}  \{{before[name].join(", ")}}\n" end
+    end
+    return {text: out, widened: widened}
+end

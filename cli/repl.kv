@@ -11,7 +11,7 @@ use "./vm.kv"
 when command(args, version):
     want = build.Want("")
     for each arg in args:
-        if not build.PERMISSIONS.has(arg): errors.stop(errors.io("Unexpected argument '{arg}'")) end
+        if not NOTES.has(arg): errors.stop(errors.io("Unexpected argument '{arg}'")) end
         build.add_permission(want, arg)
     end
     print "Kravo v{version} REPL — type ':help' for commands, ':quit' to exit."

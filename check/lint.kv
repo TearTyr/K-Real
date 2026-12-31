@@ -1,0 +1,378 @@
+# What is wrong or strange in a program, found from its text alone.
+#
+# Errors: `use-before-set`. Warnings: `dead-code`, `unused-import`, `defer-raise` and
+# `empty-test`. What cannot be proved is not told.
+
+use "./tree.kv"
+
+BUILTINS = ["len", "type_of", "text", "num", "range", "input"]
+
+model Finding:
+    code
+    line
+    message
+end
+
+# {errors, warnings}: lists of findings.
+when check(stmts):
+    f = Facts()
+    for each b in BUILTINS: f.globals[b] = true end
+    add_globals(stmts, f.globals)
+    f.block(stmts, true, none)
+
+    errors = []
+    warnings = []
+    find_dead(stmts, warnings)
+    for each i in f.imports:
+        name = i[0]
+        if not name.starts_with("_") and not f.reads.has(name):
+            warnings.add(Finding("unused-import", i[1], "Import '{name}' is never used"))
+        end
+    end
+    for each line in f.raising:
+        warnings.add(Finding("defer-raise", line, "'defer' cleanup contains 'raise', which can hide an error"))
+    end
+    for each t in f.idle_tests:
+        warnings.add(Finding("empty-test", t.line, "Test '{t.a}' has no 'assert' or call"))
+    end
+    for each fn in f.functions:
+        # A function inside may set and read the names at any time.
+        if fn.has_closure: continue end
+        locals = {}
+        for each name in fn.locals.keys():
+            if not f.globals.has(name): locals[name] = true end
+        end
+        known = {}
+        for each p in fn.params: known[p[0]] = true end
+        Flow(locals, {}, errors, known).block(fn.body)
+    end
+    return {errors: errors, warnings: warnings}
+end
+
+# --- facts ---
+
+when add_globals(stmts, out):
+    for each s in stmts:
+        k = s.kind
+        if k == "Assign":
+            if s.b.kind == "ToVar": out[s.b.a] = true end
+        elseif k == "Const" or k == "Function" or k == "Model" or k == "ForEach":
+            out[s.a] = true
+        elseif k == "Try":
+            out[s.b] = true
+        elseif k == "Use" or k == "UseFile":
+            name = tree.binding(s)
+            if name is not none: out[name] = true end
+        end
+        for each b in tree.blocks(s): add_globals(b, out) end
+    end
+end
+
+# A function at the top level.
+model Fn:
+    params
+    body
+    locals = {}
+    has_closure = false
+end
+
+model Facts:
+    globals = {}
+    imports = []            # [name, line]
+    reads = {}              # names that are read anywhere
+    functions = []
+    raising = []            # lines of `defer` whose cleanup can raise
+    idle_tests = []
+
+    # `fn` is the function around the statements, or none.
+    when block(stmts, is_top, fn):
+        for each s in stmts: self.stmt(s, is_top, fn) end
+    end
+
+    when stmt(s, is_top, fn):
+        k = s.kind
+        if k == "Use" or k == "UseFile":
+            name = tree.binding(s)
+            if name is none: return end
+            if is_top:
+                self.imports.add([name, s.line])
+            elseif fn is not none:
+                fn.locals[name] = true
+            end
+        elseif k == "Function":
+            self.function(s, is_top, fn)
+        elseif k == "Model":
+            if fn is not none: fn.locals[s.a] = true end
+            for each d in tree.defaults(s.b): self.expr(d, fn) end
+            for each m in s.c:
+                for each d in tree.defaults(m.b): self.expr(d, none) end
+                self.block(m.c, false, none)
+            end
+        elseif k == "Test":
+            if not has_check(s.b): self.idle_tests.add(s) end
+            self.block(s.b, false, none)
+        else:
+            if k == "Assign" and s.b.kind == "ToVar":
+                if s.a != "=": self.reads[s.b.a] = true end
+                if fn is not none: fn.locals[s.b.a] = true end
+            elseif k == "Const" or k == "ForEach":
+                if fn is not none: fn.locals[s.a] = true end
+            elseif k == "Try":
+                if fn is not none: fn.locals[s.b] = true end
+            elseif k == "Defer":
+                if can_raise(s.a): self.raising.add(s.line) end
+            end
+            for each e in tree.expressions(s): self.expr(e, fn) end
+            for each b in tree.blocks(s): self.block(b, false, fn) end
+        end
+    end
+
+    when function(s, is_top, fn):
+        if fn is not none:
+            fn.locals[s.a] = true
+            fn.has_closure = true
+            for each d in tree.defaults(s.b): self.expr(d, none) end
+            self.block(s.c, false, none)
+            return
+        end
+        own = Fn(s.b, s.c)
+        for each d in tree.defaults(s.b): self.expr(d, own) end
+        self.block(s.c, false, own)
+        if is_top: self.functions.add(own) end
+    end
+
+    when expr(e, fn):
+        if e.kind == "Var":
+            self.reads[e.a] = true
+        elseif e.kind == "Lambda":
+            if fn is not none: fn.has_closure = true end
+            for each d in tree.defaults(e.a): self.expr(d, none) end
+            self.block(e.b, false, none)
+        else:
+            for each p in tree.parts(e): self.expr(p, fn) end
+        end
+    end
+end
+
+# --- dead code ---
+
+when find_dead(stmts, out):
+    ended = false
+    for each s in stmts:
+        if ended:
+            out.add(Finding("dead-code", s.line, "Unreachable statement"))
+            return
+        end
+        if s.kind == "Function":
+            find_dead(s.c, out)
+        elseif s.kind == "Test":
+            find_dead(s.b, out)
+        elseif s.kind == "Model":
+            for each m in s.c: find_dead(m.c, out) end
+        else:
+            for each b in tree.blocks(s): find_dead(b, out) end
+        end
+        ended = leaves(s)
+    end
+end
+
+# Nothing after this statement in its block can run.
+when leaves(s):
+    k = s.kind
+    if k in ["Return", "Raise", "Break", "Continue"]: return true end
+    if k == "Defer": return block_leaves(s.b) end
+    if k == "If" and s.b is none or k == "Match" and s.c is none: return false end
+    if k == "If" or k == "Match":
+        for each b in tree.blocks(s):
+            if not block_leaves(b): return false end
+        end
+        return true
+    end
+    return false
+end
+
+when block_leaves(stmts):
+    for each s in stmts:
+        if leaves(s): return true end
+    end
+    return false
+end
+
+# --- defer and test ---
+
+# May a `raise` in these statements leave them?
+when can_raise(stmts):
+    for each s in stmts:
+        if s.kind == "Raise": return true end
+        if s.kind == "Try":
+            if can_raise(s.c): return true end
+        elseif s.kind != "Defer":
+            for each b in tree.blocks(s):
+                if can_raise(b): return true end
+            end
+        end
+    end
+    return false
+end
+
+when has_check(stmts):
+    for each s in stmts:
+        if s.kind == "Assert": return true end
+        for each e in tree.expressions(s):
+            if has_call(e): return true end
+        end
+        for each b in tree.blocks(s):
+            if has_check(b): return true end
+        end
+    end
+    return false
+end
+
+when has_call(e):
+    if e.kind == "Call" or e.kind == "MethodCall": return true end
+    for each p in tree.parts(e):
+        if has_call(p): return true end
+    end
+    return false
+end
+
+# --- used before it is set ---
+
+when copy(names):
+    out = {}
+    for each n in names.keys(): out[n] = true end
+    return out
+end
+
+# The names that are in all of the maps.
+when in_all(maps):
+    out = maps.pop()
+    for each m in maps:
+        for each n in out.keys():
+            if not m.has(n): out.remove(n) end
+        end
+    end
+    return out
+end
+
+# Follows the statements of a function in the order in which they run.
+model Flow:
+    locals                  # the names of the function
+    unsure                  # those that an earlier round of a loop may have set
+    errors
+    known                   # those that are set by now
+
+    when read(name, line):
+        if self.locals.has(name) and not self.unsure.has(name) and not self.known.has(name):
+            self.errors.add(Finding("use-before-set", line, "'{name}' may be used before it is set"))
+        end
+    end
+
+    when expr(e):
+        if e.kind == "Var":
+            self.read(e.a, e.line)
+        else:
+            for each p in tree.parts(e): self.expr(p) end
+        end
+    end
+
+    # True when the block never goes on to what follows it.
+    when block(stmts):
+        for each s in stmts:
+            if self.stmt(s): return true end
+        end
+        return false
+    end
+
+    # The block with names of its own: what is known after it, or none if it never ends.
+    when aside(stmts, name):
+        before = self.known
+        self.known = copy(before)
+        if name is not none: self.known[name] = true end
+        after = none
+        if not self.block(stmts): after = self.known end
+        self.known = before
+        return after
+    end
+
+    when stmt(s):
+        k = s.kind
+        if k == "Function" or k == "Test": return false end
+        if k == "If":
+            return self.choice(s.a, s.b)
+        elseif k == "Match":
+            self.expr(s.a)
+            last = s.c
+            if last is not none: last = [last] end
+            return self.choice(s.b.map(when(arm): return [arm[0], [arm[1]]] end), last)
+        elseif k == "Use" or k == "UseFile":
+            name = tree.binding(s)
+            if name is not none: self.known[name] = true end
+            return false
+        elseif k == "Model":
+            for each d in tree.defaults(s.b): self.expr(d) end
+            self.known[s.a] = true
+            return false
+        elseif k == "Defer":
+            self.aside(s.a, none)
+            return self.block(s.b)
+        elseif k == "Try":
+            ends = [self.aside(s.a, none), self.aside(s.c, s.b)]
+            return self.go_on(ends.filter(when(m): return m is not none end))
+        end
+        if k == "Assign" and s.b.kind == "ToVar" and s.a != "=": self.read(s.b.a, s.line) end
+        for each e in tree.expressions(s): self.expr(e) end
+        if k == "Assign":
+            if s.b.kind == "ToVar": self.known[s.b.a] = true end
+        elseif k == "Const":
+            self.known[s.a] = true
+        elseif k == "ForEach":
+            self.loop(s.c, s.a)
+        elseif k == "Repeat" or k == "While":
+            self.loop(s.b, none)
+        end
+        return k in ["Raise", "Return", "Break", "Continue"]
+    end
+
+    when loop(body, name):
+        outside = self.unsure
+        self.unsure = copy(outside)
+        add_written(body, self.unsure)
+        self.aside(body, name)
+        self.unsure = outside
+    end
+
+    # Pairs of a condition and its block; `last` is the block when none holds, or none.
+    when choice(pairs, last):
+        ends = []
+        for each p in pairs:
+            self.expr(p[0])
+            after = self.aside(p[1], none)
+            if after is not none: ends.add(after) end
+        end
+        if last is none: return false end
+        after = self.aside(last, none)
+        if after is not none: ends.add(after) end
+        return self.go_on(ends)
+    end
+
+    # Goes on with what is known at the end of every one of the blocks.
+    when go_on(ends):
+        if len(ends) == 0: return true end
+        self.known = in_all(ends)
+        return false
+    end
+end
+
+when add_written(stmts, out):
+    for each s in stmts:
+        if s.kind == "Assign":
+            if s.b.kind == "ToVar": out[s.b.a] = true end
+        elseif s.kind == "Const" or s.kind == "ForEach":
+            out[s.a] = true
+        elseif s.kind == "Try":
+            out[s.b] = true
+        end
+        for each b in tree.blocks(s): add_written(b, out) end
+    end
+end

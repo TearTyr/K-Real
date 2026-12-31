@@ -1,0 +1,136 @@
+# What the checks share: ways through the syntax tree of compiler/parser.kv.
+
+use "../compiler/codegen.kv"
+
+# The blocks inside a statement that run as part of it: not those of functions, models
+# and tests.
+when blocks(s):
+    k = s.kind
+    if k == "If":
+        out = s.a.map(when(branch): return branch[1] end)
+        if s.b is not none: out.add(s.b) end
+        return out
+    elseif k == "Match":
+        out = s.b.map(when(arm): return [arm[1]] end)
+        if s.c is not none: out.add([s.c]) end
+        return out
+    elseif k == "ForEach":
+        return [s.c]
+    elseif k == "Repeat" or k == "While":
+        return [s.b]
+    elseif k == "Defer":
+        # what is cleaned up, then what runs before that
+        return [s.a, s.b]
+    elseif k == "Try":
+        return [s.a, s.c]
+    end
+    return []
+end
+
+# Calls f with every statement, also those in functions, methods and tests, but not
+# those in functions without a name.
+when visit(stmts, f):
+    for each s in stmts:
+        f(s)
+        k = s.kind
+        if k == "Function":
+            visit(s.c, f)
+        elseif k == "Test":
+            visit(s.b, f)
+        elseif k == "Model":
+            for each m in s.c: visit(m.c, f) end
+        else:
+            for each b in blocks(s): visit(b, f) end
+        end
+    end
+end
+
+# The parts of an expression, in their order. A function without a name has none here.
+when parts(e):
+    k = e.kind
+    if k == "Var" or k == "Int" or k == "Text": return [] end
+    if k == "Binary":
+        return [e.b, e.c]
+    elseif k == "Field":
+        return [e.a]
+    elseif k == "Index":
+        return [e.a, e.b]
+    elseif k == "Unary":
+        return [e.b]
+    elseif k == "Call":
+        out = [e.a]
+        for each arg in e.b: out.add(arg[1]) end
+        return out
+    elseif k == "MethodCall":
+        out = [e.a]
+        for each arg in e.c: out.add(arg) end
+        return out
+    elseif k == "List":
+        return e.a
+    elseif k == "Map":
+        return e.a.map(when(entry): return entry[1] end)
+    elseif k == "Template":
+        return e.a.filter(when(p): return p.kind != "Literal" end)
+    end
+    return []
+end
+
+# The expressions that a statement has itself, outside its blocks, in their order. The
+# default values of functions and models are not among them.
+when expressions(s):
+    k = s.kind
+    if k == "Assign":
+        t = s.b
+        if t.kind == "ToVar": return [s.c] end
+        if t.kind == "ToField": return [t.b, s.c] end
+        return [t.a, t.b, s.c]
+    elseif k in ["Print", "Show", "Expr", "Raise", "Repeat", "While"]:
+        return [s.a]
+    elseif k == "Const" or k == "ForEach":
+        return [s.b]
+    elseif k == "Assert" or k == "Return":
+        out = []
+        if s.a is not none: out.add(s.a) end
+        if s.b is not none: out.add(s.b) end
+        return out
+    elseif k == "If":
+        return s.a.map(when(branch): return branch[0] end)
+    elseif k == "Match":
+        out = [s.a]
+        for each arm in s.b: out.add(arm[0]) end
+        return out
+    end
+    return []
+end
+
+# The default values among [name, value] pairs: parameters, or fields of a model.
+when defaults(pairs):
+    out = []
+    for each p in pairs:
+        if p[1] is not none: out.add(p[1]) end
+    end
+    return out
+end
+
+# The name that a `use` gives, or none.
+when binding(s):
+    name = codegen.use_binding_name(s).name
+    if name == "": return none end
+    return name
+end
+
+# Objects with a `name`, sorted by it. Equal names keep their order.
+when sorted_by_name(items):
+    groups = {}
+    for each x in items:
+        if not groups.has(x.name): groups[x.name] = [] end
+        groups[x.name].add(x)
+    end
+    names = groups.keys()
+    names.sort()
+    out = []
+    for each n in names:
+        for each x in groups[n]: out.add(x) end
+    end
+    return out
+end

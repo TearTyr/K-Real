@@ -1,0 +1,81 @@
+# Values that only a running callback or a closure holds stay alive.
+when make():
+    xs = []
+    for each i in range(30):
+        xs.add({ id: i, name: "n{i}" })
+    end
+    return xs
+end
+when wrap(x):
+    junk = { a: [x.name, "junk {x.id}"] }
+    return { id: x.id, label: "label {x.name}" }
+end
+when even(x):
+    junk = ["junk {x.id}"]
+    return x.id % 2 == 0
+end
+mapped = make().map(wrap)
+kept = make().map(wrap).filter(even)
+print mapped[29].label
+print "{len(kept)} {kept[3].label}"
+
+when counter():
+    seen = ["start"]
+    when add(v):
+        seen.add("v{v}")
+        return seen
+    end
+    return add
+end
+add = counter()
+for each i in range(30):
+    junk = { s: "junk {i}" }
+    add(i)
+end
+print len(add(30))
+
+when f():
+    n = 1
+    when first():
+        return n
+    end
+    first = 0
+    for each i in range(50):
+        junk = { s: "junk {i}" }
+    end
+    when second():
+        return n
+    end
+    n = 2
+    return second()
+end
+print f()
+
+when read_second(o):
+    return o.b
+end
+when run():
+    i = 0
+    total = 0
+    while i < 200:
+        model Pair:
+            a
+            b
+        end
+        p = Pair(a: 1, b: i)
+        total += read_second(p)
+        Pair = 0
+        p = 0
+        model Shifted:
+            b
+            a
+        end
+        s = Shifted(b: i + 1, a: 99)
+        total += read_second(s)
+        Shifted = 0
+        s = 0
+        i += 1
+    end
+    return total
+end
+print run()

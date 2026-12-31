@@ -1,0 +1,24 @@
+# A program runs without its `test` and `example` lines.
+when add(a, b):
+    return a + b
+end
+test "adds ints":
+    assert add(2, 3) == 5
+end
+test "fails cleanly":
+    assert false, "boom"
+end
+print "main ok"
+
+when double(n):
+    return n * 2
+end
+example double(2) == 4
+example double(3) == 7
+example = 9
+print example
+
+when example():
+    return 5
+end
+print example()

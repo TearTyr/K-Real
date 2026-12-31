@@ -125,7 +125,7 @@ end
 - `model Name: field; status = "open"; to method(): ... end end`. A field without a default must be given: `Name(1)` or `Name(field: 1)`. Methods reach the fields through `self`.
 - `try: ... catch err: ... end`. `err` is a text that starts with `[line:N] `.
 - `assert cond` or `assert cond, "message"` is an error when `cond` counts as false.
-- `test "name": ... end` holds a test. `kreal test` runs it, and `kravo test` will; a normal run skips it.
+- `test "name": ... end` holds a test. `kravo test` runs it after the program itself; a normal run skips it.
 
 ### Spoken forms
 
@@ -239,7 +239,9 @@ The rest comes with `use`:
 | `make_runnable(path)` | Whoever may read the file may also run it |
 | `full_path(path)` | The path from `/`, without links (not in `kreal`) |
 
-**Only in `kreal` so far:** `use py` calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)). `use web.dom`, in the browser, has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
+**`use py`** calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)).
+
+**Only in the browser**, `use web.dom` has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
 
 ## 7. Interactive REPL
 
@@ -268,11 +270,11 @@ The rest comes with `use`:
 
 `to load(path) needs {fs}:` declares what a top-level function may reach:
 `clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `py`, `rand` or `run`
-(`sys.run`; `kreal check` does not know this one).
+(`sys.run` and the rest that starts programs; `kreal` does not know this one).
 `needs {}` means no host access. It does not mean the function leaves lists or
 globals unchanged.
 
-`kreal check` enforces it, and `kravo check` will. Running and building do not. What a
+`kravo check` enforces it. Running and building do not. What a
 program may really do is decided by `--allow-fs`, `--allow-env` and `--allow-run`.
 
 A file that uses `needs` must keep every call visible:
@@ -289,6 +291,8 @@ A file that uses `needs` must keep every call visible:
 filesystem, so it needs no `--allow-fs` and touches no real file. `clock` stops
 time. Only `fs` and `clock` are supported, and only on `test` blocks. Code
 outside the test, including the file's top level, still uses the real host.
+Every such test starts with no files; all of them together may hold 16 MiB.
+`fs.list_dir` names files and folders in alphabetical order, as on a real disk.
 `.gec` files do not carry `provide`; run tests from source.
 
 ## 11. `defer` and `raise`
@@ -309,7 +313,7 @@ Neither word is reserved.
 
 `to f(x) needs {} fails {bad_input}:` lists the tags the function may `raise`.
 A tag is the word before `:` in the raised text, as in `raise "bad_input: {x}"`.
-It comes after `needs` when both are present. `kreal check` rejects a tag that
+It comes after `needs` when both are present. `kravo check` rejects a tag that
 can escape undeclared; errors caught by `try` do not escape. It tracks `raise`
 only, not runtime errors such as division by zero, a failed `assert` or a
 missing file. The visibility rules listed under `needs` apply.
@@ -323,21 +327,21 @@ whole-number literals, must start with a number, and covers the rest of the
 expression. Overflow and `% 0` are compile errors. It cannot call functions or
 read names. `print comptime (5 + 1) * 2` is not `comptime`, because it starts with a bracket.
 
-## 14. `kreal map --caps`
+## 14. `kravo map --caps`
 
-Not in `kravo` yet. Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
+Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
 the capabilities its own body uses directly. Calls are not followed.
 
 ## 15. `example`
 
 `example double(2) is 4` is a short way to write a `test` block with one `assert`.
-`kreal test` runs it, a normal run skips it. It must stand at the top level, not
+`kravo test` runs it, a normal run skips it. It must stand at the top level, not
 inside functions or `defer`. The word `example` is not reserved, so `example = 1`
 and `example()` remain valid.
 
 ## Projects: `kravo.toml`
 
-`run`, `build` and `doc` (and in `kreal`, `test` and `check`) use the manifest's `entry` when no file is
+`run`, `test`, `check`, `build` and `doc` use the manifest's `entry` when no file is
 named. Without a manifest or an `entry`, that is `main.kv`. Only the current folder
 is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
 only `kreal.toml`.
@@ -352,8 +356,8 @@ entry = "src/app.kv"
 - Other keys are ignored, and `kravo doctor` lists them. Everything from the first
   `[table]` on is left for later versions.
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
-- `kravo run` keeps the program it made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
-  another folder), which only you can read, and starts that the next time if nothing changed.
+- `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
+  another folder), which only you can read, and start that the next time if nothing changed.
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
   output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec`, its
   executable if `kravo` made it, and what `run` keeps, and nothing else.

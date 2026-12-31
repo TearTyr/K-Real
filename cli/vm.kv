@@ -41,7 +41,7 @@ when compile_program(source, path):
     made = bundler.compile_bundle(source, path, when(p):
         if foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
         return compile.read_source(p)
-    end, none)
+    end, none, {})
     if made.error is none: made.error = verify.check(made.program) end
     return made
 end

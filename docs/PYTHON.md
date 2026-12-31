@@ -1,7 +1,7 @@
 # Calling Python
 
-`use py` works only in the old command, `kreal`. `kravo build` refuses a program that calls
-Python and names the line.
+`use py` calls what is installed for Python. For functions in a file of your own, `use "./stats.py" as stats`
+is simpler ([Bridge](PLAN.md#bridge-every-language-in-one-program)).
 
 ```
 use py
@@ -17,7 +17,8 @@ py.release(day)
 ```
 
 ```bash
-kreal run --allow-py script.kv
+kravo run --allow-py script.kv
+kravo build --allow-py script.kv        # the program still needs python3 where it runs
 ```
 
 | Function | Does |
@@ -30,11 +31,11 @@ kreal run --allow-py script.kv
 
 ## Packages
 
-Install packages yourself with `pip`; Kravo never runs it. `KREAL_PYTHON` picks
+Install packages yourself with `pip`; Kravo never runs it. `KRAVO_PYTHON` picks
 the interpreter, which is how you use a virtual environment that is not active:
 
 ```bash
-KREAL_PYTHON=.venv/bin/python kreal run --allow-py script.kv
+KRAVO_PYTHON=.venv/bin/python kravo run --allow-py script.kv
 ```
 
 Tried so far on x86-64 Linux: `tabulate`, `Markdown`, `python-dateutil` and

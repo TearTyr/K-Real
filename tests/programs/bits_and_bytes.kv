@@ -1,0 +1,40 @@
+# `bit`, and bytes of texts and files.
+# needs: --allow-fs
+use bit
+use sys.fs
+print bit.band(12, 10)
+print bit.bor(12, 10)
+print bit.bxor(12, 10)
+print bit.shl(1, 8)
+print bit.shr(-1, 60)
+print bit.float_from_bits(bit.float_bits(2.5))
+print "A".code()
+print bit.chr(10003)
+print "é".bytes()
+fs.write_bytes("o.bin", [75, 82, 76, 3, 0, 255])
+print fs.read_bytes("o.bin")
+
+use bit
+model A:
+    when v(): return 1 end
+end
+model B:
+    when v(): return 2 end
+end
+model C:
+    when v(): return 3 end
+end
+model D:
+    when v(): return 4 end
+end
+model E:
+    when v(): return 5 end
+end
+xs = [A(), B(), C(), D(), E()]
+sum = 0
+for each o in xs:
+    sum += o.v()
+end
+xs.add(bit.bxor(bit.bor(bit.band(15, 6), 8), bit.shl(1, 2)))
+last = xs.pop()
+print "{sum}|{last}|{bit.shr(-1, 60)}|{bit.bnot(0)}"
