@@ -1,0 +1,12 @@
+# Without --allow-fs every function of sys.fs is an error, and sys.env needs --allow-env.
+use sys
+use sys.fs
+when tell(f):
+    try: print f() catch e: print e end
+end
+tell(when(): fs.write("note.txt", "hello") end)
+tell(when(): return fs.read("note.txt") end)
+tell(when(): return fs.exists("note.txt") end)
+tell(when(): fs.mkdir("x") end)
+tell(when(): fs.make_runnable("x") end)
+tell(when(): return sys.env("HOME") end)

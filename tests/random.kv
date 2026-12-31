@@ -1,0 +1,808 @@
+# Random programs. Native code and the small VM must do exactly the same with each, and
+# nothing may crash, whatever is in a source file or a .gec file.
+#
+#   ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
+#   ./random-tests ./kravo [--count 300] [--seed 1] [--only KIND] [--vm OTHER_KRAVO] [--print]
+#
+# Kinds: typed, mixed, loops, grammar, broken.
+# The numbers from --seed on choose the programs, so each one can be made again. A
+# program that shows a difference is made smaller before it is printed.
+use sys
+use sys.fs
+use kit
+use random
+use math
+
+to one_of(xs): return xs[random.int(0, len(xs) - 1)] end
+
+to chance(p): return random.float() < p end
+
+to many(n, make):
+    out = []
+    repeat n times: out.add(make()) end
+    return out
+end
+
+# --- typed: numbers, functions, closures, models, lists, maps, loops, errors ---
+
+SMALL = ["0", "1", "2", "3", "7", "10", "-1", "-5"]
+CONSTANTS = ["0", "1", "2", "3", "7", "10", "-1", "-5", "64", "1000", "4611686018427387904", "3037000500", "9223372036854775807", "-9223372036854775807"]
+
+model Typed:
+    n = 0
+    lines = []
+    funcs = []          # [name, number of parameters]
+    boxes = []          # [variable, kind]: lists, maps and lists of lists
+
+    to name(start):
+        self.n += 1
+        return "{start}{self.n}"
+    end
+
+    to put(pad, line):
+        space = ""
+        repeat pad times: space += "    " end
+        self.lines.add(space + line)
+    end
+
+    to number(names, d = 0):
+        k = random.float()
+        if d > 2 or k < 0.25 or len(names) == 0:
+            if chance(0.9): return one_of(SMALL) end
+            return one_of(CONSTANTS)
+        end
+        if k < 0.6: return one_of(names) end
+        if k < 0.7 and len(self.boxes) > 0: return self.item(names, d) end
+        if k < 0.92 or len(self.funcs) == 0:
+            op = one_of(["+", "-", "*", "+", "-", "%"])
+            right = self.number(names, d + 1)
+            if op == "%" and chance(0.8): right = one_of(["3", "7", "-4", "1000"]) end
+            return "({self.number(names, d + 1)} {op} {right})"
+        end
+        f = one_of(self.funcs)
+        given = []
+        repeat f[1] times: given.add(self.number(names, d + 1)) end
+        return "{f[0]}({given.join(", ")})"
+    end
+
+    # A number out of a list or map; sometimes one that is not there.
+    to item(names, d):
+        box = one_of(self.boxes)
+        b = box[0]
+        kind = box[1]
+        if kind == "map":
+            return one_of(["{b}.get({self.key()}, {self.number(names, d + 1)})", "len({b})", "{b}[{self.key()}]"])
+        end
+        if kind == "flags": return "len({b})" end
+        if kind == "grid": return one_of(["{b}[{random.int(-2, 2)}][{random.int(-2, 2)}]", "len({b}[0])"]) end
+        at = one_of(["0", "-1", "1", "({self.number(names, d + 1)}) % 3"])
+        return one_of(["{b}[{at}]", "{b}[{at}]", "len({b})", "{b}.get({at})"])
+    end
+
+    to key(): return one_of(["\"a\"", "\"b\"", "\"c\"", "\"a\" + \"b\"", "\"k\{{random.int(0, 12)}\}\""]) end
+
+    to numbers(names, n):
+        out = []
+        repeat n times: out.add(self.number(names, 1)) end
+        return out.join(", ")
+    end
+
+    to box(pad, names):
+        kind = one_of(["list", "list", "map", "grid", "flags"])
+        b = self.name("b")
+        if kind == "list":
+            self.put(pad, "{b} = [{self.numbers(names, random.int(0, 5))}]")
+        elseif kind == "flags":
+            flags = []
+            repeat random.int(0, 9) times: flags.add(self.cond(names, 1)) end
+            self.put(pad, "{b} = [{flags.join(", ")}]")
+        elseif kind == "grid":
+            self.put(pad, "{b} = [[{self.numbers(names, 3)}], [{self.numbers(names, 2)}]]")
+        else:
+            self.put(pad, "{b} = " + one_of(["\{\}", "\{a: {self.number(names, 1)}, b: {self.number(names, 1)}\}"]))
+        end
+        self.boxes.add([b, kind])
+    end
+
+    # A statement that uses a list or map as a whole.
+    to change(pad, names):
+        box = one_of(self.boxes)
+        b = box[0]
+        kind = box[1]
+        n = self.number(names, 1)
+        m = self.number(names, 1)
+        at = random.int(-3, 3)
+        all = []
+        if kind == "map":
+            all = ["{b}[{self.key()}] = {n}", "{b}[{self.key()}] = {n}", "{b}.remove({self.key()})", "print {self.key()} in {b}",
+                "print {b}", "for each q in {b}.keys(): print q end", "for each q in {b}: print {b}[q] end",
+                "for each q in range(20): {b}[\"k\{q\}\"] = q end", "print {b}.values()"]
+        elseif kind == "flags":
+            all = ["{b}.add({self.cond(names)})", "{b}[{at}] = {self.cond(names)}", "print {b}.pop()", "print {b}", "{b}.reverse()",
+                "{b}.remove({at})", "print {b}.slice(1, {n})", "for each q in {b}: if q: print len({b}) end end", "print {b}[{at}]",
+                "for each q in range(40): {b}.add(q % 3 == 0) end", "print {b}.map(when(q): return not q end)"]
+        elseif kind == "grid":
+            all = ["{b}.add([{n}])", "{b}[0].add({n})", "{b}[-1][0] = {n}", "print {b}", "for each q in {b}: print len(q) end", "{b}.reverse()"]
+        else:
+            all = ["{b}.add({n})", "{b}.add({m})", "{b}[{at}] = {n}", "{b}.pop()", "{b}.remove({at})", "{b}.reverse()", "{b}.sort()",
+                "print {b}", "print {b}.slice({n}, {m})", "print {n} in {b}", "{b}.clear()", "for each q in {b}: print q end",
+                "for each q in {b}: if len({b}) < 20: {b}.add(q) end end", "for each q in range(60): {b}.add(q * 37 % 61) end",
+                "print {b}.map(when(q): return q * 2 end)", "print {b}.filter(when(q): return q > {n} end).len()",
+                "{b} = {b}.map(when(q): return {n} end)", "print {b}.join(\"-\")"]
+        end
+        self.put(pad, one_of(all))
+    end
+
+    # A loop that goes through lists by position, and may change them. False without a list.
+    to scan(pad, names, loop = 0):
+        lists = self.boxes.filter(when(x): return x[1] == "list" or x[1] == "flags" end)
+        if len(lists) == 0: return false end
+        b = one_of(lists)[0]
+        of_numbers = lists.filter(when(x): return x[1] == "list" end)
+        a = none
+        if len(of_numbers) > 0: a = one_of(of_numbers)[0] end
+        i = self.name("i")
+        n = self.name("n")
+        t = self.name("t")
+        self.put(pad, "{t} = 0")
+        self.put(pad, "{n} = " + one_of(["len({b})", "len({b})", "len({b}) - 1", "{random.int(0, 9)}", self.number(names, 1)]))
+        self.put(pad, "if {n} > 60: {n} = 60 end")
+        self.put(pad, "try:")
+        pad += 1
+        self.put(pad, "{i} = " + one_of(["0", "0", "0", "1", "-1", "-3", "2"]))
+        up = chance(0.75)
+        if up:
+            self.put(pad, "while {i} {one_of(["<", "<", "<", "<=", "!="])} {one_of([n, n, "len({b})", "5"])}:")
+        else:
+            self.put(pad, "{i} = {n}")
+            self.put(pad, "while {i} {one_of([">", ">=", ">"])} {one_of(["0", "0", "-1", "1"])}:")
+        end
+        pad += 1
+        self.put(pad, "if {i} > 60: break end")
+        place = when(): return one_of([i, i, i, "{i} + 1", "{i} - 1", "{n} - {i}", "0", "{t} % 3"]) end
+        repeat random.int(1, 4) times:
+            k = random.float()
+            if a is none or k < 0.12:
+                self.put(pad, "if {b}[{place()}] == {b}[{place()}]: {t} += 1 end")
+            elseif k < 0.4:
+                self.put(pad, "{t} += {a}[{place()}] % 1000")
+            elseif k < 0.6:
+                self.put(pad, "{a}[{place()}] = {t} + {self.number([i, n, t], 1)}")
+            elseif k < 0.68:
+                self.put(pad, "if len({a}) < 40: {a}.add({i}) end")
+            elseif k < 0.74:
+                self.put(pad, "if {t} % 5 == 1: {a}.pop() end")
+            elseif k < 0.8:
+                self.put(pad, "if {i} % {one_of([2, 3, 7])} == {random.int(0, 2)}: {t} += {i} * {random.int(-3, 9)} end")
+            elseif k < 0.86:
+                self.put(pad, "if {a}[{place()}] > {a}[{place()}]: {t} -= 1 else: {t} += {n} end")
+            elseif k < 0.92 and len(self.funcs) > 0:
+                self.put(pad, "{t} += {self.number([i, n], 1)} % 77")
+            elseif loop < 1:
+                self.scan(pad, names, loop + 1)
+            else:
+                self.put(pad, "if {t} > {self.number([i, n], 1)}: {one_of(["break", "{t} = 0"])} end")
+            end
+        end
+        sign = "-="
+        if up: sign = "+=" end
+        self.put(pad, "{i} {sign} {one_of(["1", "1", "1", "2", "3"])}")
+        self.put(pad - 1, "end")
+        e = self.name("e")
+        self.put(pad - 2, "catch {e}: print {e} end")
+        self.put(pad - 2, "print {t}")
+        return true
+    end
+
+    to cond(names, d = 0):
+        k = random.float()
+        if k < 0.7 or d > 1:
+            return "{self.number(names, 1)} {one_of(["<", ">", "<=", ">=", "==", "!="])} {self.number(names, 1)}"
+        end
+        if k < 0.8: return "not ({self.cond(names, d + 1)})" end
+        return "({self.cond(names, d + 1)} {one_of(["and", "or"])} {self.cond(names, d + 1)})"
+    end
+
+    # `fixed`: names that the block must not change.
+    to block(pad, names, d, loop, in_func, fixed):
+        repeat random.int(1, 4) times: self.statement(pad, names, d, loop, in_func, fixed) end
+    end
+
+    to statement(pad, names, d, loop, in_func, fixed):
+        if chance(0.22):
+            if len(self.boxes) == 0 or chance(0.15):
+                if d == 0 and not in_func:
+                    self.box(pad, names)
+                    return
+                end
+            elseif chance(0.3):
+                if self.scan(pad, names): return end
+            elseif chance(0.6):
+                e = self.name("e")
+                self.put(pad, "try:")
+                self.change(pad + 1, names)
+                self.put(pad, "catch {e}: print {e} end")
+                return
+            else:
+                self.change(pad, names)
+                return
+            end
+        end
+        k = random.float()
+        free = names.filter(when(n): return not n in fixed end)
+        if k < 0.2 or d > 3:
+            v = self.name("v")
+            if chance(0.5) and len(free) > 0: v = one_of(free) end
+            self.put(pad, "{v} = {self.number(names)}")
+            if not v in names: names.add(v) end
+        elseif k < 0.35 and len(free) > 0:
+            self.put(pad, "{one_of(free)} {one_of(["+=", "-=", "*="])} {self.number(names, 1)}")
+        elseif k < 0.5:
+            what = self.cond(names)
+            if chance(0.7): what = self.number(names) end
+            self.put(pad, "print {what}")
+        elseif k < 0.66:
+            self.put(pad, "if {self.cond(names)}:")
+            self.block(pad + 1, names.slice(0), d + 1, loop, in_func, fixed)
+            if chance(0.5):
+                self.put(pad, "else:")
+                self.block(pad + 1, names.slice(0), d + 1, loop, in_func, fixed)
+            end
+            self.put(pad, "end")
+        elseif k < 0.76:
+            v = self.name("i")
+            self.put(pad, one_of(["for each {v} in range({random.int(0, 6)}):", "for each {v} in range({random.int(-4, 2)}, {random.int(0, 5)}):"]))
+            self.block(pad + 1, with_one(names, v), d + 1, true, in_func, fixed)
+            self.put(pad, "end")
+        elseif k < 0.82:
+            v = self.name("w")
+            self.put(pad, "{v} = 0")
+            self.put(pad, "while {v} < {random.int(1, 6)}:")
+            self.put(pad + 1, "{v} += 1")
+            self.block(pad + 1, with_one(names, v), d + 1, true, in_func, with_one(fixed, v))
+            self.put(pad, "end")
+        elseif k < 0.86:
+            self.put(pad, "repeat {random.int(0, 4)} times:")
+            self.block(pad + 1, names.slice(0), d + 1, true, in_func, fixed)
+            self.put(pad, "end")
+        elseif k < 0.91:
+            self.put(pad, "try:")
+            self.block(pad + 1, names.slice(0), d + 1, loop, in_func, fixed)
+            if chance(0.3): self.put(pad + 1, "raise \"no\"") end
+            self.put(pad, "catch {self.name("e")}:")
+            self.put(pad + 1, "print \"caught\"")
+            self.block(pad + 1, names.slice(0), d + 1, loop, in_func, fixed)
+            self.put(pad, "end")
+        elseif k < 0.95 and loop:
+            self.put(pad, "if {self.cond(names)}: {one_of(["break", "continue"])} end")
+        elseif in_func:
+            self.put(pad, "if {self.cond(names)}: return {self.number(names)} end")
+        else:
+            self.put(pad, "assert {self.cond(names)} or true")
+        end
+    end
+
+    to function(globals_):
+        f = self.name("f")
+        ps = []
+        repeat random.int(1, 3) times: ps.add(self.name("p")) end
+        kind = random.float()
+        head = "when {f}({ps.join(", ")}):"
+        if kind < 0.2:
+            # recursion with an end
+            self.put(0, head)
+            self.put(1, "if {ps[0]} <= 0 or {ps[0]} > 20: return {self.number(ps)} end")
+            rest = ""
+            repeat len(ps) - 1 times: rest += ", {self.number(ps, 2)}" end
+            self.put(1, "return {f}({ps[0]} - {random.int(1, 2)}{rest}) {one_of(["+", "-", "*"])} {self.number(ps, 1)}")
+            self.put(0, "end")
+        elseif kind < 0.4:
+            # a function that keeps a variable
+            s = self.name("s")
+            step = self.name("f")
+            inner = with_one(ps, s)
+            self.put(0, "when {f}make({s}):")
+            self.put(1, "when {step}({ps.join(", ")}):")
+            self.put(2, "{s} = {self.number(inner)}")
+            self.put(2, "return {self.number(inner)}")
+            self.put(1, "end")
+            self.put(1, "return {step}")
+            self.put(0, "end")
+            self.put(0, "{f} = {f}make({self.number([])})")
+        elseif kind < 0.55:
+            a = self.name("x")
+            b = self.name("y")
+            o = self.name("o")
+            self.put(0, "model M{f}:")
+            self.put(1, a)
+            self.put(1, "{b} = {one_of(SMALL)}")
+            self.put(1, "when go(self, k): return self.{a} * k + self.{b} end")
+            self.put(0, "end")
+            self.put(0, head)
+            self.put(1, "{o} = M{f}({self.number(ps)})")
+            self.put(1, "{o}.{b} = {self.number(ps)}")
+            self.put(1, "return {o}.go({self.number(ps)})")
+            self.put(0, "end")
+        else:
+            self.put(0, head)
+            names = ps.slice(0)
+            for each g in globals_: names.add(g) end
+            self.block(1, names.slice(0), 1, false, true, globals_)
+            self.put(1, "return {self.number(names)}")
+            self.put(0, "end")
+        end
+        self.funcs.add([f, len(ps)])
+    end
+end
+
+to with_one(xs, x):
+    out = xs.slice(0)
+    out.add(x)
+    return out
+end
+
+to typed():
+    p = Typed()
+    names = []
+    repeat random.int(1, 3) times:
+        g = p.name("g")
+        p.put(0, "{g} = {p.number([])}")
+        names.add(g)
+    end
+    repeat random.int(1, 2) times: p.box(0, []) end
+    fixed = names.slice(0)
+    repeat random.int(1, 4) times: p.function(fixed) end
+    repeat random.int(3, 8) times: p.statement(0, names, 0, false, false, []) end
+    for each v in names.slice(0, 4): p.put(0, "print {v}") end
+    return p.lines.join("\n") + "\n"
+end
+
+# --- mixed: values of every kind meet every operator ---
+
+VALUES = ["0", "1", "7", "-3", "9223372036854775807", "-9223372036854775808", "0.5", "-0.0", "2.0", "179000000000000000000.0", "num(\"nan\")", "\"a\"", "\"\"", "none", "true", "[1]", "x", "y", "z"]
+MIXED_HEAD = "model M:
+    n = 0
+    when get(k):
+        return k
+    end
+    when bump(k):
+        self.n += 1
+        return g(k)
+    end
+end
+when f(a):
+    return a
+end
+when g(a):
+    if a < 1.5:
+        return f(a)
+    end
+    return a
+end
+x = 1
+y = 2.5
+z = 3
+xs = [1, 2, 3]
+o = M()
+"
+
+to mixed_expr():
+    if chance(0.5): return one_of(VALUES) end
+    return "{one_of(VALUES)} {one_of(["+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!="])} {one_of(VALUES)}"
+end
+
+to mixed_block(d):
+    p = pad_of(d + 1)
+    return many(random.int(1, 3), when(): return "{p}    {mixed_line(d + 1)}\n" end).join("")
+end
+
+to pad_of(n):
+    out = ""
+    repeat n times: out += "    " end
+    return out
+end
+
+to mixed_line(d):
+    most = 6
+    if d < 3: most = 16 end
+    r = random.int(0, most)
+    v = one_of(["x", "y", "z"])
+    p = pad_of(d + 1)
+    w = one_of(VALUES)
+    if r == 0: return "{v} = {mixed_expr()}" end
+    if r == 1: return "print {v}" end
+    if r == 2: return "xs.{one_of(["add({w})", "pop()", "reverse()", "clear()"])}" end
+    if r == 3: return "{v} = o.get({w})" end
+    if r == 4: return "{v} = f({mixed_expr()})" end
+    if r == 5: return "xs[{random.int(0, 3)}] = {w}" end
+    if r == 6: return "{v} = len(xs)" end
+    if r == 7: return "if {mixed_expr()}:\n{mixed_block(d)}{p}else:\n{mixed_block(d)}{p}end" end
+    if r == 8:
+        if d < 2: return "for each {v} in xs:\n{mixed_block(d)}{p}end" end
+        return "print xs"
+    end
+    if r == 9: return "try:\n{mixed_block(d)}{p}catch err:\n{p}    print err\n{p}end" end
+    if r == 10: return "repeat 3 times:\n{mixed_block(d)}{p}end" end
+    if r == 11: return "o.bump({w})" end
+    if r == 12: return "{v} = g({mixed_expr()})" end
+    if r == 13: return "for each i in range(3):\n{mixed_block(d)}{p}end" end
+    if r == 14: return "defer print {v}\n{p}{mixed_line(d + 1)}" end
+    if r == 15: return "raise \"err: \{{v}\}\"" end
+    return "{v} = comptime {random.int(0, 99)} {one_of(["+", "-", "*", "%"])} {random.int(1, 17)}"
+end
+
+to mixed():
+    body = many(20, when(): return "try:\n    {mixed_line(1)}\ncatch err:\n    print err\nend\n" end).join("")
+    return MIXED_HEAD + body + "print x\nprint y\nprint z\nprint xs\nprint o.n\n"
+end
+
+# --- loops: counting over globals, locals and constants ---
+
+NUMBERS = ["0", "1", "7", "-3", "100000", "9223372036854775807", "-9223372036854775808", "2.5"]
+
+to loop_value():
+    if chance(0.85): return one_of(NUMBERS) end
+    return one_of(["\"a\"", "\"\"", "none", "true", "[1]"])
+end
+
+to loop_line(pad):
+    v = one_of(["a", "b", "c"])
+    w = one_of(["a", "b", "c", "K"])
+    if chance(0.05): w = "q" end
+    op = one_of(["+", "-", "*", "%", "==", "<"])
+    return pad + one_of(["{v} = {w} {op} {loop_value()}", "{v} += 1", "{v} += {one_of(NUMBERS)}", "{v} = {w} + {one_of(["a", "b", "c", "K"])}",
+        "print {w} {op} {loop_value()}", "K += 1", "{v} = {loop_value()}", "if {w} < {loop_value()}:\n{pad}    print {w}\n{pad}end"])
+end
+
+to loops():
+    out = ["a", "b", "c"].map(when(v): return "{v} = {loop_value()}\n" end).join("") + "const K = {loop_value()}\n"
+    for each n in range(4):
+        body = many(random.int(2, 5), when(): return loop_line("            ") end).join("\n")
+        inner = "    i = 0\n    while i < 4:\n        i += 1\n        try:\n{body}\n        catch err:\n            print err\n        end\n    end\n"
+        if chance(0.5):
+            out += inner
+        else:
+            out += "when f{n}():\n    a = {loop_value()}\n    b = {loop_value()}\n{inner}end\nf{n}()\n"
+        end
+    end
+    out += "print a\nprint b\nprint c\n"
+    if chance(0.3): out += one_of(["print a % 0\n", "a += 9223372036854775807\n", "K += 1\n", "print q + 1\n"]) end
+    return out
+end
+
+# --- grammar: everything the language has, often broken ---
+
+ATOMS = ["1", "0", "-3", "2.5", "9223372036854775807", "true", "false", "none", "\"a\"", "\"\"", "\"b\"", "\"x\{a\}y\"", "\"\{a + 1\}\"", "\"\\n\\t\\\"\"", "a", "b", "xs", "m", "[1, 2]", "\{k: 1\}", "\{\}", "[]"]
+SIGNS = ["+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=", "and", "or", "in"]
+NOISE = ["(", ")", "[", "]", "\{", "\}", ":", ",", ".", "=", "+=", "end", "when", "if", "else", "for", "each", "in", "match", "->", "default", "model", "use", "const", "try", "catch", "not", "is", "none", "assert", "test", "#", "\"", "'", "\\", "1.", ".5", "1e5", "@", "$", "?", "é", "\t", "return", "break", "defer", "raise", "comptime", "needs", "fails", "provide", "example", "to", "at least", "times", "first of", "9223372036854775808"]
+
+to any_expr(d = 0):
+    if d > 3 or chance(0.45): return one_of(ATOMS) end
+    kind = random.int(0, 9)
+    a = any_expr(d + 1)
+    b = any_expr(d + 1)
+    if kind == 0: return "({a})" end
+    if kind == 1: return "({one_of(["-", "not "])}{a})" end
+    if kind == 2: return "{a}[{b}]" end
+    if kind == 3: return "{a}.{one_of(["len()", "x", "add(1)", "upper()", "map(f)"])}" end
+    if kind == 4:
+        if chance(0.3): return "f({a}, b: {b})" end
+        return "f({a})"
+    end
+    if kind == 5: return "[{a}, {b}]" end
+    if kind == 6: return "\{k: {a}, \"j\": {b}\}" end
+    if kind == 7: return "({a} is {one_of(["none", "not none"])})" end
+    if kind == 8:
+        if chance(0.2): return one_of(["comptime 9223372036854775807 + 1", "comptime 1 % 0", "comptime 1 + a"]) end
+        return "comptime {random.int(0, 99)} {one_of(["+", "-", "*", "%"])} {random.int(1, 20)}"
+    end
+    return "{a} {one_of(SIGNS)} {b}"
+end
+
+to any_block(d, pad): return many(random.int(1, 3), when(): return any_line(d + 1, pad + "    ") end).join("") end
+
+to clause(word, names):
+    if chance(0.6): return "" end
+    return " {word} \{{names.filter(when(n): return chance(0.3) end).join(", ")}\}"
+end
+
+to any_line(d, pad):
+    v = one_of(["a", "b", "c", "xs", "m"])
+    most = 22
+    if d > 2: most = 7 end
+    kind = random.int(0, most)
+    e = any_expr()
+    if (kind == 16 or kind == 21) and d > 0: kind = 0 end       # only at the top
+    if kind == 0: return "{pad}{v} = {e}\n" end
+    if kind == 1: return "{pad}{one_of(["print", "show"])} {e}\n" end
+    if kind == 2: return "{pad}{v} {one_of(["+=", "-=", "*=", "/="])} {e}\n" end
+    if kind == 3: return "{pad}{v}[{e}] = {any_expr()}\n" end
+    if kind == 4: return "{pad}{v}.field {one_of(["=", "+="])} {e}\n" end
+    if kind == 5: return "{pad}{e}\n" end
+    if kind == 6: return pad + one_of(["return {e}\n", "return {e}\n", "return\n"]) end
+    if kind == 7: return pad + one_of(["assert {e}\n", "assert {e}, {any_expr()}\n"]) end
+    if kind == 8:
+        out = "{pad}if {e}:\n{any_block(d, pad)}"
+        if chance(0.4): out += "{pad}elseif {any_expr()}:\n{any_block(d, pad)}" end
+        if chance(0.5): out += "{pad}else:\n{any_block(d, pad)}" end
+        return "{out}{pad}end\n"
+    end
+    if kind == 9:
+        jump = ""
+        if chance(0.3): jump = "{pad}    {one_of(["break", "continue"])}\n" end
+        head = one_of(["while {e}:", "repeat {e} times:", "for each {v} in {e}:"])
+        return "{pad}{head}\n{any_block(d, pad)}{jump}{pad}end\n"
+    end
+    if kind == 10:
+        clauses = clause("needs", ["fs", "io", "clock", "env", "rand", "dom"]) + clause("fails", ["bad", "worse"])
+        return "{pad}when {one_of(["f", "g", "h"])}({one_of(["", "p", "p, q", "p, q = {e}"])}){clauses}:\n{any_block(d, pad)}{pad}end\n"
+    end
+    if kind == 11:
+        method = "{pad}    when bump(p):\n{pad}        self.n += p\n{pad}    end\n"
+        return "{pad}model M{random.int(0, 2)}:\n{pad}    n = {e}\n{pad}    k\n{method}{pad}end\n"
+    end
+    if kind == 12: return "{pad}try:\n{any_block(d, pad)}{pad}catch err:\n{any_block(d, pad)}{pad}end\n" end
+    if kind == 13:
+        arms = many(random.int(1, 3), when(): return "{pad}    {one_of(ATOMS)} -> print {any_expr()}\n" end).join("")
+        return "{pad}match {e}:\n{arms}{pad}    default -> print 0\n{pad}end\n"
+    end
+    if kind == 14: return "{pad}const K{random.int(0, 2)} = {e}\n" end
+    if kind == 15: return "{pad}use {one_of(["math", "sys.fs", "json", "bit", "random"])}\n" end
+    if kind == 16: return "{pad}test \"t\"{clause("provide", ["fs", "clock"])}:\n{any_block(d, pad)}{pad}end\n" end
+    if kind == 17: return "{pad}{v} = when(p):\n{any_block(d, pad)}{pad}end\n" end
+    if kind == 18:
+        if chance(0.5): return "{pad}defer {one_of(["print", "show"])} {e}\n" end
+        return "{pad}defer:\n{pad}    print {e}\n{pad}    {v} = {any_expr()}\n{pad}end\n"
+    end
+    if kind == 19: return "{pad}raise {one_of(["\"bad: x\"", "\"bad: \{a\}\"", "a", "\"plain\""])}\n" end
+    if kind == 20:
+        name = one_of(["defer", "raise", "comptime", "example"])
+        return "{pad}{name} = {e}\n{pad}print {name}\n"
+    end
+    if kind == 21: return "{pad}example {one_of(["1 == 1", "not false", "[1, 2] == [1, 2]", "a == a", "true"])}\n" end
+    return "{pad}# note {e}\n"
+end
+
+# Changes a few places of a text.
+to damaged(source):
+    repeat random.int(1, 3) times:
+        at = random.int(0, len(source))
+        kind = random.int(0, 2)
+        if kind == 0:
+            source = source.slice(0, at) + one_of(NOISE) + source.slice(at)
+        elseif kind == 1:
+            source = source.slice(0, at) + source.slice(at + random.int(1, 6))
+        else:
+            lines = source.split("\n")
+            lines.remove(random.int(0, len(lines) - 1))
+            source = lines.join("\n")
+        end
+    end
+    return source
+end
+
+to grammar():
+    out = "a = 1\nb = 2\nxs = [1]\nm = \{k: 1\}\nwhen f(p, q = 1):\n    return p\nend\n"
+    guard = chance(0.5)         # goes on after an error
+    repeat random.int(1, 6) times:
+        if guard and chance(0.75):
+            out += "try:\n{any_line(1, "    ")}catch err:\n    print err\nend\n"
+        else:
+            out += any_line(0, "")
+        end
+    end
+    if chance(0.4): return damaged(out) end
+    return out
+end
+
+# --- running ---
+
+MAKERS = {typed: typed, mixed: mixed, loops: loops, grammar: grammar}
+KINDS = ["typed", "mixed", "loops", "grammar", "broken"]
+const FUEL = "200000"
+const USAGE = "usage: random-tests KRAVO [--count N] [--seed N] [--only typed|mixed|loops|grammar|broken] [--print]"
+
+model Options:
+    kravo = ""
+    vm = ""             # whose VM: another kravo, or this one
+    cache = ""
+    count = 300
+    seed = 1
+    only = none
+    show_them = false
+    part = 0            # this process takes every number that leaves this rest
+    parts = 0           # when it is divided by the number of processes; 0: it starts them
+end
+
+to stop(message):
+    sys.eprint(message)
+    sys.exit(2)
+end
+
+to read_options(args):
+    o = Options()
+    i = 0
+    while i is less than length of args:
+        arg = args[i]
+        value = args[i + 1] otherwise ""
+        i += 2
+        if arg is "--print":
+            o.show_them = true
+            i -= 1
+        else if arg is "--count": o.count = num(value)
+        else if arg is "--seed": o.seed = num(value)
+        else if arg is "--only": o.only = value
+        else if arg is "--vm": o.vm = fs.full_path(value)
+        else if arg is "--part": o.part = num(value)
+        else if arg is "--parts": o.parts = num(value)
+        else if o.kravo is "" and not arg.starts_with("-"):
+            o.kravo = fs.full_path(arg)
+            i -= 1
+        else: stop(USAGE) end
+    end
+    if o.kravo is "" and not o.show_them: stop(USAGE) end
+    if o.vm is "": o.vm = o.kravo end
+    if o.only is not none and not o.only is in KINDS: stop(USAGE) end
+    return o
+end
+
+to kind_of(o, number): return o.only otherwise KINDS[number % length of KINDS] end
+
+to program(o, number):
+    random.seed(number)
+    kind = kind_of(o, number)
+    if kind is "broken": return damaged(MAKERS[one_of(["typed", "mixed", "grammar"])]()) end
+    return MAKERS[kind]()
+end
+
+# What the command did, without the times that `show` prints.
+to did(o, words, command = none):
+    all = ["KRAVO_CACHE=" + o.cache, "timeout", "20", command otherwise o.kravo]
+    for each w in words: all.add(w) end
+    r = sys.run("env", all)
+    lines = r.output.split("\n").map(when(line):
+        if line.starts_with("[") and line.contains("ms] "): return "[time] " + line.split("ms] ").slice(1).join("ms] ") end
+        return line
+    end)
+    return {code: r.code, output: lines.join("\n"), error: r.error}
+end
+
+# "" or what is wrong with how the command ended, whatever it was given.
+to crash(r):
+    if r.code is 124: return "takes too long" end
+    if r.code is not 0 and r.code is not 1: return "crash: exit code {r.code}: {r.error.slice(0, 300)}" end
+    if r.error.contains("internal error"): return "internal error: {r.error.slice(0, 300)}" end
+    return ""
+end
+
+# {word, text}: "same", "refused", "endless", or "WRONG" with the reason.
+to try_out(o, source, file):
+    fs.write(file, source)
+    slow = did(o, ["run", "--fuel", FUEL, file], o.vm)
+    why = crash(slow)
+    if why is not "": return {word: "WRONG", text: "the VM: {why}"} end
+    if slow.error.contains("fuel"): return {word: "endless", text: ""} end
+    fast = did(o, ["run", file])
+    why = crash(fast)
+    if why is not "": return {word: "WRONG", text: "native: {why}"} end
+    if fast.error.contains("is not supported by the native compiler"): return {word: "refused", text: fast.error} end
+    if fast.code is not slow.code: return {word: "WRONG", text: "exit codes differ: native {fast.code}, VM {slow.code}\n{fast.error}{slow.error}"} end
+    if fast.output is not slow.output: return {word: "WRONG", text: "outputs differ{first_difference(fast.output, slow.output)}"} end
+    if fast.error is not slow.error: return {word: "WRONG", text: "errors differ{first_difference(fast.error, slow.error)}"} end
+    return {word: "same", text: ""}
+end
+
+to first_difference(a, b):
+    a = a.split("\n")
+    b = b.split("\n")
+    i = 0
+    while i is less than length of a and i is less than length of b and a[i] is b[i]: i += 1 end
+    return "\n  native {(a[i] otherwise "the end").slice(0, 200)}\n  VM     {(b[i] otherwise "the end").slice(0, 200)}"
+end
+
+# A file that something damaged: every command may refuse it, none may crash.
+to try_broken(o, source, file):
+    fs.write(file, source)
+    for each words in [["check", file], ["run", "--fuel", "2000", file], ["fmt", file], ["map", file], ["build", "--target", "gec", file, "-o", file + ".gec"]]:
+        why = crash(did(o, words))
+        if why is not "": return {word: "WRONG", text: "{words[0]}: {why}"} end
+    end
+    if fs.exists(file + ".gec"):
+        bytes = fs.read_bytes(file + ".gec")
+        fs.remove(file + ".gec")
+        repeat 3 times:
+            bad = bytes.slice(0)
+            repeat random.int(1, 4) times: bad[random.int(0, length of bad - 1)] = random.int(0, 255) end
+            if chance(0.2): bad = bad.slice(0, random.int(0, length of bad)) end
+            fs.write_bytes(file + ".bad.gec", bad)
+            why = crash(did(o, ["run", "--fuel", "2000", file + ".bad.gec"]))
+            if why is not "": return {word: "WRONG", text: "a damaged .gec file: {why}\n{bad}"} end
+        end
+    end
+    return {word: "same", text: ""}
+end
+
+# The program with as many lines taken out as possible while it still goes wrong in the
+# same way.
+to smaller(o, source, file, text, trial):
+    same_way = text.split(":")[0].split("\n")[0]
+    lines = source.split("\n")
+    size = math.max(math.floor(length of lines / 2.0), 1)
+    tries = 150
+    while tries is more than 0:
+        i = 0
+        found = false
+        while i is less than length of lines and tries is more than 0:
+            rest = lines.slice(0, i)
+            for each line in lines.slice(i + size): rest.add(line) end
+            tries -= 1
+            r = trial(o, rest.join("\n"), file)
+            if r.word is "WRONG" and r.text.starts_with(same_way):
+                lines = rest
+                found = true
+            else:
+                i += size
+            end
+        end
+        if not found:
+            if size is 1: break end
+            size = math.max(math.floor(size / 2.0), 1)
+        end
+    end
+    return lines.join("\n")
+end
+
+to one_part(o):
+    base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-random-{math.floor(sys.time_ms())}-{o.part}"
+    fs.mkdir(base)
+    o.cache = base + "/cache"
+    counts = {}
+    for each number from o.seed to o.seed + o.count - 1:
+        if number % o.parts is not o.part: continue end
+        source = program(o, number)
+        trial = try_out
+        if kind_of(o, number) is "broken": trial = try_broken end
+        r = trial(o, source, base + "/p.kv")
+        counts[r.word] = counts.get(r.word, 0) + 1
+        if r.word is "WRONG":
+            text = r.text
+            print "--- number {number}, {kind_of(o, number)}: {text}\n{smaller(o, source, base + "/p.kv", text, trial)}\n---"
+        end
+    end
+    sys.run("rm", ["-r", base])
+    for each word in counts: print "COUNT {word} {counts[word]}" end
+end
+
+to main():
+    o = read_options(sys.args())
+    if o.show_them:
+        for each number from o.seed to o.seed + o.count - 1: print "# number {number}, {kind_of(o, number)}\n{program(o, number)}" end
+        return
+    end
+    if o.parts is not 0:
+        one_part(o)
+        return
+    end
+    # As many processes as there are cores.
+    parts = kit.cores()
+    ids = []
+    for each part in range(parts):
+        words = sys.args()
+        for each w in ["--part", "{part}", "--parts", "{parts}"]: words.add(w) end
+        ids.add(sys.start(fs.full_path("/proc/self/exe"), words))
+    end
+    counts = {}
+    for each id in ids:
+        line = sys.receive(id)
+        while line is not none:
+            words = line.split(" ")
+            if words[0] is "COUNT": counts[words[1]] = counts.get(words[1], 0) + num(words[2]) else: print line end
+            line = sys.receive(id)
+        end
+        if sys.finish(id) is not 0: counts["WRONG"] = counts.get("WRONG", 0) + 1 end
+    end
+    print "{o.count} programs from number {o.seed}: {counts}"
+    if counts.has("WRONG"): sys.exit(1) end
+end
+
+main()

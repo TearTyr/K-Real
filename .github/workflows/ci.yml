@@ -162,6 +162,13 @@ jobs:
           ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run
           ./cli-tests ./kravo
 
+      - name: Tests that stand in the files of this repository
+        run: |
+          set -euo pipefail
+          for f in $(git grep -lE '^ *(test "|example )' -- '*.kv' ':!tests'); do
+            ./kravo test --allow-fs "$f" > out.txt || { echo "$f"; cat out.txt; exit 1; }
+          done
+
   test-and-bootstrap:
     needs: [ policy-and-lint ]
     strategy:

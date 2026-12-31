@@ -1,0 +1,45 @@
+# Whatever a program keeps too much of, it is an error that can be caught.
+# stress: no
+# needs: --max-memory 16
+when f0():
+    s = "abcdefgh"
+    while true: s = s + s end
+end
+when f1():
+    l = []
+    while true: l.add(1) end
+end
+when f2():
+    l = []
+    while true: l.add([1]) end
+end
+when f3():
+    l = []
+    while true: l.add(range(100000)) end
+end
+when f4():
+    m = {}
+    i = 0
+    while true:
+        m["key{i}"] = i
+        i += 1
+    end
+end
+when f5():
+    l = []
+    while true: l.add("a text that is too long to be stored inline {len(l)}") end
+end
+for each f in [f0, f1, f2, f3, f4, f5]:
+    try: f() catch e: print e end
+end
+
+caught = 0
+for each round in range(5):
+    l = []
+    try:
+        while true: l.add("a text that is too long to be stored inline {len(l)}") end
+    catch e:
+        caught += 1
+    end
+end
+print caught

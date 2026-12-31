@@ -1,0 +1,66 @@
+# `for each` goes over the list as it was when the loop began.
+use math
+for each op in ["add", "pop", "set", "clear", "remove", "reverse", "sort"]:
+    xs = [3, 1, 2]
+    seen = []
+    for each x in xs:
+        seen.add(x)
+        if op == "add":
+            xs.add(9)
+        elseif op == "pop" and len(xs) > 0:
+            xs.pop()
+        elseif op == "set":
+            xs[2] = 100
+        elseif op == "clear":
+            xs.clear()
+        elseif op == "remove" and len(xs) > 0:
+            xs.remove(0)
+        elseif op == "reverse":
+            xs.reverse()
+        elseif op == "sort":
+            xs.sort()
+        end
+    end
+    print "{op} {seen} {xs}"
+end
+
+many = []
+for each i in range(50):
+    many.add({ id: i, tag: "item #{i}" })
+end
+total = 0
+for each a in many:
+    many.clear()
+    for each j in range(2000):
+        junk = { n: j, s: "junk #{j}" }
+    end
+    total += a.id
+end
+print total
+
+ys = [1, 2, 3]
+count = 0
+for each a in ys:
+    for each b in ys:
+        ys.add(0)
+        count += 1
+        if b == 2:
+            break
+        end
+    end
+end
+print "{count} {len(ys)}"
+
+when boom(list):
+    for each v in list:
+        list.add(v)
+        assert v < 2, "stop"
+    end
+end
+zs = [1, 2, 3]
+try:
+    boom(zs)
+catch err:
+    print "caught"
+end
+print zs

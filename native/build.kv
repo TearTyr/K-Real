@@ -1,6 +1,6 @@
 # The native compiler: turns a Kravo program into an executable of its own.
 #
-#   kreal run --allow-fs native/build.kv -- app.kv -o app
+#   kravo run --allow-fs native/build.kv -- app.kv -o app
 #
 #   -o FILE            where to write (default: the program's name without .kv)
 #   --target NAME      x64 or arm64 (default: x64, or what this compiler itself runs on)
@@ -15,9 +15,9 @@
 #
 # The command people use is `kravo build` (cli/). This one is what the released
 # compiler builds first, and what the tests use. It compiles itself, and the result
-# needs neither kreal nor any other file:
+# needs no other file:
 #
-#   kreal run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
+#   kravo run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
 
 use sys
 use sys.fs
@@ -27,7 +27,7 @@ use "./ir.kv"
 use "./rawlower.kv"
 use "./rtfiles.kv"
 
-const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run]"
+const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB]"
 
 when fail(message):
     sys.eprint("native: {message}")
@@ -39,6 +39,7 @@ when main():
     out = none
     emit = "elf"
     flags = 0
+    memory = 0
     optimize = true
     check = false
     arch = rtfiles.HOST
@@ -47,12 +48,14 @@ when main():
     i = 0
     while i < len(args):
         a = args[i]
-        if (a == "-o" or a == "--target" or a == "--emit") and i + 1 < len(args):
+        if (a == "-o" or a == "--target" or a == "--emit" or a == "--max-memory") and i + 1 < len(args):
             i += 1
             if a == "-o":
                 out = args[i]
             elseif a == "--target":
                 arch = args[i]
+            elseif a == "--max-memory":
+                memory = num(args[i]) * 1048576
             else:
                 emit = args[i]
             end
@@ -83,7 +86,7 @@ when main():
     src = compile.read_source(path)
     if src.error is not none: fail(src.error) end
     m = none
-    try: m = compile.module_of(src.source, path, {arch: arch, flags: flags, optimize: optimize, check: check})
+    try: m = compile.module_of(src.source, path, {arch: arch, flags: flags, memory: memory, optimize: optimize, check: check})
     catch e:
         why = compile.plain(e)
         if why.starts_with(compile.REFUSED): fail("{path}: {why.slice(len(compile.REFUSED))}") end

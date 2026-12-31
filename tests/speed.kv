@@ -1,0 +1,117 @@
+# How long the programs in benchmarks/suite take, as executables.
+#
+#   ./kravo build tests/speed.kv -o speed --allow-fs --allow-env --allow-run
+#   ./speed ./kravo                                  the times
+#   ./speed ./kravo --limits benchmarks/limits.tsv   and exit code 1 if one takes too long
+#   ./speed ./kravo --old OTHER_KRAVO                against programs that another one makes
+#
+#   --runs N    so often each program runs (9); the number in the table is the median
+#
+# With two compilers their programs take turns, so that a change in the speed of the
+# machine hits both. What a program prints must be what stands beside it.
+use sys
+use sys.fs
+use math
+
+const SUITE = "benchmarks/suite"
+
+model Options:
+    kravo = ""
+    old = none
+    limits = none
+    runs = 9
+end
+
+to stop(message):
+    sys.eprint(message)
+    sys.exit(2)
+end
+
+to read_options(args):
+    o = Options()
+    i = 0
+    while i is less than length of args:
+        value = args[i + 1] otherwise ""
+        if args[i] is "--old": o.old = fs.full_path(value)
+        else if args[i] is "--limits": o.limits = value
+        else if args[i] is "--runs": o.runs = num(value)
+        else:
+            if o.kravo is not "" or args[i].starts_with("-"): stop("usage: speed KRAVO [--old KRAVO] [--limits FILE] [--runs N]") end
+            o.kravo = fs.full_path(args[i])
+            i -= 1
+        end
+        i += 2
+    end
+    if o.kravo is "": stop("usage: speed KRAVO [--old KRAVO] [--limits FILE] [--runs N]") end
+    return o
+end
+
+to made(kravo, path, out):
+    r = sys.run(kravo, ["build", path, "-o", out])
+    if r.code is not 0: stop("{path}: {r.error}") end
+    return out
+end
+
+# Milliseconds of one run.
+to once(program, want):
+    start = sys.monotonic_ms()
+    r = sys.run(program, [])
+    time = sys.monotonic_ms() - start
+    if r.output is not want: stop("{program} prints something else than what is stored") end
+    return time
+end
+
+to median(all):
+    all.sort()
+    return all[math.floor(length of all / 2.0)]
+end
+
+to shown(ms): return "{math.floor(ms * 10 + 0.5) / 10.0}" end
+
+to read_limits(path):
+    out = {}
+    if path is none: return out end
+    for each line in fs.read_lines(path):
+        parts = line.split("\t")
+        if not line.starts_with("#") and length of parts is 2: out[parts[0]] = num(parts[1]) end
+    end
+    return out
+end
+
+to main():
+    o = read_options(sys.args())
+    limits = read_limits(o.limits)
+    folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-speed-{math.floor(sys.time_ms())}"
+    fs.mkdir(folder)
+    slow = []
+    if o.old is none: print "| Program | ms |\n|---|---:|" else: print "| Program | Old ms | New ms | Change |\n|---|---:|---:|---:|" end
+    for each file in fs.list_dir(SUITE):
+        if not file.ends_with(".kv"): continue end
+        name = file.slice(0, -3)
+        path = "{SUITE}/{file}"
+        want = fs.read(path + ".out")
+        new = made(o.kravo, path, "{folder}/{name}")
+        mine = []
+        others = []
+        old = none
+        if o.old is not none: old = made(o.old, path, "{folder}/{name}-old") end
+        repeat o.runs times:
+            mine.add(once(new, want))
+            if old is not none: others.add(once(old, want)) end
+        end
+        ms = median(mine)
+        if old is none:
+            print "| {name} | {shown(ms)} |"
+        else:
+            before = median(others)
+            print "| {name} | {shown(before)} | {shown(ms)} | {shown((ms - before) / before * 100)}% |"
+        end
+        limit = limits.get(name)
+        if limit is not none and ms is more than limit: slow.add("{name}: {shown(ms)} ms, the limit is {limit}") end
+        if o.limits is not none and limit is none: slow.add("{name} has no limit in {o.limits}") end
+    end
+    sys.run("rm", ["-r", folder])
+    if slow is not empty: stop(slow.join("\n")) end
+end
+
+main()

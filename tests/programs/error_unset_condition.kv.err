@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 2:1 — Undefined variable 'nope'
+     2 | while nope < 300:
+       | ^
+  in <script> (line 2)

@@ -14,9 +14,6 @@ use "./vm.kv"
 # So many programs are kept; one more, and all of them are made again when needed.
 const MOST = 500
 
-# Flags of kreal that need a later step of docs/PLAN.md.
-LATER = {"--allow-py": 7}
-
 # {path, want, words, fuel}: what `run` and `test` get. `known` has the other flags of the
 # command, and collects those that are there.
 when options(args, known):
@@ -38,8 +35,6 @@ when options(args, known):
         elseif arg == "--fuel":
             i += 1
             fuel = build.whole_number(arg, args.slice(i, i + 1)[0] otherwise none)
-        elseif LATER.has(arg):
-            errors.stop(errors.io("'{arg}' is not ready yet (step {LATER[arg]} in docs/PLAN.md)"))
         elseif known.has(arg):
             known[arg] = true
         elseif not arg.starts_with("-") and path is none:

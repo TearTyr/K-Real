@@ -1,0 +1,25 @@
+exit 1
+RuntimeError at line 3:1 — Maximum call depth (10000) exceeded
+     3 |     return boom()
+       | ^
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  ... 9980 more calls ...
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in boom (line 3)
+  in <script> (line 5)

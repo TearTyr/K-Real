@@ -1,0 +1,283 @@
+# What becomes of the variables of a function: do they stay in it, are they passed on to
+# a call, or do they leave it?
+
+use "./tree.kv"
+
+model Var:
+    name
+    is_param = false
+    defined = false
+    changed = false
+    returned = false
+    stored = false          # in a list, a map, a field, ...
+    captured = false        # by a function inside
+    passed = false
+
+    # "stack": it stays. "borrow": it is passed to a call. "escape": it leaves.
+    when class():
+        if self.returned or self.stored or self.captured: return "escape" end
+        if self.passed: return "borrow" end
+        return "stack"
+    end
+end
+
+# The report for `kravo map --own`: every function and method, sorted.
+when report(stmts):
+    params = {}
+    for each s in stmts:
+        if s.kind == "Function": params[s.a] = s.b.map(when(p): return p[0] end) end
+    end
+    escapes = escaping(stmts, params)
+    all = []
+    for each s in stmts:
+        if s.kind == "Function":
+            all.add({name: s.a, vars: analyze(s, params, escapes)})
+        elseif s.kind == "Model":
+            for each m in s.c: all.add({name: "{s.a}.{m.a}", vars: analyze(m, params, escapes)}) end
+        end
+    end
+    lines = []
+    for each f in tree.sorted_by_name(all):
+        lines.add("fn {f.name}:\n")
+        names = f.vars.keys()
+        names.sort()
+        for each n in names:
+            v = f.vars[n]
+            line = "  {n}: {v.class()}"
+            if v.changed: line += " mut" end
+            if v.returned and not v.changed and not v.captured and not v.stored: line += " move" end
+            lines.add(line + "\n")
+        end
+    end
+    return lines.join("")
+end
+
+# Function -> for each parameter, may its value leave through it? Repeats until nothing
+# changes, because functions call each other.
+when escaping(stmts, params):
+    out = {}
+    for each name in params.keys(): out[name] = params[name].map(when(p): return false end) end
+    rounds = len(params) + 4
+    changed = true
+    while changed and rounds > 0:
+        rounds -= 1
+        changed = false
+        for each s in stmts:
+            if s.kind != "Function": continue end
+            vars = analyze(s, params, out)
+            known = out[s.a]
+            i = 0
+            for each p in s.b:
+                if i < len(known):
+                    if not known[i] and vars[p[0]].class() == "escape":
+                        known[i] = true
+                        changed = true
+                    end
+                end
+                i += 1
+            end
+        end
+    end
+    return out
+end
+
+when analyze(f, params, escapes):
+    w = Walker({}, params, escapes)
+    for each p in f.b:
+        v = w.define(p[0])
+        v.is_param = true
+        v.defined = true
+    end
+    w.block(f.c, false)
+    return w.vars
+end
+
+model Walker:
+    vars
+    params
+    escapes
+
+    when define(name):
+        if not self.vars.has(name): self.vars[name] = Var(name) end
+        return self.vars[name]
+    end
+
+    # The variable gets a value here.
+    when set(name, inner):
+        if inner: return end
+        v = self.define(name)
+        if v.defined: v.changed = true end
+        v.defined = true
+    end
+
+    # The variable that an expression is, or none.
+    when var(e):
+        if e.kind != "Var": return none end
+        return self.vars.get(e.a)
+    end
+
+    # The value is stored somewhere, or returned.
+    when store(e, returned):
+        if e.kind == "List" or e.kind == "Map":
+            for each p in tree.parts(e): self.store(p, false) end
+            return
+        end
+        v = self.var(e)
+        if v is none: return end
+        if returned: v.returned = true else: v.stored = true end
+    end
+
+    # `inner`: inside a function in the function.
+    when block(stmts, inner):
+        for each s in stmts: self.stmt(s, inner) end
+    end
+
+    when stmt(s, inner):
+        k = s.kind
+        if k == "Assign":
+            self.assign(s, inner)
+        elseif k == "Const":
+            self.set(s.a, inner)
+            self.expr(s.b, inner)
+        elseif k == "Return":
+            if s.a is not none:
+                self.store(s.a, true)
+                self.expr(s.a, inner)
+            end
+        elseif k == "If":
+            for each branch in s.a:
+                self.expr(branch[0], inner)
+                self.block(branch[1], inner)
+            end
+            if s.b is not none: self.block(s.b, inner) end
+        elseif k == "Match":
+            self.expr(s.a, inner)
+            for each arm in s.b:
+                self.expr(arm[0], inner)
+                self.stmt(arm[1], inner)
+            end
+            if s.c is not none: self.stmt(s.c, inner) end
+        elseif k == "ForEach":
+            self.set(s.a, inner)
+            self.expr(s.b, inner)
+            self.block(s.c, inner)
+        elseif k == "Function":
+            self.set(s.a, inner)
+            self.given(s.b, inner)
+            self.block(s.c, true)
+        elseif k == "Model":
+            self.set(s.a, inner)
+            self.given(s.b, inner)
+        elseif k == "Defer":
+            self.block(s.b, inner)
+            self.block(s.a, inner)
+        elseif k == "Try":
+            self.block(s.a, inner)
+            self.set(s.b, inner)
+            self.block(s.c, inner)
+        elseif k != "Test":
+            for each e in tree.expressions(s): self.expr(e, inner) end
+            for each b in tree.blocks(s): self.block(b, inner) end
+        end
+    end
+
+    when assign(s, inner):
+        t = s.b
+        if t.kind == "ToVar":
+            if inner:
+                v = self.vars.get(t.a)
+                if v is not none:
+                    v.captured = true
+                    v.changed = true
+                end
+            else:
+                self.set(t.a, false)
+                if s.a != "=": self.vars[t.a].changed = true end
+            end
+        else:
+            object = t.a
+            if t.kind == "ToField": object = t.b end
+            self.expr(object, inner)
+            if t.kind == "ToIndex": self.expr(t.b, inner) end
+            v = self.var(object)
+            if v is not none: v.changed = true end
+            self.store(s.c, false)
+        end
+        self.expr(s.c, inner)
+    end
+
+    # Default values live as long as what they belong to.
+    when given(pairs, inner):
+        for each d in tree.defaults(pairs):
+            self.store(d, false)
+            self.expr(d, inner)
+        end
+    end
+
+    when expr(e, inner):
+        k = e.kind
+        if k == "Var":
+            if inner:
+                v = self.vars.get(e.a)
+                if v is not none: v.captured = true end
+            end
+        elseif k == "List" or k == "Map":
+            for each p in tree.parts(e):
+                self.store(p, false)
+                self.expr(p, inner)
+            end
+        elseif k == "Lambda":
+            self.given(e.a, inner)
+            self.block(e.b, true)
+        elseif k == "Call":
+            self.call(e, inner)
+        elseif k == "MethodCall":
+            self.expr(e.a, inner)
+            if e.b == "add":
+                v = self.var(e.a)
+                if v is not none: v.changed = true end
+            end
+            for each arg in e.c:
+                v = self.var(arg)
+                if v is not none: v.passed = true end
+                if e.b == "add": self.store(arg, false) end
+                self.expr(arg, inner)
+            end
+        else:
+            for each p in tree.parts(e): self.expr(p, inner) end
+        end
+    end
+
+    when call(e, inner):
+        names = none
+        leaves = []
+        if e.a.kind == "Var":
+            v = self.vars.get(e.a.a)
+            own = false
+            if v is not none: own = v.is_param end
+            if not own and self.params.has(e.a.a):
+                names = self.params[e.a.a]
+                leaves = self.escapes[e.a.a]
+            end
+        end
+        self.expr(e.a, inner)
+        at = 0
+        for each arg in e.b:
+            v = self.var(arg[1])
+            if v is not none: v.passed = true end
+            if names is not none:
+                i = at
+                if arg[0] is none:
+                    at += 1
+                else:
+                    i = 0
+                    while i < len(names) and names[i] != arg[0]: i += 1 end
+                end
+                if i < len(leaves):
+                    if leaves[i]: self.store(arg[1], false) end
+                end
+            end
+            self.expr(arg[1], inner)
+        end
+    end
+end

@@ -45,10 +45,11 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 | The command: `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain` | `src/main.rs`, `project.rs`, `tools/fmt.kv` | `cli/*.kv` | **Done** |
 | Start other programs: `sys.run` | | `native/rt/sys.kv` | **Done** |
 | `run` without making a file first | `src/vm.rs`, `vm/fast.rs`, `fuse.rs` | `cli/run.kv` | **Done** |
-| `test`, `example`, `provide`, `--mutate` | `src/testkit.rs`, `provide.rs`, `mutate.rs` | the parser and `.gec` know them | Missing |
+| `test`, `example`, `provide` | `src/testkit.rs`, `provide.rs` | `cli/test.kv`, `bridge/testing.kv`, `native/rt/tests.kv` | **Done** |
+| `test --mutate` | `src/mutate.rs` | | Missing |
 | `check`, `map` | `src/lint.rs`, `needs.rs`, `ownership.rs`, `store.rs` | the parser reads the clauses | Missing |
 | `repl`, `--fuel`, running a `.gec` file, `dis` | `src/vm.rs`, `verify.rs`, `lib.rs` | | Missing |
-| `use py` | `src/pybridge.rs` | | Missing |
+| `use py` | `src/pybridge.rs`, `pybridge.py` | `bridge/py.kv`, `bridge/py.py` | **Done** |
 | Browser playground, `use web.dom` | `crates/kreal-wasm` | | Missing |
 | Windows programs | `kreal-windows-x86_64.exe` | | Missing |
 | 184 tests, CI, releases | `tests/*.rs`, Cargo | programs in `native/tests/` | Missing |
@@ -104,9 +105,12 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 **Done when** all `apps/`, `examples/` and `benchmarks/suite` print the same as the stored files, and starting a stored "hello" takes at most 5 ms.
 
-### 3. `kravo test`
+### 3. `kravo test` *(done 31 December 2026)*
 
 - `test` blocks and `example` lines, with a failing one not stopping the others; `--json`; `provide {fs, clock}` stand-ins.
+- The compiler puts a small program around the script (`around` in `native/compile.kv`). It runs the script, then each test as a function, then tells how they went (`bridge/testing.kv`). The result is kept and started as in step 2.
+- The stand-ins are part of the runtime (`native/rt/tests.kv`), and only of programs that run tests. `--mutate` waits for step 5.
+- Found on the way: a parameter with a default value that was given `none` counted as "never none", in every release so far. Fixed; `tests/programs/none_argument.kv`.
 
 **Done when** `kravo test` gives the reference's report on every file in the repository that has tests.
 
@@ -132,9 +136,10 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 **Done when** each of the 184 tests has a successor or a reason in the commit message.
 
-### 7. `use py`
+### 7. `use py` *(done 31 December 2026; the run in Termux is still open)*
 
-- The bridge starts `python3` and exchanges one JSON line each way. `src/pybridge.rs` is 76 lines; the native runtime needs a child process with pipes, and `--allow-py`.
+- `bridge/py.kv` stands for the module `py`: the compiler reads it where a program says `use py`. It starts one `python3` like the worker of a file in another language, and one JSON line goes each way. The flag is `--allow-py`, for `run`, `test` and `build`.
+- `KRAVO_PYTHON` picks the interpreter; `KREAL_PYTHON` still works. A float stays a float on its way to Python: the reference made an integer of `2.0`.
 
 **Done when** the cases of `tests/bridge_tests.rs` pass on Linux, and once in Termux.
 
@@ -198,7 +203,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | 3 (of step 0, the run on a phone is open) |
+| Current step | 4 (of step 0, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
@@ -715,7 +720,7 @@ Python has a massive ecosystem for data processing, automation, machine learning
 
 ## 9.1 What works
 
-`use py` starts `python3` as its own process and exchanges JSON lines: calls, objects, exceptions and timeouts, behind `--allow-py` and `needs {py}` ([PYTHON.md](PYTHON.md)). A separate process keeps Kravo small, keeps a Python crash away from it, and works with any virtual environment and with Termux. Part 1, step 7 brings it to native programs.
+`use py` starts `python3` as its own process and exchanges JSON lines: calls, objects, exceptions and timeouts, behind `--allow-py` and `needs {py}` ([PYTHON.md](PYTHON.md)). A separate process keeps Kravo small, keeps a Python crash away from it, and works with any virtual environment and with Termux.
 
 Python inside the Kravo process stays an option for later, as an add-on, if the process bridge proves too slow.
 

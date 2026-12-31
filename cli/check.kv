@@ -1,0 +1,69 @@
+# `kravo check`: compiles a program without keeping the result, then checks what it
+# promises (`needs`, `fails`) and what is wrong or strange in it.
+use sys
+use json
+use "../check/lint.kv"
+use "../check/needs.kv"
+use "../check/summary.kv"
+use "../compiler/codegen.kv"
+use "./errors.kv"
+use "./project.kv"
+
+when command(args):
+    path = none
+    as_json = false
+    for each arg in args:
+        if arg == "--json":
+            as_json = true
+        elseif not arg.starts_with("-") and path is none:
+            path = arg
+        else:
+            errors.stop(errors.io("Unexpected argument '{arg}'"))
+        end
+    end
+    if path is none: path = project.entry() end
+    fail = errors.stop
+    if as_json:
+        fail = when(message):
+            print errors.to_json(message, path)
+            sys.exit(1)
+        end
+    end
+    file = project.parse_file(path, fail)
+    problem = find_problem(file.stmts)
+    if problem.error is not none: fail(problem.error) end
+    if as_json:
+        found = summary.of_file(file.source, file.stmts)
+        print json.stringify({
+            body_hash: found.body_hash, caps: summary.cap_names(found.caps), iface_hash: found.iface_hash,
+            ok: true, path: path, source_hash: found.source_hash,
+            symbols: found.symbols.map(when(s): return {
+                body_hash: s.body_hash, caps: summary.cap_names(s.caps), iface_hash: s.iface_hash,
+                kind: s.kind, name: s.name, params: s.params
+            } end),
+            warnings: problem.warnings
+        })
+    else:
+        for each w in problem.warnings: sys.eprint("warning at line {w.line}: {w.code} — {w.message}") end
+        print "OK: {path}"
+    end
+end
+
+# {error, warnings}: the first error, or none, and all warnings.
+when find_problem(stmts):
+    compiled = codegen.compile_program(stmts)
+    if compiled.error is not none: return {error: compiled.error, warnings: []} end
+    try: needs.check(stmts)
+    catch e:
+        why = errors.plain(e)
+        if not why.starts_with("CompileError"): raise why end
+        return {error: why, warnings: []}
+    end
+    found = lint.check(stmts)
+    error = none
+    if len(found.errors) > 0:
+        first = found.errors[0]
+        error = "CompileError at line {first.line}:1 — {first.message} ({first.code})"
+    end
+    return {error: error, warnings: found.warnings}
+end

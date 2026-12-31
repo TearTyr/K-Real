@@ -1,0 +1,754 @@
+# Programs for `kravo check` and `kravo map`, and what they must print. tests/cli.kv runs them.
+#
+#   === a name       the program follows, it is in the file a.kv
+#   --- a command    what `kravo` prints for it follows; [1] after it is the exit code
+#
+# Release 0.5.0 of kreal wrote the answers. Never save what new code prints.
+=== use-before-set
+when f(c):
+    if c:
+        x = 1
+    end
+    return x
+end
+--- check [1]
+CompileError at line 5:1 — 'x' may be used before it is set (use-before-set)
+=== set on every path
+when f(c):
+    if c:
+        x = 1
+    else:
+        x = 2
+    end
+    return x
+end
+--- check
+OK: a.kv
+=== use-before-set, by itself
+when f():
+    a = a
+end
+--- check [1]
+CompileError at line 2:1 — 'a' may be used before it is set (use-before-set)
+=== use-before-set, a compound one
+when f():
+    a += 1
+end
+--- check [1]
+CompileError at line 2:1 — 'a' may be used before it is set (use-before-set)
+=== a parameter is set
+when f(a):
+    a += 1
+    return a
+end
+--- check
+OK: a.kv
+=== a global is no local
+g = 1
+when f():
+    return g
+end
+--- check
+OK: a.kv
+=== an earlier round of a loop may have set it
+when f(xs):
+    first = true
+    for each x in xs:
+        if first:
+            p = x
+            first = false
+        else:
+            print p
+        end
+    end
+end
+--- check
+OK: a.kv
+=== use-before-set after a loop
+when f(xs):
+    for each x in xs:
+        p = x
+    end
+    return p
+end
+--- check [1]
+CompileError at line 5:1 — 'p' may be used before it is set (use-before-set)
+=== use-before-set after try
+when f():
+    try:
+        x = num("1")
+    catch e:
+        print e
+    end
+    return x
+end
+--- check [1]
+CompileError at line 7:1 — 'x' may be used before it is set (use-before-set)
+=== try sets it on both paths
+when f():
+    try:
+        x = num("1")
+    catch e:
+        x = 0
+    end
+    return x
+end
+--- check
+OK: a.kv
+=== a path that returns needs no value
+when f(c):
+    if c:
+        x = 1
+    else:
+        return 0
+    end
+    return x
+end
+--- check
+OK: a.kv
+=== a function inside may set it any time
+when f():
+    set = when(): return x end
+    x = 1
+    return set()
+end
+--- check
+OK: a.kv
+=== use-before-set in a match
+when f(v):
+    match v:
+        1 -> x = 1
+        default -> print 2
+    end
+    return x
+end
+--- check [1]
+CompileError at line 6:1 — 'x' may be used before it is set (use-before-set)
+=== a match that always sets it
+when f(v):
+    match v:
+        1 -> x = 1
+        default -> x = 2
+    end
+    return x
+end
+--- check
+OK: a.kv
+=== dead-code
+when f():
+    return 1
+    print 2
+end
+--- check
+OK: a.kv
+warning at line 3: dead-code — Unreachable statement
+=== code after an if that may go on
+when f(c):
+    if c:
+        return 1
+    end
+    print 2
+end
+--- check
+OK: a.kv
+=== dead-code after a match
+when f(x):
+    match x:
+        1 -> return 10
+        default -> return 20
+    end
+    print 99
+end
+--- check
+OK: a.kv
+warning at line 6: dead-code — Unreachable statement
+=== a match that may go on
+when f(x):
+    match x:
+        1 -> return 10
+        default -> print 20
+    end
+    print 99
+end
+--- check
+OK: a.kv
+=== dead-code in a loop
+for each x in [1]:
+    break
+    print x
+end
+--- check
+OK: a.kv
+warning at line 3: dead-code — Unreachable statement
+=== unused-import
+use math
+print 1
+--- check
+OK: a.kv
+warning at line 1: unused-import — Import 'math' is never used
+=== a used import
+use math
+print math.sqrt(4)
+--- check
+OK: a.kv
+=== an import that is unused on purpose
+use "./other.kv" as _other
+print 1
+--- check
+OK: a.kv
+=== defer-raise
+when f():
+    defer raise "boom"
+    print 1
+end
+--- check
+OK: a.kv
+warning at line 2: defer-raise — 'defer' cleanup contains 'raise', which can hide an error
+=== a raise that stays in the cleanup
+when f():
+    defer:
+        try:
+            raise "x"
+        catch e:
+            print e
+        end
+    end
+    print 1
+end
+--- check
+OK: a.kv
+=== empty-test
+test "noop":
+    x = 1
+end
+--- check
+OK: a.kv
+warning at line 1: empty-test — Test 'noop' has no 'assert' or call
+=== a test that checks
+test "ok":
+    assert 1 == 1
+end
+--- check
+OK: a.kv
+=== a test that calls
+when f(): return 1 end
+test "ok":
+    x = [f()]
+end
+--- check
+OK: a.kv
+=== needs: a pure function
+when add(a, b) needs {}:
+    return a + b
+end
+print add(1, 2)
+--- check
+OK: a.kv
+=== needs: a file
+use sys.fs
+when load(p) needs {fs}:
+    return fs.read(p)
+end
+--- check
+OK: a.kv
+=== needs: printing
+when say(x) needs {io}:
+    print x
+end
+--- check
+OK: a.kv
+=== needs: a function for map
+when double(x) needs {}:
+    return x * 2
+end
+when all(xs) needs {}:
+    xs.add(1)
+    return xs.map(double)
+end
+--- check
+OK: a.kv
+=== no needs, no check
+use sys.fs
+print fs.exists(".")
+--- check
+OK: a.kv
+=== needs: a pure module
+use path
+when f(a, b) needs {}:
+    return path.join(a, b)
+end
+--- check
+OK: a.kv
+=== needs refuses a file that is not declared
+use sys.fs
+when f(x) needs {}:
+    return fs.read(x)
+end
+--- check [1]
+CompileError at line 3:0 — 'f' uses 'fs' but does not declare it in needs
+=== needs refuses printing that is not declared
+use sys.fs
+when f(x) needs {}:
+    print x
+end
+--- check [1]
+CompileError at line 3:0 — 'f' uses 'io' but does not declare it in needs
+=== needs refuses a call of a parameter
+use sys.fs
+when f(x) needs {}:
+    return x()
+end
+--- check [1]
+CompileError at line 3:0 — Cannot verify call to local 'x'
+=== needs refuses a call of a function without needs
+use sys.fs
+when f(x) needs {}:
+    return g(x)
+end
+when g(x):
+    return fs.read(x)
+end
+--- check [1]
+CompileError at line 3:0 — 'g' is called here, so it needs a needs {…} clause
+=== needs refuses a module as a value
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+m = fs
+--- check [1]
+CompileError at line 5:0 — A file using 'needs' or 'fails' cannot use 'fs' as a value
+=== needs refuses a host function as a value
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+r = fs.read
+--- check [1]
+CompileError at line 5:0 — A file using 'needs' or 'fails' cannot use 'fs' as a value
+=== needs refuses a function as a value
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+when g():
+    return 1
+end
+m = {}
+m["add"] = g
+--- check [1]
+CompileError at line 9:0 — A file using 'needs' or 'fails' cannot use 'g' as a value
+=== needs refuses input as a value
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+cb = input
+--- check [1]
+CompileError at line 5:0 — A file using 'needs' or 'fails' cannot use 'input' as a value
+=== needs refuses a parameter with the name of a module
+use sys.fs
+when f(x) needs {}:
+    return fs.read(x)
+end
+when g(fs):
+    return fs
+end
+--- check [1]
+CompileError at line 1:0 — A file using 'needs' or 'fails' cannot rebind 'fs'
+=== needs refuses a method without needs
+use sys.fs
+when f(x) needs {}:
+    return x.save()
+end
+model M:
+    when save():
+        return 1
+    end
+end
+--- check [1]
+CompileError at line 3:0 — Model method 'save' is called here, so it needs a needs {…} clause
+=== needs refuses a method as a value
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+model M:
+    when save():
+        return 1
+    end
+end
+s = M().save
+--- check [1]
+CompileError at line 10:0 — A file using 'needs' or 'fails' cannot use method 'save' as a value
+=== needs refuses an import
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+use "other.kv"
+--- check [1]
+CompileError at line 5:0 — A file using 'needs' or 'fails' cannot import other files
+=== needs refuses needs inside a block
+use sys.fs
+when f(x) needs {}:
+    return x
+end
+if true:
+    when g() needs {}:
+        return 1
+    end
+end
+--- check [1]
+CompileError at line 6:0 — 'needs' and 'fails' are only for top-level functions
+=== needs refuses an unknown word
+when f() needs {disk}:
+    return 1
+end
+--- check [1]
+CompileError at line 1:0 — Unknown capability 'disk'
+=== needs refuses a field that is computed
+when f() needs {}:
+    return 1
+end
+model M:
+    a = len("x")
+end
+--- check [1]
+CompileError at line 4:0 — A file using 'needs' or 'fails' allows only literal field defaults
+=== needs refuses a parameter that hides a function
+when g():
+    return 1
+end
+when f(xs) needs {}:
+    return xs.map(when(g): return g() end)
+end
+--- check [1]
+CompileError at line 5:0 — Cannot verify call to local 'g'
+=== needs: a lambda for map
+when g(x) needs {}:
+    return x + 1
+end
+when f(xs) needs {}:
+    return xs.map(when(v): return g(v) end)
+end
+--- check
+OK: a.kv
+=== needs: methods
+use sys.fs
+model Store:
+    path
+    when load() needs {fs} fails {missing}:
+        if not fs.exists(self.path):
+            raise "missing: gone"
+        end
+        return fs.read(self.path)
+    end
+end
+when read_it(s) needs {fs} fails {missing}:
+    return s.load()
+end
+--- check
+OK: a.kv
+=== needs refuses what a method needs
+use sys.fs
+model Store:
+    when load() needs {fs} fails {}:
+        return fs.read("a")
+    end
+end
+when read_it(s) needs {} fails {}:
+    return s.load()
+end
+--- check [1]
+CompileError at line 8:0 — 'read_it' uses 'fs' but does not declare it in needs
+=== needs refuses what one of two methods needs
+model A:
+    when go() needs {fs}:
+        return 1
+    end
+end
+model B:
+    when go() needs {io}:
+        print 2
+    end
+end
+when run(x) needs {fs}:
+    return x.go()
+end
+--- check [1]
+CompileError at line 12:0 — 'run' uses 'io' but does not declare it in needs
+=== needs refuses the body of a method
+model Bad:
+    when say() needs {}:
+        print 1
+    end
+end
+--- check [1]
+CompileError at line 3:0 — 'Bad.say' uses 'io' but does not declare it in needs
+=== fails: declared
+when f(x) fails {bad}:
+    raise "bad: {x}"
+end
+--- check
+OK: a.kv
+=== fails: passed on
+when f() fails {bad}:
+    raise "bad: no"
+end
+when g() fails {bad, worse}:
+    f()
+end
+--- check
+OK: a.kv
+=== fails: caught
+when f() fails {bad}:
+    raise "bad: no"
+end
+when g() fails {}:
+    try:
+        f()
+    catch e:
+        print e
+    end
+end
+--- check
+OK: a.kv
+=== fails refuses what is not declared
+when g() fails {}:
+    raise "bad: no"
+end
+--- check [1]
+CompileError at line 2:0 — 'g' raises 'bad' but does not declare it in fails
+=== fails refuses a text it cannot read
+when g(m) fails {bad}:
+    raise m
+end
+--- check [1]
+CompileError at line 2:0 — In a 'fails' function, raise text that starts with "tag:"
+=== fails refuses a text without a tag
+when g() fails {bad}:
+    raise "no tag"
+end
+--- check [1]
+CompileError at line 2:0 — In a 'fails' function, raise text that starts with "tag:"
+=== fails refuses what a call raises
+when f() fails {bad}:
+    raise "bad: no"
+end
+when g() fails {}:
+    f()
+end
+--- check [1]
+CompileError at line 5:0 — 'g' raises 'bad' but does not declare it in fails
+=== fails refuses a call in catch
+when f() fails {bad}:
+    raise "bad: no"
+end
+when g() fails {}:
+    try:
+        f()
+    catch e:
+        f()
+    end
+end
+--- check [1]
+CompileError at line 8:0 — 'g' raises 'bad' but does not declare it in fails
+=== fails refuses a call of a function without fails
+when h():
+    return 1
+end
+when g() fails {}:
+    h()
+end
+--- check [1]
+CompileError at line 5:0 — 'h' is called here, so it needs a fails {…} clause
+=== fails refuses a call of a parameter
+when g(cb) fails {}:
+    cb()
+end
+--- check [1]
+CompileError at line 2:0 — Cannot verify call to local 'cb'
+=== fails refuses a raise in defer
+when g() fails {}:
+    defer raise "bad: late"
+end
+--- check [1]
+CompileError at line 2:0 — 'g' raises 'bad' but does not declare it in fails
+=== a parse error
+print (
+--- check [1]
+ParseError at line 2:1 — Expected expression, found Eof
+--- check --json [1]
+{"col":1,"error":"Expected expression, found Eof","kind":"ParseError","line":2,"ok":false,"path":"a.kv"}
+=== an error of the compiler
+break
+--- check [1]
+CompileError at line 1:1 — 'break' used outside a loop
+--- check --json [1]
+{"col":1,"error":"'break' used outside a loop","kind":"CompileError","line":1,"ok":false,"path":"a.kv"}
+=== a finding as JSON
+use math
+when f():
+    return 1
+    print 2
+end
+--- check --json
+{"body_hash":"a47ebcf296bac343c1632afdc98b9996f1990685fd83e8ba88b256a50710f1da","caps":[],"iface_hash":"d052491dfc2a92bcee8af91541b9d6c07cd9a3874d051e67e558c7bad38636a0","ok":true,"path":"a.kv","source_hash":"1ed3ec283df16514ff11816e8e6a043621d91196c89c3cf5801507ee4376c8a1","symbols":[{"body_hash":"af2900eb7566d8cf2e20f40752f5f7f35e4798b9450e8c26cc0fce4a39728058","caps":[],"iface_hash":"d17d7e589a74b6aeafc7a2546ffc79c51279ebde0374741ec8e89d55b32410e1","kind":"fn","name":"f","params":[]}],"warnings":[{"code":"dead-code","line":4,"message":"Unreachable statement"},{"code":"unused-import","line":1,"message":"Import 'math' is never used"}]}
+=== an error found by a lint as JSON
+when f():
+    a = a
+end
+--- check --json [1]
+{"col":1,"error":"'a' may be used before it is set (use-before-set)","kind":"CompileError","line":2,"ok":false,"path":"a.kv"}
+=== what a file uses
+use sys
+use sys.fs
+use random
+use web.dom
+when run_all(p):
+    t = sys.time_ms()
+    e = sys.env("HOME")
+    r = random.int(1, 3)
+    dom.set_text("id", "ok")
+    return fs.read(p) + input("> ")
+end
+when shadowed(input):
+    fs = { read: when(): return 1 end }
+    return input + fs.read()
+end
+model Point:
+    x
+    y = 0
+    when move(dx, dy = 1): print fs.exists("a") end
+end
+const LIMIT = 3
+test "one":
+    assert LIMIT == 3
+end
+--- check --json
+{"body_hash":"ce2383323c3fa3230dc2655f211627678589e19af967759cba3ec454e518deb3","caps":["clock","dom","env","fs","io","rand"],"iface_hash":"39c4e3781e6ea9c29bd26cd77f597bf952554d4e6a3d45af02650ca67c299182","ok":true,"path":"a.kv","source_hash":"6d38bcde9bd60a17d29d74166d36b02c567d60416979b10584263d410457e5ba","symbols":[{"body_hash":"a9269ea8591cc05af892f745143b4ee703b887d9c3ccb81ec4c402d9decc2ea6","caps":[],"iface_hash":"8446b657719cb1f6af9cfaa9a32db726d413b3c2820ffac9c2b37d180ffbb744","kind":"const","name":"LIMIT","params":[]},{"body_hash":"f5b41490d550331dfd3720dde851ebfd028039c9b54eeb64437bc3a04b5af7e0","caps":["clock","dom","env","fs","io","rand"],"iface_hash":"972c55954dedb232275e99e8c9013fe7c2ccacf53cc3bffe956fe564c785524d","kind":"fn","name":"run_all","params":["p"]},{"body_hash":"817b02721bea90920eef2c17f5fcf586821420b762b6fbcb2bb1b8ddb8b47beb","caps":[],"iface_hash":"51703830e56f1df5518b94ca72d8cb4f4099c93a2ce451f8e5d6659d1a7331b7","kind":"fn","name":"shadowed","params":["input"]},{"body_hash":"37cc1fc6ce6b0bae81413e4642cd31add52abef1965af27e9720880813f7c9a4","caps":["fs"],"iface_hash":"1475f4ccf42da58c6a0a7bd683d9fdb109a0db184edc46aace1194e65557e0b3","kind":"model","name":"Point","params":["x","y"]},{"body_hash":"1f4640f191646175c3f6695781d85d40c11b4784ea18e5b693ee45b0decf975a","caps":[],"iface_hash":"d8a8cc528ed16ade99b0c20e4d7b89ef4bfe7528a52bfdec857aaaafb53b07bb","kind":"test","name":"one","params":[]}],"warnings":[]}
+--- map --sig
+const LIMIT
+fn run_all(p) [clock,dom,env,fs,io,rand]
+fn shadowed(input)
+model Point(x, y) [fs]
+test one
+--- map --caps
+run_all  needs ?  fails ?  uses {clock, dom, env, fs, io, rand}
+shadowed  needs ?  fails ?  uses {}
+=== a module without use
+print fs.read("x")
+--- check --json
+{"body_hash":"a05bec7647957eb0ccd3809ce070c0cac207bcb6b554e5a1f772b98947364844","caps":[],"iface_hash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","ok":true,"path":"a.kv","source_hash":"b86420da78f6f51aeb51abc17ff2fed0db8c2ed41ddf23ebfadba0a9ac70c810","symbols":[],"warnings":[]}
+=== declared and used
+use sys.fs
+when load(p) needs {fs} fails {}:
+    return fs.read(p)
+end
+when other():
+    print 1
+end
+--- map --caps
+load  needs {fs}  fails {}  uses {fs}
+other  needs ?  fails ?  uses {io}
+=== ownership
+when demo(p):
+    local = 1
+    acc = 0
+    acc += local
+    tmp = [1]
+    print len(tmp)
+    cap = 10
+    inc = when(): cap += 1 end
+    out = p + acc
+    return out
+end
+--- map --own
+fn demo:
+  acc: stack mut
+  cap: escape mut
+  inc: stack
+  local: stack
+  out: escape move
+  p: stack
+  tmp: borrow
+=== ownership: fields, places and lists
+when f(box, xs):
+    a = 1
+    b = 2
+    c = 3
+    d = 4
+    box.v = a
+    xs[0] = b
+    bag = [c]
+    print len(bag)
+    local = d + 1
+    return local
+end
+--- map --own
+fn f:
+  a: escape
+  b: escape
+  bag: borrow
+  box: stack mut
+  c: escape
+  d: stack
+  local: escape move
+  xs: stack mut
+=== ownership: default values
+when outer(d1, d2, d3):
+    when inner(a = d1):
+        return a
+    end
+    lam = when(b = d2):
+        return b
+    end
+    model Box:
+        v = d3
+    end
+    arg = 10
+    print len(arg)
+    res = 42
+    return res
+end
+--- map --own
+fn outer:
+  Box: stack
+  arg: borrow
+  d1: escape
+  d2: escape
+  d3: escape
+  inner: stack
+  lam: stack
+  res: escape move
+=== ownership: through calls
+when sink(x):
+    box = []
+    box.add(x)
+end
+when read_only(x):
+    return len(x)
+end
+when caller(keep, fwd, named, sh):
+    sink(fwd)
+    sink(x: named)
+    print read_only(keep)
+    bag = []
+    item = 42
+    bag.add(item)
+    return sh
+end
+--- map --own
+fn caller:
+  bag: stack mut
+  fwd: escape
+  item: escape
+  keep: borrow
+  named: escape
+  sh: escape move
+fn read_only:
+  x: borrow
+fn sink:
+  box: stack mut
+  x: escape

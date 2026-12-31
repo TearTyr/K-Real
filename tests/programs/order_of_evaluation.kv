@@ -1,0 +1,17 @@
+# The left side is read before a call on the right changes it.
+when run():
+    x = true
+    x = false or x
+    print x
+    n = 1
+    when bump():
+        n = 100
+        return 0
+    end
+    print n + bump()
+    a = 7
+    b = 2
+    a = b - a
+    print a
+end
+run()

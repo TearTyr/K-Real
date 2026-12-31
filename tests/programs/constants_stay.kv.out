@@ -1,0 +1,5 @@
+[line:3] Cannot reassign constant 'MAX'
+[line:4] Cannot reassign constant 'MAX'
+[line:6] Cannot reassign constant 'MAX'
+[line:10] Cannot reassign constant 'fs'
+[10, 1]

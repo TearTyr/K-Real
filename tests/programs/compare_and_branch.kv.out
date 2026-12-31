@@ -1,0 +1,10 @@
+low true
+mid false
+high false
+low true
+3
+true false lt le 
+false true le ge 
+false true gt ge 
+false false 
+3.0

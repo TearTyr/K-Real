@@ -1,0 +1,6 @@
+[-2.5, 0.0, -0.0, 1.0, 1, 1, 1.0]
+[-100.25, -1.5, 0.0, 2.5]
+["pre-", "pre-a", "pre-aaaaaaaa", "pre-aaaaaaaab", "pre-b", "pre-é"]
+[line:12] sort() requires all numbers or all text
+[line:13] Cannot sort list containing NaN
+sorted

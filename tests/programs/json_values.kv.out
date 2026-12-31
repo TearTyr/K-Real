@@ -1,0 +1,17 @@
+Kai
+2.5
+😀
+{"a":1,"b":[true,null]}
+[line:11] JSON nesting exceeds limit (64)
+[line:14] Cannot serialize circular list to JSON
+[line:15] Cannot serialize NaN or Infinity to JSON
+"a\"b\\c\n\té✓"
+plain|A😀|-42|150.0|none|true|false
+[line:24] Unexpected trailing data in JSON
+[line:24] Unescaped control character in JSON string
+[line:24] Invalid hex digit in JSON \u escape
+[line:24] Invalid Unicode surrogate in JSON
+[line:24] Invalid fraction in JSON number
+[line:24] Invalid exponent in JSON number
+1|2|32|43|45
+[line:44] 'json.parse' expected text, got int

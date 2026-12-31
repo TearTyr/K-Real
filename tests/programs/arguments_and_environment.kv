@@ -1,0 +1,8 @@
+# sys.args and sys.env.
+# needs: --allow-env
+use sys
+print sys.args()
+print sys.env("HOME")
+print sys.env("UNSET_KEY_OF_KRAVO")
+print sys.time_ms() > 1700000000000.0
+print sys.monotonic_ms() >= 0.0

@@ -5,10 +5,12 @@
 # It holds the whole compiler, so it can build itself: kravo build cli/kravo.kv
 use sys
 use "./build.kv"
+use "./check.kv"
 use "./doc.kv"
 use "./errors.kv"
 use "./fmt.kv"
 use "./look.kv"
+use "./map.kv"
 use "./project.kv"
 use "./repl.kv"
 use "./run.kv"
@@ -16,17 +18,17 @@ use "./test.kv" as tests
 
 const VERSION = "0.6.0-dev"         # as in kravo.toml
 
-# Commands that kreal has and this one does not yet, with their step in docs/PLAN.md.
-LATER = {"check": 4, "map": 4}
-
 const HELP = "
 Usage:
   kravo new [--template app|cli|lib] <dir>
   kravo init
-  kravo run [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--fuel N] [file.kv|file.gec] [-- args...]
-  kravo test [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--fuel N] [--json] [--mutate] [file.kv]
+  kravo run [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [file.kv|file.gec] [-- args...]
+  kravo test [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [--json] [--mutate] [file.kv]
   kravo repl [--allow-fs] [--allow-env] [--allow-run]
-  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--cache dir] [--changed] [--json] [file.kv] [-o out]
+  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--cache dir] [--changed] [--json] [file.kv] [-o out]
+  kravo check [--json] [file.kv]
+  kravo map --sig|--own|--caps <file.kv>
+  kravo map --diff <old.kv> <new.kv>
   kravo fmt [--write | --check] <file.kv>...
   kravo doc [file.kv] [-o out.md]
   kravo dis <file.kv|file.gec>
@@ -44,8 +46,11 @@ test runs the program and then its 'test' and 'example' lines.
 --mutate also changes one operator or true/false at a time and tells what no test notices.
 --fuel N stops after N calls and rounds of loops. With it, with --mutate, in the repl and
 from a .gec file a program runs in a small VM, slower than an executable.
-With no file, run, test, build and doc use 'entry' from kravo.toml, or main.kv.
-Not ready yet: check, map. Until then kreal, of release 0.5.0, has them.
+check finds errors without running the program: also a local that is read before it is set,
+and what 'needs' and 'fails' promise.
+map shows what a file has (--sig), what becomes of its variables (--own), what its functions
+use (--caps), and whether a new version uses more than the old one (--diff).
+With no file, run, test, check, build and doc use 'entry' from kravo.toml, or main.kv.
 "
 
 const GUIDE = "Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)
@@ -61,8 +66,8 @@ Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-
 Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
 CLI:     new(--template) init run(--fuel) test(--json|--mutate|--fuel) repl fmt
-         build(--target|--cache|--changed|--json) dis dump(--tokens|--ast) doc
-         clean doctor(--json) explain version help guide
+         build(--target|--cache|--changed|--json) check(--json) map(--sig|--own|--caps|--diff)
+         dis dump(--tokens|--ast) doc clean doctor(--json) explain version help guide
 "
 
 ENTRIES = [
@@ -114,6 +119,10 @@ when main(args):
         look.dis(rest)
     elseif word == "dump":
         look.dump(rest)
+    elseif word == "check":
+        check.command(rest)
+    elseif word == "map":
+        map.command(rest)
     elseif word == "build":
         build.command(rest)
     elseif word == "fmt":
@@ -136,8 +145,6 @@ when main(args):
         print "Kravo v{VERSION}"
     elseif word in ["help", "--help", "-h"]:
         sys.write("Kravo v{VERSION} — \"How you say it is how you code it.\"\n{HELP}")
-    elseif LATER.has(word):
-        errors.stop(errors.io("'kravo {word}' is not ready yet (step {LATER[word]} in docs/PLAN.md). Until then use 'kreal {word}' of release 0.5.0."))
     else:
         errors.stop(errors.io("Unknown command '{word}'. Run 'kravo help' for usage."))
     end

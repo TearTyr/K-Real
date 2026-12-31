@@ -1,0 +1,19 @@
+[line:7] Cannot apply '+' to int and text
+[line:8] Integer overflow in division
+[line:9] Integer overflow in modulo
+[line:10] Integer overflow in addition
+[line:11] Integer overflow in subtraction
+[line:12] Cannot compare text and int
+[line:13] Division by zero
+[line:14] Modulo by zero
+[line:15] Index 9 out of bounds for length 2
+[line:16] Cannot pop from empty list
+[line:17] Map has no key 'missing'
+[line:18] 'get' expected text, got int
+[line:19] replace() pattern cannot be empty
+[line:22] Shift amount must be 0 to 63
+[line:23] Shift amount must be 0 to 63
+[line:24] 'band' expected int, got text
+[line:26] Maximum callback depth (40) exceeded
+9000
+[line:33] Maximum call depth (10000) exceeded

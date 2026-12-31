@@ -1,0 +1,44 @@
+# json.parse and json.stringify, and what they refuse.
+use json
+data = json.parse("\{\"name\":\"Kai\",\"scores\":[1,2.5,true,null],\"emo\":\"\\uD83D\\uDE00\"\}")
+print data.name
+print data.scores[1]
+print data.emo
+print json.stringify({ a: 1, b: [true, none] })
+
+deep = ""
+repeat 80 times: deep = "[" + deep + "]" end
+try: json.parse(deep) catch e: print e end
+round = []
+round.add(round)
+try: json.stringify(round) catch e: print e end
+try: json.stringify(10.0 ^ 400) catch e: print e end
+print json.stringify("a\"b\\c\n\té✓")
+
+use json
+doc = json.parse("\{\"k\":\"plain\",\"u\":\"\\u0041\\uD83D\\uDE00\",\"n\":-42,\"f\":1.5e2,\"a\":[null,true,false]}")
+print "{doc.k}|{doc.u}|{doc.n}|{doc.f}|{doc.a[0]}|{doc.a[1]}|{doc.a[2]}"
+
+for each bad in ["123 trailing", "\"a\tb\"", "\"\\u12\"", "\"\\uD800\"", "1.", "1e"]:
+    try:
+        json.parse(bad)
+        print "read: {bad}"
+    catch e:
+        print e
+    end
+end
+
+use json
+lit = json.parse("\{\"a\":1}")
+inline = json.parse("\{\"k\":" + "2}")
+heap = "\{\"long\":\"" + "abcdefghijklmnopqrstuvwxyz012345" + "\"}"
+parsed = json.parse(heap)
+bad = "\{\"bad\":true," + "abcdefghijklmnopqrstuvwxyz012345}"
+try:
+    json.parse(bad)
+catch e:
+    assert e.contains("string key")
+end
+print "{lit.a}|{inline.k}|{len(parsed.long)}|{len(heap)}|{len(bad)}"
+
+try: json.parse(123) catch e: print e end

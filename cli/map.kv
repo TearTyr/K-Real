@@ -1,0 +1,48 @@
+# `kravo map`: what a file has to offer, what becomes of its variables, and what its
+# functions use of the computer.
+use sys
+use "../check/needs.kv"
+use "../check/ownership.kv"
+use "../check/summary.kv"
+use "./errors.kv"
+use "./project.kv"
+
+when command(args):
+    if len(args) > 0:
+        if args[0] == "--diff":
+            if len(args) != 3: errors.stop("Usage: kravo map --diff <old.kv> <new.kv>") end
+            difference(args[1], args[2])
+            return
+        end
+    end
+    good = false
+    if len(args) == 2: good = args[0] in ["--sig", "--own", "--caps"] end
+    if not good: errors.stop("Usage: kravo map --sig|--own|--caps <file.kv> | --diff <old.kv> <new.kv>") end
+    file = project.parse_file(args[1], errors.stop)
+    if args[0] == "--own":
+        sys.write(ownership.report(file.stmts))
+        return
+    end
+    found = summary.of_file(file.source, file.stmts)
+    if args[0] == "--caps":
+        sys.write(needs.report(file.stmts, found))
+        return
+    end
+    for each s in found.symbols:
+        line = "{s.kind} {s.name}"
+        if not s.kind in ["const", "test"]: line += "({s.params.join(", ")})" end
+        caps = summary.cap_names(s.caps)
+        if len(caps) > 0: line += " [{caps.join(",")}]" end
+        print line
+    end
+end
+
+when difference(old_path, new_path):
+    old = project.parse_file(old_path, errors.stop)
+    new = project.parse_file(new_path, errors.stop)
+    d = needs.difference(
+        old.stmts, summary.of_file(old.source, old.stmts), new.stmts, summary.of_file(new.source, new.stmts)
+    )
+    sys.write(d.text)
+    if d.widened: errors.stop("Capability surface widened") end
+end

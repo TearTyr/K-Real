@@ -1,0 +1,12 @@
+# A constant keeps its value, whatever tries to set it.
+const MAX = 10
+try: MAX = 20 catch e: print e end
+try: MAX += 1 catch e: print e end
+try:
+    for each MAX in [2]: print MAX end
+catch e: print e end
+const fs = 1
+try:
+    use sys.fs
+catch e: print e end
+print [MAX, fs]

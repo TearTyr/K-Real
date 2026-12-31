@@ -4,6 +4,8 @@ use sys.fs
 use json
 use path
 use "../bridge/build.kv" as workers
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
 use "../native/rtfiles.kv"
 use "./errors.kv"
 
@@ -52,9 +54,16 @@ test \"add handles negatives\":
 end
 "
 
-when read_file(file):
-    try: return fs.read(file)
-    catch e: errors.stop(errors.io("Could not read '{file}': {errors.reason(e)}")) end
+# {source, stmts}. `fail` tells what is wrong and ends the program.
+when parse_file(file, fail):
+    source = ""
+    try: source = fs.read(file)
+    catch e: fail(errors.io("Could not read '{file}': {errors.reason(e)}")) end
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: fail(lexed.error) end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none: fail(parsed.error) end
+    return {source: source, stmts: parsed.stmts}
 end
 
 when is_file(file): return fs.exists(file) and not fs.is_dir(file) end

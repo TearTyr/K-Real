@@ -1,0 +1,9 @@
+true
+true
+true
+0.0
+1.0
+10
+[line:16] math.floor result is out of int range
+[line:17] math.ceil result is out of int range
+[line:18] math.round result is out of int range
