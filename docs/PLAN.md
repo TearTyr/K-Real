@@ -314,7 +314,7 @@ What stands in the way of large programs, apart from speed:
 | Change one file and start again, a program of any size | 25 ms with 1,000 files and 191,000 lines, 32 ms with `--watch`; phone not measured | **50 ms** on a PC, 150 ms on a phone |
 | Nothing changed | 5 ms to know that, for the same program; 0.2 s for 1 GB | 10 ms, and 1 s for 1 GB |
 | "Hello", from nothing | 1.8 ms | 5 ms |
-| 1 GB of source from nothing, quick build | 86 s on 4 cores, 129 s on 2; at most 190 MB of memory for each process | **20 s on a PC with 16 cores** |
+| 1 GB of source from nothing, quick build | 62 s on 4 cores, 129 s on 2; at most 190 MB of memory for each process | **20 s on a PC with 16 cores** |
 | The `kravo` file | 4.7 MB, 0.7 MB with `--small` | under 1 MB |
 
 Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
@@ -417,7 +417,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 ### G6. Large programs *(done 31 December 2026)*
 
 - One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
-- `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 86 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
+- `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 62 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
 - The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time.
 - Nearly every program gets the quick build now: modules and imported files as values, `use` in a function, `use py`, files of languages that are not compiled, and models whose defaults are computed in a function. No program in the tests falls back to the usual build.
 - `kravo test` too: after a change in one of 1,000 files with a test each it takes 30 ms, and 1,700 ms with the usual build.
