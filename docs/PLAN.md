@@ -419,6 +419,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 - One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
 - `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 86 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
 - The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time.
+- Nearly every program gets the quick build now: modules and imported files as values, `use` in a function, `use py`, files of languages that are not compiled, and models whose defaults are computed in a function. No program in the tests falls back to the usual build.
 
 **Done when** a generated program of 1 GB builds with at most 1 GB per worker. Write the time into the table above, whatever it is.
 

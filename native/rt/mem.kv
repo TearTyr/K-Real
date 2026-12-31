@@ -537,7 +537,8 @@ when rt_mark_all(top):
         elseif k == K_CELL:
             LIVE[0] += 16
             top = rt_mark_range(p + 8, 1, top)
-        elseif k == K_WORDS:
+        elseif k == K_WORDS or k == K_MODEL_DEF:
+            # The model has defaults of its own (native/rt/kit.kv).
             LIVE[0] += 16 + p[1] * 8
             top = rt_mark_words(p + 16, p[1], top, heap, size, marks, epoch)
         else:

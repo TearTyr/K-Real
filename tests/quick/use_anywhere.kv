@@ -1,0 +1,34 @@
+# 'use' of a file in an if, a loop, a try and a closure, and its name for something else.
+when f(a):
+    if a: use "./lib/lib.kv" end
+    g = when(): return lib.A end
+    for each i in range(2):
+        use "./lib/part.kv" as p
+        print p.x + g()
+    end
+    lib = 5
+    return lib
+end
+print f(true)
+when h(c):
+    use "./lib/lib.kv" as l
+    use "./lib/part.kv" as p
+    total = 0
+    while total < 20: total += l.add(p.helper.val(), l.A) end
+    q = l
+    if c: q = p end
+    return [total, q.keys()]
+end
+print h(true)
+print h(false)
+when tries(a):
+    for each i in range(2):
+        use "./lib/lib.kv"
+        print lib.add(i, 1)
+    end
+    try:
+        use "./lib/lib.kv" as q
+        print q.A
+    catch e: print e end
+end
+tries(true)

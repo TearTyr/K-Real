@@ -1,0 +1,55 @@
+# Modules as values: in variables, lists, fields and arguments, and what they are not.
+use math
+use json
+use path
+use bit
+use sys.fs
+when try_it(f):
+    try: print f() catch e: print e end
+end
+ms = [math, json, path, bit, fs]
+for each m in ms:
+    print "{m} {type_of(m)}"
+    try_it(when(): return m.floor(2.5) end)
+    try_it(when(): return m.stringify([1, 2]) end)
+    try_it(when(): return m.join("a", "b") end)
+    try_it(when(): return m.shl(1, 4) end)
+    try_it(when(): return m.shl(1) end)
+    try_it(when(): return m.floor() end)
+    try_it(when(): return m.PI end)
+    try_it(when(): return m.E end)
+    try_it(when(): return m.TAU end)
+    try_it(when(): return m.clamp(5, 1, 3) end)
+    try_it(when(): return m.exists("/tmp") end)
+    try_it(when(): return m(3) end)
+    try_it(when(): return m[1] end)
+    try_it(when(): return m + 1 end)
+    try_it(when(): return len(m) end)
+    try_it(when(): return m is none end)
+end
+model Holder:
+    m
+    to use_it(x): return self.m.round(x) end
+end
+print Holder(math).use_it(2.6)
+print math == json
+print math is a module
+math_too = math
+print math_too.max(3, 4)
+x = {math: math}
+print x.math.min(3, 4)
+try: math.x = 5 catch e: print e end
+try: print math.x catch e: print e end
+m = math
+print m
+print type_of(m)
+print m.sqrt(16)
+print m.PI
+print m == math
+xs = [math, 1]
+print xs
+print text(math) + "!"
+when f(x): return x.floor(2.5) end
+print f(math)
+if math: print "yes" end
+print {a: math}

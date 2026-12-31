@@ -225,14 +225,8 @@ when make(source, input, want):
         if r.error is not none: return {bytes: none, error: r.error} end
         bytes = r.bytes
     else:
-        host = rtfiles.HOST
-        if host == "": host = target end
-        others = workers.Builder(target, host, when(name): return compile.other_file("adapters/{name}") end)
-        tools = {
-            full_path: when(p): return fs.full_path(p) end,
-            build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
-        }
-        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, tests: want.tests, small: want.small, read: read, tools: tools})
+        others = quick.builder(target)
+        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, tests: want.tests, small: want.small, read: read, tools: quick.tools(others)})
         catch e:
             why = compile.plain(e)
             if not why.starts_with(compile.REFUSED): raise why end
