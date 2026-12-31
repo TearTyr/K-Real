@@ -45,7 +45,8 @@ model File:
     place = 0           # in the finished program
     room = 0
     numbers = []        # of the files it imports
-    source = none       # its text, when that was read
+    source = none       # its text, as long as it is compiled
+    size = -1           # bytes of its text, when somebody has to look into it
     problem = none      # why it could not be compiled
     good = false        # its object was made or looked at just now
 end
@@ -287,17 +288,19 @@ end
 # may turn out not to belong to the program.
 when finish(f, main, opts):
     try:
+        f.source = fs.read(f.path)
         f.key = key_of(f.source, f.path == main, opts.arch)
         if kept_object(opts.objects, f, true) is none: keep_object(opts.objects, f, compile_file(f, f.path == main, opts.arch)) end
         f.good = true
     catch e: f.problem = compile.plain(e) end
+    f.source = none
 end
 
 # The same for many files. Large work is divided among copies of this program; each takes
 # the next file when it is done with one.
 when finish_all(list, main, opts):
     bytes = 0
-    for each f in list: bytes += len(f.source) end
+    for each f in list: bytes += f.size end
     n = opts.get("workers", 0)
     if n == 0: n = workers_for(bytes, len(list)) end
     if n > len(list): n = len(list) end
@@ -309,7 +312,7 @@ when finish_all(list, main, opts):
     order = []
     i = 0
     for each f in list:
-        order.add(len(f.source) * 65536 + i)
+        order.add(bit.shl(f.size, 32) + i)
         i += 1
     end
     order.sort()
@@ -358,7 +361,7 @@ when work(list, order, groups, queue, main, opts):
     while k >= 0:
         at = k * groups
         while at < (k + 1) * groups and at < len(order):
-            i = bit.band(order[at], 65535)
+            i = bit.band(order[at], 4294967295)
             f = list[i]
             finish(f, main, opts)
             if f.problem is not none:
@@ -407,14 +410,17 @@ model Maker:
         return path
     end
 
-    # The file as it is now. Its `source` is there if somebody has to look into it.
+    # The file as it is now. If somebody has to look into it, `uses` is what it seems to import.
+    # Its text does not stay: all of them together can be more than there is memory.
     when look_at(path):
         old = self.olds.get(path)
         if old is not none:
             if same_since(old, self.plan): return old end
         end
         f = File(path, kit.changed(path))
-        f.source = fs.read(path)
+        text = fs.read(path)
+        f.size = len(text)
+        f.uses = guess_uses(text)
         if old is not none:
             f.place = old.place
             f.room = old.room
@@ -435,13 +441,9 @@ model Maker:
                 i += 1
                 f = self.look_at(path)
                 self.files[path] = f
-                uses = f.uses
-                sure = f.source is none
-                if not sure:
-                    batch.add(f)
-                    uses = guess_uses(f.source)
-                end
-                for each spec in uses:
+                sure = f.size < 0
+                if not sure: batch.add(f) end
+                for each spec in f.uses:
                     if not sure and (spec == "" or foreign.is_library(spec) or foreign.is_foreign(spec) or spec.contains("\n")): continue end
                     to = self.find(path, spec)
                     if seen.has(to) or not sure and not fs.exists(to): continue end
@@ -452,7 +454,6 @@ model Maker:
             if len(batch) > 0: finish_all(batch, self.main, self.opts) end
             todo = []
             for each f in batch:
-                f.source = none
                 for each spec in f.uses:
                     to = self.find(f.path, spec)
                     if not seen.has(to):
@@ -626,6 +627,8 @@ when done(plan, changed): return {error: none, changed: changed, stamp: plan.sta
 when is_small(main, source, most):
     left = most
     todo = [main]
+    seen = {}
+    seen[main] = true
     i = 0
     while i < len(todo):
         path = todo[i]
@@ -642,7 +645,9 @@ when is_small(main, source, most):
         for each spec in guess_uses(source):
             if spec == "" or spec.contains("\n") or foreign.is_library(spec): continue end
             to = bundler.resolve_module_path(path, spec)
-            if fs.exists(to) and not to in todo: todo.add(to) end
+            if seen.has(to) or not fs.exists(to): continue end
+            seen[to] = true
+            todo.add(to)
         end
     end
     return true
@@ -663,6 +668,8 @@ end
 when guess_files(main, time):
     out = []
     todo = [main]
+    seen = {}
+    seen[main] = true
     i = 0
     while i < len(todo):
         path = todo[i]
@@ -675,7 +682,9 @@ when guess_files(main, time):
         for each spec in guess_uses(source):
             if spec == "" or spec.contains("\n") or foreign.is_library(spec): continue end
             to = bundler.resolve_module_path(path, spec)
-            if not to in todo: todo.add(to) end
+            if seen.has(to): continue end
+            seen[to] = true
+            todo.add(to)
         end
     end
     return out

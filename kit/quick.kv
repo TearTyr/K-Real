@@ -2448,6 +2448,7 @@ when compile(program, arch, source):
     part = 0
     fill = 0
     lines = []
+    line = 0
     texts = {}
     text_places = []
     text_values = []
@@ -2549,6 +2550,8 @@ when compile(program, arch, source):
         land(pending[i], pending[i + 1])
         i += 2
     end
+
+    line = 0
 
     # Tables. What they name can still ask for texts, which come last.
     table(6, n)

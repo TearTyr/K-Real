@@ -3,10 +3,13 @@
 # built from nothing.
 #
 #   ./kravo build tests/keep.kv -o keep-tests --allow-fs --allow-env --allow-run
-#   ./keep-tests ./kravo [--files 1000] [--functions 16] [--target arm64] [--speed]
+#   ./keep-tests ./kravo [--files 1000] [--functions 16] [--target arm64] [--speed] [--large MB]
 #
 #   --speed   also: how long a build takes with one worker and with all, after one change,
 #             and with none (docs/PLAN.md, G3, G5, G7)
+#   --large   only: builds a program of so many MB and runs it. Tells the time, and compares
+#             what the program prints with what it must. No process may need more than 1 GB
+#             of memory (docs/PLAN.md, G6). It takes ten times as much room on the disk
 use sys
 use sys.fs
 use kit
@@ -172,6 +175,88 @@ to all_changes(t):
     t.check("40 kept files damaged")
 end
 
+# What the function work{i}_{n} of the program gives.
+to work(n, a, b):
+    total = n
+    for each x in range(a % 5 + 1):
+        if x is more than b: total += x * (n + 1)
+        else if x is n % 4: total -= 1
+        else: total += 2 end
+    end
+    if length of "{total} of {a}" is at least 40: return length of "{total} of {a}" end
+    return total
+end
+
+# The most memory that a process has had, in MB, or 0 when it is gone.
+to most_memory(process):
+    try:
+        for each line in fs.read_lines("/proc/{process}/status"):
+            if line.starts_with("VmHWM:"): return math.floor(num(line.slice(6).replace("kB", "").trim()) / 1024) end
+        end
+    catch e: end
+    return 0
+end
+
+# Runs a command and looks at its memory, and that of its workers, 20 times a second.
+to watched(program, words):
+    start = sys.monotonic_ms()
+    process = kit.begin(program, words)
+    main = 0
+    worker = 0
+    code = -1
+    while code is less than 0:
+        kit.changes(-1, 50)
+        main = math.max(main, most_memory(process))
+        try:
+            for each w in fs.read("/proc/{process}/task/{process}/children").split(" "):
+                if w.trim() is not "": worker = math.max(worker, most_memory(w.trim())) end
+            end
+        catch e: end
+        code = kit.over(process, 0)
+    end
+    return {code: code, ms: sys.monotonic_ms() - start, main: main, worker: worker}
+end
+
+to large(t, more):
+    bytes = 0
+    lines = 0
+    want = 0
+    for each i in range(t.files):
+        s = t.source(i)
+        bytes += s.len()
+        lines += length of s.split("\n") - 1
+        want += i % 7 + i
+        for each n in range(t.functions): want += work(n, i + n, n % 3) end
+        fs.write(t.file(i), s)
+    end
+    fs.write("{t.folder}/main.kv", "use \"./src/part0.kv\"\nprint part0.sum()\n")
+    print "{t.files} files, {math.round(bytes / 1000000)} MB, {lines} lines"
+    # A file that changed just now is looked at again the next time.
+    kit.changes(-1, 100)
+    out = "{t.folder}/large.out"
+    most = 0
+    tell = when(what):
+        words = ["KRAVO_CACHE={t.folder}/kept", t.kravo, "build", "--quick", "--target", t.target, "{t.folder}/main.kv", "-o", out]
+        for each w in more: words.add(w) end
+        did = watched("env", words)
+        most = math.max(most, math.max(did.main, did.worker))
+        size = 0
+        if fs.exists(out): size = fs.size(out) end
+        print "{what}: exit {did.code}, {math.round(did.ms)} ms, at most {did.main} MB, a worker {did.worker} MB, program {math.round(size / 1000000)} MB"
+        return did.code
+    end
+    if tell("from nothing") is not 0: return false end
+    start = sys.monotonic_ms()
+    r = t.run(out)
+    print "it runs: exit {r.code}, {math.round(sys.monotonic_ms() - start)} ms, {r.output.trim()}, which must be {want}"
+    tell("nothing changed")
+    change(t.file(5), "total = 3\n", "total = 1003\n")
+    tell("one file changed")
+    again = t.run(out).output.trim()
+    print "it runs: {again}, which must be {want + 1000}"
+    return r.output.trim() is "{want}" and again is "{want + 1000}" and most is at most 1024
+end
+
 to median(xs):
     xs.sort()
     return xs[math.floor(length of xs / 2)]
@@ -213,6 +298,8 @@ to main(args):
     functions = 16
     target = "x64"
     fast = false
+    size = 0
+    more = []
     if sys.run("uname", ["-m"]).output.trim() is "aarch64": target = "arm64" end
     i = 0
     while i is less than length of args:
@@ -220,6 +307,8 @@ to main(args):
         if args[i] is "--files": files = num(value)
         else if args[i] is "--functions": functions = num(value)
         else if args[i] is "--target": target = value
+        else if args[i] is "--large": size = num(value)
+        else if args[i] is "--workers": more = ["--workers", value]
         else if args[i] is "--speed":
             fast = true
             i -= 1
@@ -230,12 +319,22 @@ to main(args):
         i += 2
     end
     if kravo is "" or files is less than 20:
-        sys.eprint("usage: keep-tests KRAVO [--files N, at least 20] [--functions N] [--target x64|arm64] [--speed]")
+        sys.eprint("usage: keep-tests KRAVO [--files N, at least 20] [--functions N] [--target x64|arm64] [--speed | --large MB]")
         sys.exit(2)
     end
     folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-keep-{math.floor(sys.time_ms())}"
     fs.mkdir(folder)
     t = Test(kravo, folder, files, functions, target)
+    if size is more than 0:
+        # Files of about 13 KB, unless --functions says otherwise.
+        if functions is 16: t.functions = 40 end
+        t.files = math.ceil(size * 1000000 / t.source(5000).len())
+        fs.mkdir("{folder}/src")
+        good = large(t, more)
+        sys.run("rm", ["-rf", folder])
+        if not good: sys.exit(1) end
+        return
+    end
     t.write_all()
     if fast: speed(t) else: all_changes(t) end
     sys.run("rm", ["-rf", folder])

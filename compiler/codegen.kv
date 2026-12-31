@@ -184,6 +184,7 @@ when new_program():
         const_ids: {},      # kind and value of the others -> index
         global_names: [],
         global_index: {},
+        exported: {},       # the names in `exports` of the file that is compiled now
         funcs: [],
         tests: [],
         entry_func: 0,
@@ -228,24 +229,13 @@ when ensure_scoped_global(prog, scope_id, name, line = 0):
     return ensure_global(prog, "mod#{scope_id}.{name}", line)
 end
 
-when has_export(exports, name):
-    i = 0
-    n = len(exports)
-    while i < n:
-        if exports[i].name == name:
-            return true
-        end
-        i += 1
-    end
-    return false
-end
-
 when ensure_top_slot(prog, scope_id, name, exports):
     res = ensure_scoped_global(prog, scope_id, name)
     if res.error is not none:
         return res
     end
-    if not has_export(exports, name):
+    if not prog.exported.has(name):
+        prog.exported[name] = true
         exports.add({name: name, slot: res.slot})
     end
     return res
@@ -2035,7 +2025,7 @@ model FnCompiler:
 
     # `out = name(value)` with the built-in itself.
     when emit_builtin(name, value, out, line):
-        if self.scope_id == 0 and has_export(self.exports, name):
+        if self.scope_id == 0 and self.prog.exported.has(name):
             why = "This line needs the built-in '{name}', so give your own '{name}' another name"
             self.fail(why, line)
             return
@@ -2401,6 +2391,7 @@ model FnCompiler:
 end
 
 when compile_entry(stmts, prog, scope_id, return_last_expr, exports):
+    prog.exported = {}
     err = collect_top_level_globals(stmts, prog, scope_id, exports)
     if err is not none:
         return {func_id: 0, error: err}

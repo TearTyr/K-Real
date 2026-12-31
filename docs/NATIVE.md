@@ -81,6 +81,9 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   some space to grow. An object finds its state (constants, globals, function objects) at a fixed
   distance after its code, and has no address in it that must be patched. Only the index
   (`native/rt/kit.kv` describes its words) says where objects are and which imports which.
+- **Banks:** in memory an object's state lies 1 GB after its code. So the area is loaded in banks:
+  the first GB of it, room for its state, the next GB, and so on, up to 32. Each has two program headers,
+  and no object crosses from one to the next. The index holds addresses as they are in memory.
 - **Kept objects** lie in `~/.cache/kravo/objects`, named after the SHA-256 of the compiler, the machine
   and the text. The last word is a sum over all others; a damaged one is made again. A **plan** for
   each program tells its files, when each was changed last, and where its object is.
@@ -94,7 +97,8 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   changed while it runs, so there it is always written anew.
 - **Workers** are copies of the compiler (`kit.copy`). They take files from a queue, the largest first,
   and write the objects; one for each 100 KB of source, at most one for each core, and at most one
-  for each 300 MB of free memory.
+  for each 300 MB of free memory. Each reads its files itself. The process that directs them reads a
+  text only to see what it seems to import, and keeps some 2 KB for each file.
 - `kravo run` changes a copy and moves it into its place, since somebody may start the program at the same
   time. `--watch` waits for the system to tell of a change (inotify), and looks at the times four times a
   second where it cannot.
@@ -117,6 +121,19 @@ Measured on x86-64 with four cores, a program of 1,000 files with 191,000 lines 
 | one file changed | 13 |
 | nothing changed | 5 |
 | `kravo run --watch`, from saving to the first line it prints | 32 |
+
+And large ones, of files of 13 KB (`./keep-tests ./kravo --large 1000`). The cores had other work too:
+
+| Source | Lines | Workers | From nothing | One file changed | Nothing changed | Most memory: main process, worker | Program |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 MB, 7,439 files | 3,384,743 | 2 | 9.5 s | 0.1 s | 0.05 s | 31 MB, 19 MB | 458 MB |
+| 1,011 MB, 74,389 files | 33,846,993 | 2 | 129 s | 0.9 s | 0.2 s | 190 MB, 134 MB | 4,577 MB |
+| the same | | 4 | 86 s | 0.8 s | 0.2 s | 174 MB, 134 MB | |
+
+- Such a program is 4.5 times as large as its source, and the kept objects take the same room again.
+- A single file needs about 100 MB of memory for each MB of its text, so files of up to 9 MB stay
+  under 1 GB. The language itself allows 65,535 constants and as many global names in a file.
+- What does not fit is refused: a program with more than 32 GB of objects gets the usual build.
 
 ### Small files
 

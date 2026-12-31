@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Building is instant now ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)). Next: large programs (G6), and finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
+> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Building is instant now ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)). Large programs too (G6). Next: smaller files (G8), and finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0, which was written in Rust. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -183,7 +183,7 @@ So Kravo is independent of Rust on Linux; the phone is still to be tried. Checke
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G6 (of steps 0 and 7, the run on a phone is open) |
+| Current step | G8 (of steps 0 and 7, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -312,9 +312,9 @@ What stands in the way of large programs, apart from speed:
 | | Today | Goal |
 |---|---:|---:|
 | Change one file and start again, a program of any size | 25 ms with 1,000 files and 191,000 lines, 32 ms with `--watch`; phone not measured | **50 ms** on a PC, 150 ms on a phone |
-| Nothing changed | 5 ms to know that, for the same program | 10 ms, and 1 s for 1 GB |
+| Nothing changed | 5 ms to know that, for the same program; 0.2 s for 1 GB | 10 ms, and 1 s for 1 GB |
 | "Hello", from nothing | 1.8 ms | 5 ms |
-| 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
+| 1 GB of source from nothing, quick build | 86 s on 4 cores, 129 s on 2; at most 190 MB of memory for each process | **20 s on a PC with 16 cores** |
 | The `kravo` file | 4.7 MB, 0.7 MB with `--small` | under 1 MB |
 
 Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
@@ -414,9 +414,11 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 **Done when** four cores are at least three times as fast as one on the 3.6 MB program.
 
-### G6. Large programs
+### G6. Large programs *(done 31 December 2026)*
 
 - One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
+- `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 86 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
+- The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time.
 
 **Done when** a generated program of 1 GB builds with at most 1 GB per worker. Write the time into the table above, whatever it is.
 
@@ -453,7 +455,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1, G2 and steps 1 to 9 of Part 1 are done. So is [KIT](#kit-kept-in-time): G3, G4, G5 and G7. Next: G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
+G1, G2 and steps 1 to 9 of Part 1 are done. So is [KIT](#kit-kept-in-time): G3 to G7. Next: B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 

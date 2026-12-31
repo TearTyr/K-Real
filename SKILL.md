@@ -279,7 +279,7 @@ Pick by what changed. Independent ones can run side by side.
 | `compiler/`, `native/` | `bash scripts/build.sh`, then `./programs --build "./k2 --check" --strict`, the same with `--build ./k2 --stress` (collects memory at every allocation), `./random-tests ./kravo --count 1000` and `./kravo run --allow-fs tests/compiler.kv` |
 | the compiler's own output | `./k2 native/build.kv -o k3 --allow-fs; ./k3 native/build.kv -o k4 --allow-fs; cmp k3 k4` must find no difference |
 | `cli/`, `check/`, the parser, the library, this page | `./cli-tests ./kravo`, or one part with `--only GROUP` |
-| `kit/`, `compiler/`, `native/rt/` | `./programs --build "./kravo build --quick" --strict`, the same with `--stress` and with `--target arm64`, `./random-tests ./kravo --quick --count 1000`, `./keep-tests ./kravo` |
+| `kit/`, `compiler/`, `native/rt/` | `./programs --build "./kravo build --quick" --strict`, the same with `--stress` and with `--target arm64`, `./random-tests ./kravo --quick --count 1000`, `./keep-tests ./kravo`, and `./keep-tests ./kravo --large 250` when the layout changed |
 | `vm/` | `./random-tests ./kravo --count 1000` and `./cli-tests ./kravo` |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
 | speed of programs | `./speed ./kravo --old OLD_KRAVO` ([how](docs/BENCHMARKS.md)); drop the change if the gain is within the noise |
