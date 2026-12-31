@@ -360,7 +360,9 @@ when rt_collect():
     PAGE_FROM[0] = 1
     RUN_FROM[0] = 1
     FRESH[0] = 0
+    # The next one comes when twice as much as is live was handed out, in a large heap 64 MB more than is live.
     limit = LIVE[0]
+    if limit < 67108864: limit += limit else: limit += 67108864 end
     if limit < MIN_LIMIT: limit = MIN_LIMIT end
     if limit > MEMORY[0]: limit = MEMORY[0] end
     LIMIT[0] = limit
@@ -411,6 +413,7 @@ end
 
 # Marks an object unless it is marked already or not in the heap. `top` is the end
 # of the mark stack; the new end is returned. w is an object, 0, or outside the heap.
+# Counts what is alive in LIVE, but for large blocks: `rt_sweep_large` does that.
 when rt_mark(w, top, heap, size, marks, epoch):
     at = w - heap
     if not raw.ult(at, size): return top end
@@ -419,15 +422,17 @@ when rt_mark(w, top, heap, size, marks, epoch):
     raw.store8(at, 0, epoch)
     k = raw.band(w[0], 255)
     if k == K_TEXT:
-        LIVE[0] += 64 + w[1]
         own = w[5]
         if own != 0:
-            LIVE[0] -= w[1]
+            LIVE[0] += 64
             at = marks + raw.shr(own - heap, 4)
             if raw.load8(at, 0) != epoch:
                 raw.store8(at, 0, epoch)
-                LIVE[0] += own[1]
+                n = raw.shr(own[0], 32)
+                if n <= SMALL_MAX: LIVE[0] += n end
             end
+        elseif w[1] <= SMALL_MAX:
+            LIVE[0] += 64 + w[1]
         end
         return top
     end
@@ -539,10 +544,12 @@ when rt_mark_all(top):
             top = rt_mark_range(p + 8, 1, top)
         elseif k == K_WORDS or k == K_MODEL_DEF:
             # The model has defaults of its own (native/rt/kit.kv).
-            LIVE[0] += 16 + p[1] * 8
+            if p[1] * 8 < SMALL_MAX: LIVE[0] += 16 + p[1] * 8 end
             top = rt_mark_words(p + 16, p[1], top, heap, size, marks, epoch)
+        elseif k == K_BUF:
+            if raw.ult(p[1], SMALL_MAX): LIVE[0] += 16 + p[1] end
         else:
-            LIVE[0] += 16 + p[1]
+            LIVE[0] += 16
         end
     end
 end
