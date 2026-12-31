@@ -1,0 +1,18 @@
+# The same seed gives the same numbers; more of `math`.
+use random
+use math
+random.seed(123)
+a = random.int(1, 100)
+b = random.float()
+random.seed(123)
+print a == random.int(1, 100)
+print b == random.float()
+print math.E > 2.7
+print math.sin(0)
+print math.cos(0)
+print math.clamp(12, 0, 10)
+
+nan = (-1.0) ^ 0.5
+try: math.floor(nan) catch e: print e end
+try: math.ceil(nan) catch e: print e end
+try: math.round(nan) catch e: print e end

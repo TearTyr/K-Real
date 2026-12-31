@@ -1,0 +1,24 @@
+# `print` is raw, `show` tells the time, line, depth and type.
+customers = []
+next_ticket = 1
+
+when issue_ticket(customer):
+    ticket = {
+        id: next_ticket,
+        owner: customer,
+        status: "open"
+    }
+    customers.add(ticket)
+    next_ticket += 1
+
+    print "Ticket #{ticket.id} issued to {customer}"
+    show ticket
+    return ticket
+end
+
+issue_ticket("Kai")
+issue_ticket("Mira")
+print len(customers)
+
+print "hello"
+show "hello"

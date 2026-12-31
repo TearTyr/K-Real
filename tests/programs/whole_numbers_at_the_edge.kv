@@ -1,0 +1,149 @@
+# Loops, calls and remainders of whole numbers at the edges of their range.
+when nested(n):
+    acc = 0
+    if n > 3:
+        acc = 100
+    end
+    for each i in range(n):
+        for each j in range(i):
+            acc += j
+        end
+        for each k in range(2):
+            acc += k
+        end
+    end
+    for each m in range(n):
+        acc += m
+    end
+    return acc
+end
+for each n in [0, 1, 3, 4, 9]: print nested(n) end
+when steps(n):
+    acc = 0
+    for each i in range(n):
+        if i % 3 == 0:
+            acc += i
+        else:
+            acc -= 1
+        end
+    end
+    for each j in range(1, 5):
+        if j == 2:
+            continue
+        end
+        acc += j
+    end
+    return acc
+end
+print [steps(10), steps(0)]
+when total(n):
+    t = 0
+    for each i in range(n):
+        t += i
+    end
+    return t
+end
+print [total(10), total(-3)]
+try: total(1000001) catch e: print e end
+when by(d):
+    return -9223372036854775807 / d
+end
+try: by(0) catch e: print e end
+when back(n):
+    return (n - 1) / -1
+end
+try: back(-9223372036854775807) catch e: print e end
+when rest(n):
+    return n % 3
+end
+print [rest(-7), rest(-9223372036854775807 - 1)]
+when unused(n):
+    unused_value = n / 0
+    return n
+end
+try: unused(1) catch e: print e end
+when calc(x):
+    a = 2 + 3 * 4
+    b = x + a
+    c = a + x
+    dead = 99 * 100
+    if true:
+        return b + c
+    else:
+        return dead
+    end
+end
+print [calc(5), calc(-10), calc(0), calc(42)]
+when same_word(n): return [n is none, (n > 0) == n, n > 0, n * 1.5] end
+print same_word(0)
+when compute(a, b):
+    x = a + b
+    y = a - b
+    z = x * y
+    q = z / 2
+    r = z % 3
+    if q > r:
+        return -q
+    end
+    return r
+end
+print [compute(9, 4), compute(4, 9)]
+when many(n):
+    a = n + 1
+    b = n + 2
+    c = n + 3
+    d = n + 4
+    e = n + 5
+    f = n + 6
+    g = n + 7
+    h = n + 8
+    i = n + 9
+    j = n + 10
+    k = n + 11
+    l = n + 12
+    m = n + 13
+    return a * b + c * d + e * f + g * h + i * j + k * l + m * a + b * c + d * e + f * g + h * i + j * k + l * m
+end
+print many(3)
+
+when flags():
+    a = true == true
+    b = true != false
+    if a and b:
+        return 1
+    end
+    return 0
+end
+when fmath():
+    x = 1.5 + 2.5
+    y = x * 2.0
+    z = y / 4.0
+    return z - 0.5
+end
+when fdiv0():
+    return 1.0 / 0.0
+end
+
+print [flags(), fmath()]
+try: fdiv0() catch e: print e end
+
+when abs_diff(a, b):
+    if a >= b:
+        return a - b
+    end
+    return b - a
+end
+when sum_even(n):
+    i = 0
+    s = 0
+    while i < n:
+        if i % 2 == 0:
+            s += i
+        end
+        i += 1
+    end
+    return s
+end
+print abs_diff(12, 30)
+print abs_diff(7, -2)
+print sum_even(10)

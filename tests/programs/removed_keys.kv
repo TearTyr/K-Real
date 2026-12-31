@@ -1,0 +1,20 @@
+# Removing keys leaves the rest in order.
+m = {}
+for each i in range(500): m["k{i}"] = i end
+for each i in range(500):
+    if i % 7 != 0: assert m.remove("k{i}") == i end
+end
+m["k1"] = "back"
+want = []
+for each i in range(500):
+    if i % 7 == 0: want.add(i) end
+end
+want.add("back")
+assert m.values() == want
+assert len(m) == len(want) and len(m.keys()) == len(want)
+assert m.get("k7") == 7 and m.get("k8") is none and not m.has("k9")
+copy = {}
+for each k in m: copy[k] = m[k] end
+assert copy == m
+for each k in m.keys(): m.remove(k) end
+print [len(m), m, m.remove("k7")]

@@ -1,0 +1,8 @@
+# An error names every function on the way.
+when inner():
+    x = 1 / 0
+end
+when outer():
+    inner()
+end
+outer()

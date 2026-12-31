@@ -1,0 +1,59 @@
+# Ints and floats together, remainders, the largest numbers.
+a = 7
+b = 2.0
+print a + b
+print a - b
+print a * b
+print a / b
+print a < b
+print b < a
+print a / 2
+print 1.5 + 2
+print 10 - 3
+
+when mixed():
+    out = []
+    for each x in [7, -7, 2.5]:
+        out.add("{x % 3} {x * 3} {x + 3} {x == 7} {x < 3}")
+    end
+    return out
+end
+for each row in mixed():
+    print row
+end
+i = 0
+total = 0
+while i < 3:
+    total += i
+    i += 1
+end
+i = 0.5
+i += 1
+print "{total} {i}"
+
+u = "hé,✓" + ","
+ps = u.split(",")
+print "{len(ps)}|{ps[0]}|{ps[1]}|{ps[2]}"
+a = 513 % 256
+b = 4294967295 % 3
+c = 4294967296 % 3
+d = 9223372036854775807 % 7
+e = -7 % 3
+f = (-9223372036854775807 - 1) % 1
+g = 2147483653 % 2147483648
+print "{a}|{b}|{c}|{d}|{e}|{f}|{g}"
+
+i = 0
+acc = 0
+while i < 300:
+    acc += (i - 10) % 7
+    i += 1
+end
+print "{i}|{acc}"
+print 10.5 - 300
+print "" in "abc"
+print "a" in "abc"
+print "ab" in "abc"
+print "bc" in "abc"
+print "ax" in "abc"
+print "é✓" in "hé✓!"

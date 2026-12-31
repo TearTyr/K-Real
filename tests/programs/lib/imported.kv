@@ -1,0 +1,5 @@
+use "./sub/math_extra.kv"
+init_count = 0
+init_count += 1
+when run(v): return math_extra.triple(v) end
+print "runs once"

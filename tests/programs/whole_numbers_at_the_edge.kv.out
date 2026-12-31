@@ -1,0 +1,21 @@
+0
+1
+7
+114
+229
+[20, 8]
+[45, 0]
+[line:41] range() size limit (1,000,000) exceeded
+[line:49] Division by zero
+[line:53] Integer overflow in division
+[-1, -2]
+[line:61] Division by zero
+[38, 8, 28, 112]
+[false, false, false, 0.0]
+[-32.5, -2]
+1404
+[1, 1.5]
+[line:124] Division by zero
+18
+9
+20

@@ -1,0 +1,43 @@
+# A comparison gives the same as a value and as a condition.
+when pick(n):
+    small = n < 3
+    if n < 3:
+        return "low {small}"
+    end
+    if n >= 10:
+        return "high {small}"
+    end
+    return "mid {small}"
+end
+print pick(1)
+print pick(5)
+print pick(12)
+print pick(2.5)
+i = 0
+while i < 3:
+    i += 1
+end
+print i
+
+nan = num("nan")
+for each v in [0.5, 1.0, 1.5, nan]:
+    hits = ""
+    if v < 1.0:
+        hits = hits + "lt "
+    end
+    if v > 1.0:
+        hits = hits + "gt "
+    end
+    if v <= 1.0:
+        hits = hits + "le "
+    end
+    if v >= 1.0:
+        hits = hits + "ge "
+    end
+    print "{v < 1.0} {v >= 1.0} {hits}"
+end
+i = 0.0
+while i < 3.0:
+    i += 1.0
+end
+print i

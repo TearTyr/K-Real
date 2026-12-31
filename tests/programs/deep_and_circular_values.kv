@@ -1,0 +1,39 @@
+# Printing and comparing values that are deep or hold themselves.
+a = []
+repeat 50000 times:
+    a = [a]
+end
+print a
+c = []
+c.add(c)
+c.add(c)
+print c
+
+a = []
+a.add(a)
+b = []
+b.add(b)
+print a == a
+print a == b
+c = [1]
+c.add(c)
+print a == c
+
+when deep(n, last):
+    l = [last]
+    for each i in range(n): l = [l] end
+    return l
+end
+when shared(n, last):
+    l = [last]
+    for each i in range(n): l = [l, l] end
+    return l
+end
+print [deep(5000, 1) == deep(5000, 1), deep(5000, 1) == deep(5000, 2)]
+print [shared(60, 1) == shared(60, 1), shared(60, 1) == shared(60, 2)]
+print deep(5000, 1) == deep(4999, 1)
+p = {k: 1}
+p.next = p
+q = {k: 1}
+q.next = {k: 1, next: q}
+print p == q

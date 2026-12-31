@@ -1,0 +1,7 @@
+ok
+9.0
+Kai
+Case(id: 1, owner: "Kai", status: "open")
+[line:28] Duplicate argument 'id' for model 'Case'
+#7:Kai:done
+@7:Kai:done
