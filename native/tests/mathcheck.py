@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks native/rt/math.kr: every result must be the float nearest to the true value.
+"""Checks native/rt/math.kv: every result must be the float nearest to the true value.
 
   python3 native/tests/mathcheck.py --kreal PATH [--arch arm64] [--count N] [--seed S]
 
@@ -186,12 +186,12 @@ def main():
         src += "    i = 0\n    while i < %d:\n        rt_print_int(raw.fbits(rt_%s(%s)))\n        i += 1\n    end\n" % (a.count, n, args)
     src += "end\n"
     with tempfile.TemporaryDirectory() as tmp:
-        kr, ir, out = (os.path.join(tmp, f) for f in ("t.kr", "t.ir", "t.out"))
+        kr, ir, out = (os.path.join(tmp, f) for f in ("t.kv", "t.ir", "t.out"))
         open(kr, "w").write(src)
         env = [a.kreal, "run", "--allow-fs"]
-        text = subprocess.run(env + ["native/rttest.kr", "--", kr, a.arch], capture_output=True, text=True, check=True).stdout
+        text = subprocess.run(env + ["native/rttest.kv", "--", kr, a.arch], capture_output=True, text=True, check=True).stdout
         open(ir, "w").write(text)
-        subprocess.run(env + ["native/tests/irbuild.kr", "--", a.arch, ir, out], check=True)
+        subprocess.run(env + ["native/tests/irbuild.kv", "--", a.arch, ir, out], check=True)
         os.chmod(out, 0o755)
         r = subprocess.run(native.EMULATOR.get(a.arch, []) + [out], capture_output=True, text=True)
         got = [int(v) for v in r.stdout.split()]

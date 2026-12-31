@@ -7,12 +7,12 @@ use kreal::gec::{decode_gec, encode_gec};
 use kreal::lexer::Lexer;
 use kreal::{BufferHost, dump, parser, run_program_with_fuel, run_source};
 
-const LEXER: &str = include_str!("../compiler/lexer.kr");
-const PARSER: &str = include_str!("../compiler/parser.kr");
-const DRIVER: &str = include_str!("../compiler/dump_tokens.kr");
-const AST_DRIVER: &str = include_str!("../compiler/dump_ast.kr");
-const GEC_WRITER: &str = include_str!("../compiler/gec.kr");
-const CODEGEN: &str = include_str!("../compiler/codegen.kr");
+const LEXER: &str = include_str!("../compiler/lexer.kv");
+const PARSER: &str = include_str!("../compiler/parser.kv");
+const DRIVER: &str = include_str!("../compiler/dump_tokens.kv");
+const AST_DRIVER: &str = include_str!("../compiler/dump_ast.kv");
+const GEC_WRITER: &str = include_str!("../compiler/gec.kv");
+const CODEGEN: &str = include_str!("../compiler/codegen.kv");
 
 fn rust_tokens(src: &str) -> String {
     match Lexer::new(src).tokenize() {
@@ -25,14 +25,14 @@ fn kreal_tokens(src: &str) -> String {
     static GEC: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = GEC.get_or_init(|| {
         let mut h = BufferHost::new();
-        h.modules.insert("lexer.kr".to_string(), LEXER.to_string());
-        let p = compile_bundle(DRIVER, "dump_tokens.kr", &mut h).expect("bundle token driver");
+        h.modules.insert("lexer.kv".to_string(), LEXER.to_string());
+        let p = compile_bundle(DRIVER, "dump_tokens.kv", &mut h).expect("bundle token driver");
         encode_gec(&p).expect("encode token driver")
     });
     let mut host = BufferHost::new();
     host.allow_fs = true;
-    host.args = vec!["input.kr".to_string()];
-    host.files.insert("input.kr".to_string(), src.to_string());
+    host.args = vec!["input.kv".to_string()];
+    host.files.insert("input.kv".to_string(), src.to_string());
     let prog = decode_gec(bytes).expect("decode token driver");
     run_program_with_fuel(prog, &mut host, None, None).expect("K-Real lexer should run");
     host.output
@@ -43,8 +43,8 @@ fn lexers_agree_on_real_programs() {
     for src in [
         LEXER,
         DRIVER,
-        include_str!("../examples/basics.kr"),
-        include_str!("../examples/ticket_system.kr"),
+        include_str!("../examples/basics.kv"),
+        include_str!("../examples/ticket_system.kv"),
     ] {
         assert_eq!(kreal_tokens(src), rust_tokens(src));
     }
@@ -102,17 +102,17 @@ fn lexers_agree_on_random_input() {
 
 #[test]
 fn bundled_bytecode_runs_without_its_sources() {
-    let main = "use \"./a.kr\"\nprint a.total([1, 2, 3])\nprint -9223372036854775808\n";
+    let main = "use \"./a.kv\"\nprint a.total([1, 2, 3])\nprint -9223372036854775808\n";
     let mut host = BufferHost::new();
     host.modules.insert(
-        "a.kr".to_string(),
-        "use \"./b.kr\"\nwhen total(xs):\n    return b.double(len(xs))\nend\n".to_string(),
+        "a.kv".to_string(),
+        "use \"./b.kv\"\nwhen total(xs):\n    return b.double(len(xs))\nend\n".to_string(),
     );
     host.modules.insert(
-        "b.kr".to_string(),
+        "b.kv".to_string(),
         "when double(n):\n    return n * 2\nend\n".to_string(),
     );
-    let program = compile_bundle(main, "main.kr", &mut host).expect("bundle");
+    let program = compile_bundle(main, "main.kv", &mut host).expect("bundle");
     assert_eq!(program.modules.len(), 2);
     let bytes = encode_gec(&program).expect("encode");
 
@@ -126,10 +126,10 @@ fn bundled_bytecode_runs_without_its_sources() {
 fn bundling_reports_import_cycles() {
     let mut host = BufferHost::new();
     host.modules
-        .insert("a.kr".to_string(), "use \"./b.kr\"\n".to_string());
+        .insert("a.kv".to_string(), "use \"./b.kv\"\n".to_string());
     host.modules
-        .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
-    let err = compile_bundle("use \"./a.kr\"\n", "main.kr", &mut host).expect_err("cycle");
+        .insert("b.kv".to_string(), "use \"./a.kv\"\n".to_string());
+    let err = compile_bundle("use \"./a.kv\"\n", "main.kv", &mut host).expect_err("cycle");
     assert!(err.message.contains("Circular import"), "{err}");
 }
 
@@ -148,16 +148,16 @@ fn kreal_ast(src: &str) -> String {
     static GEC: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = GEC.get_or_init(|| {
         let mut h = BufferHost::new();
-        h.modules.insert("lexer.kr".to_string(), LEXER.to_string());
+        h.modules.insert("lexer.kv".to_string(), LEXER.to_string());
         h.modules
-            .insert("parser.kr".to_string(), PARSER.to_string());
-        let p = compile_bundle(AST_DRIVER, "dump_ast.kr", &mut h).expect("bundle ast driver");
+            .insert("parser.kv".to_string(), PARSER.to_string());
+        let p = compile_bundle(AST_DRIVER, "dump_ast.kv", &mut h).expect("bundle ast driver");
         encode_gec(&p).expect("encode ast driver")
     });
     let mut host = BufferHost::new();
     host.allow_fs = true;
-    host.args = vec!["input.kr".to_string()];
-    host.files.insert("input.kr".to_string(), src.to_string());
+    host.args = vec!["input.kv".to_string()];
+    host.files.insert("input.kv".to_string(), src.to_string());
     let prog = decode_gec(bytes).expect("decode ast driver");
     run_program_with_fuel(prog, &mut host, None, None).expect("K-Real parser should run");
     host.output
@@ -170,8 +170,8 @@ fn parsers_agree_on_real_programs() {
         PARSER,
         DRIVER,
         AST_DRIVER,
-        include_str!("../examples/basics.kr"),
-        include_str!("../examples/ticket_system.kr"),
+        include_str!("../examples/basics.kv"),
+        include_str!("../examples/ticket_system.kv"),
     ] {
         assert_eq!(kreal_ast(src), rust_ast(src));
     }
@@ -187,7 +187,7 @@ fn parsers_agree_on_edge_cases_and_errors() {
         "when(x): return x + 1 end\n",
         "a = { \"k\": [1, 2,], b: (3 + 4) }\n",
         "if x is none:\n    return\nelseif x is not none:\n    return x\nend\n",
-        "use \"./a.kr\" as a\nuse sys.fs\n",
+        "use \"./a.kv\" as a\nuse sys.fs\n",
         "test \"t\":\n    assert 1 == 1, \"ok\"\nend\n",
         "1 = 2\n",
         "if true:\n",
@@ -313,7 +313,7 @@ fn gec_writer_matches_rust_byte_for_byte() {
     let driver = r#"
 use bit
 use sys.fs
-use "./gec.kr"
+use "./gec.kv"
 
 program = {
     global_names: ["len", "type_of", "text", "num", "range", "input", "x", "mod#1.hi"],
@@ -405,7 +405,7 @@ fs.write_bytes("out.gec", res.bytes)
     let mut host = BufferHost::new();
     host.allow_fs = true;
     host.modules
-        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     run_source(driver, &mut host).expect("K-Real gec writer should run");
     let kreal_bytes = host.byte_files.get("out.gec").expect("out.gec written");
     assert_eq!(kreal_bytes, &rust_bytes);
@@ -449,7 +449,7 @@ fn gec_writer_rejects_invalid_programs() {
     assert!(encode_gec(&too_many).is_err());
 
     let driver = r#"
-use "./gec.kr"
+use "./gec.kv"
 
 empty = {
     global_names: [],
@@ -500,7 +500,7 @@ print "rejected"
 
     let mut host = BufferHost::new();
     host.modules
-        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     run_source(driver, &mut host).expect("negative gec writer checks should run");
     assert_eq!(host.output, "rejected\n");
 }
@@ -511,10 +511,10 @@ fn kreal_compile_slice1(src: &str) -> Vec<u8> {
         let driver = r#"
 use sys
 use sys.fs
-use "./lexer.kr"
-use "./parser.kr"
-use "./codegen.kr"
-use "./gec.kr"
+use "./lexer.kv"
+use "./parser.kv"
+use "./codegen.kv"
+use "./gec.kv"
 
 lexed = lexer.tokenize(fs.read(sys.args()[0]))
 assert lexed.error is none
@@ -527,21 +527,21 @@ assert encoded.error is none
 fs.write_bytes("out.gec", encoded.bytes)
 "#;
         let mut h = BufferHost::new();
-        h.modules.insert("lexer.kr".to_string(), LEXER.to_string());
+        h.modules.insert("lexer.kv".to_string(), LEXER.to_string());
         h.modules
-            .insert("parser.kr".to_string(), PARSER.to_string());
+            .insert("parser.kv".to_string(), PARSER.to_string());
         h.modules
-            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+            .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         h.modules
-            .insert("codegen.kr".to_string(), CODEGEN.to_string());
-        let p = compile_bundle(driver, "slice1.kr", &mut h).expect("bundle slice1 driver");
+            .insert("codegen.kv".to_string(), CODEGEN.to_string());
+        let p = compile_bundle(driver, "slice1.kv", &mut h).expect("bundle slice1 driver");
         encode_gec(&p).expect("encode slice1 driver")
     });
 
     let mut host = BufferHost::new();
     host.allow_fs = true;
-    host.args = vec!["input.kr".to_string()];
-    host.files.insert("input.kr".to_string(), src.to_string());
+    host.args = vec!["input.kv".to_string()];
+    host.files.insert("input.kv".to_string(), src.to_string());
     let prog = decode_gec(bytes).expect("decode slice1 driver");
     run_program_with_fuel(prog, &mut host, None, None).expect("K-Real compiler should run");
     host.byte_files
@@ -724,9 +724,9 @@ fn codegen_slice2_rejects_misplaced_loop_controls() {
     let driver = r#"
 use sys
 use sys.fs
-use "./lexer.kr"
-use "./parser.kr"
-use "./codegen.kr"
+use "./lexer.kv"
+use "./parser.kv"
+use "./codegen.kv"
 
 lexed = lexer.tokenize(fs.read(sys.args()[0]))
 assert lexed.error is none
@@ -741,16 +741,16 @@ print compiled.error
         assert!(kreal::compile_source(src).is_err());
         let mut host = BufferHost::new();
         host.allow_fs = true;
-        host.args = vec!["input.kr".to_string()];
-        host.files.insert("input.kr".to_string(), src.to_string());
+        host.args = vec!["input.kv".to_string()];
+        host.files.insert("input.kv".to_string(), src.to_string());
         host.modules
-            .insert("lexer.kr".to_string(), LEXER.to_string());
+            .insert("lexer.kv".to_string(), LEXER.to_string());
         host.modules
-            .insert("parser.kr".to_string(), PARSER.to_string());
+            .insert("parser.kv".to_string(), PARSER.to_string());
         host.modules
-            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+            .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         host.modules
-            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+            .insert("codegen.kv".to_string(), CODEGEN.to_string());
         run_source(driver, &mut host).expect("negative Slice 2 check should run");
         assert!(host.output.contains("outside a loop"), "{}", host.output);
     }
@@ -844,9 +844,9 @@ fn codegen_slice3_rejects_const_reassignment() {
     let driver = r#"
 use sys
 use sys.fs
-use "./lexer.kr"
-use "./parser.kr"
-use "./codegen.kr"
+use "./lexer.kv"
+use "./parser.kv"
+use "./codegen.kv"
 
 lexed = lexer.tokenize(fs.read(sys.args()[0]))
 assert lexed.error is none
@@ -875,16 +875,16 @@ print compiled.error
         assert!(kreal::compile_source(src).is_err());
         let mut host = BufferHost::new();
         host.allow_fs = true;
-        host.args = vec!["input.kr".to_string()];
-        host.files.insert("input.kr".to_string(), src.to_string());
+        host.args = vec!["input.kv".to_string()];
+        host.files.insert("input.kv".to_string(), src.to_string());
         host.modules
-            .insert("lexer.kr".to_string(), LEXER.to_string());
+            .insert("lexer.kv".to_string(), LEXER.to_string());
         host.modules
-            .insert("parser.kr".to_string(), PARSER.to_string());
+            .insert("parser.kv".to_string(), PARSER.to_string());
         host.modules
-            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+            .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         host.modules
-            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+            .insert("codegen.kv".to_string(), CODEGEN.to_string());
         run_source(driver, &mut host).expect("negative Slice 3 check should run");
         assert!(host.output.contains(needle), "{}", host.output);
     }
@@ -893,8 +893,8 @@ print compiled.error
 #[test]
 fn codegen_slice4_matches_rust_on_real_programs() {
     for src in [
-        include_str!("../examples/basics.kr"),
-        include_str!("../examples/ticket_system.kr"),
+        include_str!("../examples/basics.kv"),
+        include_str!("../examples/ticket_system.kv"),
         LEXER,
         PARSER,
         GEC_WRITER,
@@ -914,8 +914,8 @@ fn codegen_slice4_models_imports_tests_and_modules() {
 
     let src = concat!(
         "use sys.fs\n",
-        "use \"./helper.kr\"\n",
-        "use \"./bad-name.kr\" as bn\n",
+        "use \"./helper.kv\"\n",
+        "use \"./bad-name.kv\" as bn\n",
         "model Ticket:\n",
         "    id\n",
         "    status = \"open\"\n",
@@ -958,10 +958,10 @@ fn codegen_slice4_models_imports_tests_and_modules() {
     let mod_driver = r#"
 use sys
 use sys.fs
-use "./lexer.kr"
-use "./parser.kr"
-use "./codegen.kr"
-use "./gec.kr"
+use "./lexer.kv"
+use "./parser.kv"
+use "./codegen.kv"
+use "./gec.kv"
 
 lexed = lexer.tokenize(fs.read(sys.args()[0]))
 assert lexed.error is none
@@ -992,16 +992,16 @@ assert len(prog.tests) == t_before
 "#;
     let mut host = BufferHost::new();
     host.allow_fs = true;
-    host.args = vec!["mod.kr".to_string()];
-    host.files.insert("mod.kr".to_string(), mod_src.to_string());
+    host.args = vec!["mod.kv".to_string()];
+    host.files.insert("mod.kv".to_string(), mod_src.to_string());
     host.modules
-        .insert("lexer.kr".to_string(), LEXER.to_string());
+        .insert("lexer.kv".to_string(), LEXER.to_string());
     host.modules
-        .insert("parser.kr".to_string(), PARSER.to_string());
+        .insert("parser.kv".to_string(), PARSER.to_string());
     host.modules
-        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     host.modules
-        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        .insert("codegen.kv".to_string(), CODEGEN.to_string());
     run_source(mod_driver, &mut host).expect("module compile should run");
     let kreal_mod_bytes = host.byte_files.get("mod.gec").expect("mod.gec written");
     assert_eq!(kreal_mod_bytes, &rust_mod_bytes);
@@ -1013,9 +1013,9 @@ fn codegen_slice4_rejects_invalid_model_and_test() {
     let driver = r#"
 use sys
 use sys.fs
-use "./lexer.kr"
-use "./parser.kr"
-use "./codegen.kr"
+use "./lexer.kv"
+use "./parser.kv"
+use "./codegen.kv"
 
 lexed = lexer.tokenize(fs.read(sys.args()[0]))
 assert lexed.error is none
@@ -1037,16 +1037,16 @@ print compiled.error
         assert!(kreal::compile_source(src).is_err());
         let mut host = BufferHost::new();
         host.allow_fs = true;
-        host.args = vec!["input.kr".to_string()];
-        host.files.insert("input.kr".to_string(), src.to_string());
+        host.args = vec!["input.kv".to_string()];
+        host.files.insert("input.kv".to_string(), src.to_string());
         host.modules
-            .insert("lexer.kr".to_string(), LEXER.to_string());
+            .insert("lexer.kv".to_string(), LEXER.to_string());
         host.modules
-            .insert("parser.kr".to_string(), PARSER.to_string());
+            .insert("parser.kv".to_string(), PARSER.to_string());
         host.modules
-            .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+            .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         host.modules
-            .insert("codegen.kr".to_string(), CODEGEN.to_string());
+            .insert("codegen.kv".to_string(), CODEGEN.to_string());
         run_source(driver, &mut host).expect("negative Slice 4 check should run");
         assert!(host.output.contains(needle), "{}", host.output);
     }
@@ -1055,12 +1055,12 @@ print compiled.error
 #[test]
 fn bundler_matches_rust_and_runs_without_sources() {
     let main_src = concat!(
-        "use \"./a.kr\"\n",
-        "use \"./b.kr\"\n",
+        "use \"./a.kv\"\n",
+        "use \"./b.kv\"\n",
         "print a.total([1, 2, 3]) + b.extra()\n",
     );
     let a_src = concat!(
-        "use \"./sub/c.kr\"\n",
+        "use \"./sub/c.kv\"\n",
         "when total(xs):\n",
         "    return c.double(len(xs))\n",
         "end\n",
@@ -1074,17 +1074,17 @@ fn bundler_matches_rust_and_runs_without_sources() {
     let c_src = "when double(n):\n    return n * 2\nend\n";
 
     let mut rhost = BufferHost::new();
-    rhost.modules.insert("a.kr".to_string(), a_src.to_string());
-    rhost.modules.insert("b.kr".to_string(), b_src.to_string());
+    rhost.modules.insert("a.kv".to_string(), a_src.to_string());
+    rhost.modules.insert("b.kv".to_string(), b_src.to_string());
     rhost
         .modules
-        .insert("sub/c.kr".to_string(), c_src.to_string());
-    let rust_prog = compile_bundle(main_src, "main.kr", &mut rhost).expect("rust bundle");
+        .insert("sub/c.kv".to_string(), c_src.to_string());
+    let rust_prog = compile_bundle(main_src, "main.kv", &mut rhost).expect("rust bundle");
     let rust_bytes = encode_gec(&rust_prog).expect("rust encode");
 
     let driver = r#"
 use sys.fs
-use "./bundler.kr"
+use "./bundler.kv"
 
 when read_src(path):
     try:
@@ -1094,7 +1094,7 @@ when read_src(path):
     end
 end
 
-built = bundler.build_bytes(fs.read("main.kr"), "main.kr", read_src)
+built = bundler.build_bytes(fs.read("main.kv"), "main.kv", read_src)
 assert built.error is none
 fs.write_bytes("bundle.gec", built.bytes)
 "#;
@@ -1102,27 +1102,27 @@ fs.write_bytes("bundle.gec", built.bytes)
     khost.allow_fs = true;
     khost
         .files
-        .insert("main.kr".to_string(), main_src.to_string());
-    khost.files.insert("a.kr".to_string(), a_src.to_string());
-    khost.files.insert("b.kr".to_string(), b_src.to_string());
+        .insert("main.kv".to_string(), main_src.to_string());
+    khost.files.insert("a.kv".to_string(), a_src.to_string());
+    khost.files.insert("b.kv".to_string(), b_src.to_string());
     khost
         .files
-        .insert("sub/c.kr".to_string(), c_src.to_string());
+        .insert("sub/c.kv".to_string(), c_src.to_string());
     khost
         .modules
-        .insert("lexer.kr".to_string(), LEXER.to_string());
+        .insert("lexer.kv".to_string(), LEXER.to_string());
     khost
         .modules
-        .insert("parser.kr".to_string(), PARSER.to_string());
+        .insert("parser.kv".to_string(), PARSER.to_string());
     khost
         .modules
-        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     khost
         .modules
-        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        .insert("codegen.kv".to_string(), CODEGEN.to_string());
     khost.modules.insert(
-        "bundler.kr".to_string(),
-        include_str!("../compiler/bundler.kr").to_string(),
+        "bundler.kv".to_string(),
+        include_str!("../compiler/bundler.kv").to_string(),
     );
     run_source(driver, &mut khost).expect("K-Real bundler should run");
 
@@ -1144,7 +1144,7 @@ fs.write_bytes("bundle.gec", built.bytes)
 fn bundler_rejects_import_cycles() {
     let driver = r#"
 use sys.fs
-use "./bundler.kr"
+use "./bundler.kv"
 
 when read_src(path):
     try:
@@ -1154,27 +1154,27 @@ when read_src(path):
     end
 end
 
-built = bundler.build_bytes(fs.read("a.kr"), "a.kr", read_src)
+built = bundler.build_bytes(fs.read("a.kv"), "a.kv", read_src)
 assert built.error is not none
 print built.error
 "#;
     let mut host = BufferHost::new();
     host.allow_fs = true;
     host.files
-        .insert("a.kr".to_string(), "use \"./b.kr\"\n".to_string());
+        .insert("a.kv".to_string(), "use \"./b.kv\"\n".to_string());
     host.files
-        .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
+        .insert("b.kv".to_string(), "use \"./a.kv\"\n".to_string());
     host.modules
-        .insert("lexer.kr".to_string(), LEXER.to_string());
+        .insert("lexer.kv".to_string(), LEXER.to_string());
     host.modules
-        .insert("parser.kr".to_string(), PARSER.to_string());
+        .insert("parser.kv".to_string(), PARSER.to_string());
     host.modules
-        .insert("gec.kr".to_string(), GEC_WRITER.to_string());
+        .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     host.modules
-        .insert("codegen.kr".to_string(), CODEGEN.to_string());
+        .insert("codegen.kv".to_string(), CODEGEN.to_string());
     host.modules.insert(
-        "bundler.kr".to_string(),
-        include_str!("../compiler/bundler.kr").to_string(),
+        "bundler.kv".to_string(),
+        include_str!("../compiler/bundler.kv").to_string(),
     );
     run_source(driver, &mut host).expect("cycle check should run");
     assert!(host.output.contains("Circular import"), "{}", host.output);
@@ -1219,7 +1219,7 @@ fn opcode_table_matches_selfhost_and_bundler() {
     for b in 0..=want_max {
         assert!(Op::from_u8(b).is_some(), "hole in opcode table at {b}");
     }
-    let bundler = include_str!("../compiler/bundler.kr");
+    let bundler = include_str!("../compiler/bundler.kv");
     assert!(!bundler.contains("const OP_IMPORT_FILE"));
     assert!(!bundler.contains("op >= 50"));
     assert!(bundler.contains("codegen.is_valid_op"));

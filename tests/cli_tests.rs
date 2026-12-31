@@ -19,9 +19,9 @@ fn new_project_runs_and_tests_without_naming_a_file() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello, world!\n");
     assert!(kreal(&project, &["test"]).status.success());
 
-    std::fs::write(project.join("main.kr"), "print 1\n").expect("edit");
+    std::fs::write(project.join("main.kv"), "print 1\n").expect("edit");
     assert!(!kreal(&base, &["new", "demo"]).status.success());
-    let kept = std::fs::read_to_string(project.join("main.kr")).expect("read");
+    let kept = std::fs::read_to_string(project.join("main.kv")).expect("read");
     assert_eq!(kept, "print 1\n", "an existing project is left alone");
 
     let _ = std::fs::remove_dir_all(&base);
@@ -31,8 +31,8 @@ fn new_project_runs_and_tests_without_naming_a_file() {
 fn fmt_reindents_without_touching_strings() {
     let dir = std::env::temp_dir().join(format!("kreal-fmt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let file = dir.join("a.kr");
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/fmt.kr");
+    let file = dir.join("a.kv");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/fmt.kv");
     let fmt = |flag: &str| {
         Command::new(env!("CARGO_BIN_EXE_kreal"))
             .args(["run", "--allow-fs", script, "--", flag])
@@ -75,10 +75,10 @@ fn init_templates_and_doctor_work() {
     assert!(kreal(&init_dir, &["init"]).status.success());
     assert!(init_dir.join("kreal.toml").is_file());
     assert!(init_dir.join(".gitignore").is_file());
-    assert!(init_dir.join("main.kr").is_file());
-    std::fs::write(init_dir.join("main.kr"), "print 42\n").expect("edit");
+    assert!(init_dir.join("main.kv").is_file());
+    std::fs::write(init_dir.join("main.kv"), "print 42\n").expect("edit");
     assert!(kreal(&init_dir, &["init"]).status.success());
-    let kept = std::fs::read_to_string(init_dir.join("main.kr")).expect("read");
+    let kept = std::fs::read_to_string(init_dir.join("main.kv")).expect("read");
     assert_eq!(kept, "print 42\n", "kreal init must not overwrite");
 
     assert!(
@@ -87,7 +87,7 @@ fn init_templates_and_doctor_work() {
             .success()
     );
     let cli_dir = base.join("demo_cli");
-    assert!(kreal(&cli_dir, &["check", "main.kr"]).status.success());
+    assert!(kreal(&cli_dir, &["check", "main.kv"]).status.success());
     assert!(kreal(&cli_dir, &["test"]).status.success());
     let greet = kreal(&cli_dir, &["run", "--", "Kai"]);
     assert_eq!(String::from_utf8_lossy(&greet.stdout), "Hello, Kai!\n");
@@ -98,7 +98,7 @@ fn init_templates_and_doctor_work() {
             .success()
     );
     let lib_dir = base.join("demo_lib");
-    assert!(kreal(&lib_dir, &["check", "lib.kr"]).status.success());
+    assert!(kreal(&lib_dir, &["check", "lib.kv"]).status.success());
     assert!(kreal(&lib_dir, &["test"]).status.success());
     assert!(
         !kreal(&base, &["new", "--template", "bad", "demo_bad"])
@@ -121,7 +121,7 @@ fn ndjson_tool_validates_filters_selects_and_reports_stats() {
     let dir = std::env::temp_dir().join(format!("kreal-p5-ndjson-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/ndjson.kr");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/ndjson.kv");
     let data = dir.join("events.ndjson");
     let out_file = dir.join("errs.ndjson");
     std::fs::write(
@@ -235,7 +235,7 @@ fn sys_exit_code_and_multifile_build_cache() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
 
-    let exit_kr = dir.join("exit.kr");
+    let exit_kr = dir.join("exit.kv");
     std::fs::write(
         &exit_kr,
         "use sys\nprint \"out\"\nsys.eprint(\"err\")\nsys.exit(42)\n",
@@ -249,14 +249,14 @@ fn sys_exit_code_and_multifile_build_cache() {
     assert_eq!(String::from_utf8_lossy(&erun.stdout), "out\n");
     assert_eq!(String::from_utf8_lossy(&erun.stderr), "err\n");
 
-    let helper = dir.join("helper.kr");
-    let main_kr = dir.join("main.kr");
+    let helper = dir.join("helper.kv");
+    let main_kr = dir.join("main.kv");
     let cache = dir.join("cache");
     let out1 = dir.join("out1.gec");
     let out2 = dir.join("out2.gec");
     let out3 = dir.join("out3.gec");
     std::fs::write(&helper, "when val():\n    return 1\nend\n").expect("write helper");
-    std::fs::write(&main_kr, "use \"./helper.kr\"\nprint helper.val()\n").expect("write main");
+    std::fs::write(&main_kr, "use \"./helper.kv\"\nprint helper.val()\n").expect("write main");
 
     let run_build = |out: &std::path::Path| {
         Command::new(env!("CARGO_BIN_EXE_kreal"))
@@ -314,27 +314,27 @@ fn commands_use_the_manifest_entry() {
     };
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).expect("write");
 
-    // Without a manifest the entry is main.kr.
-    write("main.kr", "print \"main\"\n");
+    // Without a manifest the entry is main.kv.
+    write("main.kv", "print \"main\"\n");
     assert_eq!(kreal(&["run"]).1, "main\n");
 
     write(
         "kreal.toml",
-        "name = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/app.kr\"\nedtion = \"x\"\n",
+        "name = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/app.kv\"\nedtion = \"x\"\n",
     );
     write(
-        "src/app.kr",
+        "src/app.kv",
         "use sys\n# Doubles a number.\nwhen dbl(n):\n    return n * 2\nend\nprint sys.args()\nexample dbl(2) == 4\n",
     );
     assert_eq!(kreal(&["run", "--", "a"]).1, "[\"a\"]\n");
     assert!(kreal(&["test"]).1.contains("1 passed, 0 failed"));
-    assert_eq!(kreal(&["check"]).1, "OK: src/app.kr\n");
+    assert_eq!(kreal(&["check"]).1, "OK: src/app.kv\n");
     assert!(
         kreal(&["doc"])
             .1
             .contains("### `dbl(n)`\n\nDoubles a number.")
     );
-    assert_eq!(kreal(&["run", "main.kr"]).1, "main\n", "a named file wins");
+    assert_eq!(kreal(&["run", "main.kv"]).1, "main\n", "a named file wins");
 
     // `--changed` rewrites the output only when it differs.
     assert_eq!(kreal(&["build", "--changed"]).1, "Built src/app.gec\n");
@@ -347,7 +347,7 @@ fn commands_use_the_manifest_entry() {
             .1
             .contains("\"changed\":false,\"ok\":true")
     );
-    write("src/app.kr", "print \"new\"\n");
+    write("src/app.kv", "print \"new\"\n");
     assert_eq!(kreal(&["build", "--changed"]).1, "Built src/app.gec\n");
     assert_eq!(kreal(&["run", "src/app.gec"]).1, "new\n");
 
@@ -365,7 +365,7 @@ fn commands_use_the_manifest_entry() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left, ["keep.txt"]);
-    assert!(dir.join("other.gec").exists() && dir.join("src/app.kr").exists());
+    assert!(dir.join("other.gec").exists() && dir.join("src/app.kv").exists());
     std::fs::remove_file(dir.join(".kreal/cache/keep.txt")).expect("remove");
     assert_eq!(kreal(&["clean"]).1, "Nothing to clean.\n");
     assert!(!dir.join(".kreal").exists());
@@ -374,7 +374,7 @@ fn commands_use_the_manifest_entry() {
     let (ok, text, _) = kreal(&["doctor"]);
     assert!(ok && text.contains("[ok] project: demo 0.1.0"), "{text}");
     assert!(text.contains("line 4: 'edtion' is not used"), "{text}");
-    std::fs::remove_file(dir.join("src/app.kr")).expect("remove");
+    std::fs::remove_file(dir.join("src/app.kv")).expect("remove");
     let (ok, text, _) = kreal(&["doctor", "--json"]);
     assert!(!ok && text.contains("\"name\":\"entry\",\"status\":\"error\""));
     assert!(text.trim_end().ends_with(concat!(
@@ -384,7 +384,7 @@ fn commands_use_the_manifest_entry() {
     )));
 
     // A broken manifest stops the command and names the line.
-    write("kreal.toml", "name = \"demo\"\nentry = app.kr\n");
+    write("kreal.toml", "name = \"demo\"\nentry = app.kv\n");
     let (ok, _, err) = kreal(&["run"]);
     assert!(
         !ok && err.contains("line 2:1") && err.contains("kreal.toml"),
@@ -401,14 +401,14 @@ fn json_mode_reports_errors_as_json() {
     let dir = std::env::temp_dir().join(format!("kreal-json-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
-    std::fs::write(dir.join("bad.kr"), "x = 1\nprint (\n").expect("write");
-    std::fs::write(dir.join("boom.kr"), "x = 1\nraise \"boom\"\n").expect("write");
+    std::fs::write(dir.join("bad.kv"), "x = 1\nprint (\n").expect("write");
+    std::fs::write(dir.join("boom.kv"), "x = 1\nraise \"boom\"\n").expect("write");
     for (cmd, file, kind) in [
-        ("check", "bad.kr", "ParseError"),
-        ("build", "bad.kr", "ParseError"),
-        ("test", "bad.kr", "ParseError"),
-        ("test", "boom.kr", "RuntimeError"),
-        ("build", "none.kr", "IoError"),
+        ("check", "bad.kv", "ParseError"),
+        ("build", "bad.kv", "ParseError"),
+        ("test", "bad.kv", "ParseError"),
+        ("test", "boom.kv", "RuntimeError"),
+        ("build", "none.kv", "IoError"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_kreal"))
             .args([cmd, "--json", file])

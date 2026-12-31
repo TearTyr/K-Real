@@ -1,0 +1,56 @@
+# apps/lib/io.kv — file and stdin plumbing shared by the apps.
+
+use sys
+use sys.fs
+use "./str.kv" as str
+
+# Read a whole file, or all of stdin when the name is "-".
+when read_source(name):
+    if name != "-":
+        if not fs.exists(name):
+            raise "not_found: No such file '{name}'"
+        end
+        return fs.read(name)
+    end
+    lines = []
+    while true:
+        line = sys.read_line()
+        if line is none:
+            break
+        end
+        lines.add(line)
+    end
+    return str.join_lines(lines)
+end
+
+# Print `body`, or write it to `out_path` when one was given.
+when emit(body, out_path):
+    if out_path != "":
+        fs.write(out_path, body)
+        print "Wrote {out_path}"
+    elseif body != "":
+        if body.ends_with("\n"):
+            print body.slice(0, len(body) - 1)
+        else:
+            print body
+        end
+    end
+end
+
+# Turn "bad_args: ..." style errors into one stderr line without the location.
+when clean_error(err):
+    if err.starts_with("[line:"):
+        parts = err.split("] ")
+        if len(parts) > 1:
+            return parts.slice(1).join("] ")
+        end
+    end
+    return err
+end
+
+test "emit writes files and errors are cleaned" provide {fs}:
+    emit("x\n", "o.txt")
+    assert read_source("o.txt") == "x\n"
+    assert clean_error("[line:3] bad_args: no [x] here") == "bad_args: no [x] here"
+    assert clean_error("plain") == "plain"
+end

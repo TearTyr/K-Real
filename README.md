@@ -17,9 +17,9 @@ A fast, readable, safe dynamic programming language with a register bytecode VM 
 
 ---
 
-Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-style `model` clarity** for both software and the web. It is designed to be learnable in a week as a focused, portable alternative—not a replacement for established industry ecosystems.
+Kravo (`.kv`) blends **Python readability**, **Lua `end` blocks**, and **C#-style `model` clarity** for both software and the web. It is designed to be learnable in a week as a focused, portable alternative—not a replacement for established industry ecosystems.
 
-> **Status:** Kravo is in active development, and the language, its speed and its tools come first. App screens and Android support come later. **Kravo was called K-Real up to release 0.5.0**, so the command of that release is still `kreal`. The new command, `kravo`, is written in Kravo itself.
+> **Status:** Kravo is in active development, and the language, its speed and its tools come first. App screens and Android support come later. **Kravo was called K-Real up to release 0.5.0**, so the command of that release is still `kreal`, and its files are called `.kr`, which still work. The new command, `kravo`, is written in Kravo itself.
 
 ## Highlights
 
@@ -32,7 +32,7 @@ Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-styl
 - **Own native compiler:** [`native/`](docs/NATIVE.md) turns programs into small standalone executables for Linux on x86-64 and ARM64 (Android phones in Termux are the main target, not tested yet). It is written in Kravo, compiles itself, and needs no Clang, C, LLVM, assembler or linker.
 - **Fast register VM:** Hidden shapes, field/map/method inline caches, load-time superinstructions (`src/fuse.rs`), 31-byte inline strings (`InlineText`), pure `map`/`filter` kernels, `.gec` v3 bundles (with IEEE CRC32), and an iterative cycle-collecting mark-sweep GC.
 - **Zero-dependency & portable:** No external crates in core `Cargo.toml`. Built around a swappable `Host` trait targeting Linux, macOS, Windows, Android/Termux, iOS, and WebAssembly (`wasm32-unknown-unknown`).
-- **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in Kravo (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
+- **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in Kravo (`compiler/*.kv`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
 
 > **Honest tradeoffs:** Kravo has a small ecosystem (no package registry or C-extension stack). The native compiler is new: it does not support `use py` and `use web.dom`, and its garbage collector stops the program while it works. The WebAssembly back end covers pure integer code only.
 
@@ -40,7 +40,7 @@ Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-styl
 
 ## Quick Example
 
-[`examples/spoken/scores.kr`](examples/spoken/scores.kr):
+[`examples/spoken/scores.kv`](examples/spoken/scores.kv):
 
 ```ruby
 to greet(name):
@@ -108,7 +108,7 @@ end
 
 This section is about `kreal`, the command of release 0.5.0. For the new `kravo`, see [Native Compiler](#native-compiler).
 
-Start a project (`run` and `test` use `main.kr` when no file is given):
+Start a project (`run` and `test` use `main.kv` when no file is given):
 
 ```sh
 kreal new hello
@@ -126,32 +126,32 @@ cargo build --locked --release
 | Command | Description |
 |---|---|
 | `kreal repl [--allow-fs] [--allow-env]` | Start an interactive session |
-| `kreal run app.kr` | Run sandboxed (no filesystem or env access) |
-| `kreal run --allow-fs --allow-env --fuel 100000 app.kr -- a b` | Run with permissions, a fuel cap and arguments |
-| `kreal run --allow-py app.kr` | Let the program call Python with `use py` ([guide](docs/PYTHON.md)) |
-| `kreal fmt [--write \| --check] app.kr` | Format source files |
+| `kreal run app.kv` | Run sandboxed (no filesystem or env access) |
+| `kreal run --allow-fs --allow-env --fuel 100000 app.kv -- a b` | Run with permissions, a fuel cap and arguments |
+| `kreal run --allow-py app.kv` | Let the program call Python with `use py` ([guide](docs/PYTHON.md)) |
+| `kreal fmt [--write \| --check] app.kv` | Format source files |
 | `kreal run app.gec` | Run a compiled `.gec` (or legacy `.krc`) bundle |
-| `kreal test [--json] [--mutate] app.kr` | Run `test` blocks and `example` assertions (with optional mutation testing) |
+| `kreal test [--json] [--mutate] app.kv` | Run `test` blocks and `example` assertions (with optional mutation testing) |
 | `kreal new [--template app\|cli\|lib] dir` / `kreal init` | Start a project, with a `kreal.toml` |
-| `kreal check [--json] app.kr` | Compile, verify, check clauses, and run provable lints |
-| `kreal build [--cache dir] [--changed] app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 (`--changed` caches in `.kreal/` and keeps an identical output) |
-| `kreal build --target wasm\|elf-arm64\|elf-x64 app.kr` | Emit WebAssembly or ELF64 (pure integer code; for whole programs use the [native compiler](#native-compiler)) |
-| `kreal map --sig\|--own\|--caps app.kr \| --diff old.kr new.kr` | List signatures, ownership, clauses, or capability diffs |
-| `kreal dump --tokens\|--ast\|--ir\|--lir\|--asm\|--x64 app.kr` | Print compiler stages |
-| `kreal doc [app.kr] [-o api.md]` | Markdown from signatures and the comments above them |
+| `kreal check [--json] app.kv` | Compile, verify, check clauses, and run provable lints |
+| `kreal build [--cache dir] [--changed] app.kv -o app.gec` | Bundle imports and compile to `.gec` v3 (`--changed` caches in `.kreal/` and keeps an identical output) |
+| `kreal build --target wasm\|elf-arm64\|elf-x64 app.kv` | Emit WebAssembly or ELF64 (pure integer code; for whole programs use the [native compiler](#native-compiler)) |
+| `kreal map --sig\|--own\|--caps app.kv \| --diff old.kv new.kv` | List signatures, ownership, clauses, or capability diffs |
+| `kreal dump --tokens\|--ast\|--ir\|--lir\|--asm\|--x64 app.kv` | Print compiler stages |
+| `kreal doc [app.kv] [-o api.md]` | Markdown from signatures and the comments above them |
 | `kreal clean [--dry-run]` | Delete the project's build output and cache |
 | `kreal doctor [--json]` | Check the project and the tools around it |
 | `kreal explain [code]` | Explain lint codes and language features |
-| `kreal dis app.kr\|app.gec` | Disassemble bytecode |
+| `kreal dis app.kv\|app.gec` | Disassemble bytecode |
 | `kreal guide` / `help` / `version` | Quick reference, usage, version |
 
 Inside a project, leave the file out: `run`, `test`, `check`, `build` and `doc` use
-`entry` from `kreal.toml`, or `main.kr`.
+`entry` from `kreal.toml`, or `main.kv`.
 
 ```toml
 name = "my-app"
 version = "0.1.0"
-entry = "src/app.kr"
+entry = "src/app.kv"
 ```
 
 ---
@@ -163,18 +163,18 @@ spaces and the final newline, and leaves a file alone if its blocks or
 brackets do not balance:
 
 ```sh
-kreal fmt --write main.kr   # or --check
+kreal fmt --write main.kv   # or --check
 ```
 
 ### Optional native integers (`kreal-jit`)
 
-On Linux and Android (x86-64 and ARM64), `kreal-jit` runs a `.kr` file with
+On Linux and Android (x86-64 and ARM64), `kreal-jit` runs a `.kv` file with
 integer-only functions of at most one argument (including `range` loops)
 compiled to native code:
 
 ```sh
 cargo build --release --manifest-path crates/kreal-jit/Cargo.toml
-crates/kreal-jit/target/release/kreal-jit benchmarks/suite/fib.kr
+crates/kreal-jit/target/release/kreal-jit benchmarks/suite/fib.kv
 ```
 
 Other code runs in the VM, as do calls that overflow, divide by zero, divide
@@ -190,7 +190,7 @@ bash scripts/build.sh      # gets the released compiler and makes ./kravo
 
 ```sh
 kravo new hello && cd hello
-kravo build                # main.kr becomes ./main; --target arm64 for phones
+kravo build                # main.kv becomes ./main; --target arm64 for phones
 ./main
 ```
 
@@ -208,16 +208,16 @@ Blood is still faster on `quicksort`, `map_ops`, `sieve` and `fib`.
 
 ## Self-Hosted Compiler
 
-`compiler/*.kr` (`lexer.kr`, `parser.kr`, `codegen.kr`, `gec.kr`, `bundler.kr`, `build.kr`) implements the entire front end in Kravo and emits `.gec` v3 bundles byte-identical to Rust. Run the 3-stage bootstrap yourself:
+`compiler/*.kv` (`lexer.kv`, `parser.kv`, `codegen.kv`, `gec.kv`, `bundler.kv`, `build.kv`) implements the entire front end in Kravo and emits `.gec` v3 bundles byte-identical to Rust. Run the 3-stage bootstrap yourself:
 
 ```bash
-kreal build compiler/build.kr -o gec_a.gec
-kreal run --allow-fs gec_a.gec -- compiler/build.kr -o gec_b.gec
-kreal run --allow-fs gec_b.gec -- compiler/build.kr -o gec_c.gec
+kreal build compiler/build.kv -o gec_a.gec
+kreal run --allow-fs gec_a.gec -- compiler/build.kv -o gec_b.gec
+kreal run --allow-fs gec_b.gec -- compiler/build.kv -o gec_c.gec
 cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 ```
 
-`gec_b.gec` is a standalone bundle and can compile programs from an empty directory with no `.kr` compiler sources present.
+`gec_b.gec` is a standalone bundle and can compile programs from an empty directory with no `.kv` compiler sources present.
 
 ---
 
@@ -260,7 +260,7 @@ Run the suite with `bash benchmarks/run_suite.sh`. See [`docs/BENCHMARKS.md`](do
 ## Architecture & Playground
 
 ```text
-Source (.kr) ──► Lexer ──► Parser (AST) ──► Register Compiler (kir.rs) ──► .gec v3 Verifier
+Source (.kv) ──► Lexer ──► Parser (AST) ──► Register Compiler (kir.rs) ──► .gec v3 Verifier
                                                                                 │
 Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄────────────┘
 ```

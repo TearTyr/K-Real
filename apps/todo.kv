@@ -1,0 +1,425 @@
+# apps/todo.kv — a task list saved as JSON.
+#
+#   kreal run --allow-fs apps/todo.kv -- add "Write docs" --due 2027-01-15 --pri high --tag work
+#   kreal run --allow-fs apps/todo.kv -- list [--all] [--tag work] [--sort due|pri|id]
+#   kreal run --allow-fs apps/todo.kv -- done 1 | undo 1 | rm 1 | edit 1 "New title"
+#   kreal run --allow-fs apps/todo.kv -- stats
+#   kreal run --allow-fs apps/todo.kv -- repl       (interactive)
+# Use --file <path> to pick the data file (default: todo.json).
+# needs: --allow-fs
+
+use sys
+use sys.fs
+use json
+use "./lib/cli.kv" as cli
+use "./lib/str.kv" as str
+use "./lib/coll.kv" as coll
+use "./lib/io.kv" as io
+use "./lib/table.kv" as table
+use "./lib/timefmt.kv" as time
+
+const FORMAT_VERSION = 1
+const PRIORITY_RANK = { high: 0, mid: 1, low: 2 }
+
+when usage_text():
+    return str.join_lines([
+        "todo commands:",
+        "  add <title> [--due YYYY-MM-DD] [--pri high|mid|low] [--tag name]",
+        "  list [--all] [--tag name] [--sort id|due|pri]",
+        "  done <id> | undo <id> | rm <id>",
+        "  edit <id> <title>",
+        "  clear            remove finished tasks",
+        "  stats",
+        "  repl             interactive mode",
+        "  help",
+    ])
+end
+
+# ---- storage ----
+
+when empty_book():
+    return { version: FORMAT_VERSION, next_id: 1, tasks: [] }
+end
+
+when load_book(file):
+    if not fs.exists(file):
+        return empty_book()
+    end
+    book = none
+    try:
+        book = json.parse(fs.read(file))
+    catch err:
+        raise "bad_data: '{file}' is not valid JSON; it was left untouched"
+    end
+    if type_of(book) != "map" or not book.has("tasks") or not book.has("next_id"):
+        raise "bad_data: '{file}' is not a todo file; it was left untouched"
+    end
+    if book.get("version", 0) != FORMAT_VERSION:
+        raise "bad_data: '{file}' uses an unsupported version"
+    end
+    return book
+end
+
+when save_book(file, book):
+    fs.write(file, json.stringify(book) + "\n")
+end
+
+# ---- operations (pure with respect to the host) ----
+
+when today_number():
+    return time.days_of_ms(sys.time_ms())
+end
+
+when check_priority(pri):
+    if not PRIORITY_RANK.has(pri):
+        raise "bad_args: Priority must be high, mid or low"
+    end
+    return pri
+end
+
+when add_task(book, title, due, pri, tag):
+    clean = title.trim()
+    if clean == "":
+        raise "bad_args: Title cannot be empty"
+    end
+    if due != "":
+        time.parse_date(due)
+    end
+    task = { id: book.next_id, title: clean, done: false, due: due, pri: check_priority(pri), tag: tag }
+    book.tasks.add(task)
+    book.next_id = book.next_id + 1
+    return task
+end
+
+when task_position(book, id):
+    for each i in range(len(book.tasks)):
+        if book.tasks[i].id == id:
+            return i
+        end
+    end
+    raise "not_found: No task with id {id}"
+end
+
+when set_done(book, id, state):
+    task = book.tasks[task_position(book, id)]
+    task.done = state
+    return task
+end
+
+when remove_task(book, id):
+    return book.tasks.remove(task_position(book, id))
+end
+
+when rename_task(book, id, title):
+    clean = title.trim()
+    if clean == "":
+        raise "bad_args: Title cannot be empty"
+    end
+    task = book.tasks[task_position(book, id)]
+    task.title = clean
+    return task
+end
+
+when clear_done(book):
+    before = len(book.tasks)
+    book.tasks = book.tasks.filter(when(t): return not t.done end)
+    return before - len(book.tasks)
+end
+
+when due_label(task, today):
+    if task.due == "":
+        return ""
+    end
+    if task.done:
+        return task.due
+    end
+    gap = time.parse_date(task.due) - today
+    if gap < 0:
+        return task.due + " (late)"
+    end
+    if gap == 0:
+        return task.due + " (today)"
+    end
+    return task.due
+end
+
+when visible_tasks(book, show_all, tag, order):
+    picked = []
+    for each t in book.tasks:
+        if (show_all or not t.done) and (tag == "" or t.tag == tag):
+            picked.add(t)
+        end
+    end
+    if order == "id":
+        return coll.sort_by(picked, when(t): return t.id end)
+    end
+    if order == "pri":
+        return coll.sort_by(picked, when(t): return PRIORITY_RANK[t.pri] end)
+    end
+    if order == "due":
+        # Undated tasks go last: "~" sorts after every digit.
+        return coll.sort_by(picked, when(t):
+            if t.due == "":
+                return "~"
+            end
+            return t.due
+        end)
+    end
+    raise "bad_args: --sort must be id, due or pri"
+end
+
+when render_tasks(tasks, today):
+    if len(tasks) == 0:
+        return "Nothing to do.\n"
+    end
+    rows = []
+    for each t in tasks:
+        mark = " "
+        if t.done:
+            mark = "x"
+        end
+        rows.add([t.id, mark, t.pri, due_label(t, today), t.tag, t.title])
+    end
+    return table.render(["id", "done", "pri", "due", "tag", "title"], rows, [0])
+end
+
+when render_stats(book, today):
+    done = 0
+    late = 0
+    for each t in book.tasks:
+        if t.done:
+            done += 1
+        elseif t.due != "" and time.parse_date(t.due) < today:
+            late += 1
+        end
+    end
+    all = len(book.tasks)
+    lines = [
+        "total: {all}",
+        "open: {all - done}",
+        "done: {done}",
+        "late: {late}",
+    ]
+    by_tag = coll.group_by(book.tasks, when(t): return t.tag end)
+    tags = by_tag.keys()
+    tags.sort()
+    for each name in tags:
+        if name != "":
+            members = by_tag[name]
+            lines.add("tag {name}: {len(members)}")
+        end
+    end
+    return str.join_lines(lines)
+end
+
+# ---- command layer ----
+
+when id_argument(opts):
+    cli.need(opts, 1, "<command> <id>")
+    raw = opts.pos[0]
+    if not str.is_digits(raw):
+        raise "bad_args: Task id must be a number, got '{raw}'"
+    end
+    return num(raw)
+end
+
+# Returns { body, changed }. `book` is modified in place.
+when apply(book, argv, today):
+    name = argv[0]
+    opts = cli.parse(argv.slice(1), { flags: ["--all"], values: ["--due", "--pri", "--tag", "--sort", "--file"] })
+    if name == "add":
+        cli.need(opts, 1, "add <title>")
+        task = add_task(book, opts.pos.join(" "), cli.value(opts, "--due", ""), cli.value(opts, "--pri", "mid"), cli.value(opts, "--tag", ""))
+        return { body: "Added #{task.id}: {task.title}\n", changed: true }
+    end
+    if name == "list":
+        picked = visible_tasks(book, cli.flag(opts, "--all"), cli.value(opts, "--tag", ""), cli.value(opts, "--sort", "id"))
+        return { body: render_tasks(picked, today), changed: false }
+    end
+    if name == "done" or name == "undo":
+        task = set_done(book, id_argument(opts), name == "done")
+        word = "Reopened"
+        if task.done:
+            word = "Finished"
+        end
+        return { body: "{word} #{task.id}: {task.title}\n", changed: true }
+    end
+    if name == "rm":
+        task = remove_task(book, id_argument(opts))
+        return { body: "Removed #{task.id}: {task.title}\n", changed: true }
+    end
+    if name == "edit":
+        cli.need(opts, 2, "edit <id> <title>")
+        task = rename_task(book, id_argument(opts), opts.pos.slice(1).join(" "))
+        return { body: "Renamed #{task.id}: {task.title}\n", changed: true }
+    end
+    if name == "clear":
+        gone = clear_done(book)
+        return { body: "Cleared {gone}\n", changed: gone > 0 }
+    end
+    if name == "stats":
+        return { body: render_stats(book, today), changed: false }
+    end
+    if name == "help":
+        return { body: usage_text(), changed: false }
+    end
+    raise "bad_args: Unknown command '{name}'. Try 'help'."
+end
+
+# Split a typed line into words; double quotes keep spaces together.
+when tokenize(line):
+    out = []
+    cur = ""
+    quoted = false
+    pending = false
+    for each ch in line:
+        if ch == "\"":
+            quoted = not quoted
+            pending = true
+        elseif (ch == " " or ch == "\t") and not quoted:
+            if pending:
+                out.add(cur)
+                cur = ""
+                pending = false
+            end
+        else:
+            cur += ch
+            pending = true
+        end
+    end
+    if quoted:
+        raise "bad_args: Unclosed quote"
+    end
+    if pending:
+        out.add(cur)
+    end
+    return out
+end
+
+when repl(file):
+    book = load_book(file)
+    print "todo — type 'help' or 'quit'"
+    while true:
+        line = input("todo> ")
+        if line is none:
+            break
+        end
+        typed = line.trim()
+        if typed == "quit" or typed == "exit":
+            break
+        end
+        if typed == "":
+            continue
+        end
+        try:
+            result = apply(book, tokenize(typed), today_number())
+            if result.changed:
+                save_book(file, book)
+            end
+            io.emit(result.body, "")
+        catch err:
+            print io.clean_error(err)
+        end
+    end
+    print "bye"
+end
+
+when execute(argv, today):
+    file = "todo.json"
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--file" and i + 1 < len(argv):
+            file = argv[i + 1]
+            i += 2
+        else:
+            rest.add(argv[i])
+            i += 1
+        end
+    end
+    if len(rest) == 0:
+        return usage_text()
+    end
+    if rest[0] == "repl":
+        repl(file)
+        return ""
+    end
+    book = load_book(file)
+    result = apply(book, rest, today)
+    if result.changed:
+        save_book(file, book)
+    end
+    return result.body
+end
+
+if len(sys.args()) > 0:
+    try:
+        io.emit(execute(sys.args(), today_number()), "")
+    catch err:
+        sys.eprint("todo: " + io.clean_error(err))
+        sys.exit(2)
+    end
+end
+
+test "add, finish, filter and sort":
+    book = empty_book()
+    add_task(book, "b later", "2027-03-01", "low", "home")
+    add_task(book, "a soon", "2027-01-01", "high", "work")
+    add_task(book, "no date", "", "mid", "work")
+    assert visible_tasks(book, false, "", "due")[0].id == 2
+    assert visible_tasks(book, false, "", "due")[2].id == 3
+    assert visible_tasks(book, false, "", "pri")[0].id == 2
+    set_done(book, 2, true)
+    assert len(visible_tasks(book, false, "work", "id")) == 1
+    assert len(visible_tasks(book, true, "work", "id")) == 2
+    assert clear_done(book) == 1
+    assert len(book.tasks) == 2
+end
+
+test "late and today labels":
+    today = time.parse_date("2026-12-30")
+    assert due_label({ due: "2026-12-29", done: false }, today) == "2026-12-29 (late)"
+    assert due_label({ due: "2026-12-30", done: false }, today) == "2026-12-30 (today)"
+    assert due_label({ due: "2026-12-29", done: true }, today) == "2026-12-29"
+end
+
+test "tokenize keeps quoted words":
+    assert tokenize("add \"two words\"  --tag x") == ["add", "two words", "--tag", "x"]
+    assert tokenize("edit 1 \"\"") == ["edit", "1", ""]
+    assert tokenize("   ") == []
+end
+
+test "data survives a save and load" provide {fs, clock}:
+    execute(["add", "persist me", "--file", "t.json"], 0)
+    execute(["done", "1", "--file", "t.json"], 0)
+    book = load_book("t.json")
+    assert book.tasks[0].done
+    assert book.next_id == 2
+    assert execute(["list", "--file", "t.json"], 0) == "Nothing to do.\n"
+end
+
+test "a corrupt file is never overwritten" provide {fs}:
+    fs.write("bad.json", "not json")
+    failed = false
+    try:
+        execute(["add", "x", "--file", "bad.json"], 0)
+    catch err:
+        failed = err.contains("bad_data")
+    end
+    assert failed
+    assert fs.read("bad.json") == "not json"
+end
+
+test "bad input is rejected":
+    book = empty_book()
+    errors = 0
+    for each argv in [["add", " "], ["add", "x", "--pri", "urgent"], ["add", "x", "--due", "soon"], ["done", "9"], ["done", "x"], ["nope"]]:
+        try:
+            apply(book, argv, 0)
+        catch err:
+            errors += 1
+        end
+    end
+    assert errors == 6
+    assert len(book.tasks) == 0
+end

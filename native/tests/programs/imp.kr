@@ -1,7 +1,0 @@
-use "./lib/m.kr" as m
-use "./lib/m.kr" as k
-print m.bump()
-print k.bump(4)
-print m.count
-print m.LIMIT
-print m.nothing

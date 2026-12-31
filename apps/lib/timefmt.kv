@@ -1,0 +1,198 @@
+# apps/lib/timefmt.kv — UTC dates and durations in pure Kravo.
+# Candidates for a future `time` standard module. Dates are counted in days
+# since 1970-01-01 using the proleptic Gregorian calendar.
+
+const DAY_MS = 86400000
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+when floor_div(a, b):
+    r = a % b
+    q = (a - r) / b
+    if r != 0 and (r < 0) != (b < 0):
+        q -= 1
+    end
+    return q
+end
+
+when floor_mod(a, b):
+    return a - floor_div(a, b) * b
+end
+
+when is_leap(year):
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+end
+
+when days_in_month(year, month):
+    if month == 2:
+        if is_leap(year):
+            return 29
+        end
+        return 28
+    end
+    if month in [4, 6, 9, 11]:
+        return 30
+    end
+    return 31
+end
+
+# Howard Hinnant's civil-calendar algorithm.
+when days_from_civil(year, month, day):
+    y = year
+    if month <= 2:
+        y -= 1
+    end
+    era = floor_div(y, 400)
+    yoe = y - era * 400
+    mp = floor_mod(month + 9, 12)
+    doy = floor_div(153 * mp + 2, 5) + day - 1
+    doe = yoe * 365 + floor_div(yoe, 4) - floor_div(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+end
+
+when civil_from_days(days):
+    z = days + 719468
+    era = floor_div(z, 146097)
+    doe = z - era * 146097
+    yoe = floor_div(doe - floor_div(doe, 1460) + floor_div(doe, 36524) - floor_div(doe, 146096), 365)
+    doy = doe - (365 * yoe + floor_div(yoe, 4) - floor_div(yoe, 100))
+    mp = floor_div(5 * doy + 2, 153)
+    day = doy - floor_div(153 * mp + 2, 5) + 1
+    month = mp + 3
+    if month > 12:
+        month -= 12
+    end
+    year = yoe + era * 400
+    if month <= 2:
+        year += 1
+    end
+    return { year: year, month: month, day: day }
+end
+
+when two_digits(n):
+    if n < 10:
+        return "0{n}"
+    end
+    return "{n}"
+end
+
+when format_date(days):
+    c = civil_from_days(days)
+    m = two_digits(c.month)
+    d = two_digits(c.day)
+    return "{c.year}-{m}-{d}"
+end
+
+# "YYYY-MM-DD" to a day number. Raises bad_date on anything else.
+when parse_date(s):
+    parts = s.split("-")
+    if len(parts) != 3 or len(parts[0]) != 4 or len(parts[1]) != 2 or len(parts[2]) != 2:
+        raise "bad_date: Expected YYYY-MM-DD, got '{s}'"
+    end
+    y = none
+    m = none
+    d = none
+    try:
+        y = num(parts[0])
+        m = num(parts[1])
+        d = num(parts[2])
+    catch err:
+        raise "bad_date: Expected YYYY-MM-DD, got '{s}'"
+    end
+    if m < 1 or m > 12 or d < 1 or d > days_in_month(y, m):
+        raise "bad_date: No such day '{s}'"
+    end
+    return days_from_civil(y, m, d)
+end
+
+when weekday(days):
+    # Day 0 was a Thursday.
+    return WEEKDAYS[floor_mod(days + 3, 7)]
+end
+
+when days_of_ms(ms):
+    whole = ms - ms % 1
+    return floor_div(num(text(whole).split(".")[0]), DAY_MS)
+end
+
+when format_duration(ms):
+    if ms < 1000:
+        whole = text(ms - ms % 1).split(".")[0]
+        return "{whole}ms"
+    end
+    secs = num(text((ms - ms % 1000) / 1000).split(".")[0])
+    out = []
+    units = [["d", 86400], ["h", 3600], ["m", 60], ["s", 1]]
+    for each unit in units:
+        size = unit[1]
+        if secs >= size:
+            n = floor_div(secs, size)
+            out.add("{n}{unit[0]}")
+            secs -= n * size
+        end
+    end
+    return out.join(" ")
+end
+
+# "1h30m", "2d", "45s" to milliseconds.
+when parse_duration(s):
+    scale = { d: 86400000, h: 3600000, m: 60000, s: 1000 }
+    acc = 0
+    digits = ""
+    for each ch in s:
+        if ch in "0123456789":
+            digits += ch
+        elseif scale.has(ch) and digits != "":
+            acc += num(digits) * scale[ch]
+            digits = ""
+        elseif ch != " ":
+            raise "bad_duration: Cannot read '{s}'"
+        end
+    end
+    if digits != "" or s.trim() == "":
+        raise "bad_duration: Cannot read '{s}'"
+    end
+    return acc
+end
+
+test "calendar round trips":
+    assert days_from_civil(1970, 1, 1) == 0
+    assert format_date(0) == "1970-01-01"
+    assert format_date(-1) == "1969-12-31"
+    assert format_date(parse_date("2024-02-29")) == "2024-02-29"
+    assert parse_date("2027-01-01") - parse_date("2026-12-30") == 2
+    day = -1000
+    while day < 30000:
+        c = civil_from_days(day)
+        assert days_from_civil(c.year, c.month, c.day) == day
+        day += 97
+    end
+end
+
+test "weekdays and leap years":
+    assert weekday(0) == "Thu"
+    assert weekday(parse_date("2026-12-30")) == "Wed"
+    assert is_leap(2000)
+    assert not is_leap(1900)
+    assert days_in_month(2026, 2) == 28
+end
+
+test "bad dates are rejected":
+    bad = 0
+    for each s in ["2026-13-01", "2026-02-29", "26-01-01", "2026/01/01", "abcd-ef-gh"]:
+        try:
+            parse_date(s)
+        catch err:
+            bad += 1
+        end
+    end
+    assert bad == 5
+end
+
+test "durations":
+    assert format_duration(12) == "12ms"
+    assert format_duration(3723000) == "1h 2m 3s"
+    assert format_duration(90061000) == "1d 1h 1m 1s"
+    assert parse_duration("1h30m") == 5400000
+    assert parse_duration("2d 1s") == 172801000
+    assert days_of_ms(86400000.0 * 2 + 5) == 2
+end

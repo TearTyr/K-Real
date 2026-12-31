@@ -1,0 +1,477 @@
+# Tests of the `kravo` command. Run them from the top folder of the repository:
+#
+#   ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run
+#   ./cli-tests ./kravo [KREAL]
+#
+# KREAL is the released kreal-linux-x86_64 or a build of src/. With it, the output of
+# both commands is compared too, apart from the names.
+use sys
+use sys.fs
+use json
+use math
+
+args = sys.args()
+if len(args) == 0:
+    sys.eprint("usage: cli-tests KRAVO [KREAL]")
+    sys.exit(2)
+end
+top = fs.full_path(".")
+kravo_path = fs.full_path(args[0])
+kreal_path = none
+if len(args) > 1: kreal_path = fs.full_path(args[1]) end
+base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-cli-{math.floor(sys.time_ms())}"
+passed = 0
+failed = 0
+
+when check(name, good, detail = ""):
+    if good:
+        passed += 1
+    else:
+        failed += 1
+        print "FAIL {name}\n{detail}"
+    end
+end
+
+when equal(name, got, want): check(name, got == want, "  got  {json.stringify(got)}\n  want {json.stringify(want)}") end
+
+# Runs a program in a folder: {code, output, error}.
+when run_in(folder, program, words):
+    all = ["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", folder, program]
+    for each w in words: all.add(w) end
+    return sys.run("sh", all)
+end
+
+when kravo(folder, words): return run_in(folder, kravo_path, words) end
+
+when works(name, r): check(name, r.code == 0, "  exit {r.code}\n  {r.output}{r.error}") end
+when fails(name, r, part = ""): check(name, r.code == 1 and r.error.contains(part), "  exit {r.code}\n  {r.output}{r.error}") end
+
+when folder(name):
+    p = "{base}/{name}"
+    fs.mkdir(p)
+    return p
+end
+
+# --- new, init ---
+
+when test_new():
+    d = folder("new")
+    works("new", kravo(d, ["new", "demo"]))
+    p = d + "/demo"
+    works("build of a new project", kravo(p, ["build"]))
+    equal("a new project runs", run_in(p, "./main", []).output, "Hello, world!\n")
+    equal("its manifest", fs.read(p + "/kravo.toml"), "name = \"demo\"\nversion = \"0.1.0\"\nentry = \"main.kv\"\n")
+    fs.write(p + "/main.kv", "print 1\n")
+    fails("new refuses a folder that exists", kravo(d, ["new", "demo"]), "File exists")
+    equal("and leaves it alone", fs.read(p + "/main.kv"), "print 1\n")
+    works("new cli", kravo(d, ["new", "--template", "cli", "tool"]))
+    works("build cli", kravo(d + "/tool", ["build"]))
+    equal("the cli template runs", run_in(d + "/tool", "./main", ["Kai"]).output, "Hello, Kai!\n")
+    works("new lib", kravo(d, ["new", "--template", "lib", "lib"]))
+    works("doc of a new lib", kravo(d + "/lib", ["doc"]))
+    fails("an unknown template", kravo(d, ["new", "--template", "bad", "x"]), "Unknown template 'bad'")
+    check("which makes nothing", not fs.exists(d + "/x"))
+    for each words in [["new"], ["new", "a", "b"], ["new", "--x"], ["new", "--template"]]:
+        fails("usage of {words}", kravo(d, words), "Usage: kravo new")
+    end
+
+    e = folder("existing")
+    equal("init", kravo(e, ["init"]).output, "Initialized: kravo.toml, .gitignore, main.kv\n")
+    check("init names the project after its folder", fs.read(e + "/kravo.toml").contains("name = \"existing\""))
+    fs.write(e + "/main.kv", "print 42\n")
+    equal("init again", kravo(e, ["init"]).output, "Project already initialized (nothing overwritten).\n")
+    equal("init does not overwrite", fs.read(e + "/main.kv"), "print 42\n")
+end
+
+# --- fmt ---
+
+MESSY = "when f(xs):  \r\n  text = \"keep  \n   this end \{len(\"\}\")\}  \"\r\nxs.each(when(x):\nif x: print x end # end (\nend)\n      return [\ntext,\n]\nend\n\n\n"
+TIDY = "when f(xs):\n    text = \"keep  \n   this end \{len(\"\}\")\}  \"\n    xs.each(when(x):\n        if x: print x end # end (\n    end)\n    return [\n        text,\n    ]\nend\n"
+
+when test_fmt():
+    d = folder("fmt")
+    f = d + "/a.kv"
+    fs.write(f, MESSY)
+    fails("fmt --check", kravo(d, ["fmt", "--check", "a.kv"]), "1 file(s) need formatting")
+    equal("fmt prints", kravo(d, ["fmt", "a.kv"]).output, TIDY)
+    equal("fmt --write", kravo(d, ["fmt", "--write", "a.kv"]).output, "formatted a.kv\n")
+    equal("formatted", fs.read(f), TIDY)
+    works("fmt is stable", kravo(d, ["fmt", "--check", "a.kv"]))
+    fs.write(f, "if true:\n  print 1\n")
+    fails("fmt of a broken file", kravo(d, ["fmt", "--write", "a.kv"]), "unclosed")
+    equal("which stays as it was", fs.read(f), "if true:\n  print 1\n")
+    # Blocks that begin and end within lines
+    lines = "to f(a): return a end\nto g(a):\nif a: return 1\nelse if a is none: return 2\nelse: return 3 end\nend\ntry: f(1)\ncatch e: print e end\ndefer:\nto = 1\nend\nxs = f(when(x): return \{a: 1\} end)\nif f(1): try: g(1) catch e: g(2) end\nend\nx.end.if.when\nmatch v:\n1 -> if f(2):\ng(1) end\nend\n"
+    neat = "to f(a): return a end\nto g(a):\n    if a: return 1\n    else if a is none: return 2\n    else: return 3 end\nend\ntry: f(1)\ncatch e: print e end\ndefer:\n    to = 1\nend\nxs = f(when(x): return \{a: 1\} end)\nif f(1): try: g(1) catch e: g(2) end\nend\nx.end.if.when\nmatch v:\n    1 -> if f(2):\n        g(1) end\nend\n"
+    fs.write(f, lines)
+    equal("fmt of short blocks", kravo(d, ["fmt", "a.kv"]).output, neat)
+    core = when(file): return fs.read(file).split("CODE = 0\n")[1].split("\nwhen format(")[0] end
+    check("both copies of the formatter are the same", core(top + "/cli/fmt.kv") == core(top + "/tools/fmt.kv"))
+    fails("fmt without a file", kravo(d, ["fmt"]), "Usage: kravo fmt")
+    fails("fmt of no file", kravo(d, ["fmt", "none.kv"]), "Could not read 'none.kv': No such file or directory")
+end
+
+# --- build, clean, doc and doctor in a project ---
+
+when test_project():
+    d = folder("project/src")
+    d = "{base}/project"
+    fs.write(d + "/main.kv", "print \"main\"\n")
+    equal("without a manifest the entry is main.kv", kravo(d, ["build"]).output, "Built main\n")
+    equal("it runs", run_in(d, "./main", []).output, "main\n")
+
+    fs.write(d + "/kravo.toml", "name = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/app.kv\"\nedtion = \"x\"\n")
+    fs.write(d + "/src/app.kv", "use sys\n# Doubles a number.\nwhen dbl(n):\n    return n * 2\nend\nprint sys.args()\nexample dbl(2) == 4\n")
+    check("doc of the entry", kravo(d, ["doc"]).output.contains("### `dbl(n)`\n\nDoubles a number."))
+    equal("doc -o", kravo(d, ["doc", "-o", "api.md"]).output, "Wrote api.md\n")
+    equal("a named file wins", kravo(d, ["build", "main.kv", "-o", "named"]).output, "Built named\n")
+
+    equal("build --changed", kravo(d, ["build", "--changed"]).output, "Built src/app\n")
+    equal("it gets its arguments", run_in(d, "src/app", ["a"]).output, "[\"a\"]\n")
+    equal("build --changed again", kravo(d, ["build", "--changed"]).output, "Up to date: src/app\n")
+    check("as JSON", kravo(d, ["build", "--changed", "--json"]).output.contains("\"changed\":false,\"ok\":true"))
+    equal("for a .gec file", kravo(d, ["build", "--changed", "--target", "gec"]).output, "Built src/app.gec\n")
+    fs.write(d + "/src/app.kv", "print \"new\"\n")
+    equal("a change is seen", kravo(d, ["build", "--changed"]).output, "Built src/app\n")
+    equal("and built", run_in(d, "src/app", []).output, "new\n")
+
+    # `clean` removes build output and nothing else.
+    fs.write(d + "/.kravo/cache/keep.txt", "mine")
+    fs.write(d + "/other.gec", "not from this project's entry")
+    dry = kravo(d, ["clean", "--dry-run"]).output
+    check("clean --dry-run", dry.contains("Would remove src/app\n") and dry.contains("Would remove src/app.gec\n"), dry)
+    check("removes nothing", fs.exists(d + "/src/app"))
+    works("clean", kravo(d, ["clean"]))
+    check("clean removes the output", not fs.exists(d + "/src/app") and not fs.exists(d + "/src/app.gec"))
+    equal("and what the cache kept", fs.list_dir(d + "/.kravo/cache"), ["keep.txt"])
+    check("and nothing else", fs.exists(d + "/other.gec") and fs.exists(d + "/src/app.kv"))
+    fs.remove(d + "/.kravo/cache/keep.txt")
+    fs.write(d + "/src/app", "somebody's notes")
+    equal("nothing left to clean", kravo(d, ["clean"]).output, "Nothing to clean.\n")
+    check("the cache folder goes when it is empty", not fs.exists(d + "/.kravo"))
+    check("a file that is not a build stays", fs.exists(d + "/src/app"))
+    sys.run("ln", ["-s", d + "/main", d + "/src/app.gec"])
+    equal("a link stays", kravo(d, ["clean"]).output, "Nothing to clean.\n")
+
+    # `doctor` reports the project, unused keys and problems.
+    r = kravo(d, ["doctor"])
+    check("doctor", r.code == 0 and r.output.contains("[ok] project: demo 0.1.0"), r.output)
+    check("an unused key", r.output.contains("line 4: 'edtion' is not used"), r.output)
+    for each part in ["Kravo doctor", "platform:", "python3:", "git:"]:
+        check("doctor tells {part}", r.output.contains(part), r.output)
+    end
+    fs.remove(d + "/src/app.kv")
+    r = kravo(d, ["doctor", "--json"])
+    check("doctor without the entry", r.code == 1 and r.output.contains("\"name\":\"entry\",\"status\":\"error\""), r.output)
+    version = kravo(d, ["version"]).output.trim().split(" v")[1]
+    check("doctor ends with the version", r.output.ends_with("\"ok\":false,\"version\":\"{version}\"\}\n"), r.output)
+    check("the version is the one of kravo.toml", fs.read(top + "/kravo.toml").contains("version = \"{version}\"\n"))
+
+    # A broken manifest stops the command and names the line.
+    fs.write(d + "/kravo.toml", "name = \"demo\"\nentry = app.kv\n")
+    fails("a broken manifest", kravo(d, ["build"]), "ParseError at line 2:1 — kravo.toml: 'entry' needs a value in double quotes")
+    fs.remove(d + "/kravo.toml")
+    fails("clean needs a manifest", kravo(d, ["clean"]), "needs a kravo.toml")
+    fs.write(d + "/kreal.toml", "entry = \"main.kv\"\n")
+    equal("kreal.toml still counts", kravo(d, ["build"]).output, "Built main\n")
+end
+
+when test_build():
+    d = folder("build")
+    fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
+    fs.write(d + "/main.kv", "use \"./helper.kv\"\nprint helper.val()\n")
+    build = when(out): return kravo(d, ["build", "--cache", "cache", "main.kv", "-o", out]) end
+    works("build --cache", build("one"))
+    works("from the cache", build("two"))
+    check("the same bytes", fs.read_bytes(d + "/one") == fs.read_bytes(d + "/two"))
+    equal("it runs", run_in(d, "./two", []).output, "1\n")
+    kept = fs.list_dir(d + "/cache").filter(when(n): return n.ends_with(".out") end)
+    equal("one result is kept", len(kept), 1)
+    fs.write(d + "/cache/" + kept[0], "broken")
+    works("a broken result", build("three"))
+    check("is made again", fs.read_bytes(d + "/one") == fs.read_bytes(d + "/three"))
+    fs.write(d + "/helper.kv", "when val():\n    return 9\nend\n")
+    works("after a change", build("four"))
+    equal("the new one runs", run_in(d, "./four", []).output, "9\n")
+
+    fs.write(d + "/perm.kv", "use sys\nuse sys.fs\ntry: print fs.exists(\"perm.kv\") catch e: print e end\ntry: print sys.run(\"echo\", [\"hi\"]).output.trim() catch e: print e end\n")
+    works("without permissions", kravo(d, ["build", "perm.kv"]))
+    r = run_in(d, "./perm", [])
+    check("the program may do nothing", r.output.contains("--allow-fs") and r.output.contains("--allow-run"), r.output)
+    works("with permissions", kravo(d, ["build", "perm.kv", "--allow-fs", "--allow-run", "--allow-fs"]))
+    equal("it may", run_in(d, "./perm", []).output, "true\nhi\n")
+    works("for the other machine", kravo(d, ["build", "main.kv", "--target", "arm64", "-o", "arm"]))
+    equal("which is ARM64", fs.read_bytes(d + "/arm").slice(18, 20), [183, 0])
+    works("from below", kravo(folder("build/sub"), ["build", "../main.kv"]))
+    equal("it runs too", run_in(d, "./main", []).output, "9\n")
+
+    fs.write(d + "/again.kv", "use sys\nsys.read_line()\n")
+    works("a program", kravo(d, ["build", "again.kv"]))
+    r = run_in(d, "sh", ["-c", "sleep 5 | ./again & sleep 0.2; \"$0\" build again.kv; kill $!", kravo_path])
+    equal("can be built while it runs", r.output, "Built again\n")
+
+    fs.write(d + "/bad.kv", "x = 1\nprint (\n")
+    fs.write(d + "/no.kv", "use py\nprint py.call(\"math\", \"sqrt\", 4)\n")
+    fs.write(d + "/lost.kv", "\nuse \"./gone.kv\"\nprint 1\n")
+    for each c in [["bad.kv", "ParseError", 3], ["none.kv", "IoError", 0], ["no.kv", "CompileError", 2], ["lost.kv", "CompileError", 2]]:
+        r = kravo(d, ["build", "--json", c[0]])
+        e = json.parse(r.output)
+        got = [r.code, e.kind, e.line, e.ok, e.path]
+        equal("errors as JSON: {c[0]}", got, [1, c[1], c[2], false, c[0]])
+        fails("errors as text: {c[0]}", kravo(d, ["build", c[0]]), c[1])
+    end
+    for each words in [["--target", "wasm", "main.kv"], ["main.kv", "bad.kv"], ["-o"], ["--what"], ["--target", "gec", "--allow-fs", "main.kv"]]:
+        all = ["build"]
+        for each w in words: all.add(w) end
+        fails("build {words}", kravo(d, all), "IoError — ")
+    end
+end
+
+# Files were called .kr before release 0.6.0, and those still work.
+when test_endings():
+    d = folder("endings")
+    fs.write(d + "/old.kr", "when f(): return \"old\" end\n")
+    fs.write(d + "/both.kr", "when f(): return \"both.kr\" end\n")
+    fs.write(d + "/both.kv", "when f(): return \"both.kv\" end\n")
+    fs.write(d + "/main.kr", "use \"./old\"\nuse \"./old.kr\" as named\nuse \"./both\"\nuse \"./both.kr\" as other\nprint [old.f(), named.f(), both.f(), other.f()]\n")
+    equal("main.kr is the entry when there is no main.kv", kravo(d, ["build"]).output, "Built main\n")
+    equal("a name without an ending means .kv, then .kr", run_in(d, "./main", []).output, "[\"old\", \"old\", \"both.kv\", \"both.kr\"]\n")
+    equal("init keeps main.kr", kravo(d, ["init"]).output, "Initialized: kravo.toml, .gitignore\n")
+    check("as the entry", fs.read(d + "/kravo.toml").contains("entry = \"main.kr\"") and fs.read(d + "/.gitignore").starts_with("/main\n"))
+    fs.write(d + "/lost.kv", "use \"./gone\"\n")
+    fails("a file that is not there", kravo(d, ["build", "lost.kv"]), "Cannot read 'gone.kv'")
+    fs.write(d + "/a.kr", "use \"./b\"\n")
+    fs.write(d + "/b.kr", "use \"./a\"\n")
+    fails("a circle of old names", kravo(d, ["build", "a.kr"]), "Circular import detected at './a'")
+end
+
+when test_words():
+    d = folder("words")
+    check("help", kravo(d, []).output.contains("kravo build"))
+    equal("help by name", kravo(d, ["help"]).output, kravo(d, ["--help"]).output)
+    check("guide", kravo(d, ["guide"]).output.contains("Quick Reference"))
+    equal("explain", kravo(d, ["explain", "fuel"]).output, "fuel: Execution hit --fuel N. Fix the loop or raise the fuel budget.\n")
+    fails("explain nonsense", kravo(d, ["explain", "nonsense"]), "Unknown code 'nonsense'")
+    fails("an unknown command", kravo(d, ["dance"]), "Unknown command 'dance'")
+    for each w in ["run", "test", "check", "map", "repl", "dis", "dump"]:
+        fails("what is not ready says so: {w}", kravo(d, [w]), "is not ready yet")
+    end
+end
+
+# --- new library functions, which the reference does not have ---
+
+when error_of(f):
+    try: f()
+    catch e: return e.split("] ")[1] end
+    return "no error"
+end
+
+when test_library():
+    d = folder("library")
+    r = sys.run("sh", ["-c", "echo out; echo err >&2; exit 3"])
+    equal("sys.run", [r.code, r.output, r.error], [3, "out\n", "err\n"])
+    equal("arguments arrive as they are", sys.run("printf", ["%s|", "a b", "", "é*"]).output, "a b||é*|")
+    equal("ended by a signal", sys.run("sh", ["-c", "kill -9 $$"]).code, 137)
+    equal("no input", sys.run("cat", []).output, "")
+    both = sys.run("sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' o; head -c 300000 /dev/zero | tr '\\0' e >&2"])
+    equal("much of both outputs", [len(both.output), len(both.error)], [300000, 300000])
+    equal("no such program", error_of(when(): sys.run("no-such-program", []) end), "Cannot run 'no-such-program': No such file or directory (os error 2)")
+    equal("not a program", error_of(when(): sys.run("/etc/passwd", []) end), "Cannot run '/etc/passwd': Permission denied (os error 13)")
+    equal("a wrong list", error_of(when(): sys.run("echo", [1]) end), "sys.run needs a list of texts as its second argument")
+    equal("too much", error_of(when(): sys.run("sh", ["-c", "yes | head -c 17000000"]) end), "The output of 'sh' exceeds 16 MiB limit")
+    equal("not text", error_of(when(): sys.run("printf", ["\\377"]) end), "The output of 'printf' is not valid UTF-8 text")
+    n = 0
+    repeat 100 times: n += len(sys.run("echo", ["hello"]).output) end
+    equal("many times", n, 600)
+
+    real = fs.full_path(d)
+    fs.write(d + "/x.txt", "x")
+    sys.run("ln", ["-s", "x.txt", d + "/link"])
+    equal("fs.full_path", fs.full_path("{d}/../library/./x.txt"), real + "/x.txt")
+    equal("of a link", fs.full_path(d + "/link"), real + "/x.txt")
+    equal("of nothing", error_of(when(): fs.full_path("/none") end), "Cannot find '/none': No such file or directory (os error 2)")
+end
+
+# --- the spoken forms ---
+
+# Each pair must give the same bytes; the second is the older spelling.
+PAIRS = [
+    ["to f(a, b = 2) needs \{\} fails \{x\}: return a end\nprint f(1)", "when f(a, b = 2) needs \{\} fails \{x\}: return a end\nprint f(1)"],
+    ["model M:\n    n = 0\n    to add(by): self.n += by end\n    when get(): return self.n end\nend\nm = M()\nm.add(2)", "model M:\n    n = 0\n    when add(by): self.n += by end\n    when get(): return self.n end\nend\nm = M()\nm.add(2)"],
+    ["x = 1\nif x is 1:\n    print 1\nelse if x is not 2:\n    print 2\nelse:\n    print 3\nend", "x = 1\nif x == 1:\n    print 1\nelseif x != 2:\n    print 2\nelse:\n    print 3\nend"],
+    ["x = 1\nif x is 1: print 1 else if x is 2: print 2 else if x is 3: print 3 end", "x = 1\nif x == 1: print 1 elseif x == 2: print 2 elseif x == 3: print 3 end"],
+    ["x = 1\nprint x is at least 1 and x is at most 2 or x is more than 3 or x is less than -4", "x = 1\nprint x >= 1 and x <= 2 or x > 3 or x < -4"],
+    ["x = 1\nprint x is not at least 1 + 2 * 3", "x = 1\nprint not (x >= 1 + 2 * 3)"],
+    ["x = 1\nprint x is in [1, 2]\nprint x is not in [3]", "x = 1\nprint x in [1, 2]\nprint not x in [3]"],
+    ["xs = [1]\nprint xs is empty\nprint xs is not empty and xs is not none", "xs = [1]\nprint len(xs) == 0\nprint len(xs) != 0 and xs is not none"],
+    ["x = 1\nprint x is an int", "x = 1\nprint type_of(x) == \"int\""],
+    ["x = 1\nprint x is not a model or x is a function", "x = 1\nprint type_of(x) != \"model\" or type_of(x) == \"function\""],
+    ["xs = [[1], [2]]\nprint first of xs\nprint last of last of xs\nprint length of xs + 1", "xs = [[1], [2]]\nprint xs[0]\nprint xs[-1][-1]\nprint len(xs) + 1"],
+    ["m = \{a: \{b: [1, 2]\}\}\nprint \"\{last of m.a.b\} \{length of m.a.b\}\"", "m = \{a: \{b: [1, 2]\}\}\nprint \"\{m.a.b[-1]\} \{len(m.a.b)\}\""],
+    ["for each n from 1 to 3: print n end", "for each n in range(1, 4): print n end"],
+    ["to = 4\nfor each n from to - 2 to to * 2:\n    print n\nend", "to = 4\nfor each n in range(to - 2, to * 2 + 1):\n    print n\nend"],
+    # The words still name things.
+    ["a = 1\nb = 2\nprint a is a\nprint b is a otherwise b\nprint b is a and true", "a = 1\nb = 2\nprint a == a\nprint b == (a otherwise b)\nprint b == a and true"],
+    ["to = 1\nfirst = 2\nlast = 3\nlength = 4\nof = 5\nfrom = 6\nempty = 7\nat = 8\nmore = 9\nprint to + first + last + length + of + from + empty + at + more", "to = 1\nfirst = 2\nlast = 3\nlength = 4\nof = 5\nfrom = 6\nempty = 7\nat = 8\nmore = 9\nprint to + first + last + length + of + from + empty + at + more"],
+    ["at = 1\nmore = 1\nprint 1 is at\nprint 1 is more", "at = 1\nmore = 1\nprint 1 == at\nprint 1 == more"],
+    ["example 1 + 1 is 2", "example 1 + 1 == 2"]
+]
+
+when gec(d, file): return kravo(d, ["build", "--target", "gec", file, "-o", file + ".gec"]) end
+
+when test_spoken():
+    d = folder("spoken")
+    for each p in PAIRS:
+        fs.write(d + "/new.kv", p[0] + "\n")
+        fs.write(d + "/old.kv", p[1] + "\n")
+        a = gec(d, "new.kv")
+        b = gec(d, "old.kv")
+        good = a.code == 0 and b.code == 0
+        if good: good = fs.read_bytes(d + "/new.kv.gec") == fs.read_bytes(d + "/old.kv.gec") end
+        check("spoken: {p[0]}", good, "{a.error}{b.error}")
+    end
+    works("a spoken program", kravo(d, ["build", "{top}/examples/spoken/scores.kv", "-o", "scores"]))
+    equal("runs", run_in(d, "./scores", []).output, "Hello, stranger!\nHello, Ada!\nKeep going\nTop score!\n255\n1\n2\n3\nLast: 95\n")
+    works("and is well formatted", kravo(d, ["fmt", "--check", "{top}/examples/spoken/scores.kv"]))
+    for each c in [["print 1 is a strin", "Unknown type 'strin'. Expected int, float, text"], ["for each n from 1:\nend", "Expected 'to', found Colon"], ["print 1 is", "Expected expression"], ["print last of", "Expected expression"], ["to f(:\nend", "Expected parameter name"], ["x = 1\nprint x is not", "line 2:"]]:
+        fs.write(d + "/bad.kv", c[0] + "\n")
+        fails("a mistake: {c[0]}", gec(d, "bad.kv"), c[1])
+    end
+
+    # Every program here, rewritten by tools/speak.kv, gives the same bytes.
+    works("build speak", kravo(top, ["build", "tools/speak.kv", "-o", d + "/speak", "--allow-fs"]))
+    words = ["--write"]
+    files = []
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "cli", "tests"]:
+        fs.mkdir("{d}/new/{at}")
+        for each n in fs.list_dir("{top}/{at}"):
+            if n.ends_with(".kv"):
+                files.add("{at}/{n}")
+                words.add("{at}/{n}")
+                fs.write("{d}/new/{at}/{n}", fs.read("{top}/{at}/{n}"))
+            end
+        end
+    end
+    r = run_in(d + "/new", d + "/speak", words)
+    works("speak", r)
+    check("speak changes most programs", len(r.output.split("rewrote ")) > len(files) / 2, r.output)
+    for each f in files:
+        old = kravo(top, ["build", "--target", "gec", f, "-o", d + "/old.gec"])
+        new = kravo(d + "/new", ["build", "--target", "gec", f, "-o", d + "/new.gec"])
+        if old.code != 0:
+            check("spoken {f}", new.code == 1, "the older spelling: {old.error}")
+        else:
+            good = new.code == 0
+            if good: good = fs.read_bytes(d + "/old.gec") == fs.read_bytes(d + "/new.gec") end
+            check("spoken {f}", good, new.error)
+        end
+    end
+end
+
+# --- the documentation ---
+
+# Every example compiles. In SKILL.md, the box after an example is what it prints.
+when test_docs():
+    d = folder("docs")
+    for each file in ["SKILL.md", "README.md", "docs/SPEC.md"]:
+        parts = fs.read("{top}/{file}").split("```")
+        i = 1
+        while i < len(parts):
+            if parts[i].starts_with("ruby\n"):
+                name = "{file}, example {i}"
+                fs.write(d + "/a.kv", parts[i].slice(5))
+                works(name, kravo(d, ["build", "a.kv"]))
+                if file == "SKILL.md":
+                    want = "no output box"
+                    if i + 2 < len(parts): want = parts[i + 2] end
+                    equal(name + " prints", "text\n" + run_in(d, "./a", []).output, want)
+                end
+            end
+            i += 2
+        end
+    end
+end
+
+# --- the same words as the reference ---
+
+# What kreal prints, with the new names.
+when renamed(s):
+    for each w in [["K-Real (kreal) v0.5.0", "Kravo v0.6.0-dev"], ["K-Real doctor v0.5.0", "Kravo doctor v0.6.0-dev"], ["\"0.5.0\"", "\"0.6.0-dev\""], ["kreal", "kravo"], [": when f() ", ": to f() "], ["example f(2) == 4", "example f(2) is 4"]]:
+        s = s.replace(w[0], w[1])
+    end
+    return s
+end
+
+when same(folder, words, old_words = none):
+    a = kravo(folder, words)
+    b = run_in(folder, kreal_path, old_words otherwise words)
+    equal("like the reference: {words}", [a.code, a.output, a.error.trim()], [b.code, renamed(b.output), renamed(b.error).trim()])
+end
+
+when test_reference():
+    d = folder("reference")
+    fs.write(d + "/doc.kv", "# About.\n# More.\n\nuse sys\n#Doubles.\n#   indented\nwhen dbl(n, by = 2, s = \"a\\tb\", x = -1.5, l = [], m = \{\}, z = 1 + 2) needs \{fs\} fails \{bad, worse\}:\n    return n * by\nend\nwhen _p(): return 1 end\n  ## A model\nmodel Point:\n    x = 0\n    y\n    # Moves\n    when move(dx, dy = 1): self.x += dx end\n    when _hid(): return 1 end\nend\nconst BIG = 1000.25\n# F\nconst F = 1.0\nconst T = \"{"long text ".replace("t", "tt")}long text long text long text\"\nconst Q = \"`\"\nconst B = true\n")
+    fs.write(d + "/item.kv", "# Of the item.\nwhen f(): return none end\n")
+    fs.write(d + "/bad.kv", "x = 1\nprint (\n")
+    fs.write(d + "/odd.kv", "x = \"abc\n")
+    fs.write(d + "/name.kv", "break\n")
+    for each words in [["doc", "doc.kv"], ["doc", "item.kv"], ["doc", "bad.kv"], ["doc", "none.kv"], ["doc", "a", "b"], ["explain"], ["explain", "defer"], ["explain", "zz"], ["explain", "a", "b"], ["version"], ["dance"], ["new"], ["init", "x"], ["doctor", "x"], ["clean", "x"], ["clean"], ["fmt"], ["build", "-o"], ["build", "none.kv"], ["build", "--json", "none.kv"], ["build", "a", "b"], ["build", "--cache"], ["new", "--template", "zz", "x"]]:
+        same(d, words)
+    end
+    for each f in ["bad.kv", "odd.kv", "name.kv"]:
+        same(d, ["build", f])
+        same(d, ["build", "--json", f])
+    end
+    # The same .gec files
+    for each f in ["doc.kv", "item.kv", "{top}/compiler/build.kv", "{top}/apps/todo.kv"]:
+        same(d, ["build", "--target", "gec", f, "-o", "x.gec"], ["build", f, "-o", "x.gec"])
+        works("gec", kravo(d, ["build", "--target", "gec", f, "-o", "new.gec"]))
+        works("gec", run_in(d, kreal_path, ["build", f, "-o", "old.gec"]))
+        check("the same bytes for {f}", fs.read_bytes(d + "/new.gec") == fs.read_bytes(d + "/old.gec"))
+    end
+    # Every manifest gives the same answer.
+    lines = ["name = \"a\"\nname = \"b\"", "name \"a\"", "entry = \"a\" x", "entry = \"a\" # x", "entry = \"\"", "entry = \"a\\b\"", "entry = \"a", "[x]\nname = 1", "other = 1\n # c\n\nversion = \"1\"", "name = \"a=b\""]
+    for each one in lines:
+        fs.write(d + "/kravo.toml", one)
+        fs.write(d + "/kreal.toml", one)
+        a = kravo(d, ["doctor"])
+        b = run_in(d, kreal_path, ["doctor"])
+        pick = when(r): return renamed(r.output).split("\n").filter(when(l): return l.contains("] project") or l.contains("] entry") end) end
+        equal("the manifest {json.stringify(one)}", [a.code, pick(a)], [b.code, pick(b)])
+    end
+    # The formatter, on every program here with its indentation taken away.
+    files = []
+    for each at in ["apps", "apps/lib", "examples", "compiler", "native", "native/rt", "tools", "cli", "native/tests/programs"]:
+        for each n in fs.list_dir("{top}/{at}"):
+            if n.ends_with(".kv"): files.add("{top}/{at}/{n}") end
+        end
+    end
+    i = 0
+    for each f in files:
+        flat = fs.read(f).split("\n").map(when(l):
+            i += 1
+            return "       ".slice(0, i % 7) + l.trim() + "   ".slice(0, i % 3)
+        end)
+        fs.write(d + "/flat.kv", flat.join("\n"))
+        a = kravo(d, ["fmt", "flat.kv"])
+        b = run_in(d, kreal_path, ["fmt", "flat.kv"])
+        # Release 0.5.0 gave up on `try: x`.
+        old = b.code != 0 and b.error.contains("unbalanced")
+        check("fmt like the reference: {f}", old or a.code == b.code and a.output == b.output)
+    end
+end
+
+fs.mkdir(base)
+test_words()
+test_new()
+test_fmt()
+test_project()
+test_build()
+test_endings()
+test_library()
+test_spoken()
+test_docs()
+if kreal_path is not none: test_reference() end
+sys.run("rm", ["-r", base])
+print "{passed} passed, {failed} failed"
+if failed > 0: sys.exit(1) end

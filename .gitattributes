@@ -1,0 +1,2 @@
+# GitHub takes .kv files for another language (Kivy's), so they are left out of its statistics.
+*.kv -linguist-detectable

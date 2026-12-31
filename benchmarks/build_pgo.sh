@@ -21,6 +21,6 @@ fi
 data="$(mktemp -d)"
 trap 'rm -rf "$data"' EXIT
 RUSTFLAGS="-Cprofile-generate=$data" cargo build --release --target-dir target/pgo
-for _ in 1 2 3; do ./target/pgo/release/kreal run benchmarks/pgo_train.kr > /dev/null; done
+for _ in 1 2 3; do ./target/pgo/release/kreal run benchmarks/pgo_train.kv > /dev/null; done
 "$profdata" merge -o "$data/merged.profdata" "$data"
 RUSTFLAGS="-Cprofile-use=$data/merged.profdata" cargo build --release --target-dir target/pgo

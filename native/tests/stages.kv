@@ -1,0 +1,95 @@
+# How long each stage of the compiler takes, in milliseconds, for one program.
+#
+#   ./k2 native/tests/stages.kv -o stages --allow-fs
+#   ./stages file.kv [arm64]
+#   ./stages file.kv x64 app.map     also writes where each function of the program begins
+use sys
+use sys.fs
+use "../../compiler/lexer.kv"
+use "../../compiler/parser.kv"
+use "../../compiler/codegen.kv"
+use "../../compiler/bundler.kv"
+use "../arm64.kv"
+use "../compile.kv"
+use "../elf.kv"
+use "../infer.kv"
+use "../lower.kv"
+use "../opt.kv"
+use "../rawlower.kv"
+use "../x64.kv"
+
+when say(name, from, note = ""):
+    ms = sys.monotonic_ms() - from
+    tenths = num("{ms * 10}".split(".")[0])
+    print "{name}: {tenths / 10} ms {note}"
+end
+
+when read(path):
+    if path.ends_with("native/rtfiles.kv"): return {source: compile.packed_files(path, arch, file, compile.read_source), error: none} end
+    return compile.read_source(path)
+end
+
+args = sys.args()
+file = args[0]
+arch = "x64"
+if len(args) > 1: arch = args[1] end
+
+texts = compile.sources(file, compile.read_source)
+size = 0
+lines = 0
+for each t in texts:
+    size += len(t.bytes())
+    lines += len(t.split("\n"))
+end
+print "{len(texts)} files, {size} bytes, {lines} lines"
+
+begin = sys.monotonic_ms()
+t0 = begin
+lexed = texts.map(when(t): return lexer.tokenize(t) end)
+count = 0
+for each l in lexed: count += len(l.tokens) end
+say("lex", t0, "({count} tokens)")
+t0 = sys.monotonic_ms()
+parsed = lexed.map(when(l): return parser.parse(l.tokens) end)
+say("parse", t0)
+lexed = none
+parsed = none
+t0 = sys.monotonic_ms()
+r = bundler.compile_bundle(fs.read(file), file, read)
+if r.error is not none: raise r.error end
+say("lex, parse, bytecode, link", t0, "({len(r.program.funcs)} functions)")
+
+t0 = sys.monotonic_ms()
+opts = {arch: arch, flags: 0, source: texts[0], uses: {}}
+w = infer.new_world(r.program)
+infer.run(w)
+say("inference alone", t0, "({len(w.live)} copies)")
+w = none
+t0 = sys.monotonic_ms()
+m = lower.program(r.program, opts)
+globals = m.state
+say("inference and lowering", t0)
+t0 = sys.monotonic_ms()
+lib = rawlower.lazy_library(compile.runtime_files())
+for each name in m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end):
+    rawlower.add_functions(lib, m, [name])
+end
+say("runtime", t0, "({len(m.funcs)} functions)")
+t0 = sys.monotonic_ms()
+opt.run(m, globals)
+say("optimize", t0)
+rawlower.finish(m)
+t0 = sys.monotonic_ms()
+if arch == "x64": c = x64.compile(m) else: c = arm64.compile(m) end
+say("machine code", t0)
+if len(args) > 2:
+    rows = []
+    for each f in m.funcs:
+        if c.starts[f.index] >= 0: rows.add("{elf.HEADERS + c.starts[f.index]} {f.name}") end
+    end
+    for each x in c.calls: rows.add("{elf.HEADERS + x[0]} ret") end
+    fs.write(args[2], rows.join("\n") + "\n")
+end
+t0 = sys.monotonic_ms()
+bytes = elf.write(m, arch)
+say("machine code and file", t0, "({len(bytes)} bytes)")

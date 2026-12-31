@@ -7,7 +7,7 @@ struct Script(std::path::PathBuf);
 
 impl Script {
     fn new(name: &str, source: &str) -> Self {
-        let file = format!("kreal-bridge-{}-{name}.kr", std::process::id());
+        let file = format!("kreal-bridge-{}-{name}.kv", std::process::id());
         let path = std::env::temp_dir().join(file);
         std::fs::write(&path, source).expect("write script");
         Script(path)

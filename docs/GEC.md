@@ -53,7 +53,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
   - Plain assignments skip adding a local if `name` is in any enclosing function's locals or
     is a scoped global; `const`, `model`, `when`, `use`, `for each`, and `catch` always reserve
     a local slot in the function. Local `const` reassignment is enforced dynamically via
-    `defined_local_consts` in both `src/kir.rs` and `compiler/codegen.kr`.
+    `defined_local_consts` in both `src/kir.rs` and `compiler/codegen.kv`.
 - A constant is added on first use and reused if equal (`0.0` equals `-0.0` in Rust `f64`
   equality; `NaN` never equals itself). Preserve raw IEEE-754 bits for floats (from
   `bit.float_bits`) so `-0.0` and literal payloads stay exact.
@@ -146,7 +146,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
 | 65 | `EnterRange` | ABC+AUX | If `R[a]` is built-in `range` with `b` (1 or 2) int args in `R[a+1 ..= a+b]` and span <= 1,000,000, push range loop and jump to `aux`; else fall through to `CallPos` + `EnterIter`. |
 
 ## Register allocation & emission order (`src/kir.rs`)
-To produce identical bytes to Rust, `compiler/codegen.kr` must follow these exact rules:
+To produce identical bytes to Rust, `compiler/codegen.kv` must follow these exact rules:
 
 - **Fixed locals first:** At top level (`is_top_level = true`), there are no locals (`temp_top = 0`).
   Inside functions, params occupy `0 .. params.len()` in declaration order, followed by new
@@ -208,13 +208,13 @@ justified:
 
 | Candidate change | Benefit | Cost / blocker | Recommendation |
 |---|---|---|---|
-| Per-function chunk headers | Lazy verification & parallel decoding | Touches `gec.rs`, `verify.rs`, `compiler/gec.kr`, and bootstrap fixtures | Defer to v4 once large bundles justify lazy loading |
+| Per-function chunk headers | Lazy verification & parallel decoding | Touches `gec.rs`, `verify.rs`, `compiler/gec.kv`, and bootstrap fixtures | Defer to v4 once large bundles justify lazy loading |
 | Fused compare-and-branch opcodes | Smaller bytecode, simpler VM dispatch | Currently solved load-time in `src/fuse.rs` without breaking v3 | Keep in `fuse.rs` for v3; consider for v4 |
 | Field superinstructions | Faster monomorphic field reads/writes | Already covered by per-site `IcState` caches | Re-measure after native/JIT loop work |
 | Serializing `provide` masks | Running `test ... provide {fs, clock}` from `.gec` | `kreal test` currently runs from source only | Include if `.gec` test execution becomes a requirement |
 | Opcode `49` (`Raise`) version bump | Older v3 binaries reject `Raise` by version header instead of unknown-opcode error | Version 3 readers already reject opcode 49 during `verify_program` | Bump version on the next breaking opcode addition |
-| Single generated opcode table | Eliminates manual sync between `regcode.rs` and `codegen.kr` | Parity test (`opcode_table_matches_selfhost_and_bundler`) covers all `0..=65` opcodes today | Implement before adding `.gec` v4 opcodes |
+| Single generated opcode table | Eliminates manual sync between `regcode.rs` and `codegen.kv` | Parity test (`opcode_table_matches_selfhost_and_bundler`) covers all `0..=65` opcodes today | Implement before adding `.gec` v4 opcodes |
 
 Compatibility rule: decoders continue accepting v2 and v3 `.gec` files until v4 is formally
-specified, and any new syntax/opcode must ship simultaneously in `src/` and `compiler/*.kr`
+specified, and any new syntax/opcode must ship simultaneously in `src/` and `compiler/*.kv`
 with byte-identical 3-stage bootstrap (`A == B == C`).

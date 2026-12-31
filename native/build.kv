@@ -1,0 +1,105 @@
+# The native compiler: turns a Kravo program into an executable of its own.
+#
+#   kreal run --allow-fs native/build.kv -- app.kv -o app
+#
+#   -o FILE            where to write (default: the program's name without .kv)
+#   --target NAME      x64 or arm64 (default: x64, or what this compiler itself runs on)
+#   --emit ir          print the intermediate form instead
+#   --emit sizes       print where each function is in the file, its bytes and its name
+#   --allow-fs         the program may read and write files
+#   --allow-env        the program may read environment variables
+#   --allow-run        the program may start other programs
+#   --no-opt           skip the optimizer
+#   --check            for tests: checks what the optimizer made
+#   --stress           for tests: the program collects at every allocation
+#
+# The command people use is `kravo build` (cli/). This one is what the released
+# compiler builds first, and what the tests use. It compiles itself, and the result
+# needs neither kreal nor any other file:
+#
+#   kreal run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
+
+use sys
+use sys.fs
+use "./compile.kv"
+use "./elf.kv"
+use "./ir.kv"
+use "./rawlower.kv"
+use "./rtfiles.kv"
+
+const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run]"
+
+when fail(message):
+    sys.eprint("native: {message}")
+    sys.exit(1)
+end
+
+when main():
+    path = none
+    out = none
+    emit = "elf"
+    flags = 0
+    optimize = true
+    check = false
+    arch = rtfiles.HOST
+    if arch == "": arch = "x64" end
+    args = sys.args()
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if (a == "-o" or a == "--target" or a == "--emit") and i + 1 < len(args):
+            i += 1
+            if a == "-o":
+                out = args[i]
+            elseif a == "--target":
+                arch = args[i]
+            else:
+                emit = args[i]
+            end
+        elseif a == "--check":
+            check = true
+        elseif a == "--no-opt":
+            optimize = false
+        elseif a == "--allow-fs":
+            flags += compile.ALLOW_FS
+        elseif a == "--allow-env":
+            flags += compile.ALLOW_ENV
+        elseif a == "--allow-run":
+            flags += compile.ALLOW_RUN
+        elseif a == "--stress":
+            flags += compile.STRESS
+        elseif path is none and not a.starts_with("-"):
+            path = a
+        else:
+            fail(USAGE)
+        end
+        i += 1
+    end
+    if path is none or arch != "x64" and arch != "arm64" or not emit in ["elf", "ir", "sizes"]: fail(USAGE) end
+    if out is none:
+        out = path + ".out"
+        if path.ends_with(".kv") or path.ends_with(".kr"): out = path.slice(0, len(path) - 3) end
+    end
+    src = compile.read_source(path)
+    if src.error is not none: fail(src.error) end
+    m = none
+    try: m = compile.module_of(src.source, path, {arch: arch, flags: flags, optimize: optimize, check: check})
+    catch e:
+        why = compile.plain(e)
+        if why.starts_with(compile.REFUSED): fail("{path}: {why.slice(len(compile.REFUSED))}") end
+        fail(why)
+    end
+    if emit == "ir":
+        sys.write(ir.show_module(m))
+        return
+    end
+    rawlower.finish(m)
+    if emit == "sizes":
+        sys.write(elf.sizes(m, arch))
+        return
+    end
+    fs.write_bytes(out, elf.write(m, arch))
+    fs.make_runnable(out)
+end
+
+main()

@@ -11,6 +11,6 @@ Run locally or in CI with `BENCH_JSON=bench.json bash benchmarks/run_suite.sh`:
 
 ## Measurement Rules
 - Authoritative runs execute on GitHub Actions (`benchmarks` job); local `cargo build --locked --release` is optional for desktop runners only.
-- Report **cold `.kr`**, **warm prebuilt `.gec`**, **Python 3**, optional **Lua**, and **Peak RSS (KB)** (GNU `time -v`).
-- Require `stdout` parity between `.kr`, `.gec`, and `.py` on every test before recording a timing.
+- Report **cold `.kv`**, **warm prebuilt `.gec`**, **Python 3**, optional **Lua**, and **Peak RSS (KB)** (GNU `time -v`).
+- Require `stdout` parity between `.kv`, `.gec`, and `.py` on every test before recording a timing.
 - Never trade Kravo's ~3.5 ms cold startup for synthetic throughput (avoiding the ~37 ms CLI startup trap seen in early native tool rewrites).

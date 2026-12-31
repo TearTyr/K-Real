@@ -1,0 +1,129 @@
+# apps/uidemo.kv — a shopping list drawn with apps/lib/ui.kv.
+#
+#   kreal run apps/uidemo.kv -- show                 one frame
+#   kreal run apps/uidemo.kv -- play tab enter tab enter
+#   kreal run apps/uidemo.kv -- repl                 interactive
+#
+# Keys: tab, back (previous), enter, "tap X Y" (repl only), quit.
+
+use sys
+use "./lib/ui.kv" as ui
+
+const WIDTH = 34
+const HEIGHT = 8
+
+when new_list(names):
+    app = ui.new_app(WIDTH, HEIGHT)
+    items = ui.state(app, names.map(when(name):
+        return { name: name, bought: false }
+    end))
+
+    toggle = when(name):
+        ui.write(items, items.value.map(when(item):
+            if item.name == name:
+                return { name: name, bought: not item.bought }
+            end
+            return item
+        end))
+    end
+
+    summary = when(cx):
+        all = ui.read(cx, items)
+        left = all.filter(when(item): return not item.bought end)
+        return ui.label("{len(left)} of {len(all)} left to buy")
+    end
+
+    rows = when(cx):
+        return ui.column(ui.read(cx, items).map(when(item):
+            mark = " "
+            action = "Buy"
+            if item.bought:
+                mark = "x"
+                action = "Undo"
+            end
+            return ui.row([
+                ui.label("({mark}) {item.name}", { grow: 1 }),
+                ui.button(action, when(): toggle(item.name) end)
+                ], {}, item.name)
+        end))
+    end
+
+    ui.mount(app, ui.column([
+        ui.component("summary", summary),
+        ui.component("rows", rows)
+        ], { gap: 1, pad: 1 }))
+    return app
+end
+
+# Applies one key. False means "stop".
+when send_key(app, key):
+    parts = key.trim().split(" ")
+    if key == "tab":
+        ui.move_focus(app)
+    elseif key == "back":
+        ui.move_focus(app, -1)
+    elseif key == "enter":
+        ui.press(app)
+    elseif parts[0] == "tap" and len(parts) == 3:
+        ui.tap(app, num(parts[1]), num(parts[2]))
+    elseif key == "quit":
+        return false
+    else:
+        raise "uidemo: Unknown key '{key}'. Use tab, back, enter, tap X Y or quit"
+    end
+    return true
+end
+
+when interactive(app):
+    while true:
+        print ui.frame(app)
+        line = input("key> ")
+        if line is none:
+            return none
+        end
+        try:
+            if not send_key(app, line.trim()):
+                return none
+            end
+        catch err:
+            print err
+        end
+    end
+end
+
+when main(args):
+    app = new_list(["Rice", "Eggs", "Coffee"])
+    if args[0] == "repl":
+        interactive(app)
+    elseif args[0] == "show" or args[0] == "play":
+        for each key in args.slice(1):
+            send_key(app, key)
+        end
+        print ui.frame(app)
+    else:
+        raise "uidemo: Use show, play KEY... or repl"
+    end
+end
+
+test "buying an item updates its row and the summary":
+    app = new_list(["Rice", "Eggs"])
+    assert "2 of 2 left" in ui.frame(app)
+    send_key(app, "tab")
+    send_key(app, "tab")
+    send_key(app, "enter")
+    shown = ui.frame(app)
+    assert "1 of 2 left" in shown
+    assert "( ) Rice" in shown and "(x) Eggs" in shown
+    assert "[>Undo<]" in shown
+    send_key(app, "enter")
+    assert "2 of 2 left" in ui.frame(app)
+end
+
+if len(sys.args()) > 0:
+    try:
+        main(sys.args())
+    catch err:
+        sys.eprint(err)
+        sys.exit(2)
+    end
+end

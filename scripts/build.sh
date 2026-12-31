@@ -15,8 +15,20 @@ if ! { [ -x kn ] && grep -q "^$(sha256sum kn | cut -d ' ' -f 1) " bootstrap/seed
   bash scripts/get-seed.sh kn
 fi
 echo "kn is the compiler of release $version"
-./kn native/build.kr -o k1 --allow-fs
-./k1 native/build.kr -o k2 --allow-fs
+
+# Release 0.5.0 knows only files called .kr, so it gets a copy with those names.
+# This goes away with the next release.
+copy="$(mktemp -d)"
+trap 'rm -rf "$copy"' EXIT
+for f in compiler/*.kv native/*.kv native/rt/*.kv; do
+  mkdir -p "$copy/$(dirname "$f")"
+  sed '/^use /s/\.kv"/.kr"/' "$f" > "$copy/${f%.kv}.kr"
+done
+kn="$PWD/kn"
+(cd "$copy" && "$kn" native/build.kr -o k1 --allow-fs)
+mv "$copy/k1" k1
+
+./k1 native/build.kv -o k2 --allow-fs
 echo "k2 is the compiler of this source"
-./k2 cli/kravo.kr -o kravo --allow-fs --allow-env
+./k2 cli/kravo.kv -o kravo --allow-fs --allow-env
 echo "$(./kravo version) is ready: ./kravo"

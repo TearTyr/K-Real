@@ -829,13 +829,13 @@ print res
 fn v033_multi_file_imports_cache_and_cycle_detection() {
     let mut host = BufferHost::new();
     host.modules.insert(
-        "sub/math_extra.kr".to_string(),
+        "sub/math_extra.kv".to_string(),
         "const FACTOR = 3\nwhen triple(x): return x * FACTOR end\n".to_string(),
     );
     host.modules.insert(
-        "helpers.kr".to_string(),
+        "helpers.kv".to_string(),
         concat!(
-            "use \"./sub/math_extra.kr\"\n",
+            "use \"./sub/math_extra.kv\"\n",
             "init_count = 0\n",
             "init_count += 1\n",
             "when run(v): return math_extra.triple(v) end\n",
@@ -843,8 +843,8 @@ fn v033_multi_file_imports_cache_and_cycle_detection() {
         .to_string(),
     );
     let src = r#"
-use "./helpers.kr" as h1
-use "./helpers.kr" as h2
+use "./helpers.kv" as h1
+use "./helpers.kv" as h2
 print h1.run(4)
 print h1.init_count == h2.init_count
 "#;
@@ -853,10 +853,10 @@ print h1.init_count == h2.init_count
 
     let mut cyc = BufferHost::new();
     cyc.modules
-        .insert("a.kr".to_string(), "use \"./b.kr\"\n".to_string());
+        .insert("a.kv".to_string(), "use \"./b.kv\"\n".to_string());
     cyc.modules
-        .insert("b.kr".to_string(), "use \"./a.kr\"\n".to_string());
-    let err = run_source("use \"./a.kr\"\n", &mut cyc).expect_err("cycle must fail");
+        .insert("b.kv".to_string(), "use \"./a.kv\"\n".to_string());
+    let err = run_source("use \"./a.kv\"\n", &mut cyc).expect_err("cycle must fail");
     assert!(
         err.to_string().contains("Circular import detected"),
         "{err}"
@@ -1582,9 +1582,9 @@ end
     let unimported = analyze_source("print fs.read(\"x\")\n").expect("unimported");
     assert_eq!(unimported.caps.0, 0);
 
-    let json = summary_json(&s, Some("app.kr")).expect("summary json");
+    let json = summary_json(&s, Some("app.kv")).expect("summary json");
     let err_j =
-        error_json(&kreal::error::KError::parse("bad", 2, 4), Some("app.kr")).expect("error json");
+        error_json(&kreal::error::KError::parse("bad", 2, 4), Some("app.kv")).expect("error json");
     let mut arena = kreal::arena::Arena::new();
     let mut intern = kreal::intern::Interner::new();
     let mut shapes = kreal::shape::ShapeTable::new();
@@ -2221,7 +2221,7 @@ fn needs_rejects_every_way_around_it() {
         format!(
             "{head}    return x\nend\nmodel M:\n    when save():\n        return 1\n    end\nend\ns = M().save\n"
         ),
-        format!("{head}    return x\nend\nuse \"other.kr\"\n"),
+        format!("{head}    return x\nend\nuse \"other.kv\"\n"),
         format!(
             "{head}    return x\nend\nif true:\n    when g() needs {{}}:\n        return 1\n    end\nend\n"
         ),
@@ -2653,18 +2653,18 @@ print sys.read_line()
 print sys.monotonic_ms()
 sys.eprint("err line")
 print path.normalize("a/b/../c\\d")
-print path.join("a/b", "c.kr")
-print path.join("a/b", "/root.kr")
-print path.dirname("a/b/c.kr")
-print path.dirname("/c.kr")
+print path.join("a/b", "c.kv")
+print path.join("a/b", "/root.kv")
+print path.dirname("a/b/c.kv")
+print path.dirname("/c.kv")
 print path.basename("a/b/")
-print path.ext("a/b/c.kr")
+print path.ext("a/b/c.kv")
 print path.ext(".gitignore")
 "#;
     run_source(src, &mut host).expect("sys and path ok");
     assert_eq!(
         host.output,
-        "first\nnone\n0.0\na/c/d\na/b/c.kr\n/root.kr\na/b\n/\nb\nkr\n\n"
+        "first\nnone\n0.0\na/c/d\na/b/c.kv\n/root.kv\na/b\n/\nb\nkv\n\n"
     );
     assert_eq!(host.stderr, "err line\n");
 
@@ -2790,23 +2790,23 @@ fn track4_model_method_needs_and_fails_clauses() {
 fn manifest_reads_known_keys_and_rejects_bad_values() {
     use kreal::project::parse_manifest;
     let m = parse_manifest(
-        "# demo\nname = \"demo\"\nversion = \"0.1.0\" # first\nentry = \"src/app.kr\"\nedition = 1\n\n[android]\nmin_sdk = 24\n",
+        "# demo\nname = \"demo\"\nversion = \"0.1.0\" # first\nentry = \"src/app.kv\"\nedition = 1\n\n[android]\nmin_sdk = 24\n",
     )
     .expect("valid manifest");
     assert_eq!(m.name.as_deref(), Some("demo"));
     assert_eq!(m.version.as_deref(), Some("0.1.0"));
-    assert_eq!(m.entry.as_deref(), Some("src/app.kr"));
+    assert_eq!(m.entry.as_deref(), Some("src/app.kv"));
     assert_eq!(m.unknown, [("edition".to_string(), 5)]);
     assert_eq!(parse_manifest("").expect("empty").entry, None);
 
     for (text, line, part) in [
         ("name = \"a\"\nentry\n", 2, "expected key"),
-        ("entry = main.kr\n", 1, "double quotes"),
-        ("entry = \"main.kr\n", 1, "double quotes"),
+        ("entry = main.kv\n", 1, "double quotes"),
+        ("entry = \"main.kv\n", 1, "double quotes"),
         ("entry = \"\"\n", 1, "is empty"),
-        ("entry = \"a\\\\b.kr\"\n", 1, "write paths with '/'"),
-        ("entry = \"a.kr\" b\n", 1, "after its value"),
-        ("entry = \"a.kr\"\nentry = \"b.kr\"\n", 2, "set twice"),
+        ("entry = \"a\\\\b.kv\"\n", 1, "write paths with '/'"),
+        ("entry = \"a.kv\" b\n", 1, "after its value"),
+        ("entry = \"a.kv\"\nentry = \"b.kv\"\n", 2, "set twice"),
     ] {
         let err = parse_manifest(text).expect_err(text);
         assert_eq!(err.line, line, "{text}");
@@ -2819,9 +2819,9 @@ fn doc_lists_public_items_with_their_comments() {
     let src = "# Shapes.\n# Two lines.\n\nconst LIMIT = -3\n\n# Area of a box.\nwhen area(w, h = 2, note = \"a\\\"b\") needs {} fails {bad}:\n    return w * h\nend\n\nwhen _hidden():\n    return 1\nend\n\n# A point.\nmodel Point:\n    x\n    y = 0\n    # Distance from zero.\n    when size(scale = [1]):\n        return self.x * self.x\n    end\nend\n";
     let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
     let stmts = kreal::parser::parse(tokens).expect("parse");
-    let expected = "# shapes.kr\n\nShapes.\nTwo lines.\n\n## Functions\n\n### `area(w, h = 2, note = \"a\\\"b\") needs {} fails {bad}`\n\nArea of a box.\n\n## Models\n\n### `Point`\n\nA point.\n\nFields:\n\n- `x`\n- `y = 0`\n\n#### `size(scale = …)`\n\nDistance from zero.\n\n## Constants\n\n### `LIMIT = -3`\n";
+    let expected = "# shapes.kv\n\nShapes.\nTwo lines.\n\n## Functions\n\n### `area(w, h = 2, note = \"a\\\"b\") needs {} fails {bad}`\n\nArea of a box.\n\n## Models\n\n### `Point`\n\nA point.\n\nFields:\n\n- `x`\n- `y = 0`\n\n#### `size(scale = …)`\n\nDistance from zero.\n\n## Constants\n\n### `LIMIT = -3`\n";
     assert_eq!(
-        kreal::project::api_markdown("shapes.kr", src, &stmts),
+        kreal::project::api_markdown("shapes.kv", src, &stmts),
         expected
     );
 
@@ -2829,7 +2829,7 @@ fn doc_lists_public_items_with_their_comments() {
     let src = "# Adds.\nwhen add(a, b):\n    return a + b\nend\n";
     let tokens = kreal::lexer::Lexer::new(src).tokenize().expect("lex");
     let stmts = kreal::parser::parse(tokens).expect("parse");
-    let out = kreal::project::api_markdown("a.kr", src, &stmts);
+    let out = kreal::project::api_markdown("a.kv", src, &stmts);
     assert_eq!(out.matches("Adds.").count(), 1, "{out}");
 }
 

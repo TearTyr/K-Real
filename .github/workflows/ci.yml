@@ -45,7 +45,7 @@ jobs:
             echo "Forbidden panic!/todo!/unimplemented!/dbg! found in src/" >&2
             exit 1
           fi
-          for kr in compiler/*.kr cli/*.kr native/*.kr native/rt/*.kr tests/*.kr examples/*.kr tools/*.kr benchmarks/*.kr benchmarks/suite/*.kr; do
+          for kr in compiler/*.kv cli/*.kv native/*.kv native/rt/*.kv tests/*.kv examples/*.kv tools/*.kv benchmarks/*.kv benchmarks/suite/*.kv; do
             if LC_ALL=C grep -q $'\r' "$kr"; then
               echo "CRLF line ending found in $kr" >&2
               exit 1
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build.sh
-          env -i ./k2 native/build.kr -o k3 --allow-fs
+          env -i ./k2 native/build.kv -o k3 --allow-fs
           cmp k2 k3
           env -i ./kravo build -o kravo2 --allow-fs --allow-env
           cmp kravo kravo2
@@ -143,18 +143,18 @@ jobs:
         run: |
           set -euo pipefail
           python3 native/tests/native.py --compiler ./k2 --strict
-          python3 native/tests/native.py --compiler ./k2 --strict benchmarks/suite/*.kr examples/*.kr apps/*.kr
+          python3 native/tests/native.py --compiler ./k2 --strict benchmarks/suite/*.kv examples/*.kv apps/*.kv
 
       - name: Compile time grows with the size of a program, not with its square
         run: |
           set -euo pipefail
-          ./k2 native/tests/scale.kr -o scale --allow-fs --allow-run
+          ./k2 native/tests/scale.kv -o scale --allow-fs --allow-run
           ./scale ./k2 "$RUNNER_TEMP/scale"
 
       - name: The kravo command
         run: |
           set -euo pipefail
-          ./kravo build tests/cli.kr -o cli-tests --allow-fs --allow-env --allow-run
+          ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run
           ./cli-tests ./kravo
 
   test-and-bootstrap:
@@ -207,14 +207,14 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          for ex in examples/*.kr; do
+          for ex in examples/*.kv; do
             "$BIN" check "$ex"
             "$BIN" run "$ex" > /dev/null
           done
-          "$BIN" build examples/ticket_system.kr -o "$RUNNER_TEMP/tickets.gec"
+          "$BIN" build examples/ticket_system.kv -o "$RUNNER_TEMP/tickets.gec"
           "$BIN" run "$RUNNER_TEMP/tickets.gec"
           "$BIN" dis "$RUNNER_TEMP/tickets.gec" | grep -q "CallMethod"
-          "$BIN" build examples/basics.kr -o "$RUNNER_TEMP/basics.gec"
+          "$BIN" build examples/basics.kv -o "$RUNNER_TEMP/basics.gec"
           "$BIN" run "$RUNNER_TEMP/basics.gec" > /dev/null
 
       - name: Native compiler matches the VM
@@ -223,9 +223,9 @@ jobs:
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
           case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
           python3 native/tests/native.py --kreal "$BIN" --reference
-          python3 native/tests/native.py --kreal "$BIN" --reference benchmarks/suite/*.kr examples/*.kr apps/*.kr
+          python3 native/tests/native.py --kreal "$BIN" --reference benchmarks/suite/*.kv examples/*.kv apps/*.kv
           python3 native/tests/native.py --kreal "$BIN"
-          python3 native/tests/native.py --kreal "$BIN" benchmarks/suite/*.kr examples/*.kr apps/*.kr
+          python3 native/tests/native.py --kreal "$BIN" benchmarks/suite/*.kv examples/*.kv apps/*.kv
           python3 native/tests/progfuzz.py --kreal "$BIN" --target "$target" --count 200
 
       - name: Native compiler compiles itself
@@ -233,14 +233,14 @@ jobs:
           set -euo pipefail
           T="$RUNNER_TEMP"
           case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
-          target/release/kreal run --allow-fs native/build.kr -- native/build.kr -o "$T/k1" --target "$target" --allow-fs
-          "$T/k1" native/build.kr -o "$T/k2" --allow-fs
+          target/release/kreal run --allow-fs native/build.kv -- native/build.kv -o "$T/k1" --target "$target" --allow-fs
+          "$T/k1" native/build.kv -o "$T/k2" --allow-fs
           cmp "$T/k1" "$T/k2"
-          "$T/k2" cli/kravo.kr -o "$T/kravo" --allow-fs --allow-env
-          "$T/kravo" build tests/cli.kr -o "$T/cli-tests" --allow-fs --allow-env --allow-run
+          "$T/k2" cli/kravo.kv -o "$T/kravo" --allow-fs --allow-env
+          "$T/kravo" build tests/cli.kv -o "$T/cli-tests" --allow-fs --allow-env --allow-run
           "$T/cli-tests" "$T/kravo" target/release/kreal
-          "$T/k2" benchmarks/suite/fib.kr -o "$T/fib"
-          [ "$("$T/fib")" = "$(target/release/kreal run benchmarks/suite/fib.kr)" ]
+          "$T/k2" benchmarks/suite/fib.kv -o "$T/fib"
+          [ "$("$T/fib")" = "$(target/release/kreal run benchmarks/suite/fib.kv)" ]
           python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target"
           python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target" --random 500
 
@@ -248,28 +248,28 @@ jobs:
         run: |
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          for f in compiler/*.kr examples/*.kr tools/*.kr; do
-            diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kr -- "$f") >> "$RUNNER_TEMP/ci-logs/token-parity.diff" || { echo "Token parity failed on $f" >&2; exit 1; }
-            diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kr -- "$f") >> "$RUNNER_TEMP/ci-logs/ast-parity.diff" || { echo "AST parity failed on $f" >&2; exit 1; }
+          for f in compiler/*.kv examples/*.kv tools/*.kv; do
+            diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kv -- "$f") >> "$RUNNER_TEMP/ci-logs/token-parity.diff" || { echo "Token parity failed on $f" >&2; exit 1; }
+            diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kv -- "$f") >> "$RUNNER_TEMP/ci-logs/ast-parity.diff" || { echo "AST parity failed on $f" >&2; exit 1; }
           done
 
       - name: Verify 3-stage self-hosted bootstrap (A == B == C)
         run: |
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          "$BIN" build compiler/build.kr -o "$RUNNER_TEMP/gec_a.gec"
-          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_a.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_b.gec"
-          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_c.gec"
+          "$BIN" build compiler/build.kv -o "$RUNNER_TEMP/gec_a.gec"
+          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_a.gec" -- compiler/build.kv -o "$RUNNER_TEMP/gec_b.gec"
+          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kv -o "$RUNNER_TEMP/gec_c.gec"
           cmp "$RUNNER_TEMP/gec_a.gec" "$RUNNER_TEMP/gec_b.gec"
           cmp "$RUNNER_TEMP/gec_b.gec" "$RUNNER_TEMP/gec_c.gec"
 
-          # Prove bundled Stage B runs from an empty directory with zero .kr compiler sources
+          # Prove bundled Stage B runs from an empty directory with zero .kv compiler sources
           iso="$(mktemp -d)"
           cp "$RUNNER_TEMP/gec_b.gec" "$iso/gec_b.gec"
           (
             cd "$iso"
-            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/ticket_system.kr" -o "$RUNNER_TEMP/tickets_b.gec"
-            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/basics.kr" -o "$RUNNER_TEMP/basics_b.gec"
+            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/ticket_system.kv" -o "$RUNNER_TEMP/tickets_b.gec"
+            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/basics.kv" -o "$RUNNER_TEMP/basics_b.gec"
           )
           rm -rf "$iso"
           cmp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_b.gec"
@@ -289,25 +289,25 @@ jobs:
           }
           must_fail "$BIN" dump --tokens
           { "$BIN" dump --tokens 2>&1 || true; } | grep -q "Usage: kreal dump"
-          must_fail "$BIN" dump --bad examples/basics.kr
-          { "$BIN" dump --bad examples/basics.kr 2>&1 || true; } | grep -q "Usage: kreal dump"
+          must_fail "$BIN" dump --bad examples/basics.kv
+          { "$BIN" dump --bad examples/basics.kv 2>&1 || true; } | grep -q "Usage: kreal dump"
 
           cp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_bad.gec"
           python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-1]^=0xff; open(p,"wb").write(b)' "$RUNNER_TEMP/tickets_bad.gec"
           must_fail "$BIN" run "$RUNNER_TEMP/tickets_bad.gec"
 
-          printf 'use sys.fs\nprint fs.exists(".")\n' > "$RUNNER_TEMP/fs_deny.kr"
-          must_fail "$BIN" run "$RUNNER_TEMP/fs_deny.kr"
-          printf 'use sys\nprint sys.env("PATH")\n' > "$RUNNER_TEMP/env_deny.kr"
-          must_fail "$BIN" run "$RUNNER_TEMP/env_deny.kr"
-          printf 'while true:\nend\n' > "$RUNNER_TEMP/spin.kr"
-          must_fail "$BIN" run --fuel 500 "$RUNNER_TEMP/spin.kr"
+          printf 'use sys.fs\nprint fs.exists(".")\n' > "$RUNNER_TEMP/fs_deny.kv"
+          must_fail "$BIN" run "$RUNNER_TEMP/fs_deny.kv"
+          printf 'use sys\nprint sys.env("PATH")\n' > "$RUNNER_TEMP/env_deny.kv"
+          must_fail "$BIN" run "$RUNNER_TEMP/env_deny.kv"
+          printf 'while true:\nend\n' > "$RUNNER_TEMP/spin.kv"
+          must_fail "$BIN" run --fuel 500 "$RUNNER_TEMP/spin.kv"
 
           bad="$(mktemp -d)"
-          printf 'break\n' > "$bad/bad.kr"
-          printf 'use "./b.kr"\n' > "$bad/a.kr"
-          printf 'use "./a.kr"\n' > "$bad/b.kr"
-          for target in "$bad/bad.kr" "$bad/a.kr"; do
+          printf 'break\n' > "$bad/bad.kv"
+          printf 'use "./b.kv"\n' > "$bad/a.kv"
+          printf 'use "./a.kv"\n' > "$bad/b.kv"
+          for target in "$bad/bad.kv" "$bad/a.kv"; do
             must_fail "$BIN" build "$target" -o "$bad/out.gec"
             must_fail "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- "$target" -o "$bad/out.gec"
           done
@@ -339,8 +339,8 @@ jobs:
               'end' \
               'when rem_x(a, b):' \
               '    return a % b' \
-              'end' > "$RUNNER_TEMP/wasm_math.kr"
-            "$BIN" build --target wasm "$RUNNER_TEMP/wasm_math.kr" -o "$RUNNER_TEMP/wasm_math.wasm"
+              'end' > "$RUNNER_TEMP/wasm_math.kv"
+            "$BIN" build --target wasm "$RUNNER_TEMP/wasm_math.kv" -o "$RUNNER_TEMP/wasm_math.wasm"
             node -e '
               const fs = require("fs");
               const bytes = fs.readFileSync(process.argv[1]);
@@ -377,15 +377,15 @@ jobs:
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
           cargo test --manifest-path crates/kreal-jit/Cargo.toml --locked
           cargo test --manifest-path crates/kreal-jit/Cargo.toml --locked --release
-          cargo run --manifest-path crates/kreal-jit/Cargo.toml --locked --release -- benchmarks/suite/fib.kr > "$RUNNER_TEMP/jit_fib.out"
-          "$BIN" run benchmarks/suite/fib.kr > "$RUNNER_TEMP/vm_fib.out"
+          cargo run --manifest-path crates/kreal-jit/Cargo.toml --locked --release -- benchmarks/suite/fib.kv > "$RUNNER_TEMP/jit_fib.out"
+          "$BIN" run benchmarks/suite/fib.kv > "$RUNNER_TEMP/vm_fib.out"
           cmp "$RUNNER_TEMP/jit_fib.out" "$RUNNER_TEMP/vm_fib.out"
 
-          printf 'when main():\n    return 42\nend\n' > "$RUNNER_TEMP/elf_exit.kr"
+          printf 'when main():\n    return 42\nend\n' > "$RUNNER_TEMP/elf_exit.kv"
           if [ "$(uname -m)" = "aarch64" ]; then
-            "$BIN" build --target elf-arm64 "$RUNNER_TEMP/elf_exit.kr" -o "$RUNNER_TEMP/elf_exit"
+            "$BIN" build --target elf-arm64 "$RUNNER_TEMP/elf_exit.kv" -o "$RUNNER_TEMP/elf_exit"
           else
-            "$BIN" build --target elf-x64 "$RUNNER_TEMP/elf_exit.kr" -o "$RUNNER_TEMP/elf_exit"
+            "$BIN" build --target elf-x64 "$RUNNER_TEMP/elf_exit.kv" -o "$RUNNER_TEMP/elf_exit"
           fi
           elf_status=0
           "$RUNNER_TEMP/elf_exit" || elf_status=$?
@@ -406,22 +406,22 @@ jobs:
               exit 1
             fi
           }
-          printf 'when dbl(n):\n    return n * 2\nend\nexample dbl(2) == 4\ntest "ci":\n    assert dbl(3) == 6\nend\n' > "$RUNNER_TEMP/ci_smoke.kr"
-          "$BIN" test "$RUNNER_TEMP/ci_smoke.kr"
-          "$BIN" test --mutate "$RUNNER_TEMP/ci_smoke.kr"
-          printf 'when add(a, b):\n    return a + b\nend\ntest "weak":\n    add(1, 2)\n    assert true\nend\n' > "$RUNNER_TEMP/weak_mut.kr"
-          must_fail "$BIN" test --mutate "$RUNNER_TEMP/weak_mut.kr"
+          printf 'when dbl(n):\n    return n * 2\nend\nexample dbl(2) == 4\ntest "ci":\n    assert dbl(3) == 6\nend\n' > "$RUNNER_TEMP/ci_smoke.kv"
+          "$BIN" test "$RUNNER_TEMP/ci_smoke.kv"
+          "$BIN" test --mutate "$RUNNER_TEMP/ci_smoke.kv"
+          printf 'when add(a, b):\n    return a + b\nend\ntest "weak":\n    add(1, 2)\n    assert true\nend\n' > "$RUNNER_TEMP/weak_mut.kv"
+          must_fail "$BIN" test --mutate "$RUNNER_TEMP/weak_mut.kv"
           "$BIN" explain | grep -q "example"
           "$BIN" explain use-before-set | grep -q "use-before-set"
           must_fail "$BIN" explain bogus-code
-          printf 'when a():\n    return 1\nend\n' > "$RUNNER_TEMP/cap_old.kr"
-          printf 'when a():\n    print 1\n    return 1\nend\n' > "$RUNNER_TEMP/cap_new.kr"
-          "$BIN" map --diff "$RUNNER_TEMP/cap_old.kr" "$RUNNER_TEMP/cap_old.kr"
-          must_fail "$BIN" map --diff "$RUNNER_TEMP/cap_old.kr" "$RUNNER_TEMP/cap_new.kr"
+          printf 'when a():\n    return 1\nend\n' > "$RUNNER_TEMP/cap_old.kv"
+          printf 'when a():\n    print 1\n    return 1\nend\n' > "$RUNNER_TEMP/cap_new.kv"
+          "$BIN" map --diff "$RUNNER_TEMP/cap_old.kv" "$RUNNER_TEMP/cap_old.kv"
+          must_fail "$BIN" map --diff "$RUNNER_TEMP/cap_old.kv" "$RUNNER_TEMP/cap_new.kv"
           cdir="$(mktemp -d)"
-          "$BIN" build --cache "$cdir" examples/basics.kr -o "$RUNNER_TEMP/cache_1.gec"
+          "$BIN" build --cache "$cdir" examples/basics.kv -o "$RUNNER_TEMP/cache_1.gec"
           test -n "$(ls -A "$cdir")"
-          "$BIN" build --cache "$cdir" examples/basics.kr -o "$RUNNER_TEMP/cache_2.gec"
+          "$BIN" build --cache "$cdir" examples/basics.kv -o "$RUNNER_TEMP/cache_2.gec"
           cmp "$RUNNER_TEMP/cache_1.gec" "$RUNNER_TEMP/cache_2.gec"
           rm -rf "$cdir"
           printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'
@@ -559,28 +559,28 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --release
-          ./target/release/kreal build compiler/build.kr -o "$RUNNER_TEMP/gec_b.gec"
+          ./target/release/kreal build compiler/build.kv -o "$RUNNER_TEMP/gec_b.gec"
           {
             echo "### Benchmarks (${{ matrix.os }})"
             BUDGETS_FILE="benchmarks/budgets-$(uname -m).tsv" BENCH_JSON="$RUNNER_TEMP/bench-results.json" bash benchmarks/run_suite.sh ./target/release/kreal ""
             echo ""
             echo "### GEC Front-End & Self-Host Timings (median of 5)"
-            for d in compiler/dump_tokens.kr compiler/dump_ast.kr; do
+            for d in compiler/dump_tokens.kv compiler/dump_ast.kv; do
               ms=$(for _ in 1 2 3 4 5; do
                 t0=$(date +%s%N)
-                ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kr > /dev/null
+                ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kv > /dev/null
                 t1=$(date +%s%N)
                 echo $((t1 - t0))
               done | sort -n | awk 'NR==3 { printf "%.1f", $1 / 1e6 }')
-              echo "- \`$d\` (lexer.kr): ${ms} ms"
+              echo "- \`$d\` (lexer.kv): ${ms} ms"
             done
             ms=$(for _ in 1 2 3 4 5; do
               t0=$(date +%s%N)
-              ./target/release/kreal run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kr -o "$RUNNER_TEMP/gec_bench.gec" > /dev/null
+              ./target/release/kreal run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kv -o "$RUNNER_TEMP/gec_bench.gec" > /dev/null
               t1=$(date +%s%N)
               echo $((t1 - t0))
             done | sort -n | awk 'NR==3 { printf "%.1f", $1 / 1e6 }')
-            echo "- \`gec_b.gec\` self-build (\`compiler/build.kr\`): ${ms} ms"
+            echo "- \`gec_b.gec\` self-build (\`compiler/build.kv\`): ${ms} ms"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Speed floor (no benchmark may fall behind Python)
@@ -634,8 +634,8 @@ jobs:
           set -euo pipefail
           cargo build --locked --release
           ./${{ matrix.bin }} version
-          ./${{ matrix.bin }} check examples/ticket_system.kr
-          ./${{ matrix.bin }} run examples/ticket_system.kr > /dev/null
-          ./${{ matrix.bin }} build examples/ticket_system.kr -o "$RUNNER_TEMP/tickets.gec"
+          ./${{ matrix.bin }} check examples/ticket_system.kv
+          ./${{ matrix.bin }} run examples/ticket_system.kv > /dev/null
+          ./${{ matrix.bin }} build examples/ticket_system.kv -o "$RUNNER_TEMP/tickets.gec"
           ./${{ matrix.bin }} run "$RUNNER_TEMP/tickets.gec" > /dev/null
           cargo test --locked --release

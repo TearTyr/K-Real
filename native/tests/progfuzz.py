@@ -327,7 +327,7 @@ def main():
     counts = {}
     os.makedirs(a.keep, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "p.kr")
+        path = os.path.join(tmp, "p.kv")
         for seed in range(a.seed, a.seed + a.count):
             src = Gen(seed, not a.numbers).program()
             with open(path, "w") as f:
@@ -341,7 +341,7 @@ def main():
             if word != "same":
                 print(f"seed {seed}: {r}")
             if word in ("DIFFERENT", "COMPILER"):
-                with open(os.path.join(a.keep, f"fail{seed}.kr"), "w") as f:
+                with open(os.path.join(a.keep, f"fail{seed}.kv"), "w") as f:
                     f.write(src)
     print(counts)
     return 1 if "DIFFERENT" in counts or "COMPILER" in counts else 0

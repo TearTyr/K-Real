@@ -4,7 +4,7 @@
 > **Now:** remove Rust ([Part 1](#part-1-removing-rust)) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
-> **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and files stay `.kr` and `.gec`. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
+> **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
 
 Version 3.0 (31 December 2026) replaces v2.2. Sections about the old Rust layout and finished work are gone, so some section numbers in Part 2 are missing. The full v2.2 text: `git show e2c2704:docs/PLAN.md`.
 
@@ -21,9 +21,9 @@ You do not need Rust or Cargo on your machine. This works on a PC and on a phone
 
 ```bash
 bash scripts/build.sh                     # gets the released compiler, checks its hash, builds ./k2 and ./kravo
-./kravo build app.kr && ./app
+./kravo build app.kv && ./app
 python3 native/tests/native.py --compiler ./k2    # programs do what the reference did
-./kravo build tests/cli.kr -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo
+./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo
 ```
 
 The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kreal-linux-x86_64`). It is the reference: until a step says otherwise, new code must behave as it does. What it prints for the programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` stands beside them in `.out` and `.err` files.
@@ -38,11 +38,11 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 
 | Part | Rust | Kravo | State |
 |---|---|---|---|
-| Read a program, make bytecode | `src/lexer.rs`, `parser.rs`, `kir.rs`, `bundle.rs`, `gec.rs` | `compiler/*.kr` | **Done.** Both give the same bytes |
-| Make an executable | | `native/*.kr` | **Done** for Linux x86-64 and ARM64 |
-| Memory, texts, lists, maps, `math`, `json`, `sys`, `sys.fs` | `src/arena.rs`, `value.rs`, `stdlib.rs`, `json.rs`, ... | `native/rt/*.kr` | **Done** |
-| The command: `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain` | `src/main.rs`, `project.rs`, `tools/fmt.kr` | `cli/*.kr` | **Done** |
-| Start other programs: `sys.run` | | `native/rt/sys.kr` | **Done** |
+| Read a program, make bytecode | `src/lexer.rs`, `parser.rs`, `kir.rs`, `bundle.rs`, `gec.rs` | `compiler/*.kv` | **Done.** Both give the same bytes |
+| Make an executable | | `native/*.kv` | **Done** for Linux x86-64 and ARM64 |
+| Memory, texts, lists, maps, `math`, `json`, `sys`, `sys.fs` | `src/arena.rs`, `value.rs`, `stdlib.rs`, `json.rs`, ... | `native/rt/*.kv` | **Done** |
+| The command: `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain` | `src/main.rs`, `project.rs`, `tools/fmt.kv` | `cli/*.kv` | **Done** |
+| Start other programs: `sys.run` | | `native/rt/sys.kv` | **Done** |
 | `run` without making a file first | `src/vm.rs`, `vm/fast.rs`, `fuse.rs` | | Missing |
 | `test`, `example`, `provide`, `--mutate` | `src/testkit.rs`, `provide.rs`, `mutate.rs` | the parser and `.gec` know them | Missing |
 | `check`, `map` | `src/lint.rs`, `needs.rs`, `ownership.rs`, `store.rs` | the parser reads the clauses | Missing |
@@ -82,13 +82,13 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 ### 1. The `kravo` command *(done 31 December 2026)*
 
-- `cli/kravo.kr`, compiled by the compiler that `native/build.kr` gives: `version`, `help`, `guide`, `build`, `fmt`, `new`, `init`, `clean`, `doc`, `doctor`, `explain`, and reading `kravo.toml`. Same words, output and exit codes as the reference, with `--json` where it exists there. The commands of later steps say that they are not ready, and which step brings them.
-- `build` makes an executable: `app` from `app.kr`, for this machine or `--target x64|arm64`. Permissions are given here, with `--allow-fs`, `--allow-env` and `--allow-run`. `--target gec` gives the old result. The targets `wasm`, `elf-x64` and `elf-arm64` of the reference, for pure integer code, are gone.
-- `build --changed` and `--cache` keep results by the SHA-256 of all source files, the target, the permissions and the compiler itself (`native/sha256.kr`). Step 2 uses the same cache.
+- `cli/kravo.kv`, compiled by the compiler that `native/build.kv` gives: `version`, `help`, `guide`, `build`, `fmt`, `new`, `init`, `clean`, `doc`, `doctor`, `explain`, and reading `kravo.toml`. Same words, output and exit codes as the reference, with `--json` where it exists there. The commands of later steps say that they are not ready, and which step brings them.
+- `build` makes an executable: `app` from `app.kv`, for this machine or `--target x64|arm64`. Permissions are given here, with `--allow-fs`, `--allow-env` and `--allow-run`. `--target gec` gives the old result. The targets `wasm`, `elf-x64` and `elf-arm64` of the reference, for pure integer code, are gone.
+- `build --changed` and `--cache` keep results by the SHA-256 of all source files, the target, the permissions and the compiler itself (`native/sha256.kv`). Step 2 uses the same cache.
 - `clean` deletes the executable only if this compiler made it, and never a link.
 - `sys.run("git", ["status"])` starts other programs, with its own permission (`--allow-run`, `needs {run}`). `fs.full_path` gives the real place of a file. Both are in `native/` only, and in [SPEC.md](SPEC.md#6-built-ins--standard-modules).
 - A compiler now packs the runtime of the source it compiles, not its own. Before, a new runtime function could never have reached the next compiler. So it takes two rounds from the seed: `k1` still has the seed's runtime, `k2` has the new one (`scripts/build.sh`).
-- The tests are written in Kravo: `tests/cli.kr`. With the reference beside it, it also compares texts, `.gec` bytes, manifests and the formatting of every program here.
+- The tests are written in Kravo: `tests/cli.kv`. With the reference beside it, it also compares texts, `.gec` bytes, manifests and the formatting of every program here.
 
 **Done when** the cases of `tests/cli_tests.rs` for these commands pass on the new command.
 
@@ -116,7 +116,7 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 ### 5. The small VM
 
-- `vm/vm.kr` runs all 66 instructions. `vm/verify.kr` checks a `.gec` file before it runs. Nothing may run unverified.
+- `vm/vm.kv` runs all 66 instructions. `vm/verify.kv` checks a `.gec` file before it runs. Nothing may run unverified.
 - `repl`, `dis`, `dump --tokens`, `dump --ast`, `run --fuel`, `run app.gec`, `test --mutate`.
 - `scripts/gen_opcodes.py` writes the instruction table for it. Port that script in step 8.
 
@@ -124,7 +124,7 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 ### 6. The tests
 
-- Move the programs inside `tests/*.rs` to `.kr` files with their expected output or error beside them, and run them with a test runner in Kravo. Keep every case. Those that test the inside of a Rust module go only with that module; list them in the commit.
+- Move the programs inside `tests/*.rs` to `.kv` files with their expected output or error beside them, and run them with a test runner in Kravo. Keep every case. Those that test the inside of a Rust module go only with that module; list them in the commit.
 - Memory: the `--stress` build (collect at every allocation) runs in CI.
 
 **Done when** each of the 184 tests has a successor or a reason in the commit message.
@@ -153,7 +153,7 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 ### 10. Windows
 
-- A PE file writer next to `native/elf.kr`, and the parts of `native/rt/sys.kr` and `mem.kr` that ask the operating system for something, through `kernel32.dll`. The x86-64 code itself stays.
+- A PE file writer next to `native/elf.kv`, and the parts of `native/rt/sys.kv` and `mem.kv` that ask the operating system for something, through `kernel32.dll`. The x86-64 code itself stays.
 
 ### 11. The browser
 
@@ -204,11 +204,11 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 
 The owner's wish of 31 December 2026: the language should read as people speak. So the word forms came before Rust is gone, but only as other spellings of what exists. The list is in [SPEC.md](SPEC.md#spoken-forms).
 
-- **Where:** `compiler/parser.kr` only. A spoken form gives the same syntax tree as the older spelling, so the bytecode, the native compiler and the runtime do not know about it.
-- **Test:** `tests/cli.kr` compiles each form and its older spelling, and every program of this repository in both (`tools/speak.kr` rewrites them). The bytes must be the same.
+- **Where:** `compiler/parser.kv` only. A spoken form gives the same syntax tree as the older spelling, so the bytecode, the native compiler and the runtime do not know about it.
+- **Test:** `tests/cli.kv` compiles each form and its older spelling, and every program of this repository in both (`tools/speak.kv` rewrites them). The bytes must be the same.
 - **Choices:** words for asking, looping and naming; signs for arithmetic and assignment, because people read those aloud without trouble. No spoken word is reserved.
 - **Not yet:** programs in `compiler/`, `native/`, `examples/`, `apps/` and `benchmarks/` keep the older spelling. The seed or Rust must read them. New programs for `kravo` alone (`cli/` from release 0.6.0 on, templates, documentation) use the spoken forms.
-- **After step 9:** `tools/speak.kr` rewrites everything, `kravo fmt` does the same for users, and `kravo check` points at the older spelling. Then there is one way to say each thing again.
+- **After step 9:** `tools/speak.kv` rewrites everything, `kravo fmt` does the same for users, and `kravo check` points at the older spelling. Then there is one way to say each thing again.
 
 Ideas for the next round, each to be read aloud first. The first group needs no new bytecode:
 
@@ -226,7 +226,7 @@ Ideas for the next round, each to be read aloud first. The first group needs no 
 
 # GEC: from source to program in no time
 
-**GEC** ("Get Compiled") is the whole way from `.kr` files to a finished program: reading, compiling, linking, keeping results, and building projects with everything they need. The owner's wish of 31 December 2026: it should feel instant at any size, do for Kravo what Cargo does for Rust but lighter and faster, and make small files. The file format of the same name is in [GEC.md](GEC.md).
+**GEC** ("Get Compiled") is the whole way from `.kv` files to a finished program: reading, compiling, linking, keeping results, and building projects with everything they need. The owner's wish of 31 December 2026: it should feel instant at any size, do for Kravo what Cargo does for Rust but lighter and faster, and make small files. The file format of the same name is in [GEC.md](GEC.md).
 
 ## Where it stands
 
@@ -235,11 +235,11 @@ Measured on 31 December 2026 on a 4-core x86-64 machine whose timings swing by u
 | | Before | After step G1 |
 |---|---:|---:|
 | Test program, 3.6 MB, 185,000 lines, 16,000 functions | 31.0 s | **2.9 s** |
-| 4,000 tiny functions in one file (`native/tests/scale.kr`) | 19.6 s | **0.53 s** |
+| 4,000 tiny functions in one file (`native/tests/scale.kv`) | 19.6 s | **0.53 s** |
 | The compiler itself, 0.7 MB, 23,500 lines | 5.4 s | 3.8 s |
-| `examples/basics.kr`, 43 lines | 0.03 s | 0.03 s |
+| `examples/basics.kv`, 43 lines | 0.03 s | 0.03 s |
 
-Where the time goes for the compiler itself: reading and bytecode 0.4 s, inference and lowering 0.9 s, optimizer 1.3 s, machine code 0.9 s (`native/tests/stages.kr` prints this for any program). The parser alone reads 30 MB/s, so reading is not the problem. About 30% of all time is the memory collector.
+Where the time goes for the compiler itself: reading and bytecode 0.4 s, inference and lowering 0.9 s, optimizer 1.3 s, machine code 0.9 s (`native/tests/stages.kv` prints this for any program). The parser alone reads 30 MB/s, so reading is not the problem. About 30% of all time is the memory collector.
 
 What stands in the way of large programs, apart from speed:
 
@@ -291,8 +291,8 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 ### G1. No squares *(done 31 December 2026)*
 
 - Constants, exported names, fields and methods are found in a map, not by walking a list. Type inference follows a call at once and goes on, instead of starting the caller again: 0.4 s instead of 1.5 s for the compiler itself.
-- `native/tests/scale.kr` runs in CI: four times the program may take at most eight times as long.
-- Of the 98 programs here, 93 come out byte for byte the same. Inference meets functions in another order now, so the other five and the compiler itself differ in size, by -2% to +13% (`apps/uidemo.kr`), and print the same. Merging equal copies is part of G8.
+- `native/tests/scale.kv` runs in CI: four times the program may take at most eight times as long.
+- Of the 98 programs here, 93 come out byte for byte the same. Inference meets functions in another order now, so the other five and the compiler itself differ in size, by -2% to +13% (`apps/uidemo.kv`), and print the same. Merging equal copies is part of G8.
 - Tried and dropped: collecting memory less often. No clear gain, up to 60% more memory.
 
 ### G2. The ready-made runtime
@@ -337,7 +337,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 - Half of the data in our programs is zero bytes: line tables, frame tables and text take 8 bytes where 1 or 2 are enough. Fix that first; it needs no unpacking at start.
 - Merge copies of functions that turned out equal.
-- `kravo build --small` packs the file and unpacks it at start. Measured with ordinary compressors: `kravo` goes from 2,545 KB to 783 KB (zlib) or 554 KB (LZMA), `apps/todo.kr` from 156 KB to 54 or 44 KB. Check first whether Android lets a program unpack its own code.
+- `kravo build --small` packs the file and unpacks it at start. Measured with ordinary compressors: `kravo` goes from 2,545 KB to 783 KB (zlib) or 554 KB (LZMA), `apps/todo.kv` from 156 KB to 54 or 44 KB. Check first whether Android lets a program unpack its own code.
 
 **Done when** `kravo` is under 1 MB and "hello" under 5 KB.
 
@@ -390,7 +390,7 @@ What Kravo should become. These sections say what is wanted, not what exists. Wh
 - **Kravo Studio** — later full development environment.
 - **Kravo Package** — package manager and registry.
 - **Kravo Bridge** — foreign-language and system interoperability.
-- **`.kr` / `.gec`** — source and bytecode files. Old `.krc` files stay readable.
+- **`.kv` / `.gec`** — source and bytecode files. The older `.kr` and `.krc` stay readable.
 
 # 1. Project Vision
 
@@ -713,7 +713,7 @@ All of these exist in release 0.5.0 as `kreal`, built with Rust. Part 1 moves th
 ```toml
 name = "my-app"
 version = "0.1.0"
-entry = "main.kr"
+entry = "main.kv"
 ```
 
 `kravo run`, `test`, `check`, `build` and `doc` read `entry`. Next: targets, declared capabilities and Python requirements. The manifest may ask for permissions but must never grant them; that stays with command-line flags.
@@ -749,7 +749,7 @@ Android support is a major long-term goal: building installable Android apps (`.
 ## Potential architecture
 
 ```text
-Kravo Source (.kr)
+Kravo Source (.kv)
       |
       v
 Kravo Compiler
@@ -767,7 +767,7 @@ Kotlin / Java Android Host
 Android Application (APK / AAB)
 ```
 
-The compiler writes ARM64 programs for Linux and Termux today. An app needs a shared library (`.so`) that Android loads, so `native/elf.kr` has to learn that form.
+The compiler writes ARM64 programs for Linux and Termux today. An app needs a shared library (`.so`) that Android loads, so `native/elf.kv` has to learn that form.
 
 ## Android milestones
 
@@ -788,8 +788,8 @@ Provide a lightweight, focused development environment built on top of the offic
 
 Before building a custom GUI IDE:
 
-1. Build an official Kravo LSP in Kravo, on `compiler/lexer.kr`, `compiler/parser.kr` and the checks of Part 1, step 4.
-2. Support diagnostics, completion, hover (signature and `explain`), go-to-definition, document symbols (`map --sig`), and formatting (`tools/fmt.kr`).
+1. Build an official Kravo LSP in Kravo, on `compiler/lexer.kv`, `compiler/parser.kv` and the checks of Part 1, step 4.
+2. Support diagnostics, completion, hover (signature and `explain`), go-to-definition, document symbols (`map --sig`), and formatting (`tools/fmt.kv`).
 3. Verify integration in VS Code, Neovim, and Termux-friendly editors.
 4. Then build **Kravo Studio** (editor, integrated terminal, build/test runner, debugger with breakpoints/step/variable inspection) communicating with the LSP and compiler.
 
@@ -885,7 +885,7 @@ Candidates for incremental research (not automatic commitments):
 
 **Layer boundaries**
 - The compiler, its runtime and the `kravo` command stay small and need nothing from outside. User interface, Android, graphics and network code live outside them.
-- What depends on the operating system stays in one place (`native/rt/sys.kr` today), so the rest does not know about Android, Windows or the browser.
+- What depends on the operating system stays in one place (`native/rt/sys.kv` today), so the rest does not know about Android, Windows or the browser.
 - Platform layers, foreign runtimes, renderers and packages are libraries in Kravo, each in a folder of its own.
 - The SDK puts these together. Nobody needs to know the inside of the compiler to write an app.
 - Each new public function has a permission, tests and an example.
@@ -896,7 +896,7 @@ A developer using only an Android phone should be able to:
 
 1. Install Kravo Pocket and/or the Termux CLI.
 2. Create a project from a template.
-3. Edit `.kr` files with syntax highlighting, completion, diagnostics, formatting, and project navigation.
+3. Edit `.kv` files with syntax highlighting, completion, diagnostics, formatting, and project navigation.
 4. Add packages and integrations with a clear permissions review.
 5. Run tests and the app in an on-device preview/runtime.
 6. Build a native Android APK, with local ARM64 builds when the toolchain/device permits and reproducible remote CI builds as a fallback.
@@ -965,7 +965,7 @@ Start with a correct CPU renderer and a single practical accelerated backend. Op
 The SDK must make it possible to write the application logic and UI in Kravo while using a thin native host only where platform integration requires it.
 
 ```text
-Kravo application (.kr)
+Kravo application (.kv)
         |
         v
 Kravo project manifest + dependency graph
@@ -1196,7 +1196,7 @@ All performance numbers must be measured on named devices and checked into versi
 
 1. *(Done)* Documentation, plan and comments say Kravo. The new command is `kravo`.
 2. `kravo` reads `kravo.toml`, and `kreal.toml` where a project still has only that. It never rewrites either.
-3. `.kr` and `.gec` stay. There is no new file extension.
+3. `.kv` and `.gec` stay. There is no new file extension.
 4. The files of release 0.5.0 keep their names (`kreal-*`, `kn-*`). From 0.6.0 on they are `kravo-*`.
 5. The Rust code is not renamed. It goes in step 9, and the name `kreal` with it.
 6. Before 1.0: have the name checked by someone who knows trademark law, and reserve it on npm, crates.io and PyPI.
@@ -1219,7 +1219,7 @@ Deliverables—not calendar estimates—determine completion.
 - Establish API generation for C headers and Android/Kotlin bindings.
 
 ### Phase 3 — UI and renderer proof of concept *(started, paused until Rust is gone)*
-- *(Built)* Specification ([UI.md](UI.md)) and prototype in `apps/lib/ui.kr`: tree, state, layout, focus, taps. Try it on a phone in Termux.
+- *(Built)* Specification ([UI.md](UI.md)) and prototype in `apps/lib/ui.kv`: tree, state, layout, focus, taps. Try it on a phone in Termux.
 - Text fields, scrolling and theming.
 - Build CPU renderer and a single Android accelerated backend.
 - Ship basic accessibility semantics and deterministic UI tests before expanding widgets.

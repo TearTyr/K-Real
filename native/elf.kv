@@ -1,0 +1,151 @@
+# Writes a module as a static ELF executable.
+#
+#   write(m, arch)   list of bytes; arch is "x64" or "arm64"
+#
+# Three parts: headers, code and float constants (read and run), data (read and
+# write), and the zeroed state area after it. The parts start 64 KB apart in memory,
+# so that systems with 4, 16 and 64 KB pages can all protect them. The file is
+# position independent (static PIE): the system chooses where to load it, and the
+# entry code adds that address to the words in the data that hold addresses.
+
+use bit
+use "./ir.kv"
+use "./x64.kv"
+use "./arm64.kv"
+
+const ALIGN = 65536
+const HEADERS = 288          # ELF header, four program headers, up to a multiple of 32
+
+when up(x, n):
+    return bit.band(x + n - 1, -n)
+end
+
+when put(out, x, bytes):
+    i = 0
+    while i < bytes:
+        out.add(bit.band(x, 255))
+        x = bit.shr(x, 8)
+        i += 1
+    end
+end
+
+when segment(out, type, flags, offset, address, in_file, in_memory, alignment):
+    put(out, type, 4)
+    put(out, flags, 4)
+    put(out, offset, 8)
+    put(out, address, 8)
+    put(out, address, 8)
+    put(out, in_file, 8)
+    put(out, in_memory, 8)
+    put(out, alignment, 8)
+end
+
+# One line per function: its offset in the file, its bytes, its name.
+when sizes(m, arch):
+    arm = arch == "arm64"
+    if arm: c = arm64.compile(m) else: c = x64.compile(m) end
+    out = []
+    n = len(m.funcs)
+    i = 0
+    while i < n:
+        if arm: at = arm64.start_of(c, i) else: at = x64.start_of(c, i) end
+        next = c.size
+        if i + 1 < n:
+            if arm: next = arm64.start_of(c, i + 1) else: next = x64.start_of(c, i + 1) end
+        end
+        out.add("{HEADERS + at} {next - at} {m.funcs[i].name}\n")
+        i += 1
+    end
+    return out.join("")
+end
+
+when write(m, arch):
+    assert arch == "x64" or arch == "arm64", "elf: unknown machine {arch}"
+    arm = arch == "arm64"
+    machine = 62
+    if arm: machine = 183 end
+    if arm: c = arm64.compile(m) else: c = x64.compile(m) end
+    code_at = HEADERS
+    pool_at = up(code_at + c.size, 16)
+    relocs_at = pool_at + 8 * len(c.pool)
+    text_end = relocs_at + 4
+    for each d in m.data: text_end += 4 * len(d.relocs) end
+
+    # The frame table replaces a data item.
+    frames = m.named.get("frames", -1)
+    if frames >= 0:
+        words = [len(c.calls)]
+        for each r in c.calls:
+            words.add(code_at + r[0])
+            words.add(r[1] + ir.frame_owner(r[2], r[3]))
+        end
+        # Filled in below, when the address of the table is known.
+        m.data[frames].words = words
+    end
+    # State word 0 is there even when a module asks for nothing.
+    state = m.state
+    if state < 8: state = 8 end
+    items = []
+    size = 0
+    for each d in m.data:
+        items.add(size)
+        size += 8 * len(d.words)
+    end
+    data_offset = up(text_end, 16)
+    data_at = up(text_end, ALIGN) + bit.band(data_offset, ALIGN - 1)
+    state_at = up(data_at + size, 64)
+    if frames >= 0:
+        i = 1
+        while i < len(words):
+            words[i] = words[i] - data_at - items[frames]
+            i += 2
+        end
+    end
+    at = {code: code_at, pool: pool_at, relocs: relocs_at, data: data_at, state: state_at, items: items}
+    if arm: arm64.patch(c, at) else: x64.patch(c, at) end
+
+    out = []
+    for each x in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]: out.add(x) end
+    put(out, 3, 2)      # position independent
+    put(out, machine, 2)
+    put(out, 1, 4)
+    put(out, code_at, 8)
+    put(out, 64, 8)
+    put(out, 0, 8)
+    put(out, 0, 4)
+    put(out, 64, 2)
+    put(out, 56, 2)
+    put(out, 3, 2)
+    put(out, 64, 2)
+    put(out, 0, 4)
+    segment(out, 1, 5, 0, 0, text_end, text_end, ALIGN)
+    segment(out, 1, 6, data_offset, data_at, 8 * bit.shr(size, 3), state_at + state - data_at, ALIGN)
+    segment(out, 1685382481, 6, 0, 0, 0, 0, 16)      # the stack is not executable
+    while len(out) < code_at: out.add(0) end
+    if arm: arm64.put_code(c, out) else: x64.put_code(c, out) end
+    while len(out) < pool_at: out.add(0) end
+    for each x in c.pool: put(out, x, 8) end
+    i = 0
+    for each d in m.data:
+        for each r in d.relocs: put(out, items[i] + 8 * r[0], 4) end
+        i += 1
+    end
+    put(out, -1, 4)
+    while len(out) < data_offset: out.add(0) end
+    for each d in m.data:
+        words = d.words
+        if len(d.relocs) > 0:
+            words = words.slice(0)
+            for each r in d.relocs:
+                if r[1] == "f":
+                    if arm: start = arm64.start_of(c, r[2]) else: start = x64.start_of(c, r[2]) end
+                    words[r[0]] = words[r[0]] + code_at + start
+                else:
+                    words[r[0]] = words[r[0]] + data_at + items[r[2]]
+                end
+            end
+        end
+        for each x in words: put(out, x, 8) end
+    end
+    return out
+end

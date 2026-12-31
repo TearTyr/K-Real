@@ -1,0 +1,220 @@
+# Start, exit, buffered output, system calls.
+use raw
+
+const HANDLER = raw.state("handler", 8)     # innermost `try` record
+const INFO = raw.state("info", 8)           # program info (native/rtsig.kv)
+const ARGS = raw.state("args", 8)           # the kernel's argument block
+const STACK_TOP = raw.state("stack top", 8)
+const T_START = raw.state("start time", 8)
+
+const OUT = raw.state("out", 65536)         # text not written yet
+const OUT_USED = raw.state("out used", 8)
+const OUT_FD = raw.state("out fd", 8)       # 0 stands for 1, standard output
+const OUT_TTY = raw.state("out tty", 8)     # 0 not known, 1 a terminal, 2 not
+const OUT_SIZE = 65536
+const NUMBUF = raw.state("number", 32)
+
+const FRAMES_MAX = 10000
+
+when rt_start(args, info, script):
+    INFO[0] = info
+    ARGS[0] = args
+    T_START[0] = rt_clock(1)
+    # Room for the deepest recursion with the largest frame of the program.
+    t = raw.data("frames")
+    n = t[0]
+    big = 512
+    i = 0
+    while i < n:
+        size = raw.band(t[2 + 2 * i], 1048575)
+        if size > big: big = size end
+        i += 1
+    end
+    bytes = raw.band((big + 8) * (FRAMES_MAX + 100) + 2097152, -65536)
+    p = rt_map(bytes)
+    if p == 0: rt_fatal(raw.text("Cannot reserve memory for the stack")) end
+    rt_guard(p, 65536)
+    STACK_TOP[0] = p + bytes
+    raw.stackcall(raw.faddr("rt_run"), p + bytes, script)
+end
+
+when rt_run(script):
+    rt_heap_init()
+    raw.calli(script)
+    rt_quit(0)
+end
+
+when rt_exit(code, line):
+    if raw.ult(255, code): rt_raise(raw.text("sys.exit code must be between 0 and 255"), line) end
+    rt_quit(code)
+end
+
+when rt_quit(code):
+    rt_flush()
+    if raw.arch() == 0: raw.syscall(231, code) end
+    raw.syscall(94, code)
+    raw.dead()
+end
+
+# An error of the runtime itself, before or outside the program.
+when rt_fatal(t):
+    rt_flush()
+    OUT_FD[0] = 2
+    rt_out(t[4], t[1])
+    rt_out_byte(10)
+    rt_quit(1)
+end
+
+# --- system calls: x86-64 number, ARM64 number ---
+
+when rt_map(bytes):
+    # private, anonymous, no memory set aside for it
+    if raw.arch() == 0:
+        p = raw.syscall(9, 0, bytes, 3, 16418, -1, 0)
+    else:
+        p = raw.syscall(222, 0, bytes, 3, 16418, -1, 0)
+    end
+    if raw.ult(-4096, p): return 0 end
+    return p
+end
+
+when rt_unmap(p, bytes):
+    if raw.arch() == 0: return raw.syscall(11, p, bytes) end
+    return raw.syscall(215, p, bytes)
+end
+
+when rt_guard(p, bytes):
+    if raw.arch() == 0: return raw.syscall(10, p, bytes, 0) end
+    return raw.syscall(226, p, bytes, 0)
+end
+
+when rt_write_fd(fd, p, n):
+    if raw.arch() == 0: return raw.syscall(1, fd, p, n) end
+    return raw.syscall(64, fd, p, n)
+end
+
+# Nanoseconds: clock 0 since 1970, clock 1 since some start.
+when rt_clock(which):
+    if raw.arch() == 0:
+        raw.syscall(228, which, NUMBUF)
+    else:
+        raw.syscall(113, which, NUMBUF)
+    end
+    return NUMBUF[0] * 1000000000 + NUMBUF[1]
+end
+
+when rt_is_tty(fd):
+    # the terminal settings can be read
+    if raw.arch() == 0: return raw.syscall(16, fd, 21505, OUT + 65536 - 256) == 0 end
+    return raw.syscall(29, fd, 21505, OUT + 65536 - 256) == 0
+end
+
+# --- output ---
+
+when rt_flush():
+    p = OUT
+    n = OUT_USED[0]
+    OUT_USED[0] = 0
+    rt_write_all(p, n)
+end
+
+when rt_write_all(p, n):
+    fd = OUT_FD[0]
+    if fd == 0: fd = 1 end
+    while n > 0:
+        done = rt_write_fd(fd, p, n)
+        if done == -4: continue end      # interrupted
+        if done <= 0: return end
+        p += done
+        n -= done
+    end
+end
+
+when rt_out(p, n):
+    at = OUT_USED[0]
+    if n > OUT_SIZE - 512 - at:
+        rt_flush()
+        if n > OUT_SIZE - 512:
+            rt_write_all(p, n)
+            return
+        end
+        at = 0
+    end
+    raw.copy(OUT + at, p, n)
+    OUT_USED[0] = at + n
+end
+
+when rt_out_byte(b):
+    at = OUT_USED[0]
+    if at >= OUT_SIZE - 512:
+        rt_flush()
+        at = 0
+    end
+    raw.storex8(OUT, at, b)
+    OUT_USED[0] = at + 1
+end
+
+# End of one `print`: a terminal shows it at once.
+when rt_out_end():
+    if OUT_TTY[0] == 2: return end
+    if OUT_TTY[0] == 0:
+        OUT_TTY[0] = 2 - rt_is_tty(1)
+    end
+    if OUT_TTY[0] == 1: rt_flush() end
+end
+
+when rt_print_text(t):
+    rt_out(t[4], t[1])
+    rt_out_byte(10)
+    rt_out_end()
+end
+
+when rt_out_int(v):
+    stop = NUMBUF + 32
+    p = rt_itoa(v, stop)
+    rt_out(p, stop - p)
+end
+
+when rt_print_int(v):
+    rt_out_int(v)
+    rt_out_byte(10)
+    rt_out_end()
+end
+
+when rt_print_bool(v):
+    if v != 0:
+        rt_print_text(raw.text("true"))
+    else:
+        rt_print_text(raw.text("false"))
+    end
+end
+
+# Writes the digits of v so that they end before `stop`; returns their start.
+when rt_itoa(v, stop):
+    m = v
+    if v < 0: m = 0 - v end
+    pairs = raw.text("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899") + 48
+    p = stop
+    while not raw.ult(m, 100):
+        # m / 100, unsigned
+        q = raw.shr(raw.mulhu(raw.shr(m, 2), 2951479051793528259), 2)
+        r = (m - q * 100) * 2
+        p -= 2
+        raw.store8(p, 0, raw.loadx8(pairs, r))
+        raw.store8(p, 1, raw.loadx8(pairs, r, 1))
+        m = q
+    end
+    if m >= 10:
+        p -= 2
+        raw.store8(p, 0, raw.loadx8(pairs, m * 2))
+        raw.store8(p, 1, raw.loadx8(pairs, m * 2, 1))
+    else:
+        p -= 1
+        raw.store8(p, 0, 48 + m)
+    end
+    if v < 0:
+        p -= 1
+        raw.store8(p, 0, 45)
+    end
+    return p
+end

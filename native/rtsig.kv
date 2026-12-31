@@ -1,0 +1,290 @@
+# Runtime functions that compiled programs call: the contract between
+# native/lower.kv (caller) and native/rt/*.kv (definitions).
+#
+# name: [parameter types, result]. Each letter is one parameter: "i" is a word,
+# "f" a float; the result "-" means none. The comments use finer names:
+#   int bool float  plain values          text list map model fn  object pointers
+#   any             tagged word (docs/NATIVE.md); a pointer is its own tagged word
+#   line            source line, used if the call raises an error
+# A function with a `line` raises the VM's message itself and then does not return.
+# "Index", "key" and similar arguments follow the VM's rules, negative ones included.
+
+const ANY = 0        # element and field kinds
+const INT = 1
+const FLOAT = 2
+const BOOL = 3
+const PTR = 4
+
+const K_FLOAT = 1    # object kinds (header bits 0-7)
+const K_INT = 2
+const K_TEXT = 3
+const K_LIST = 4
+const K_MAP = 5
+const K_MODEL = 6
+const K_FN = 7
+const K_CELL = 8
+const K_BUF = 9
+const K_WORDS = 10
+const K_BUILTIN = 11
+const K_MODULE = 12
+const K_MODEL_DEF = 13   # the model itself; id in bits 32-63
+
+const T_UNSET = 2    # tagged words that are not ints or pointers
+const T_NONE = 10
+const T_FALSE = 18
+const T_TRUE = 26
+
+# Errors with a fixed text. `traps` in the module holds {kind, line, col} with one
+# of these names; the trap table in the program info holds [position here, line].
+TRAPS = [
+    ["ovf_add", "Integer overflow in addition"],
+    ["ovf_sub", "Integer overflow in subtraction"],
+    ["ovf_mul", "Integer overflow in multiplication"],
+    ["ovf_div", "Integer overflow in division"],
+    ["ovf_mod", "Integer overflow in modulo"],
+    ["ovf_neg", "Integer overflow in negation"],
+    ["div_zero", "Division by zero"],
+    ["mod_zero", "Modulo by zero"],
+    ["pop_empty", "Cannot pop from empty list"],
+    ["repeat_neg", "repeat count cannot be negative"],
+    ["range_size", "range() size limit (1,000,000) exceeded"],
+    ["assert", "Assertion failed"],
+    ["shift", "Shift amount must be 0 to 63"],
+    ["sqrt_neg", "math.sqrt domain error: negative input"],
+    ["log_dom", "math.log domain error: input must be positive"],
+    ["clamp", "math.clamp requires min <= max"],
+    ["abs", "Integer overflow in math.abs"],
+    ["floor", "math.floor result is out of int range"],
+    ["ceil", "math.ceil result is out of int range"],
+    ["round", "math.round result is out of int range"],
+    ["internal", "Internal error: unreachable code"]
+]
+
+SIGS = {
+    # --- start, stop, errors ---
+    # (argument block, program info, script function). Sets up the heap and the big
+    # stack, runs the script (no arguments, no result), flushes, exits with 0.
+    rt_start: ["iii", "-"],
+    rt_trap: ["i", "-"],            # trap id; called by addc, subc, mulc, check, trap
+    rt_deep: ["", "-"],             # call depth used up; the line comes from the frame table
+    rt_raise: ["ii", "-"],          # (text, line) error with this message
+    rt_raise_any: ["ii", "-"],      # (any, line) `raise x` and `assert c, x`: message as `print` shows it
+    rt_reraise: ["i", "-"],         # (any) end of `defer`: a text "[line:N] m" raises m at line N again
+    rt_caught: ["", "i"],           # first call in a handler: the text "[line:N] message"
+    rt_err_index: ["iii", "-"],     # (int, length, line) "Index 5 out of bounds for length 2"
+    rt_err_expect: ["iiii", "-"],   # (text c, text w, any, line) "'c' expected w, got <type>"
+    rt_err_bin: ["iiii", "-"],      # (text op, any, any, line) "Cannot apply <op> to <type> and <type>"
+    rt_err_cmp: ["iii", "-"],       # (any, any, line) "Cannot compare <type> and <type>"
+    rt_err_call: ["ii", "-"],       # (any, line) "Value of type <type> is not callable"
+    rt_err_method: ["iii", "-"],    # (any, text name, line) "<type> has no method 'm'", for a model "Model 'M' has no method 'm'"
+    rt_err_field: ["iiii", "-"],    # (any, text name, 0 read or 1 set, line) wrong type, no such field, no such key
+    rt_err_key: ["ii", "-"],        # (text key, line) "Map has no key 'k'"
+    # Around the loop of a `map` or `filter` that calls its function: these nest 40 deep.
+    rt_cb_enter: ["i", "-"],        # (line)
+    rt_cb_leave: ["", "-"],
+    rt_err_type: ["iii", "-"],      # (text before, any, line) before + <type>, e.g. "Cannot iterate over int"
+
+    # --- output ---
+    rt_print_int: ["i", "-"],       # print adds a newline
+    rt_print_float: ["f", "-"],
+    rt_print_bool: ["i", "-"],
+    rt_print_text: ["i", "-"],
+    rt_print_any: ["i", "-"],
+    rt_show: ["ii", "-"],           # (any, line); depth = Kravo functions on the stack, less the script
+    rt_write: ["i", "-"],           # (any) sys.write
+    rt_eprint: ["i", "-"],          # (any) sys.eprint
+
+    # --- memory ---
+    # (bytes with the header, header word) A new object. Fields hold rubbish: the
+    # caller fills them all before its next call.
+    rt_alloc: ["ii", "i"],
+    rt_box_int: ["i", "i"],         # (int) any; small ints are tagged inline by the caller
+    rt_box_float: ["f", "i"],       # (float) any
+    rt_clone: ["ii", "i"],          # (any, line) fresh copy of a model field default: lists and maps, deep
+
+    # --- operations on any ---
+    rt_add: ["iii", "i"],           # (any, any, line) any. Also text + text
+    rt_sub: ["iii", "i"],
+    rt_mul: ["iii", "i"],
+    rt_div: ["iii", "i"],
+    rt_mod: ["iii", "i"],
+    rt_pow: ["iii", "i"],
+    rt_neg: ["ii", "i"],
+    rt_eq: ["ii", "i"],             # (any, any) bool; structural, never fails
+    rt_cmp: ["iiii", "i"],          # (any, any, op, line) bool; op 0 <, 1 <=, 2 >, 3 >= (NaN: false)
+    rt_truthy: ["i", "i"],          # (any) bool
+    rt_in: ["iii", "i"],            # (any needle, any container, line) bool
+    rt_len: ["ii", "i"],            # (any, line) int
+    rt_type_of: ["i", "i"],         # (any) text
+    rt_num: ["ii", "i"],            # (any, line) any: num()
+    rt_index: ["iii", "i"],         # (any object, any index, line) any
+    rt_index_set: ["iiii", "-"],    # (any object, any index, any value, line)
+    rt_field: ["iii", "i"],         # (any object, text name, line) any
+    rt_field_set: ["iiii", "-"],    # (any object, text name, any value, line)
+    rt_iter: ["ii", "i"],           # (any, line) list to walk in `for each`: a copy, the keys or the characters
+
+    # --- text ---
+    # Template: begin, one call per part, end. Nothing else is called in between.
+    rt_sb_begin: ["", "-"],
+    rt_sb_text: ["i", "-"],
+    rt_sb_int: ["i", "-"],
+    rt_sb_float: ["f", "-"],
+    rt_sb_any: ["i", "-"],          # any other part, as `print` shows it
+    rt_sb_end: ["", "i"],           # text
+    rt_text_add: ["iii", "i"],      # (text, text, line) a + b; cheap when a was made by this and is still its buffer's end
+    rt_text_eq: ["ii", "i"],        # bool
+    rt_text_cmp: ["ii", "i"],       # -1, 0 or 1, by bytes
+    rt_text_len: ["i", "i"],        # characters
+    rt_text_at: ["iii", "i"],       # (text, int, line) one character as text
+    rt_text_slice: ["iii", "i"],    # (text, start, end) no end: the largest int
+    rt_text_upper: ["i", "i"],
+    rt_text_lower: ["i", "i"],
+    rt_text_trim: ["i", "i"],
+    rt_text_has: ["ii", "i"],       # (text, part) bool
+    rt_text_starts: ["ii", "i"],
+    rt_text_ends: ["ii", "i"],
+    rt_text_split: ["ii", "i"],     # (text, separator) list of PTR
+    rt_text_replace: ["iiii", "i"], # (text, from, to, line)
+    rt_text_code: ["ii", "i"],      # (text, line) int
+    rt_text_bytes: ["i", "i"],      # list of INT
+    rt_text_chars: ["i", "i"],      # list of PTR, one text per character
+    rt_text_chr: ["ii", "i"],       # (int, line) text: bit.chr
+    rt_text_of: ["i", "i"],         # (any) text(x)
+    rt_text_int: ["i", "i"],        # (int) text
+
+    # --- lists; the element kind is in the header ---
+    rt_list_new: ["ii", "i"],       # (element kind, capacity) length 0
+    rt_list_grow: ["i", "-"],       # make room for at least one more element (called when length = capacity)
+    rt_list_copy: ["i", "i"],       # same length and kind
+    rt_list_as: ["ii", "i"],        # (list, element kind) the elements held as that kind; the list itself if they are
+    rt_list_remove: ["ii", "-"],    # (list, position inside it)
+    rt_list_reverse: ["i", "-"],
+    rt_list_sort: ["ii", "-"],      # (list, line)
+    rt_list_sort_ints: ["i", "-"],  # the same for a list of INT, which cannot fail
+    rt_list_slice: ["iii", "i"],    # (list, start, end) as for text
+    rt_list_join: ["iii", "i"],     # (list, text, line) text
+    rt_list_join_texts: ["iii", "i"], # the same when every element is a text
+    rt_list_has: ["ii", "i"],       # (list, any) bool
+    rt_list_has_word: ["ii", "i"],  # (list of INT or BOOL, plain value) bool
+    rt_list_has_text: ["ii", "i"],  # (list of texts, text) bool
+    rt_range: ["iii", "i"],         # (start, end, line) list of INT
+
+    # --- maps: text keys, any values ---
+    rt_map_new: ["i", "i"],         # (expected entries)
+    rt_map_get: ["ii", "i"],        # (map, text) any, or T_UNSET when missing
+    rt_map_set: ["iii", "-"],       # (map, text, any)
+    rt_map_has: ["ii", "i"],        # bool
+    rt_map_remove: ["ii", "i"],     # any, or T_UNSET when missing
+    rt_map_keys: ["i", "i"],        # list of PTR
+    rt_map_values: ["i", "i"],      # list of ANY
+
+    # --- math (sqrt, floor and the like are IR ops) ---
+    rt_fmod: ["ff", "f"],
+    rt_fpow: ["ff", "f"],
+    rt_ipow: ["iii", "i"],          # (int, int, line) any: int, checked, or float for a negative or huge exponent
+    rt_sin: ["f", "f"],
+    rt_cos: ["f", "f"],
+    rt_tan: ["f", "f"],
+    rt_log: ["f", "f"],
+    rt_exp: ["f", "f"],
+    rt_rand_seed: ["i", "-"],
+    rt_rand_float: ["", "f"],
+    rt_rand_int: ["iii", "i"],      # (low, high, line)
+
+    # --- json, sys, fs. Without permission these raise the VM's message ---
+    rt_json_parse: ["ii", "i"],     # (text, line) any; lists have element kind ANY
+    rt_json_text: ["ii", "i"],      # (any, line) text
+    rt_args: ["", "i"],             # list of PTR
+    rt_time_ms: ["", "f"],
+    rt_mono_ms: ["", "f"],
+    rt_env: ["ii", "i"],            # (text, line) any
+    rt_sys_run: ["iii", "i"],      # (program, any arguments, line) map with int and text values
+    rt_exit: ["ii", "-"],           # (int, line) sys.exit
+    rt_input: ["ii", "i"],          # (any prompt or T_UNSET, line) any
+    rt_read_line: ["i", "i"],       # (line) any
+    rt_fs_read: ["ii", "i"],
+    rt_fs_read_bytes: ["ii", "i"],  # list of INT
+    rt_fs_read_lines: ["ii", "i"],  # list of PTR
+    rt_fs_write: ["iii", "-"],      # (path, text, line)
+    rt_fs_write_bytes: ["iii", "-"],# (path, any, line)
+    rt_fs_append: ["iii", "-"],
+    rt_fs_exists: ["ii", "i"],
+    rt_fs_is_dir: ["ii", "i"],
+    rt_fs_list_dir: ["ii", "i"],    # list of PTR
+    rt_fs_size: ["ii", "i"],
+    rt_fs_make_runnable: ["ii", "-"],
+    rt_fs_full_path: ["ii", "i"],
+    rt_fs_mkdir: ["ii", "-"],
+    rt_fs_remove: ["ii", "-"],
+    rt_path_normalize: ["i", "i"],
+    rt_path_join: ["ii", "i"],
+    rt_path_dirname: ["i", "i"],
+    rt_path_basename: ["i", "i"],
+    rt_path_ext: ["i", "i"]
+}
+
+# These never come back: what follows a call to one of them is dead.
+NO_RETURN = {
+    rt_trap: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1,
+    rt_err_expect: 1, rt_err_bin: 1, rt_err_cmp: 1, rt_err_call: 1, rt_err_method: 1,
+    rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1
+}
+
+# Program info: a data item whose address `rt_start` gets. Word positions:
+const INFO_TRAPS = 0        # address of the trap table, 2 words per trap: [position in TRAPS, line]
+const INFO_MODELS = 1       # address of a table with one model info address per model id
+const INFO_NMODELS = 2
+const INFO_GLOBALS = 3      # address of the global variables in the state area ...
+const INFO_NGLOBALS = 4     # ... and how many words; roots, scanned like the stack
+const INFO_LINES = 5        # address of [line, text object address] pairs, by line, for the
+const INFO_NLINES = 6       # ... source line in an error report; a line may be missing
+const INFO_FLAGS = 7        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run
+const INFO_MEMORY = 8       # memory limit in bytes
+const INFO_WORDS = 9
+
+# Model info, by the model id in header bits 32-63 (also `rt_model_info` in NATIVE.md):
+#   word 0 name (text object), 1 number of fields, 2 flags (1: a map with fixed keys;
+#   prints, compares and has type_of like a map), then per field: name (text object), kind.
+const MODEL_NAME = 0
+const MODEL_NFIELDS = 1
+const MODEL_FLAGS = 2
+const MODEL_FIELDS = 3
+
+# Captured values in a function object (kind 7, from byte 24) and the value of a cell
+# (kind 8) may be plain ints or floats. The collector checks them like stack words.
+
+# Not called `has`: on an imported file that is the map method.
+when known(name):
+    return SIGS.has(name)
+end
+
+when ptypes(name):
+    out = []
+    for each c in SIGS[name][0]: out.add(c) end
+    return out
+end
+
+when result(name):
+    return SIGS[name][1]
+end
+
+when trap_number(kind):
+    i = 0
+    for each t in TRAPS:
+        if t[0] == kind: return i end
+        i += 1
+    end
+    assert false, "rtsig: unknown trap '{kind}'"
+end
+
+test "signatures are well formed":
+    for each name in SIGS:
+        s = SIGS[name]
+        assert len(s) == 2, name
+        assert name.starts_with("rt_"), name
+        for each c in s[0]: assert c == "i" or c == "f", name end
+        assert s[1] == "i" or s[1] == "f" or s[1] == "-", name
+    end
+    assert trap_number("ovf_add") == 0
+    assert ptypes("rt_fpow") == ["f", "f"]
+end

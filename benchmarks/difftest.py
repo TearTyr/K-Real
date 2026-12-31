@@ -111,7 +111,7 @@ def main():
     count = int(sys.argv[3]) if len(sys.argv) > 3 else 5000
     bad = failed = 0
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp, "case.kr")
+        path = Path(tmp, "case.kv")
         for seed in range(count):
             make = loop_program if seed % 2 else program
             path.write_text(make(seed), encoding="utf-8", newline="\n")

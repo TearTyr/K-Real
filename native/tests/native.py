@@ -2,21 +2,21 @@
 """Builds Kravo programs with the native compiler and compares what they do with
 what the reference did: output, error text and exit code.
 
-  python3 native/tests/native.py --compiler ./kn [--target arm64] [FILE.kr ...]
+  python3 native/tests/native.py --compiler ./kn [--target arm64] [FILE.kv ...]
 
-  --compiler FILE   native/build.kr as a native program
-  --kreal FILE      runs native/build.kr on this kreal instead, which is slower
+  --compiler FILE   native/build.kv as a native program
+  --kreal FILE      runs native/build.kv on this kreal instead, which is slower
   --reference       with --kreal: runs the programs on kreal itself, without the compiler
   --save            with --kreal: writes the files below
   --stress          the programs collect at every allocation
   --strict          a program that the compiler refuses counts as a failure
 
-Without files: every program in native/tests/programs. Beside a program FILE.kr:
+Without files: every program in native/tests/programs. Beside a program FILE.kv:
 
-  FILE.kr.out    what the reference printed
-  FILE.kr.err    "exit N", then its error text; only if N is not 0 or there is a text
-  FILE.kr.in     the input
-  FILE.kr.args   the arguments, one on each line
+  FILE.kv.out    what the reference printed
+  FILE.kv.err    "exit N", then its error text; only if N is not 0 or there is a text
+  FILE.kv.in     the input
+  FILE.kv.args   the arguments, one on each line
 
 "# needs: --allow-fs" in a program gives it permissions. A program runs in an empty
 folder of its own.
@@ -111,7 +111,7 @@ def difference(want, got):
 
 
 def compiler_on(kreal):
-    return [kreal, "run", "--allow-fs", "native/build.kr", "--"]
+    return [kreal, "run", "--allow-fs", "native/build.kv", "--"]
 
 
 def build(compiler, target, path, out, options=()):
@@ -156,7 +156,7 @@ def main():
     compiler = [os.path.abspath(a.compiler)] if a.compiler else compiler_on(kreal)
     folder = os.path.join(HERE, "programs")
     files = [os.path.abspath(f) for f in a.files]
-    files = files or [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".kr")]
+    files = files or [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".kv")]
 
     def one(item):
         i, f = item

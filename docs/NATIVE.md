@@ -6,15 +6,15 @@ library. The released compiler builds this source (`bash scripts/build.sh`), and
 through the command:
 
 ```bash
-kravo build app.kr
+kravo build app.kv
 ./app
 ```
 
 The compiler alone, with switches for tests (`--emit ir`, `--stress`, `--check`), is
-`native/build.kr`. `scripts/build.sh` leaves it as `k2`. The Rust-built `kreal` can run it too:
+`native/build.kv`. `scripts/build.sh` leaves it as `k2`. The Rust-built `kreal` can run it too:
 
 ```bash
-kreal run --allow-fs native/build.kr -- app.kr -o app
+kreal run --allow-fs native/build.kv -- app.kv -o app
 ```
 
 Status: works, and compiles itself. This page is the design; the table at the end says what works.
@@ -36,17 +36,17 @@ Status: works, and compiles itself. This page is the design; the table at the en
 
 | Step | File | In → out |
 |---|---|---|
-| Front end | `compiler/bundler.kr` | `.kr` files → bytecode program |
-| Lower | `native/hir.kr`, `native/infer.kr`, `native/lower.kr` | bytecode → typed SSA → IR |
-| Optimize, the runtime's functions too | `native/opt.kr` | IR → IR |
-| Machine code | `native/regalloc.kr`, `native/x64.kr`, `native/arm64.kr` | IR → bytes and fixups |
-| Write | `native/elf.kr` | bytes → executable |
-| Runtime | `native/rt/*.kr`, `native/rawlower.kr` | Kravo with `raw` → IR |
-| Test oracle | `native/interp.kr` | runs IR with simulated memory |
-| All of it | `native/compile.kr` | source → bytes; packs the runtime into a compiler |
-| Commands | `cli/build.kr`, `native/build.kr` | `kravo build`, and the one for tests |
+| Front end | `compiler/bundler.kv` | `.kv` files → bytecode program |
+| Lower | `native/hir.kv`, `native/infer.kv`, `native/lower.kv` | bytecode → typed SSA → IR |
+| Optimize, the runtime's functions too | `native/opt.kv` | IR → IR |
+| Machine code | `native/regalloc.kv`, `native/x64.kv`, `native/arm64.kv` | IR → bytes and fixups |
+| Write | `native/elf.kv` | bytes → executable |
+| Runtime | `native/rt/*.kv`, `native/rawlower.kv` | Kravo with `raw` → IR |
+| Test oracle | `native/interp.kv` | runs IR with simulated memory |
+| All of it | `native/compile.kv` | source → bytes; packs the runtime into a compiler |
+| Commands | `cli/build.kv`, `native/build.kv` | `kravo build`, and the one for tests |
 
-`native/ir.kr` is the contract. It has the data structures, a text form
+`native/ir.kv` is the contract. It has the data structures, a text form
 (`show_module`, `parse_module`) and a checker (`verify`). Every step must
 produce IR that passes `verify`. Tests may write IR as text.
 
@@ -209,14 +209,14 @@ Two accesses with the same class from 1 to 15 and different offsets do not eithe
 
 ## Runtime in Kravo
 
-`native/rt/*.kr` is ordinary Kravo syntax in a small subset: whole numbers,
+`native/rt/*.kv` is ordinary Kravo syntax in a small subset: whole numbers,
 `if`, `while`, `return`, calls to other runtime functions, top-level `const`.
 Every value is one word, `+ - *` wrap, comparisons are signed, and there are no
 texts, lists or maps. `use raw` gives the low-level operations, one per IR op:
 `raw.load(p, off)`, `raw.store(p, off, v)`, `raw.syscall(n, ...)`, `raw.ult(a, b)`
 and so on. `raw.state("name", bytes)` names a place in the state area and gives
 its address. Floats are passed as bits, with `raw.bitsf`/`raw.fbits` at the edge.
-`native/rtsig.kr` lists every function that lowered code may call, with its types.
+`native/rtsig.kv` lists every function that lowered code may call, with its types.
 Only runtime functions that a program reaches are compiled into it.
 
 ## Rules
@@ -233,7 +233,7 @@ Only runtime functions that a program reaches are compiled into it.
 
 | Part | State |
 |---|---|
-| IR, text form, checker | works (`kreal test native/ir.kr`) |
+| IR, text form, checker | works (`kreal test native/ir.kv`) |
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
 | `json`, `sys`, `sys.fs`, `random`, `path` | work |
@@ -244,8 +244,8 @@ Only runtime functions that a program reaches are compiled into it.
 A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository:
 
 ```bash
-kreal run --allow-fs native/build.kr -- native/build.kr -o knative --target arm64 --allow-fs
-./knative app.kr -o app     # on the phone
+kreal run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
+./knative app.kv -o app     # on the phone
 ```
 
 ```bash
@@ -258,7 +258,7 @@ python3 native/tests/snippets.py --kreal target/release/kreal --random 300  # th
 
 `native.py` compares with files beside each program: `.out` and `.err` hold what the reference printed (`show`'s
 time as `[time]`), `.in` and `.args` its input and arguments. For a new program, `--save` writes them with the
-reference: `bash scripts/get-seed.sh kreal kreal-linux-x86_64`, then `native.py --kreal ./kreal --save FILE.kr`.
+reference: `bash scripts/get-seed.sh kreal kreal-linux-x86_64`, then `native.py --kreal ./kreal --save FILE.kv`.
 The other scripts make their programs as they go and run them on the VM too.
 
 All programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` build and match the reference.

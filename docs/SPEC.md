@@ -2,7 +2,7 @@
 
 > ***"How you say it is how you code it."***
 
-- **Extension:** `.kr` (compiled bundle: `.gec` v3, see `docs/GEC.md`)
+- **Extension:** `.kv` (compiled bundle: `.gec` v3, see `docs/GEC.md`). Files were called `.kr` up to release 0.5.0, and those still work.
 - **Comments:** `#` to end of line
 - **Blocks:** `:` to open, `end` to close
 - **Safety:** Zero implicit type coercion (`5 + "hi"` errors cleanly), checked integer math (including `checked_rem`), bounded nesting/calls/memory, `--allow-fs` required for native file access.
@@ -19,7 +19,7 @@
 | `map` | `{ id: 1 }` | Insertion-ordered; `.len()`, `.keys()`, `.values()`, `.has(k)`, `.get(k, default?)`, `.remove(k)` |
 | `model` | `model Ticket:` | Lightweight named struct with optional defaults |
 | `function` | `when f(a):` | First-class callable with fresh default params |
-| `module` | `use math` | `math`, `bit`, `json`, `sys`, `fs` (`use sys.fs`), `random`, `dom` (`use web.dom`), or a file: `use "./lib.kr" as lib` |
+| `module` | `use math` | `math`, `bit`, `json`, `sys`, `fs` (`use sys.fs`), `random`, `dom` (`use web.dom`), or a file: `use "./lib.kv" as lib` |
 
 Notes:
 - `slice` is UTF-8 char-safe on `text`, supports negative indices, and clamps to `0..=len`.
@@ -31,6 +31,7 @@ Notes:
 - Compound assignment: `+=`, `-=`, `*=`, `/=` (vars, fields, indices).
 - Scope: inside functions, params and new vars are local; assigning to an existing global or enclosing local updates it (closures capture). Loop (`for each`), `catch`, `model`, and `use` names are global at top level and local inside functions.
 - Dotted imports bind the final segment: `use math` → `math`, `use sys.fs` → `fs`, `use web.dom` → `dom`.
+- `use "./lib"` without an ending means `lib.kv`, or `lib.kr` when only that exists.
 
 ## 3. Operators (Lowest → Highest)
 1. `or` (short-circuit)
@@ -110,7 +111,7 @@ end
 - No word here is reserved. `to = 5`, `first = xs[0]` and `x is a` with a variable `a`
   still work. For a variable called `empty`, write `x is (empty)`.
 - A function without a name stays `when(x): return x * 2 end`.
-- `tools/speak.kr` rewrites a program from the older spelling.
+- `tools/speak.kv` rewrites a program from the older spelling.
 
 ## 6. Built-ins & Standard Modules
 - **Built-ins:** `len(x)`, `type_of(x)`, `text(x)`, `num(x)`, `range(end)` / `range(start, end)`, `input(prompt?)`.
@@ -215,19 +216,19 @@ is not reserved, so `example = 1` and `example()` remain valid.
 
 - `input(prompt?)` returns the next line, or `none` at end of input.
 - `sys.write(text)` writes without a newline (`io` capability).
-- `kravo fmt [--write | --check] file.kr...` sets the indentation and nothing else.
+- `kravo fmt [--write | --check] file.kv...` sets the indentation and nothing else.
 
 ## Projects: `kravo.toml`
 
 `build` and `doc` (and in `kreal`, `run`, `test` and `check`) use the manifest's `entry` when no file is
-named. Without a manifest or an `entry`, that is `main.kr`. Only the current folder
+named. Without a manifest or an `entry`, that is `main.kv`. Only the current folder
 is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
 only `kreal.toml`.
 
 ```toml
 name = "my-app"
 version = "0.1.0"
-entry = "src/app.kr"
+entry = "src/app.kv"
 ```
 
 - Values are text in double quotes, without `\`. `#` starts a comment.
@@ -237,7 +238,7 @@ entry = "src/app.kr"
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
   output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec` and its
   executable if `kravo` made it, and nothing else.
-- `kravo doc [file.kr] [-o out.md]` lists public functions, models and constants with
+- `kravo doc [file.kv] [-o out.md]` lists public functions, models and constants with
   the comment lines directly above them. Names starting with `_` are left out.
 - Under `--json`, `check`, `build` and `test` print errors found in the program as
   `{"col", "error", "kind", "line", "ok": false, "path"}` on stdout and exit 1.

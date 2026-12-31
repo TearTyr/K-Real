@@ -14,7 +14,7 @@ py.release(day)
 ```
 
 ```bash
-kreal run --allow-py script.kr
+kreal run --allow-py script.kv
 ```
 
 | Function | Does |
@@ -31,7 +31,7 @@ Install packages yourself with `pip`; Kravo never runs it. `KREAL_PYTHON` picks
 the interpreter, which is how you use a virtual environment that is not active:
 
 ```bash
-KREAL_PYTHON=.venv/bin/python kreal run --allow-py script.kr
+KREAL_PYTHON=.venv/bin/python kreal run --allow-py script.kv
 ```
 
 Tried so far on x86-64 Linux: `tabulate`, `Markdown`, `python-dateutil` and

@@ -1,0 +1,276 @@
+# Multi-file bundler for GEC (Get Compiled), written in Kravo.
+# Must match src/bundle.rs byte for byte (same module numbering & "bundle:N" rewrite).
+
+use bit
+use "./lexer.kv"
+use "./parser.kv"
+use "./codegen.kv"
+use "./gec.kv"
+
+const MAX_MODULES = 256
+
+when split_path_segments(path):
+    segs = []
+    n = len(path)
+    start = 0
+    i = 0
+    while i < n:
+        ch = path[i]
+        if ch == "/" or ch == "\\":
+            if i > start:
+                segs.add(path.slice(start, i))
+            end
+            start = i + 1
+        end
+        i += 1
+    end
+    if n > start:
+        segs.add(path.slice(start, n))
+    end
+    return segs
+end
+
+when normalize_path(path):
+    is_abs = len(path) > 0 and (path[0] == "/" or path[0] == "\\")
+    raw = split_path_segments(path)
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        seg = raw[i]
+        if seg == "" or seg == ".":
+            i += 1
+            continue
+        elseif seg == "..":
+            if len(out) > 0:
+                out.pop()
+            end
+        else:
+            out.add(seg)
+        end
+        i += 1
+    end
+    joined = out.join("/")
+    if is_abs:
+        return "/" + joined
+    end
+    return joined
+end
+
+when parent_dir(path):
+    n = len(path)
+    i = n - 1
+    while i >= 0:
+        ch = path[i]
+        if ch == "/" or ch == "\\":
+            if i == 0:
+                return "/"
+            end
+            return path.slice(0, i)
+        end
+        i -= 1
+    end
+    return ""
+end
+
+when resolve_module_path(from_path, spec):
+    spec_is_abs = len(spec) > 0 and (spec[0] == "/" or spec[0] == "\\")
+    combined = spec
+    if not spec_is_abs and from_path is not none and from_path != "":
+        dir = parent_dir(from_path)
+        if dir == "/":
+            combined = "/" + spec
+        elseif dir != "":
+            combined = dir + "/" + spec
+        end
+    end
+    norm = normalize_path(combined)
+    if not has_source_ending(norm):
+        norm = norm + ".kv"
+    end
+    return norm
+end
+
+# Files are called .kv. Before release 0.6.0 they were called .kr, and still may be.
+when has_source_ending(path):
+    return path.ends_with(".kv") or path.ends_with(".kr")
+end
+
+when index_of_str(items, target):
+    i = 0
+    n = len(items)
+    while i < n:
+        if items[i] == target:
+            return i
+        end
+        i += 1
+    end
+    return -1
+end
+
+when add_text_const(prog, text_val):
+    i = codegen.find_const(prog, "Text", text_val)
+    if i < 0:
+        if len(prog.consts) >= 65535:
+            return {idx: 0, error: "CompileError — Constant pool limit exceeded"}
+        end
+        i = codegen.new_const(prog, "Text", text_val)
+    end
+    return {idx: i, error: none}
+end
+
+when compile_err(msg, line = 0):
+    if line > 0:
+        return "CompileError at line {line}:1 — {msg}"
+    end
+    return "CompileError — {msg}"
+end
+
+model Bundler:
+    read_file
+    done
+    open
+
+    when link(prog, start_fn, end_fn, from_path):
+        fi = start_fn
+        while fi < end_fn:
+            code = prog.funcs[fi].code
+            spans = prog.funcs[fi].spans
+            clen = len(code)
+            ip = 0
+            while ip < clen:
+                word = code[ip]
+                op = bit.band(word, 255)
+                if not codegen.is_valid_op(op):
+                    return compile_err("Invalid opcode while bundling")
+                end
+                if op >= codegen.OP_FIRST_AUX and ip + 1 >= clen:
+                    return compile_err("Truncated instruction while bundling")
+                end
+                if op == codegen.OP_IMPORT_FILE:
+                    aux = code[ip + 1]
+                    if aux < 0 or aux >= len(prog.consts):
+                        return compile_err("Invalid import while bundling")
+                    end
+                    c = prog.consts[aux]
+                    if c.kind != "Text":
+                        return compile_err("Invalid import while bundling")
+                    end
+                    line = 0
+                    if ip < len(spans):
+                        line = spans[ip].line
+                    end
+                    mres = self.load_module(prog, c.value, from_path, line)
+                    if mres.error is not none:
+                        return mres.error
+                    end
+                    kres = add_text_const(prog, "bundle:{mres.index}")
+                    if kres.error is not none:
+                        return kres.error
+                    end
+                    code[ip + 1] = kres.idx
+                end
+                if op >= codegen.OP_FIRST_AUX:
+                    ip += 2
+                else:
+                    ip += 1
+                end
+            end
+            fi += 1
+        end
+        return none
+    end
+
+    # Without an ending the name means x.kv, or x.kr when only that exists.
+    when find_module(from_path, spec):
+        canonical = resolve_module_path(from_path, spec)
+        if has_source_ending(spec):
+            return canonical
+        end
+        if index_of_str(self.open, canonical) >= 0 or index_of_str(self.done, canonical) >= 0:
+            return canonical
+        end
+        older = canonical.slice(0, len(canonical) - 1) + "r"
+        read_fn = self.read_file
+        if read_fn(canonical).error is not none and read_fn(older).error is none:
+            return older
+        end
+        return canonical
+    end
+
+    when load_module(prog, spec, from_path, line):
+        canonical = self.find_module(from_path, spec)
+        if index_of_str(self.open, canonical) >= 0:
+            return {index: 0, error: compile_err("Circular import detected at '{spec}'", line)}
+        end
+        existing = index_of_str(self.done, canonical)
+        if existing >= 0:
+            return {index: existing, error: none}
+        end
+        index = len(self.done)
+        if index >= MAX_MODULES:
+            return {index: 0, error: compile_err("Too many imported modules", line)}
+        end
+        read_fn = self.read_file
+        rres = read_fn(canonical)
+        if rres.error is not none:
+            return {index: 0, error: compile_err(rres.error, line)}
+        end
+        lexed = lexer.tokenize(rres.source)
+        if lexed.error is not none:
+            return {index: 0, error: lexed.error}
+        end
+        parsed = parser.parse(lexed.tokens)
+        if parsed.error is not none:
+            return {index: 0, error: parsed.error}
+        end
+        start_fn = len(prog.funcs)
+        mres = codegen.compile_module_into(parsed.stmts, prog, index + 1)
+        if mres.error is not none:
+            return {index: 0, error: mres.error}
+        end
+        end_fn = len(prog.funcs)
+        self.done.add(canonical)
+        prog.modules.add({entry: mres.func_id, exports: mres.exports})
+        self.open.add(canonical)
+        link_err = self.link(prog, start_fn, end_fn, canonical)
+        self.open.pop()
+        if link_err is not none:
+            return {index: 0, error: link_err}
+        end
+        return {index: index, error: none}
+    end
+end
+
+# Returns {program, error}. `error` is none on success.
+when compile_bundle(source, entry_path, read_file):
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none:
+        return {program: none, error: lexed.error}
+    end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none:
+        return {program: none, error: parsed.error}
+    end
+    compiled = codegen.compile_program(parsed.stmts)
+    if compiled.error is not none:
+        return {program: none, error: compiled.error}
+    end
+    prog = compiled.program
+    canon_entry = normalize_path(entry_path)
+    b = Bundler(read_file, [], [canon_entry])
+    link_err = b.link(prog, 0, len(prog.funcs), canon_entry)
+    if link_err is not none:
+        return {program: none, error: link_err}
+    end
+    return {program: prog, error: none}
+end
+
+# Returns {bytes, error}. `error` is none on success.
+when build_bytes(source, entry_path, read_file):
+    res = compile_bundle(source, entry_path, read_file)
+    if res.error is not none:
+        return {bytes: none, error: res.error}
+    end
+    return gec.encode(res.program)
+end

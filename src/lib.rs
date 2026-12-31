@@ -163,7 +163,7 @@ pub trait Host {
     }
 }
 
-/// Native stdout host with gated filesystem, env access, and safe relative `.kr` imports.
+/// Native stdout host with gated filesystem, env access, and safe relative `.kv` imports.
 pub struct NativeHost {
     #[cfg(not(target_arch = "wasm32"))]
     start: std::time::Instant,
@@ -550,10 +550,10 @@ impl Host for NativeHost {
         if spec.is_empty() {
             return Err(KError::runtime("Import path cannot be empty", 0));
         }
-        let rel = if spec.ends_with(".kr") {
+        let rel = if source_stem(spec).len() < spec.len() {
             spec.to_string()
         } else {
-            format!("{spec}.kr")
+            format!("{spec}.kv")
         };
         let parent = from_path
             .and_then(|p| std::path::Path::new(p).parent())
@@ -903,10 +903,17 @@ fn resolve_virtual_module_path(from_path: Option<&str>, spec: &str) -> String {
         }
     }
     let mut joined = parts.join("/");
-    if !joined.ends_with(".kr") {
-        joined.push_str(".kr");
+    if source_stem(&joined).len() == joined.len() {
+        joined.push_str(".kv");
     }
     joined
+}
+
+/// A file name without `.kv`, or `.kr` as files were called before release 0.6.0.
+pub fn source_stem(name: &str) -> &str {
+    name.strip_suffix(".kv")
+        .or_else(|| name.strip_suffix(".kr"))
+        .unwrap_or(name)
 }
 
 /// Persistent interactive session used by `kreal repl`, web playground, and embedders.

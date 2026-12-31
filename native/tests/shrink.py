@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes a Kravo program that the native build gets wrong smaller, line by line.
 
-  python3 native/tests/shrink.py --kreal target/release/kreal [--target arm64] [--stress] bad.kr
+  python3 native/tests/shrink.py --kreal target/release/kreal [--target arm64] [--stress] bad.kv
 """
 import argparse
 import os
@@ -22,7 +22,7 @@ def main():
     a = ap.parse_args()
     kreal = os.path.abspath(a.kreal)
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "p.kr")
+        path = os.path.join(tmp, "p.kv")
 
         def result(lines):
             with open(path, "w") as f:

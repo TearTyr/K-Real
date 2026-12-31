@@ -72,7 +72,7 @@ def main():
     rng = random.Random(args.seed)
 
     with tempfile.TemporaryDirectory() as tmp:
-        kr_path = Path(tmp, "fuzz.kr")
+        kr_path = Path(tmp, "fuzz.kv")
         gec_base = Path(tmp, "base.gec")
         gec_bad = Path(tmp, "bad.gec")
         kr_path.write_text(SEEDS[0], encoding="utf-8", newline="\n")

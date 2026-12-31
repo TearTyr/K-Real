@@ -1,0 +1,331 @@
+# apps/calc.kv — an expression calculator with variables.
+#
+#   kreal run apps/calc.kv -- eval "2 + 3 * (4 - 1)"
+#   kreal run apps/calc.kv -- repl
+#
+# Operators: + - * / % ^, parentheses, unary minus. Names hold values
+# ("r = 2"), `ans` is the last result, and sqrt/abs/floor/ceil/round/min/max
+# are functions. ^ binds tighter than unary minus and groups to the right.
+
+use sys
+use math
+use "./lib/str.kv" as str
+use "./lib/io.kv" as io
+
+const DIGITS = "0123456789"
+const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+const MAX_DEPTH = 30
+
+when lex(source):
+    tokens = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch == " " or ch == "\t":
+            i += 1
+        elseif ch in DIGITS or ch == ".":
+            start = i
+            while i < n and (source[i] in DIGITS or source[i] == "."):
+                i += 1
+            end
+            raw = source.slice(start, i)
+            value = str.to_number(raw)
+            if value is none:
+                raise "syntax: Bad number '{raw}'"
+            end
+            tokens.add({ kind: "num", value: value })
+        elseif ch in LETTERS:
+            start = i
+            while i < n and (source[i] in LETTERS or source[i] in DIGITS):
+                i += 1
+            end
+            tokens.add({ kind: "name", value: source.slice(start, i) })
+        elseif ch in "+-*/%^()=,":
+            tokens.add({ kind: "op", value: ch })
+            i += 1
+        else:
+            raise "syntax: Unexpected character '{ch}'"
+        end
+    end
+    return tokens
+end
+
+# ---- recursive descent; the state map carries tokens, position and variables ----
+
+when peek_op(st):
+    if st.pos >= len(st.tokens):
+        return ""
+    end
+    tok = st.tokens[st.pos]
+    if tok.kind != "op":
+        return ""
+    end
+    return tok.value
+end
+
+when accept(st, op):
+    if peek_op(st) == op:
+        st.pos = st.pos + 1
+        return true
+    end
+    return false
+end
+
+when expect_op(st, op):
+    if not accept(st, op):
+        raise "syntax: Expected '{op}'"
+    end
+end
+
+when sum_expr(st):
+    left = product_expr(st)
+    while true:
+        if accept(st, "+"):
+            left = left + product_expr(st)
+        elseif accept(st, "-"):
+            left = left - product_expr(st)
+        else:
+            return left
+        end
+    end
+end
+
+when product_expr(st):
+    left = unary_expr(st)
+    while true:
+        if accept(st, "*"):
+            left = left * unary_expr(st)
+        elseif accept(st, "/"):
+            right = unary_expr(st)
+            if right == 0:
+                raise "math: Division by zero"
+            end
+            left = left / right
+        elseif accept(st, "%"):
+            right = unary_expr(st)
+            if right == 0:
+                raise "math: Division by zero"
+            end
+            left = left % right
+        else:
+            return left
+        end
+    end
+end
+
+when unary_expr(st):
+    st.depth = st.depth + 1
+    if st.depth > MAX_DEPTH:
+        raise "syntax: Expression is nested too deeply"
+    end
+    result = none
+    if accept(st, "-"):
+        result = 0 - unary_expr(st)
+    else:
+        result = power_expr(st)
+    end
+    st.depth = st.depth - 1
+    return result
+end
+
+when power_expr(st):
+    base = primary_expr(st)
+    if accept(st, "^"):
+        return base ^ unary_expr(st)
+    end
+    return base
+end
+
+when primary_expr(st):
+    if st.pos >= len(st.tokens):
+        raise "syntax: Unexpected end of input"
+    end
+    tok = st.tokens[st.pos]
+    st.pos = st.pos + 1
+    if tok.kind == "num":
+        return tok.value
+    end
+    if tok.kind == "name":
+        if accept(st, "("):
+            return call_function(tok.value, argument_list(st))
+        end
+        if not st.vars.has(tok.value):
+            raise "name: Unknown name '{tok.value}'"
+        end
+        return st.vars[tok.value]
+    end
+    if tok.value == "(":
+        inner = sum_expr(st)
+        expect_op(st, ")")
+        return inner
+    end
+    raise "syntax: Unexpected '{tok.value}'"
+end
+
+when argument_list(st):
+    values = [sum_expr(st)]
+    while accept(st, ","):
+        values.add(sum_expr(st))
+    end
+    expect_op(st, ")")
+    return values
+end
+
+when arity(name, values, wanted):
+    if len(values) != wanted:
+        raise "syntax: {name} takes {wanted} argument(s)"
+    end
+end
+
+when call_function(name, values):
+    if name == "min" or name == "max":
+        arity(name, values, 2)
+        if name == "min":
+            return math.min(values[0], values[1])
+        end
+        return math.max(values[0], values[1])
+    end
+    arity(name, values, 1)
+    x = values[0]
+    if name == "sqrt":
+        if x < 0:
+            raise "math: sqrt of a negative number"
+        end
+        return math.sqrt(x)
+    end
+    if name == "abs":
+        return math.abs(x)
+    end
+    if name == "floor":
+        return math.floor(x)
+    end
+    if name == "ceil":
+        return math.ceil(x)
+    end
+    if name == "round":
+        return math.round(x)
+    end
+    raise "name: Unknown function '{name}'"
+end
+
+when new_vars():
+    return { pi: math.PI, e: math.E, ans: 0 }
+end
+
+# Evaluate one line: either an expression or "name = expression".
+when evaluate(line, vars):
+    tokens = lex(line)
+    if len(tokens) == 0:
+        raise "syntax: Nothing to evaluate"
+    end
+    target = ""
+    start = 0
+    if len(tokens) >= 2 and tokens[0].kind == "name" and tokens[1].value == "=":
+        target = tokens[0].value
+        if target == "pi" or target == "e" or target == "ans":
+            raise "name: '{target}' is read-only"
+        end
+        start = 2
+    end
+    st = { tokens: tokens, pos: start, vars: vars, depth: 0 }
+    result = sum_expr(st)
+    if st.pos < len(tokens):
+        raise "syntax: Unexpected input after the expression"
+    end
+    if target != "":
+        vars[target] = result
+    end
+    vars["ans"] = result
+    return result
+end
+
+when repl():
+    vars = new_vars()
+    history = []
+    print "calc — 'history', 'vars' or 'quit'"
+    while true:
+        line = input("calc> ")
+        if line is none:
+            break
+        end
+        typed = line.trim()
+        if typed == "quit" or typed == "exit":
+            break
+        elseif typed == "history":
+            for each item in history:
+                print item
+            end
+        elseif typed == "vars":
+            for each name in vars:
+                print "{name} = {vars[name]}"
+            end
+        elseif typed != "":
+            try:
+                result = evaluate(typed, vars)
+                history.add("{typed} -> {result}")
+                print result
+            catch err:
+                print io.clean_error(err)
+            end
+        end
+    end
+end
+
+if len(sys.args()) > 0:
+    try:
+        command = sys.args()[0]
+        if command == "repl":
+            repl()
+        elseif command == "eval" and len(sys.args()) > 1:
+            print evaluate(sys.args().slice(1).join(" "), new_vars())
+        else:
+            print "Usage: calc eval <expression> | calc repl"
+        end
+    catch err:
+        sys.eprint("calc: " + io.clean_error(err))
+        sys.exit(2)
+    end
+end
+
+test "precedence and associativity":
+    v = new_vars()
+    assert evaluate("2 + 3 * 4", v) == 14
+    assert evaluate("(2 + 3) * 4", v) == 20
+    assert evaluate("10 - 4 - 3", v) == 3
+    assert evaluate("-2 ^ 2", v) == -4
+    assert evaluate("2 ^ 3 ^ 2", v) == 512
+    assert evaluate("7 % 4 + 8 / 2", v) == 7
+
+end
+
+test "variables, ans and functions":
+    v = new_vars()
+    evaluate("r = 3", v)
+    assert evaluate("r * r", v) == 9
+    assert evaluate("ans + 1", v) == 10
+    assert evaluate("max(2, min(9, 5))", v) == 5
+    assert evaluate("sqrt(16) + abs(-1)", v) == 5
+
+end
+
+test "errors are reported, not crashed":
+    v = new_vars()
+    bad = 0
+    for each line in ["1 +", "1 / 0", "(1", "x + 1", "pi = 3", "2 $ 2", "sqrt(-1)", "1 2", "", "nope(1)", "1..2"]:
+        try:
+            evaluate(line, v)
+        catch err:
+            bad += 1
+        end
+    end
+    assert bad == 11
+    deep = str.repeat_text("(", 40) + "1" + str.repeat_text(")", 40)
+    refused = false
+    try:
+        evaluate(deep, v)
+    catch err:
+        refused = err.contains("too deeply")
+    end
+    assert refused
+end

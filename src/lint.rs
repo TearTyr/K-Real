@@ -202,7 +202,7 @@ fn use_binding_name(target: &UseTarget) -> Option<String> {
                 return Some(a.clone());
             }
             let file = path.rsplit(['/', '\\']).next().unwrap_or("");
-            let stem = file.strip_suffix(".kr").unwrap_or(file);
+            let stem = crate::source_stem(file);
             (!stem.is_empty()).then(|| stem.to_string())
         }
     }

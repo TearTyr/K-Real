@@ -1,0 +1,209 @@
+# Rewrites a program into the spoken forms (docs/SPEC.md): `when f(x):` becomes
+# `to f(x):`, `a >= b` becomes `a is at least b`, and so on. The meaning stays exactly
+# the same: both give the same bytecode, which tests/cli.kv checks on every program here.
+#
+#   ./kravo build tools/speak.kv -o speak --allow-fs
+#   ./speak [--write] file.kv...
+#
+# Code inside texts, as in "{a == b}", stays as it is. The files that release 0.5.0
+# or Rust must read cannot be rewritten yet.
+use sys
+use sys.fs
+use "../compiler/lexer.kv"
+
+WORDS = {EqEq: "is", NotEq: "is not", GtEq: "is at least", LtEq: "is at most", Gt: "is more than", Lt: "is less than"}
+SIGNS = {EqEq: "==", NotEq: "!=", GtEq: ">=", LtEq: "<=", Gt: ">", Lt: "<"}
+TYPES = ["int", "float", "text", "bool", "list", "map", "function", "model", "instance", "module"]
+CLOSER = {LParen: "RParen", LBracket: "RBracket", LBrace: "RBrace"}
+
+when at(tokens, i):
+    if i < len(tokens): return tokens[i] end
+    return tokens[len(tokens) - 1]
+end
+
+when is_word(tok, word): return tok.kind == "Ident" and tok.value == word end
+
+# The index of the bracket that closes the one at i.
+when closing(tokens, i):
+    open = tokens[i].kind
+    depth = 0
+    while i < len(tokens):
+        if tokens[i].kind == open: depth += 1 end
+        if tokens[i].kind == CLOSER[open]:
+            depth -= 1
+            if depth == 0: return i end
+        end
+        i += 1
+    end
+    return -1
+end
+
+# Whether the tokens from i up to stop are a name with its fields, calls and indexes.
+when is_simple(tokens, i, stop):
+    if tokens[i].kind != "Ident" or tokens[i].line != at(tokens, stop).line: return false end
+    i += 1
+    while i < stop:
+        k = tokens[i].kind
+        if k == "Dot":
+            i += 2
+        elseif k == "LParen" or k == "LBracket":
+            i = closing(tokens, i) + 1
+            if i == 0: return false end
+        else:
+            return false
+        end
+    end
+    return i == stop
+end
+
+# A list of changes: [line, column, length, new text].
+when changes(tokens):
+    out = []
+    put = when(tok, size, new): out.add([tok.line, tok.col, size, new]) end
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        next = at(tokens, i + 1)
+        before = "Newline"
+        if i > 0: before = tokens[i - 1].kind end
+        if tok.kind == "When" and next.kind == "Ident":
+            put(tok, 4, "to")
+        elseif tok.kind == "ElseIf":
+            put(tok, 6, "else if")
+        elseif WORDS.has(tok.kind) and next.kind != "None":
+            put(tok, len(SIGNS[tok.kind]), WORDS[tok.kind])
+        elseif tok.kind == "Ident" and next.kind == "LParen" and before != "Dot":
+            stop = closing(tokens, i + 1)
+            sign = at(tokens, stop + 1)
+            right = at(tokens, stop + 2)
+            follows = at(tokens, stop + 3).kind
+            inner = stop > 0 and is_simple(tokens, i + 2, stop)
+            equal = sign.kind == "EqEq" or sign.kind == "NotEq"
+            alone = not follows in ["Plus", "Minus", "Star", "Slash", "Percent", "Caret", "Dot", "LBracket", "Ident"]
+            if inner and equal and alone and tok.value == "len" and right.kind == "Int" and right.value == 0:
+                # len(x) == 0
+                put(tok, 4, "")
+                put(tokens[stop], 1, "")
+                put(sign, 2, WORDS[sign.kind])
+                put(right, 1, "empty")
+                i = stop + 1
+            elseif inner and equal and alone and tok.value == "type_of" and right.kind == "Text":
+                if right.value in TYPES:
+                    article = "a"
+                    if right.value.starts_with("i"): article = "an" end
+                    put(tok, 8, "")
+                    put(tokens[stop], 1, "")
+                    put(sign, 2, WORDS[sign.kind])
+                    put(right, len(right.value) + 2, "{article} {right.value}")
+                    i = stop + 1
+                end
+            end
+        elseif tok.kind == "In" and before == "Ident" and at(tokens, i - 2).kind == "Each" and is_word(next, "range"):
+            # for each x in range(a, b + 1):
+            open = i + 2
+            stop = closing(tokens, open)
+            comma = -1
+            commas = 0
+            j = open + 1
+            while j < stop:
+                if CLOSER.has(tokens[j].kind):
+                    j = closing(tokens, j)
+                elseif tokens[j].kind == "Comma":
+                    comma = j
+                    commas += 1
+                end
+                j += 1
+            end
+            same_line = stop > 0 and at(tokens, stop).line == tok.line
+            if commas == 1 and same_line and at(tokens, stop + 1).kind == "Colon":
+                last = tokens[stop - 1]
+                plus = tokens[stop - 2]
+                done = true
+                if stop - comma == 2 and last.kind == "Int" and last.value > 0:
+                    put(last, len(text(last.value)), text(last.value - 1))
+                elseif stop - comma > 3 and plus.kind == "Plus" and last.kind == "Int" and last.value == 1:
+                    put(plus, last.col + 1 - plus.col, "")
+                else:
+                    done = false
+                end
+                if done:
+                    put(tok, 2, "from")
+                    put(next, 6, "")
+                    put(tokens[comma], 1, " to")
+                    put(tokens[stop], 1, "")
+                    # the signs inside are looked at too
+                end
+            end
+        end
+        i += 1
+    end
+    return out
+end
+
+when speak(source):
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: raise lexed.error end
+    lines = source.split("\n")
+    by_line = {}
+    for each c in changes(lexed.tokens):
+        key = text(c[0])
+        if not by_line.has(key): by_line[key] = [] end
+        by_line[key].add(c)
+    end
+    for each key in by_line.keys():
+        n = num(key) - 1
+        line = lines[n]
+        # From the right, so that the columns before stay true.
+        all = by_line[key]
+        while len(all) > 0:
+            best = 0
+            i = 1
+            while i < len(all):
+                if all[i][1] > all[best][1]: best = i end
+                i += 1
+            end
+            c = all[best]
+            all.remove(best)
+            start = line.slice(0, c[1] - 1)
+            rest = line.slice(c[1] - 1 + c[2])
+            new = c[3]
+            if new == "":
+                # no space is left before a colon
+                if rest.starts_with(":") or rest.starts_with(")"): start = strip_end(start) end
+            else:
+                letter = "abcdefghijklmnopqrstuvwxyz"
+                if len(rest) > 0 and not " ,:)]".contains(rest[0]) and letter.contains(new[len(new) - 1]): new = new + " " end
+                if len(start) > 0 and letter.contains(new[0]) and not " ([\{\t".contains(start[len(start) - 1]): new = " " + new end
+            end
+            line = start + new + rest
+        end
+        lines[n] = line
+    end
+    return lines.join("\n")
+end
+
+when strip_end(line):
+    n = len(line)
+    while n > 0 and line[n - 1] == " ": n -= 1 end
+    return line.slice(0, n)
+end
+
+write = false
+files = []
+for each arg in sys.args():
+    if arg == "--write": write = true else: files.add(arg) end
+end
+if len(files) == 0:
+    sys.eprint("usage: speak [--write] file.kv...")
+    sys.exit(1)
+end
+for each file in files:
+    source = fs.read(file)
+    result = speak(source)
+    if not write:
+        sys.write(result)
+    elseif result != source:
+        fs.write(file, result)
+        print "rewrote {file}"
+    end
+end

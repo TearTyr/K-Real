@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Times every program in benchmarks/suite (cold .kr, warm .gec, optional PGO, Python, optional Lua),
+# Times every program in benchmarks/suite (cold .kv, warm .gec, optional PGO, Python, optional Lua),
 # checks output parity against Python, records Peak RSS when GNU time is available, and optionally
 # writes a JSON receipt to $BENCH_JSON.
 set -euo pipefail
@@ -42,14 +42,14 @@ wins=0
 total=0
 notes=""
 if [ "$HAS_PGO" -eq 1 ]; then
-  echo "| Test | Cold .kr | Warm .gec | PGO | Py | Lua | RSS KB | Py/Warm |"
+  echo "| Test | Cold .kv | Warm .gec | PGO | Py | Lua | RSS KB | Py/Warm |"
   echo "|---|---:|---:|---:|---:|---:|---:|---:|"
 else
-  echo "| Test | Cold .kr | Warm .gec | Py | Lua | RSS KB | Py/Warm |"
+  echo "| Test | Cold .kv | Warm .gec | Py | Lua | RSS KB | Py/Warm |"
   echo "|---|---:|---:|---:|---:|---:|---:|"
 fi
-for kr in benchmarks/suite/*.kr; do
-  name=$(basename "$kr" .kr)
+for kr in benchmarks/suite/*.kv; do
+  name=$(basename "$kr" .kv)
   py="benchmarks/suite/$name.py"
   gec="$tmp/$name.gec"
   total=$((total + 1))

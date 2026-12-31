@@ -1,14 +1,14 @@
 # Architecture & Developer Guide
 
-Every `.kr` script passes through a clean 4-stage pipeline:
+Every `.kv` script passes through a clean 4-stage pipeline:
 
 ```text
-Source (.kr) -> Lexer -> Parser (AST) -> Register Compiler (kir.rs) -> .gec v3 Verifier
+Source (.kv) -> Lexer -> Parser (AST) -> Register Compiler (kir.rs) -> .gec v3 Verifier
                                                                               |
 Host (Native / Test / WASM) <- Register VM (vm.rs + fuse.rs + GC) <-----------+
 ```
 
-The self-hosted front end (`compiler/*.kr`) produces byte-identical `.gec` v3 bundles,
+The self-hosted front end (`compiler/*.kv`) produces byte-identical `.gec` v3 bundles,
 verified by a 3-stage bootstrap (`A == B == C`) in CI.
 
 ## Logical Layers & Module Dependency Map
@@ -55,7 +55,7 @@ Top-level:  lib -> arena, error, lexer, regcode, value, verify, vm
 
 Remaining intentional cross-layer edges:
 - `kir -> provide`: avoids duplicating `provide::mask` bit flags (`FS`, `CLOCK`).
-- `vm -> kir, lexer, parser, verify`: supports dynamic file `use "./x.kr"` at runtime when
+- `vm -> kir, lexer, parser, verify`: supports dynamic file `use "./x.kv"` at runtime when
   running from source (bundled `.gec` files bypass these).
 - `mutate -> kir, verify, vm`: executes fuel-capped AST mutants against an isolated
   `BufferHost`.
@@ -68,16 +68,16 @@ Remaining intentional cross-layer edges:
 | `src/sorting.rs` | The one stable sort. | Use it instead of `slice::sort*`, which adds 5-20 KB per type. |
 | `src/pybridge.rs`, `src/pybridge.py` | Child process and protocol behind `use py`. | Add operations in `pybridge.py`; see [PYTHON.md](PYTHON.md). |
 | `src/token.rs` | `TokenKind`, `TemplatePart`, keyword lookup. | Add new keywords/operators here first. |
-| `src/lexer.rs` | UTF-8 text -> `Token`s with `line:col`, `#` comments, `{expr}`. | Mirror changes in `compiler/lexer.kr`. |
-| `src/ast.rs` | AST nodes (`Stmt`, `Expr`, `BinOp`, `UnaryOp`, `MatchArm`). | Mirror changes in `compiler/parser.kr`. |
+| `src/lexer.rs` | UTF-8 text -> `Token`s with `line:col`, `#` comments, `{expr}`. | Mirror changes in `compiler/lexer.kv`. |
+| `src/ast.rs` | AST nodes (`Stmt`, `Expr`, `BinOp`, `UnaryOp`, `MatchArm`). | Mirror changes in `compiler/parser.kv`. |
 | `src/parser.rs` | Recursive-descent parser (nesting cap `64`, op cap `500`). | Count every recursive path against `MAX_NESTING`. |
-| `src/dump.rs` | Deterministic token/AST dumps for parity checks. | Update alongside `compiler/lexer.kr` & `parser.kr`. |
+| `src/dump.rs` | Deterministic token/AST dumps for parity checks. | Update alongside `compiler/lexer.kv` & `parser.kv`. |
 | `src/fasthash.rs` | Fast VM map hasher (`FastMap`) and IEEE `crc32`. | Shared leaf used by `gec`, `cache`, and VM tables. |
-| `src/regcode.rs` | 32-bit register opcodes (`0..=49` single, `50..=65` + AUX). | Sync `verify.rs`, `gec.rs`, `docs/GEC.md`, `compiler/*.kr`. |
-| `src/kir.rs` | AST -> register bytecode (`Program`, `FuncCode`, locals, upvalues). | Mirror changes in `compiler/codegen.kr`. |
+| `src/regcode.rs` | 32-bit register opcodes (`0..=49` single, `50..=65` + AUX). | Sync `verify.rs`, `gec.rs`, `docs/GEC.md`, `compiler/*.kv`. |
+| `src/kir.rs` | AST -> register bytecode (`Program`, `FuncCode`, locals, upvalues). | Mirror changes in `compiler/codegen.kv`. |
 | `src/gec.rs` | `.gec` v2/v3 binary codec (14-byte header + 16 MiB payload cap). | Re-exports `crc32` from `fasthash`. |
 | `src/verify.rs` | Bounds, jump-boundary, text-const, and arity verifier. | Rejects malformed bytecode before execution. |
-| `src/bundle.rs` | Multi-file import linker (`bundle:N`). | Mirrors `compiler/bundler.kr` byte-for-byte. |
+| `src/bundle.rs` | Multi-file import linker (`bundle:N`). | Mirrors `compiler/bundler.kv` byte-for-byte. |
 | `src/fuse.rs` | Load-time VM-private superinstructions (`200..`). | Every fusion falls back to original code on slow paths. |
 | `src/intern.rs` | Global string interner with memoized hashes, and `IdTable`, the hash table that symbols, shapes and ordered maps share. | Symbols are never freed; they count toward the memory limit. |
 | `src/shape.rs` | Hidden-class transition tree (up to 16 shaped keys). | Promotes to `OrderedMap` beyond 16 keys or on delete. |
@@ -104,7 +104,7 @@ Remaining intentional cross-layer edges:
 | `src/project.rs` | `kreal.toml` reader and `kreal doc` writer. | No disk access; `main.rs` does that. |
 | `src/lib.rs` | `Host` trait, `NativeHost`, `BufferHost`, `Session`. | Compiles cleanly on `wasm32-unknown-unknown`. |
 | `src/main.rs` | CLI: every `kreal` command. Share helpers (`text`, `parse_file`, `load_program`); repeated error code is what fills the size budget. | Sandboxed by default (`--allow-fs`, `--allow-env`, `--allow-py`). |
-| `compiler/*.kr` | Self-hosted lexer, parser, codegen, `.gec` writer, bundler. | Must match Rust byte-for-byte (`A == B == C`). |
+| `compiler/*.kv` | Self-hosted lexer, parser, codegen, `.gec` writer, bundler. | Must match Rust byte-for-byte (`A == B == C`). |
 | `crates/kreal-wasm/` | Isolated `cdylib` FFI shim for browser playground. | Enforces 1 MiB source/output and 4,096 DOM op caps. |
 | `crates/kreal-jit/` | Isolated W^X `mmap`/`mprotect` JIT shim (`unsafe` lives here). | Standalone; not yet wired into `kreal` CLI. |
 

@@ -1,0 +1,75 @@
+# apps/lib/table.kv — fixed-width text tables.
+
+use "./str.kv" as str
+
+const MAX_CELL = 40
+
+when clean(cell):
+    s = text(cell)
+    return str.fit(s.replace("\n", " ").replace("\t", " "), MAX_CELL)
+end
+
+when widths_of(headers, rows):
+    widths = []
+    for each h in headers:
+        widths.add(len(clean(h)))
+    end
+    for each row in rows:
+        for each i in range(len(widths)):
+            if i < len(row):
+                n = len(clean(row[i]))
+                if n > widths[i]:
+                    widths[i] = n
+                end
+            end
+        end
+    end
+    return widths
+end
+
+# `right` lists the column indexes to right-align (numbers).
+when line_for(row, widths, right):
+    cells = []
+    for each i in range(len(widths)):
+        s = ""
+        if i < len(row):
+            s = clean(row[i])
+        end
+        if i in right:
+            cells.add(str.pad_left(s, widths[i]))
+        else:
+            cells.add(str.pad_right(s, widths[i]))
+        end
+    end
+    joined = cells.join("  ")
+    # Trailing padding is noise in terminals and tests.
+    end_at = len(joined)
+    while end_at > 0 and joined[end_at - 1] == " ":
+        end_at -= 1
+    end
+    return joined.slice(0, end_at)
+end
+
+when render(headers, rows, right):
+    widths = widths_of(headers, rows)
+    out = [line_for(headers, widths, right)]
+    rule = []
+    for each w in widths:
+        rule.add(str.repeat_text("-", w))
+    end
+    out.add(rule.join("  "))
+    for each row in rows:
+        out.add(line_for(row, widths, right))
+    end
+    return out.join("\n") + "\n"
+end
+
+test "render aligns columns":
+    got = render(["name", "n"], [["a", 5], ["bbbbb", 120]], [1])
+    assert got == "name     n\n-----  ---\na        5\nbbbbb  120\n"
+end
+
+test "short rows and newlines do not break layout":
+    got = render(["a", "b"], [["x\ny"]], [])
+    assert got == "a    b\n---  -\nx y\n"
+end

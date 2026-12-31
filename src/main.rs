@@ -94,12 +94,12 @@ fn dispatch_exit(args: &[String]) -> Result<ExitCode, String> {
     dispatch(args).map(|()| ExitCode::SUCCESS)
 }
 
-/// The formatter is `tools/fmt.kr`, built into the binary.
-const FMT_SOURCE: &str = include_str!("../tools/fmt.kr");
+/// The formatter is `tools/fmt.kv`, built into the binary.
+const FMT_SOURCE: &str = include_str!("../tools/fmt.kv");
 
 fn run_fmt_cmd(rest: &[String]) -> Result<(), String> {
     if rest.is_empty() {
-        return Err("Usage: kreal fmt [--write | --check] file.kr...".to_string());
+        return Err("Usage: kreal fmt [--write | --check] file.kv...".to_string());
     }
     let program = kreal::compile_source(FMT_SOURCE).map_err(text)?;
     let mut host = NativeHost::configured(true, false, rest.to_vec());
@@ -275,7 +275,7 @@ fn load_manifest() -> Result<Option<Manifest>, KError> {
 /// The file to use when a command names none.
 fn project_entry() -> Result<String, KError> {
     let entry = load_manifest()?.and_then(|m| m.entry);
-    Ok(entry.unwrap_or_else(|| "main.kr".to_string()))
+    Ok(entry.unwrap_or_else(|| "main.kv".to_string()))
 }
 
 /// `kreal new [--template app|cli|lib] <dir>`: create a runnable starter project.
@@ -303,9 +303,9 @@ fn new_project(rest: &[String]) -> Result<(), String> {
     }
     let dir = dir.ok_or_else(|| usage.to_string())?;
     let (entry, content) = match template {
-        "cli" => ("main.kr", NEW_CLI),
-        "lib" => ("lib.kr", NEW_LIB),
-        _ => ("main.kr", NEW_MAIN),
+        "cli" => ("main.kv", NEW_CLI),
+        "lib" => ("lib.kv", NEW_LIB),
+        _ => ("main.kv", NEW_MAIN),
     };
     let fail = |e: std::io::Error| format!("IoError — Could not create '{dir}': {e}");
     let root = std::path::Path::new(dir);
@@ -315,7 +315,7 @@ fn new_project(rest: &[String]) -> Result<(), String> {
     fs::write(root.join(entry), content).map_err(fail)?;
     fs::write(root.join("kreal.toml"), manifest_text(&name, entry)).map_err(fail)?;
     fs::write(root.join(".gitignore"), GITIGNORE).map_err(fail)?;
-    if entry == "lib.kr" {
+    if entry == "lib.kv" {
         println!("Created {dir} ({template}). Next: cd {dir}, then kreal test");
     } else {
         println!("Created {dir} ({template}). Next: cd {dir}, then kreal run or kreal test");
@@ -323,7 +323,7 @@ fn new_project(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `kreal init`: add `kreal.toml`, `.gitignore`, and `main.kr` if missing (never overwrites).
+/// `kreal init`: add `kreal.toml`, `.gitignore`, and `main.kv` if missing (never overwrites).
 fn init_project(rest: &[String]) -> Result<(), String> {
     if !rest.is_empty() {
         return Err("Usage: kreal init".to_string());
@@ -334,9 +334,9 @@ fn init_project(rest: &[String]) -> Result<(), String> {
     let fail = |path: &str, e: std::io::Error| format!("IoError — Could not write '{path}': {e}");
     let mut created = Vec::new();
     let files: [(&str, String); 3] = [
-        ("kreal.toml", manifest_text(&name, "main.kr")),
+        ("kreal.toml", manifest_text(&name, "main.kv")),
         (".gitignore", GITIGNORE.to_string()),
-        ("main.kr", NEW_MAIN.to_string()),
+        ("main.kv", NEW_MAIN.to_string()),
     ];
     for (file, body) in files {
         if !std::path::Path::new(file).exists() {
@@ -403,7 +403,7 @@ fn run_doctor(rest: &[String]) -> Result<(), String> {
             let name = m.name.as_deref().unwrap_or("unnamed");
             let version = m.version.as_deref().unwrap_or("without a version");
             checks.push(("ok", "project", format!("{name} {version}")));
-            let entry = m.entry.as_deref().unwrap_or("main.kr");
+            let entry = m.entry.as_deref().unwrap_or("main.kv");
             if std::path::Path::new(entry).is_file() {
                 checks.push(("ok", "entry", entry.to_string()));
             } else {
@@ -497,7 +497,7 @@ fn run_clean_cmd(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `kreal doc [file.kr] [-o out.md]`: Markdown from signatures and the comments above them.
+/// `kreal doc [file.kv] [-o out.md]`: Markdown from signatures and the comments above them.
 fn run_doc_cmd(rest: &[String]) -> Result<(), String> {
     let mut input: Option<&str> = None;
     let mut output: Option<&str> = None;
@@ -512,7 +512,7 @@ fn run_doc_cmd(rest: &[String]) -> Result<(), String> {
             input = Some(arg.as_str());
             continue;
         }
-        return Err("Usage: kreal doc [file.kr] [-o out.md]".to_string());
+        return Err("Usage: kreal doc [file.kv] [-o out.md]".to_string());
     }
     let text = (|| -> Result<String, KError> {
         let path = input.map_or_else(project_entry, |p| Ok(p.to_string()))?;
@@ -647,7 +647,7 @@ fn parse_build_args(rest: &[String]) -> Result<BuildConfig<'_>, KError> {
 }
 
 fn output_path(input: &str, ext: &str) -> String {
-    format!("{}.{ext}", input.strip_suffix(".kr").unwrap_or(input))
+    format!("{}.{ext}", kreal::source_stem(input))
 }
 
 fn run_build_cmd(rest: &[String]) -> Result<(), String> {
@@ -1080,10 +1080,10 @@ fn run_test_cmd(rest: &[String]) -> Result<(), String> {
 fn run_map_cmd(rest: &[String]) -> Result<(), String> {
     if rest.first().map(String::as_str) == Some("--diff") {
         let (Some(old_p), Some(new_p)) = (rest.get(1), rest.get(2)) else {
-            return Err("Usage: kreal map --diff <old.kr> <new.kr>".to_string());
+            return Err("Usage: kreal map --diff <old.kv> <new.kv>".to_string());
         };
         if rest.len() != 3 {
-            return Err("Usage: kreal map --diff <old.kr> <new.kr>".to_string());
+            return Err("Usage: kreal map --diff <old.kv> <new.kv>".to_string());
         }
         let (old_src, old_stmts) = parse_file(old_p).map_err(text)?;
         let (new_src, new_stmts) = parse_file(new_p).map_err(text)?;
@@ -1105,7 +1105,7 @@ fn run_map_cmd(rest: &[String]) -> Result<(), String> {
         (Some(f @ ("--sig" | "--own" | "--caps")), Some(p)) if rest.len() == 2 => (f, p),
         _ => {
             return Err(
-                "Usage: kreal map --sig|--own|--caps <file.kr> | --diff <old.kr> <new.kr>"
+                "Usage: kreal map --sig|--own|--caps <file.kv> | --diff <old.kv> <new.kv>"
                     .to_string(),
             );
         }
@@ -1293,22 +1293,22 @@ Usage:\n\
 \x20 kreal init\n\
 \x20 kreal doctor [--json]\n\
 \x20 kreal repl [--allow-fs] [--allow-env]\n\
-\x20 kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [file.kr|.gec|.krc] [-- args...]\n\
-\x20 kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [--json] [--mutate] [file.kr]\n\
-\x20 kreal fmt [--write | --check] <file.kr>...\n\
+\x20 kreal run [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [file.kv|.gec|.krc] [-- args...]\n\
+\x20 kreal test [--allow-fs] [--allow-env] [--allow-py] [--fuel N] [--max-memory MB] [--json] [--mutate] [file.kv]\n\
+\x20 kreal fmt [--write | --check] <file.kv>...\n\
 \x20 kreal build [--target gec|wasm|elf-arm64|elf-x64] [--cache dir] [--changed] [--json] [file] [-o out]\n\
-\x20 kreal check [--json] [file.kr]\n\
-\x20 kreal doc [file.kr] [-o out.md]\n\
+\x20 kreal check [--json] [file.kv]\n\
+\x20 kreal doc [file.kv] [-o out.md]\n\
 \x20 kreal clean [--dry-run]\n\
-\x20 kreal map --sig|--own|--caps <file> | --diff <old.kr> <new.kr>\n\
+\x20 kreal map --sig|--own|--caps <file> | --diff <old.kv> <new.kv>\n\
 \x20 kreal dump --tokens|--ast|--ir|--lir|--asm|--x64 <file>\n\
 \x20 kreal explain [code]\n\
-\x20 kreal dis <file.kr|.gec|.krc>\n\
+\x20 kreal dis <file.kv|.gec|.krc>\n\
 \x20 kreal version\n\
 \x20 kreal guide\n\
 \x20 kreal help\n\
 \n\
-With no file, run, test, check, build and doc use 'entry' from kreal.toml, or main.kr.\n\
+With no file, run, test, check, build and doc use 'entry' from kreal.toml, or main.kv.\n\
 ";
 
 fn print_help() {

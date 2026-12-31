@@ -515,7 +515,7 @@ fn collect_local_shadows(stmts: &[Stmt], shadowed: &mut u8) {
                     *shadowed |= shadow_bit(a);
                 } else {
                     let file = path.rsplit(['/', '\\']).next().unwrap_or("");
-                    let stem = file.strip_suffix(".kr").unwrap_or(file);
+                    let stem = crate::source_stem(file);
                     *shadowed |= shadow_bit(stem);
                 }
             }

@@ -306,7 +306,7 @@ fn use_binding_name(target: &UseTarget, line: usize) -> Result<String, KError> {
                 return Ok(a.clone());
             }
             let file_name = path.rsplit(['/', '\\']).next().unwrap_or("");
-            let stem = file_name.strip_suffix(".kr").unwrap_or(file_name);
+            let stem = crate::source_stem(file_name);
             let valid = !stem.is_empty()
                 && stem.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                 && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');

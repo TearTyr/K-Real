@@ -21,8 +21,8 @@ median() { sort -n "$1" | awk '{ v[NR] = $1 } END { printf "%.1f", v[int((NR + 1
 
 echo "| Test | Old ms | New ms | Change |"
 echo "|---|---:|---:|---:|"
-for kr in "$dir"/*.kr; do
-  name=$(basename "$kr" .kr)
+for kr in "$dir"/*.kv; do
+  name=$(basename "$kr" .kv)
   : > "$tmp/o"
   : > "$tmp/n"
   for ((i = 0; i < runs; i++)); do

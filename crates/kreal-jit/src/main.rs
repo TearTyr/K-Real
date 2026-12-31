@@ -1,4 +1,4 @@
-//! `kreal-jit FILE.kr`: run a program with integer functions compiled to
+//! `kreal-jit FILE.kv`: run a program with integer functions compiled to
 //! native code. Everything else runs in the normal VM.
 
 #[cfg(all(
@@ -29,7 +29,7 @@ fn run(_path: &str) -> Result<(), String> {
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
     let (Some(path), None) = (args.next(), args.next()) else {
-        eprintln!("usage: kreal-jit FILE.kr");
+        eprintln!("usage: kreal-jit FILE.kv");
         return std::process::ExitCode::from(2);
     };
     match run(&path) {

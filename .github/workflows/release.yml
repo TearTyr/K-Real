@@ -104,16 +104,16 @@ jobs:
           mkdir -p dist
           cp "${{ matrix.src }}" "dist/${{ matrix.artifact }}"
           "./dist/${{ matrix.artifact }}" version
-          "./dist/${{ matrix.artifact }}" run examples/ticket_system.kr > /dev/null
+          "./dist/${{ matrix.artifact }}" run examples/ticket_system.kv > /dev/null
           if [ "${{ matrix.os }}" = ubuntu-latest ]; then
             for t in x64:x86_64 arm64:arm64; do
-              ./dist/kreal-linux-x86_64 run --allow-fs native/build.kr -- native/build.kr \
+              ./dist/kreal-linux-x86_64 run --allow-fs native/build.kv -- native/build.kv \
                 -o "dist/kn-linux-${t#*:}" --target "${t%:*}" --allow-fs
-              ./dist/kn-linux-x86_64 cli/kravo.kr \
+              ./dist/kn-linux-x86_64 cli/kravo.kv \
                 -o "dist/kravo-linux-${t#*:}" --target "${t%:*}" --allow-fs --allow-env
             done
             ./dist/kravo-linux-x86_64 version
-            ./dist/kn-linux-x86_64 examples/ticket_system.kr -o ticket
+            ./dist/kn-linux-x86_64 examples/ticket_system.kv -o ticket
             ./ticket > /dev/null
           fi
 

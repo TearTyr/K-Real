@@ -5,7 +5,7 @@ benchmarks/, as native programs and compares them with the VM.
   python3 native/tests/snippets.py --kreal PATH [--compiler NATIVE_BUILD] [--target arm64]
                                    [--random COUNT] [--seed N] [--stress] [--show]
 
---compiler: `native/build.kr` as a native program, which is much faster.
+--compiler: `native/build.kv` as a native program, which is much faster.
 A program the compiler refuses is only counted; --show lists the reasons.
 """
 import argparse
@@ -71,20 +71,20 @@ def main():
         folder = os.path.join(ROOT, "tests")
         programs = [t for f in sorted(os.listdir(folder)) if f.endswith(".rs") for t in rust_texts(os.path.join(folder, f))]
         programs = list(dict.fromkeys(programs))
-    compiler = [a.compiler] if a.compiler else [a.kreal, "run", "--allow-fs", "native/build.kr", "--"]
+    compiler = [a.compiler] if a.compiler else [a.kreal, "run", "--allow-fs", "native/build.kv", "--"]
     allow = ["--allow-env"]
 
     def one(item):
         i, text = item
         base = os.path.join(tmp, "p%d" % i)
-        with open(base + ".kr", "w", encoding="utf-8", newline="") as f:
+        with open(base + ".kv", "w", encoding="utf-8", newline="") as f:
             f.write(text)
-        vm = run([a.kreal, "run", *allow, base + ".kr"])
+        vm = run([a.kreal, "run", *allow, base + ".kv"])
         if vm is None or b"ParseError" in vm[2] or b"LexError" in vm[2] or b"CompileError" in vm[2]:
             return "skipped", "", text
-        b = run(compiler + [base + ".kr", "-o", base, "--target", a.target, *allow, *(["--stress"] if a.stress else [])], 120)
+        b = run(compiler + [base + ".kv", "-o", base, "--target", a.target, *allow, *(["--stress"] if a.stress else [])], 120)
         if b is None or b[0] != 0:
-            why = b[2].decode(errors="replace").strip().split("\n")[0].replace(base + ".kr: ", "") if b else "too slow"
+            why = b[2].decode(errors="replace").strip().split("\n")[0].replace(base + ".kv: ", "") if b else "too slow"
             return ("refused" if why.startswith("native: ") and "internal" not in why else "COMPILER"), why, text
         os.chmod(base, 0o755)
         got = run(EMULATOR.get(a.target, []) + [base], 60)

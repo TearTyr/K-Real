@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares native code with native/interp.kr on IR programs.
+"""Compares native code with native/interp.kv on IR programs.
 
   check.py [--arch x64|arm64] [--kreal path] [--keep dir] files.ir ...
   check.py [--arch ...] --random FIRST COUNT
@@ -33,7 +33,7 @@ def runner(arch):
 
 def check(a, files):
     """Returns [(file, problem or None)]."""
-    want = kreal(a, "irrun.kr", [a.arch] + files)
+    want = kreal(a, "irrun.kv", [a.arch] + files)
     lines = want.stdout.splitlines()
     if len(lines) != len(files):
         if len(files) == 1:
@@ -42,7 +42,7 @@ def check(a, files):
     args = [a.arch + ("/%d" % a.step if a.step else "")]
     for f in files:
         args += [f, f + ".out"]
-    built = kreal(a, "irbuild.kr", args)
+    built = kreal(a, "irbuild.kv", args)
     if built.returncode != 0:
         if len(files) == 1:
             return [(files[0], "compiler: " + (built.stdout + built.stderr)[-600:])]

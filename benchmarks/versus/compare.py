@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 SUITE = HERE.parent / "suite"
 
 # Program: (size in benchmarks/suite, larger size). The native and Lua versions take the size as
-# an argument. The .kr and .py programs have it written in them, so large() makes edited copies.
+# an argument. The .kv and .py programs have it written in them, so large() makes edited copies.
 SIZES = {
     "fib": (28, 33),
     "loop_fn": (1, 10),
@@ -47,7 +47,7 @@ def large(name, suffix):
     text = (SUITE / f"{name}{suffix}").read_text()
     small, big = SIZES[name]
     if name == "loop_fn":  # range() allows 1,000,000 values at most, so repeat the whole loop
-        if suffix == ".kr":
+        if suffix == ".kv":
             return text.replace("print run()", f"total = 0\nrepeat {big} times:\n    total += run()\nend\nprint total")
         return text.replace("print(run())", f"print(sum(run() for _ in range({big})))")
     text, count = re.subn(rf"\b{small}\b", str(big), text, count=1)
@@ -207,12 +207,12 @@ def compare(opt, names, tmp):
         os.environ["BLOOD_CACHE_DIR"] = str(tmp / "blood-cache")
 
     # Programs: (name, "small" or "large") -> Kravo and Python files, size argument.
-    cases = {("startup", "small"): (SUITE / "startup.kr", SUITE / "startup.py", [])}
+    cases = {("startup", "small"): (SUITE / "startup.kv", SUITE / "startup.py", [])}
     for n in names:
-        cases[n, "small"] = (SUITE / f"{n}.kr", SUITE / f"{n}.py", [])
-        for suffix in (".kr", ".py"):
+        cases[n, "small"] = (SUITE / f"{n}.kv", SUITE / f"{n}.py", [])
+        for suffix in (".kv", ".py"):
             (tmp / f"{n}{suffix}").write_text(large(n, suffix))
-        cases[n, "large"] = (tmp / f"{n}.kr", tmp / f"{n}.py", [str(SIZES[n][1])])
+        cases[n, "large"] = (tmp / f"{n}.kv", tmp / f"{n}.py", [str(SIZES[n][1])])
 
     # Compilers: column -> function(program, kr file, output path) giving the build command.
     def extras(items):
@@ -228,7 +228,7 @@ def compare(opt, names, tmp):
     def fill(words, kr, out=""):
         return [w.replace("{out}", str(out)).replace("{}", str(kr)) for w in words]
 
-    native = HERE.parents[1] / "native" / "build.kr"
+    native = HERE.parents[1] / "native" / "build.kv"
     if native.exists() and not opt.build:  # Kravo's own native compiler, written in Kravo
         opt.build = [f"native={shlex.join([kreal, 'run', '--allow-fs', str(native), '--', '{}', '-o', '{out}'])}"]
     runs_with, builds_with = extras(opt.run), extras(opt.build)
@@ -237,7 +237,7 @@ def compare(opt, names, tmp):
         compilers["Blood"] = lambda n, kr, out: [blood, "build", f"versus.{n}.main", "-o", str(out)]
     if cc:
         compilers["C"] = lambda n, kr, out: [cc, *C_FLAGS, str(HERE / "c" / f"{n}.c"), "-o", str(out), "-lm"]
-    by_file = set(builds_with)  # these read the size from the .kr file, so they need two builds
+    by_file = set(builds_with)  # these read the size from the .kv file, so they need two builds
 
     def build(column, n, size, kr):
         out = tmp / f"{n}.{size}.{column}"
@@ -255,7 +255,7 @@ def compare(opt, names, tmp):
 
     # Compile time: hello with nothing cached (best of 3), the other programs, then no change.
     built, compile_ms, hello_size = {}, {}, {}
-    hello = SUITE / "startup.kr"
+    hello = SUITE / "startup.kv"
     compilers = {"Kravo": lambda n, kr, out: [kreal, "build", str(kr), "-o", f"{out}.gec"], **compilers}
     for column in compilers:
         firsts, took = [], []
@@ -423,12 +423,12 @@ def compare(opt, names, tmp):
     found = packages()
     paths = {"Kravo": kreal, "Python": python, "Lua": lua, "LuaJIT": luajit, "Blood": blood, "C": cc,
              **{c: w[0] for c, w in {**runs_with, **builds_with}.items()}}
-    # A compiler run as a script also needs its .kr sources and the front end in compiler/.
-    scripts = {c: [Path(w).resolve().parent for w in words if w.endswith(".kr") and "{" not in w] for c, words in builds_with.items()}
+    # A compiler run as a script also needs its .kv sources and the front end in compiler/.
+    scripts = {c: [Path(w).resolve().parent for w in words if w.endswith(".kv") and "{" not in w] for c, words in builds_with.items()}
     rows, sizes = [], {}
     for c in columns:
         down, installed = tool_size(c, paths[c], found)
-        source = sum(f.stat().st_size for d in scripts.get(c, []) for e in (d, d.parent / "compiler") for f in e.rglob("*.kr"))
+        source = sum(f.stat().st_size for d in scripts.get(c, []) for e in (d, d.parent / "compiler") for f in e.rglob("*.kv"))
         down, installed = sizes[c] = (down and down + source, installed + source)
         ms = compile_ms.get(c)
         shown = [f"{t:.0f} ms" if t >= 10 else f"{t:.1f} ms" for t in ms] if ms else "---"

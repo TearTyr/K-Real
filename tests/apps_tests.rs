@@ -70,21 +70,21 @@ impl Drop for Scratch {
 #[test]
 fn every_app_and_library_passes_its_own_tests() {
     let files = [
-        "apps/lib/cli.kr",
-        "apps/lib/coll.kr",
-        "apps/lib/csv.kr",
-        "apps/lib/io.kr",
-        "apps/lib/str.kr",
-        "apps/lib/table.kr",
-        "apps/lib/timefmt.kr",
-        "apps/lib/ui.kr",
-        "apps/textkit.kr",
-        "apps/csvq.kr",
-        "apps/todo.kr",
-        "apps/calc.kr",
-        "apps/devkit.kr",
-        "apps/uidemo.kr",
-        "tools/ndjson.kr",
+        "apps/lib/cli.kv",
+        "apps/lib/coll.kv",
+        "apps/lib/csv.kv",
+        "apps/lib/io.kv",
+        "apps/lib/str.kv",
+        "apps/lib/table.kv",
+        "apps/lib/timefmt.kv",
+        "apps/lib/ui.kv",
+        "apps/textkit.kv",
+        "apps/csvq.kv",
+        "apps/todo.kv",
+        "apps/calc.kv",
+        "apps/devkit.kv",
+        "apps/uidemo.kv",
+        "tools/ndjson.kv",
     ];
     for file in files {
         let out = Command::new(env!("CARGO_BIN_EXE_kreal"))
@@ -104,7 +104,7 @@ fn every_app_and_library_passes_its_own_tests() {
 fn textkit_reads_files_and_stdin() {
     let s = Scratch::new();
     s.file("in.txt", "b\na\nb\n");
-    let app = "apps/textkit.kr";
+    let app = "apps/textkit.kv";
     assert_eq!(s.ok(app, &["sort", "in.txt", "--unique"], ""), "a\nb\n");
     assert_eq!(s.ok(app, &["grep", "a", "-", "-n"], "x\na\n"), "2:a\n");
     s.ok(app, &["sort", "in.txt", "--out", "out.txt"], "");
@@ -116,7 +116,7 @@ fn textkit_reads_files_and_stdin() {
 fn csvq_queries_and_fails_cleanly() {
     let s = Scratch::new();
     s.file("s.csv", "name,score\nann,9\nbo,10\n");
-    let app = "apps/csvq.kr";
+    let app = "apps/csvq.kv";
     let args = [
         "show", "s.csv", "--sort", "score", "--desc", "--format", "csv",
     ];
@@ -129,7 +129,7 @@ fn csvq_queries_and_fails_cleanly() {
 #[test]
 fn todo_persists_between_runs_and_has_a_repl() {
     let s = Scratch::new();
-    let app = "apps/todo.kr";
+    let app = "apps/todo.kv";
     s.ok(app, &["add", "ship it", "--tag", "work"], "");
     s.ok(app, &["done", "1"], "");
     assert!(s.ok(app, &["stats"], "").contains("done: 1"));
@@ -142,7 +142,7 @@ fn todo_persists_between_runs_and_has_a_repl() {
 #[test]
 fn calc_evaluates_and_stops_at_end_of_input() {
     let s = Scratch::new();
-    let app = "apps/calc.kr";
+    let app = "apps/calc.kv";
     assert_eq!(s.ok(app, &["eval", "2 + 3 * 4"], ""), "14\n");
     let session = s.ok(app, &["repl"], "r = 5\nr * 2\n");
     assert!(session.contains("calc> 5\ncalc> 10\n"), "{session}");
@@ -153,9 +153,9 @@ fn calc_evaluates_and_stops_at_end_of_input() {
 fn devkit_walks_a_real_directory() {
     let s = Scratch::new();
     std::fs::create_dir_all(s.0.join("p/sub")).expect("mkdir");
-    s.file("p/a.kr", "# TODO: x\n");
-    s.file("p/sub/b.kr", "# TODO: x\n");
-    let app = "apps/devkit.kr";
+    s.file("p/a.kv", "# TODO: x\n");
+    s.file("p/sub/b.kv", "# TODO: x\n");
+    let app = "apps/devkit.kv";
     assert!(s.ok(app, &["tree", "p"], "").contains("1 dir, 2 files"));
     assert!(s.ok(app, &["todos", "p"], "").contains("2 notes"));
     assert!(s.ok(app, &["dupes", "p"], "").contains("  =  "));
@@ -164,7 +164,7 @@ fn devkit_walks_a_real_directory() {
 #[test]
 fn uidemo_draws_frames_and_takes_keys() {
     let s = Scratch::new();
-    let app = "apps/uidemo.kr";
+    let app = "apps/uidemo.kv";
     let first = s.ok(app, &["show"], "");
     assert!(first.contains("3 of 3 left to buy"), "{first}");
     let after = s.ok(app, &["play", "tab", "enter", "tab"], "");

@@ -1,0 +1,331 @@
+# Projects: `kravo.toml`, and the commands new, init, clean and doctor.
+use sys
+use sys.fs
+use json
+use path
+use "../native/rtfiles.kv"
+use "./errors.kv"
+
+# Where `build --changed` keeps results and `clean` looks for them.
+const CACHE = ".kravo/cache"
+
+const NEW_MAIN = "to greet(name):
+    return \"Hello, \{name\}!\"
+end
+
+print greet(\"world\")
+
+test \"greet uses the name\":
+    assert greet(\"Ada\") is \"Hello, Ada!\"
+end
+"
+
+const NEW_CLI = "use sys
+
+to greeting(args) needs \{\} fails \{\}:
+    if args is empty:
+        return \"Hello, world!\"
+    end
+    return \"Hello, \{first of args\}!\"
+end
+
+print greeting(sys.args())
+
+test \"greets the world, or who is named\":
+    assert greeting([]) is \"Hello, world!\"
+    assert greeting([\"Kai\"]) is \"Hello, Kai!\"
+end
+"
+
+const NEW_LIB = "to add(a, b) needs \{\} fails \{\}:
+    return a + b
+end
+
+example add(2, 3) is 5
+
+test \"add handles negatives\":
+    assert add(-2, 5) is 3
+end
+"
+
+when read_file(file):
+    try: return fs.read(file)
+    catch e: errors.stop(errors.io("Could not read '{file}': {errors.reason(e)}")) end
+end
+
+when is_file(file): return fs.exists(file) and not fs.is_dir(file) end
+
+# --- kravo.toml ---
+
+# {name, version, entry, unknown, file, error}, or none without a project here.
+# Permissions are never read from it: they come only from the command line.
+when read_manifest():
+    file = "kravo.toml"
+    # projects from before the new name
+    if not fs.exists(file) and fs.exists("kreal.toml"): file = "kreal.toml" end
+    if not fs.exists(file): return none end
+    try: return parse_manifest(fs.read(file), file)
+    catch e: return {error: errors.io("Could not read '{file}': {errors.reason(e)}")} end
+end
+
+# Reads the `key = "text"` lines before the first `[table]`. Tables are left for
+# later versions, so an older kravo can still build a newer project.
+when parse_manifest(source, file):
+    out = {name: none, version: none, entry: none, unknown: [], file: file, error: none}
+    number = 0
+    for each raw in source.split("\n"):
+        number += 1
+        line = raw.trim()
+        if line == "" or line.starts_with("#"): continue end
+        if line.starts_with("["): break end
+        parts = line.split("=")
+        key = parts[0].trim()
+        problem = none
+        if len(parts) < 2:
+            problem = "expected key = \"value\""
+        elseif key != "name" and key != "version" and key != "entry":
+            out.unknown.add([key, number])
+        elseif out[key] is not none:
+            problem = "'{key}' is set twice"
+        else:
+            value = text_value(parts.slice(1).join("=").trim())
+            if value.error is none:
+                out[key] = value.text
+            else:
+                problem = "'{key}' {value.error}"
+            end
+        end
+        if problem is not none:
+            out.error = "ParseError at line {number}:1 — {file}: {problem}"
+            return out
+        end
+    end
+    return out
+end
+
+when text_value(value):
+    parts = value.split("\"")
+    problem = none
+    body = ""
+    if len(parts) < 3 or parts[0] != "":
+        problem = "needs a value in double quotes"
+    else:
+        body = parts[1]
+        rest = parts.slice(2).join("\"").trim()
+        if body.contains("\\"):
+            problem = "cannot contain '\\'; write paths with '/'"
+        elseif body.trim() == "":
+            problem = "is empty"
+        elseif rest != "" and not rest.starts_with("#"):
+            problem = "has text after its value"
+        end
+    end
+    return {text: body, error: problem}
+end
+
+# The file to use when a command names none.
+when entry():
+    m = read_manifest()
+    if m is none:
+        if not fs.exists("main.kv") and fs.exists("main.kr"): return "main.kr" end
+        return "main.kv"
+    end
+    if m.error is not none: errors.stop(m.error) end
+    return m.entry otherwise "main.kv"
+end
+
+when manifest_text(name, file):
+    return "name = \"{name}\"\nversion = \"0.1.0\"\nentry = \"{file}\"\n"
+end
+
+# The executable is called main, or lib, after its source.
+when ignore_text(file): return "/{without_ending(file)}\n*.gec\n.kravo/\n" end
+
+when project_name(folder):
+    name = path.basename(folder).replace("\"", "").replace("\\", "")
+    if name.trim() == "" or name == "." or name == "..": return "kravo-app" end
+    return name
+end
+
+# --- new and init ---
+
+when new(args):
+    usage = "Usage: kravo new [--template app|cli|lib] <dir>"
+    template = "app"
+    folder = none
+    i = 0
+    while i < len(args):
+        if args[i] == "--template":
+            i += 1
+            if i == len(args): errors.stop(usage) end
+            template = args[i]
+            if not template in ["app", "cli", "lib"]:
+                errors.stop(errors.io("Unknown template '{template}'. Expected app, cli, or lib."))
+            end
+        elseif not args[i].starts_with("-") and folder is none:
+            folder = args[i]
+        else:
+            errors.stop(usage)
+        end
+        i += 1
+    end
+    if folder is none: errors.stop(usage) end
+    file = "main.kv"
+    source = NEW_MAIN
+    if template == "cli": source = NEW_CLI end
+    if template == "lib":
+        file = "lib.kv"
+        source = NEW_LIB
+    end
+    # An existing folder is refused, so nothing is ever overwritten.
+    if fs.exists(folder): errors.stop(errors.io("Could not create '{folder}': File exists (os error 17)")) end
+    try:
+        fs.mkdir(folder)
+        fs.write("{folder}/{file}", source)
+        fs.write("{folder}/kravo.toml", manifest_text(project_name(folder), file))
+        fs.write("{folder}/.gitignore", ignore_text(file))
+    catch e: errors.stop(errors.io("Could not create '{folder}': {errors.reason(e)}")) end
+    next = "kravo build and ./main"
+    if template == "lib": next = "kravo doc" end
+    print "Created {folder} ({template}). Next: cd {folder}, then {next}"
+end
+
+# Adds what is missing to the current folder; never overwrites.
+when init(args):
+    if len(args) > 0: errors.stop("Usage: kravo init") end
+    name = "kravo-app"
+    try: name = project_name(fs.full_path("."))
+    catch e: errors.stop(errors.io("Could not determine current directory: {errors.reason(e)}")) end
+    created = []
+    file = "main.kv"
+    if not fs.exists(file) and fs.exists("main.kr"): file = "main.kr" end
+    for each f in [["kravo.toml", manifest_text(name, file)], [".gitignore", ignore_text(file)], [file, NEW_MAIN]]:
+        if f[0] == "kravo.toml" and fs.exists("kreal.toml"): continue end
+        if not fs.exists(f[0]):
+            try: fs.write(f[0], f[1])
+            catch e: errors.stop(errors.io("Could not write '{f[0]}': {errors.reason(e)}")) end
+            created.add(f[0])
+        end
+    end
+    if len(created) == 0:
+        print "Project already initialized (nothing overwritten)."
+    else:
+        print "Initialized: {created.join(", ")}"
+    end
+end
+
+# --- clean ---
+
+# app.kv is app. Files were called .kr before release 0.6.0.
+when without_ending(file):
+    if file.ends_with(".kv") or file.ends_with(".kr"): return file.slice(0, len(file) - 3) end
+    return file
+end
+
+# Whether the file is an executable that `kravo build` made: those have no table of
+# sections, which other tools always write.
+when is_our_executable(file):
+    if not is_file(file): return false end
+    try:
+        head = fs.read_bytes(file).slice(0, 64)
+        return len(head) == 64 and head.slice(0, 4) == [127, 69, 76, 70] and head.slice(40, 48) == [0, 0, 0, 0, 0, 0, 0, 0]
+    catch e: return false end
+end
+
+# A link is somebody's own work.
+when is_link(file):
+    folder = path.dirname(file)
+    if folder == "": folder = "." end
+    return fs.full_path(file) != path.join(fs.full_path(folder), path.basename(file))
+end
+
+# Deletes what `kravo build` made for this project, and nothing else.
+when clean(args):
+    dry_run = args == ["--dry-run"]
+    if len(args) > 0 and not dry_run: errors.stop("Usage: kravo clean [--dry-run]") end
+    if read_manifest() is none: errors.stop(errors.io("'kravo clean' needs a kravo.toml in this directory")) end
+    base = without_ending(entry())
+    found = []
+    if is_file(base + ".gec") and not is_link(base + ".gec"): found.add(base + ".gec") end
+    if is_our_executable(base) and not is_link(base): found.add(base) end
+    if fs.is_dir(CACHE):
+        for each name in fs.list_dir(CACHE):
+            file = "{CACHE}/{name}"
+            if (name.ends_with(".deps") or name.ends_with(".out")) and is_file(file): found.add(file) end
+        end
+    end
+    found.sort()
+    for each file in found:
+        if dry_run:
+            print "Would remove {file}"
+        else:
+            try: fs.remove(file)
+            catch e: errors.stop(errors.io("Could not remove '{file}': {errors.reason(e)}")) end
+            print "Removed {file}"
+        end
+    end
+    if len(found) == 0: print "Nothing to clean." end
+    if not dry_run:
+        for each folder in [CACHE, path.dirname(CACHE)]:
+            if fs.is_dir(folder):
+                if len(fs.list_dir(folder)) == 0: fs.remove(folder) end
+            end
+        end
+    end
+end
+
+# --- doctor ---
+
+when find_on_path(tool):
+    for each folder in (sys.env("PATH") otherwise "").split(":"):
+        if folder != "" and is_file("{folder}/{tool}"): return "{folder}/{tool}" end
+    end
+    return none
+end
+
+# Looks at the project and the tools around it. Fails only on a project that it
+# cannot use; a missing tool is no error.
+when doctor(args, version):
+    as_json = args == ["--json"]
+    if len(args) > 0 and not as_json: errors.stop("Usage: kravo doctor [--json]") end
+    checks = []
+    note = when(status, name, detail): checks.add({detail: detail, name: name, status: status}) end
+    machine = "linux-x86_64"
+    if rtfiles.HOST == "arm64": machine = "linux-aarch64" end
+    note("ok", "platform", machine)
+    if sys.env("TERMUX_VERSION") is not none or (sys.env("PREFIX") otherwise "").contains("/com.termux/"):
+        note("ok", "environment", "Termux")
+    else:
+        note("info", "environment", "standard")
+    end
+    try: note("ok", "binary", fs.full_path("/proc/self/exe"))
+    catch e: note("info", "binary", errors.plain(e)) end
+    temp = sys.env("TMPDIR") otherwise "/tmp"
+    if fs.is_dir(temp): note("ok", "temp dir", temp) else: note("missing", "temp dir", temp) end
+    m = read_manifest()
+    if m is none:
+        note("info", "project", "no kravo.toml here")
+    elseif m.error is not none:
+        note("error", "project", m.error)
+    else:
+        note("ok", "project", "{m.name otherwise "unnamed"} {m.version otherwise "without a version"}")
+        file = m.entry otherwise "main.kv"
+        if is_file(file): note("ok", "entry", file) else: note("error", "entry", "'{file}' does not exist") end
+        for each u in m.unknown: note("info", "project", "line {u[1]}: '{u[0]}' is not used") end
+    end
+    for each tool in ["git", "python3", "pip3", "cargo", "node", "ffmpeg"]:
+        place = find_on_path(tool)
+        if place is none: note("missing", tool, "not found on PATH") else: note("ok", tool, place) end
+    end
+    good = true
+    for each c in checks:
+        if c.status == "error": good = false end
+    end
+    if as_json:
+        print json.stringify({checks: checks, ok: good, version: version})
+    else:
+        print "Kravo doctor v{version}"
+        for each c in checks: print "  [{c.status}] {c.name}: {c.detail}" end
+    end
+    if not good: sys.exit(1) end
+end

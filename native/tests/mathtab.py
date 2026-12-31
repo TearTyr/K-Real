@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Prints the constant tables of native/rt/math.kr (whole-number arithmetic only).
+"""Prints the constant tables of native/rt/math.kv (whole-number arithmetic only).
 
-  python3 native/tests/mathtab.py > native/rt/mathtab.kr
+  python3 native/tests/mathtab.py > native/rt/mathtab.kv
 """
 P = 400
 ONE = 1 << P
@@ -57,7 +57,7 @@ def table(name, words):
     print("const %s = raw.table([%s])" % (name, ", ".join(map(str, words))))
 
 
-print("""# Tables of native/rt/math.kr. Made by native/tests/mathtab.py; do not edit.
+print("""# Tables of native/rt/math.kv. Made by native/tests/mathtab.py; do not edit.
 #
 # Numbers below 1, each as two words: 2^64 * the first + the second, over 2^128.
 use raw

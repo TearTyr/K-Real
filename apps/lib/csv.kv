@@ -1,0 +1,110 @@
+# apps/lib/csv.kv — RFC 4180 style CSV reading and writing.
+
+# Returns a list of rows, each a list of text cells. Quoted cells may hold
+# delimiters, newlines and doubled quotes.
+when parse(raw, delim):
+    rows = []
+    row = []
+    cell = []
+    quoted = false
+    started = false
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if quoted:
+            if ch != "\"":
+                cell.add(ch)
+            elseif i + 1 < n and raw[i + 1] == "\"":
+                cell.add("\"")
+                i += 1
+            else:
+                quoted = false
+            end
+        elseif ch == "\"" and len(cell) == 0:
+            quoted = true
+            started = true
+        elseif ch == delim:
+            row.add(cell.join(""))
+            cell = []
+            started = true
+        elseif ch == "\n":
+            if started or len(cell) > 0:
+                row.add(cell.join(""))
+                rows.add(row)
+            end
+            row = []
+            cell = []
+            started = false
+        elseif ch != "\r":
+            cell.add(ch)
+        end
+        i += 1
+    end
+    if quoted:
+        raise "bad_csv: Unterminated quoted cell"
+    end
+    if started or len(cell) > 0:
+        row.add(cell.join(""))
+        rows.add(row)
+    end
+    return rows
+end
+
+when quote_cell(cell, delim):
+    if cell.contains(delim) or cell.contains("\"") or cell.contains("\n") or cell.contains("\r"):
+        doubled = cell
+        if cell.contains("\""):
+            doubled = cell.replace("\"", "\"\"")
+        end
+        return "\"" + doubled + "\""
+    end
+    return cell
+end
+
+when format_row(row, delim):
+    cells = []
+    for each cell in row:
+        cells.add(quote_cell(text(cell), delim))
+    end
+    line = cells.join(delim)
+    # A lone empty cell must stay visible, or the row would read back as blank.
+    if len(row) == 1 and line == "":
+        return "\"\""
+    end
+    return line
+end
+
+when write(rows, delim):
+    lines = []
+    for each row in rows:
+        lines.add(format_row(row, delim))
+    end
+    if len(lines) == 0:
+        return ""
+    end
+    return lines.join("\n") + "\n"
+end
+
+test "parse handles quotes, newlines and CRLF":
+    rows = parse("a,b,c\r\n1,\"x,y\",\"he said \"\"hi\"\"\"\n\n2,\"two\nlines\",", ",")
+    assert len(rows) == 3
+    assert rows[1] == ["1", "x,y", "he said \"hi\""]
+    assert rows[2] == ["2", "two\nlines", ""]
+end
+
+test "write then parse is lossless":
+    rows = [["a", "b"], ["1,2", "q\"q"], ["", "x\ny"]]
+    assert parse(write(rows, ","), ",") == rows
+    assert parse(write([[""]], ","), ",") == [[""]]
+end
+
+test "unterminated quote is an error":
+    failed = false
+    try:
+        parse("\"abc", ",")
+    catch err:
+        failed = err.contains("bad_csv")
+    end
+    assert failed
+end

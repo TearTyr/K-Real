@@ -1,0 +1,406 @@
+# apps/csvq.kv — query CSV files from the command line.
+#
+#   kreal run --allow-fs apps/csvq.kv -- <command> <file|-> [options]
+#
+# Commands:
+#   headers <file>
+#   show <file> [--select a,b] [--where col<op>value]... [--sort col] [--desc] [--limit N]
+#               [--format table|csv|json]
+#   stats <file> <column>            count, min, max, mean, median, total
+#   group <file> <column> [--sum col]
+# Operators for --where: = != > >= < <= ~ (contains). --delim sets the separator.
+
+use sys
+use sys.fs
+use json
+use "./lib/cli.kv" as cli
+use "./lib/str.kv" as str
+use "./lib/coll.kv" as coll
+use "./lib/csv.kv" as csv
+use "./lib/io.kv" as io
+use "./lib/table.kv" as table
+
+const OPERATORS = ["!=", ">=", "<=", "=", ">", "<", "~"]
+
+when usage_text():
+    return str.join_lines([
+        "Usage: csvq <command> <file|-> [options]",
+        "  headers <file>",
+        "  show <file> [--select a,b] [--where col>5] [--where col2~x]",
+        "              [--sort col] [--desc] [--limit N] [--format table|csv|json]",
+        "  stats <file> <column>",
+        "  group <file> <column> [--sum col]",
+        "Options: --delim <char>  --out <dest>",
+    ])
+end
+
+when load_frame(name, delim):
+    rows = csv.parse(io.read_source(name), delim)
+    if len(rows) == 0:
+        raise "bad_csv: '{name}' has no header row"
+    end
+    header = rows[0]
+    body = rows.slice(1)
+    for each i in range(len(body)):
+        if len(body[i]) != len(header):
+            raise "bad_csv: Row {i + 2} has {len(body[i])} cells, header has {len(header)}"
+        end
+    end
+    return { header: header, rows: body }
+end
+
+when column(frame, name):
+    for each i in range(len(frame.header)):
+        if frame.header[i] == name:
+            return i
+        end
+    end
+    have = frame.header.join(", ")
+    raise "bad_column: No column '{name}' (have: {have})"
+end
+
+when parse_condition(spec):
+    # The earliest operator wins; at the same spot the longer one does.
+    for each i in range(1, len(spec)):
+        for each op in OPERATORS:
+            if spec.slice(i, i + len(op)) == op:
+                return { col: spec.slice(0, i).trim(), op: op, rhs: spec.slice(i + len(op)).trim() }
+            end
+        end
+    end
+    raise "bad_args: Cannot read condition '{spec}'"
+end
+
+when compare(cell, op, rhs):
+    if op == "~":
+        return cell.contains(rhs)
+    end
+    a = str.to_number(cell)
+    b = str.to_number(rhs)
+    if a is none or b is none:
+        a = cell
+        b = rhs
+    end
+    if op == "=":
+        return a == b
+    end
+    if op == "!=":
+        return a != b
+    end
+    if op == ">":
+        return a > b
+    end
+    if op == "<":
+        return a < b
+    end
+    if op == ">=":
+        return a >= b
+    end
+    return a <= b
+end
+
+when filter_rows(frame, conditions):
+    kept = []
+    resolved = []
+    for each c in conditions:
+        resolved.add({ index: column(frame, c.col), op: c.op, rhs: c.rhs })
+    end
+    for each row in frame.rows:
+        ok = true
+        for each c in resolved:
+            if not compare(row[c.index], c.op, c.rhs):
+                ok = false
+                break
+            end
+        end
+        if ok:
+            kept.add(row)
+        end
+    end
+    return { header: frame.header, rows: kept }
+end
+
+# A column sorts numerically only when every non-empty cell is a number.
+when column_is_numeric(rows, index):
+    seen = false
+    for each row in rows:
+        if row[index] != "":
+            if str.to_number(row[index]) is none:
+                return false
+            end
+            seen = true
+        end
+    end
+    return seen
+end
+
+when sort_frame(frame, name, descending):
+    index = column(frame, name)
+    ordered = none
+    if column_is_numeric(frame.rows, index):
+        filled = []
+        blank = []
+        for each row in frame.rows:
+            if row[index] == "":
+                blank.add(row)
+            else:
+                filled.add(row)
+            end
+        end
+        ordered = coll.sort_by(filled, when(r): return num(r[index]) end)
+        if descending:
+            ordered.reverse()
+        end
+        for each row in blank:
+            ordered.add(row)
+        end
+    else:
+        ordered = coll.sort_by(frame.rows, when(r): return r[index] end)
+        if descending:
+            ordered.reverse()
+        end
+    end
+    return { header: frame.header, rows: ordered }
+end
+
+when select_columns(frame, names):
+    picks = []
+    for each name in names:
+        picks.add(column(frame, name.trim()))
+    end
+    rows = []
+    for each row in frame.rows:
+        out = []
+        for each i in picks:
+            out.add(row[i])
+        end
+        rows.add(out)
+    end
+    header = []
+    for each i in picks:
+        header.add(frame.header[i])
+    end
+    return { header: header, rows: rows }
+end
+
+when numeric_columns(frame):
+    out = []
+    for each i in range(len(frame.header)):
+        if column_is_numeric(frame.rows, i):
+            out.add(i)
+        end
+    end
+    return out
+end
+
+when render_frame(frame, format, delim):
+    if format == "table":
+        return table.render(frame.header, frame.rows, numeric_columns(frame))
+    end
+    if format == "csv":
+        all = [frame.header]
+        for each row in frame.rows:
+            all.add(row)
+        end
+        return csv.write(all, delim)
+    end
+    if format == "json":
+        records = []
+        for each row in frame.rows:
+            rec = {}
+            for each i in range(len(frame.header)):
+                rec[frame.header[i]] = row[i]
+            end
+            records.add(rec)
+        end
+        return json.stringify(records) + "\n"
+    end
+    raise "bad_args: --format must be table, csv or json"
+end
+
+when numbers_in(frame, name):
+    index = column(frame, name)
+    out = []
+    skipped = 0
+    for each row in frame.rows:
+        n = str.to_number(row[index])
+        if n is none:
+            skipped += 1
+        else:
+            out.add(n)
+        end
+    end
+    return { values: out, skipped: skipped }
+end
+
+when describe(frame, name):
+    found = numbers_in(frame, name)
+    values = found.values
+    mean = none
+    if len(values) > 0:
+        mean = coll.total(values) / len(values)
+    end
+    return [
+        ["count", len(values)],
+        ["skipped", found.skipped],
+        ["min", coll.smallest(values)],
+        ["max", coll.largest(values)],
+        ["mean", mean],
+        ["median", coll.median(values)],
+        ["total", coll.total(values)],
+    ]
+end
+
+when group_frame(frame, name, sum_col):
+    index = column(frame, name)
+    groups = coll.group_by(frame.rows, when(r): return r[index] end)
+    sum_index = -1
+    if sum_col != "":
+        sum_index = column(frame, sum_col)
+    end
+    keys = groups.keys()
+    keys.sort()
+    rows = []
+    for each k in keys:
+        members = groups[k]
+        out = [k, len(members)]
+        if sum_index >= 0:
+            acc = 0
+            for each row in members:
+                n = str.to_number(row[sum_index])
+                if not (n is none):
+                    acc += n
+                end
+            end
+            out.add(acc)
+        end
+        rows.add(out)
+    end
+    header = [name, "count"]
+    if sum_index >= 0:
+        header.add("sum(" + sum_col + ")")
+    end
+    return { header: header, rows: rows }
+end
+
+# --where may repeat, which cli.parse does not model, so pull the pairs out first.
+when split_conditions(argv):
+    rest = []
+    conditions = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--where":
+            if i + 1 >= len(argv):
+                raise "bad_args: Missing value after '--where'"
+            end
+            conditions.add(parse_condition(argv[i + 1]))
+            i += 2
+        else:
+            rest.add(argv[i])
+            i += 1
+        end
+    end
+    return { rest: rest, conditions: conditions }
+end
+
+when execute(argv):
+    if len(argv) == 0 or argv[0] in ["help", "--help", "-h"]:
+        return { body: usage_text(), out: "" }
+    end
+    name = argv[0]
+    split = split_conditions(argv.slice(1))
+    opts = cli.parse(split.rest, {
+        flags: ["--desc"],
+        values: ["--select", "--sort", "--limit", "--format", "--delim", "--out", "--sum"],
+    })
+    cli.need(opts, 1, "{name} <file>")
+    delim = cli.value(opts, "--delim", ",")
+    if len(delim) != 1 or delim == "\"":
+        raise "bad_args: --delim must be one character other than a quote"
+    end
+    frame = load_frame(opts.pos[0], delim)
+    body = ""
+    if name == "headers":
+        body = str.join_lines(frame.header)
+    elseif name == "show":
+        view = filter_rows(frame, split.conditions)
+        by = cli.value(opts, "--sort", "")
+        if by != "":
+            view = sort_frame(view, by, cli.flag(opts, "--desc"))
+        end
+        limit = cli.int_value(opts, "--limit", -1)
+        if limit >= 0:
+            view = { header: view.header, rows: view.rows.slice(0, limit) }
+        end
+        picks = cli.value(opts, "--select", "")
+        if picks != "":
+            view = select_columns(view, picks.split(","))
+        end
+        body = render_frame(view, cli.value(opts, "--format", "table"), delim)
+    elseif name == "stats":
+        cli.need(opts, 2, "stats <file> <column>")
+        view = filter_rows(frame, split.conditions)
+        body = table.render(["measure", "value"], describe(view, opts.pos[1]), [1])
+    elseif name == "group":
+        cli.need(opts, 2, "group <file> <column> [--sum col]")
+        view = filter_rows(frame, split.conditions)
+        grouped = group_frame(view, opts.pos[1], cli.value(opts, "--sum", ""))
+        body = render_frame(grouped, cli.value(opts, "--format", "table"), delim)
+    else:
+        raise "bad_args: Unknown command '{name}'. Run 'help' for usage."
+    end
+    return { body: body, out: cli.value(opts, "--out", "") }
+end
+
+if len(sys.args()) > 0:
+    try:
+        result = execute(sys.args())
+        io.emit(result.body, result.out)
+    catch err:
+        sys.eprint("csvq: " + io.clean_error(err))
+        sys.exit(2)
+    end
+end
+
+const SAMPLE = "name,team,score\nann,red,91\nbo,blue,78\ncy,red,85\ndee,blue,\n"
+
+test "conditions pick the right operator":
+    c = parse_condition("score>=80")
+    assert c.col == "score" and c.op == ">=" and c.rhs == "80"
+    assert parse_condition("note=a>b").op == "="
+    assert compare("9", "<", "10")
+    assert compare("b9", ">", "b10")
+    assert compare("hello", "~", "ell")
+end
+
+test "show filters, sorts and selects" provide {fs}:
+    fs.write("s.csv", SAMPLE)
+    got = execute(["show", "s.csv", "--where", "team=red", "--sort", "score", "--desc", "--select", "name,score", "--format", "csv"])
+    assert got.body == "name,score\nann,91\ncy,85\n"
+    blanks = execute(["show", "s.csv", "--sort", "score", "--format", "csv", "--limit", "4"])
+    assert blanks.body.ends_with("dee,blue,\n")
+end
+
+test "stats and group" provide {fs}:
+    fs.write("s.csv", SAMPLE)
+    frame = load_frame("s.csv", ",")
+    rows = describe(frame, "score")
+    assert rows[0][1] == 3 and rows[1][1] == 1
+    assert rows[5][1] == 85
+    g = group_frame(frame, "team", "score")
+    assert g.rows == [["blue", 2, 78], ["red", 2, 176]]
+end
+
+test "ragged rows and unknown columns are errors" provide {fs}:
+    fs.write("r.csv", "a,b\n1\n")
+    fs.write("s.csv", SAMPLE)
+    errors = 0
+    for each argv in [["headers", "r.csv"], ["show", "s.csv", "--sort", "nope"], ["show", "gone.csv"]]:
+        try:
+            execute(argv)
+        catch err:
+            errors += 1
+        end
+    end
+    assert errors == 3
+end

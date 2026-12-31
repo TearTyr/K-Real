@@ -173,7 +173,7 @@ class Harness:
         self.also = [str(Path(other).resolve()) for other in also]
         self.tmp = Path(tmp)
         self.compiler = self.tmp / "build.gec"
-        subprocess.run([self.bin, "build", str(ROOT / "compiler/build.kr"), "-o", str(self.compiler)],
+        subprocess.run([self.bin, "build", str(ROOT / "compiler/build.kv"), "-o", str(self.compiler)],
                        check=True, capture_output=True)
 
     def execute(self, binary, target):
@@ -190,9 +190,9 @@ class Harness:
 
     def mismatch(self, src):
         """A short description of the first difference, or None."""
-        path, one, two = self.tmp / "case.kr", self.tmp / "rust.gec", self.tmp / "self.gec"
+        path, one, two = self.tmp / "case.kv", self.tmp / "rust.gec", self.tmp / "self.gec"
         path.write_text(src, encoding="utf-8", newline="\n")
-        for flag, script in (("--tokens", "compiler/dump_tokens.kr"), ("--ast", "compiler/dump_ast.kr")):
+        for flag, script in (("--tokens", "compiler/dump_tokens.kv"), ("--ast", "compiler/dump_ast.kv")):
             a = self.run("dump", flag, str(path))
             b = self.run("run", "--allow-fs", script, "--", str(path))
             if a[0] not in (0, 1) or b[0] != 0:

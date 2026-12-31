@@ -1,0 +1,190 @@
+# apps/lib/str.kv — string helpers missing from the built-in text methods.
+
+when repeat_text(piece, n):
+    parts = []
+    for each i in range(n):
+        parts.add(piece)
+    end
+    return parts.join("")
+end
+
+when pad_right(s, width):
+    gap = width - len(s)
+    if gap <= 0:
+        return s
+    end
+    return s + repeat_text(" ", gap)
+end
+
+when pad_left(s, width):
+    gap = width - len(s)
+    if gap <= 0:
+        return s
+    end
+    return repeat_text(" ", gap) + s
+end
+
+# Cut to `width` characters, marking the cut with "~".
+when fit(s, width):
+    if len(s) <= width:
+        return s
+    end
+    if width <= 1:
+        return s.slice(0, width)
+    end
+    return s.slice(0, width - 1) + "~"
+end
+
+# Lines without terminators. A final newline does not produce an empty line.
+when lines_of(raw):
+    if raw == "":
+        return []
+    end
+    out = raw.replace("\r\n", "\n").split("\n")
+    if out[len(out) - 1] == "":
+        out.pop()
+    end
+    return out
+end
+
+when join_lines(items):
+    if len(items) == 0:
+        return ""
+    end
+    return items.join("\n") + "\n"
+end
+
+when words(s):
+    out = []
+    for each piece in s.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" "):
+        if piece != "":
+            out.add(piece)
+        end
+    end
+    return out
+end
+
+when is_digits(s):
+    if s == "":
+        return false
+    end
+    for each ch in s:
+        if not (ch in "0123456789"):
+            return false
+        end
+    end
+    return true
+end
+
+# A number, or none when `s` is not one.
+when to_number(s):
+    try:
+        return num(s)
+    catch err:
+        return none
+    end
+end
+
+when count_sub(s, needle):
+    if needle == "":
+        return 0
+    end
+    return len(s.split(needle)) - 1
+end
+
+# Glob match with "*" (any run) and "?" (one character). Iterative, so a
+# pattern full of stars cannot blow the call stack.
+when glob_match(pattern, s):
+    p = 0
+    i = 0
+    star = -1
+    resume = 0
+    plen = len(pattern)
+    slen = len(s)
+    while i < slen:
+        if p < plen and pattern[p] == "*":
+            star = p
+            resume = i
+            p += 1
+        elseif p < plen and (pattern[p] == "?" or pattern[p] == s[i]):
+            p += 1
+            i += 1
+        elseif star >= 0:
+            p = star + 1
+            resume += 1
+            i = resume
+        else:
+            return false
+        end
+    end
+    while p < plen and pattern[p] == "*":
+        p += 1
+    end
+    return p == plen
+end
+
+when plural(n, noun):
+    if n == 1:
+        return "{n} {noun}"
+    end
+    return "{n} {noun}s"
+end
+
+# 1234567 -> "1,234,567"
+when thousands(n):
+    s = text(n)
+    sign = ""
+    if s.starts_with("-"):
+        sign = "-"
+        s = s.slice(1)
+    end
+    groups = []
+    while len(s) > 3:
+        groups.add(s.slice(-3))
+        s = s.slice(0, len(s) - 3)
+    end
+    groups.add(s)
+    groups.reverse()
+    return sign + groups.join(",")
+end
+
+test "padding and fitting":
+    assert repeat_text("ab", 3) == "ababab"
+    assert repeat_text("ab", 0) == ""
+    assert pad_right("a", 3) == "a  "
+    assert pad_left("a", 3) == "  a"
+    assert pad_left("abcd", 3) == "abcd"
+    assert fit("abcdef", 4) == "abc~"
+    assert fit("abc", 4) == "abc"
+    assert fit("abc", 1) == "a"
+end
+
+test "lines and words":
+    assert lines_of("") == []
+    assert lines_of("a\r\nb\n") == ["a", "b"]
+    assert lines_of("a\n\n") == ["a", ""]
+    assert join_lines([]) == ""
+    assert join_lines(["a", "b"]) == "a\nb\n"
+    assert words("  a\tb \n c ") == ["a", "b", "c"]
+end
+
+test "numbers and counting":
+    assert is_digits("042")
+    assert not is_digits("4.2")
+    assert to_number("x") is none
+    assert to_number("2.5") == 2.5
+    assert count_sub("aaaa", "aa") == 2
+    assert thousands(1234567) == "1,234,567"
+    assert thousands(-1000) == "-1,000"
+    assert plural(1, "file") == "1 file"
+    assert plural(2, "file") == "2 files"
+end
+
+test "glob matching":
+    assert glob_match("*.kv", "main.kv")
+    assert not glob_match("*.kv", "main.rs")
+    assert glob_match("a?c", "abc")
+    assert glob_match("*a*b*", "xxaxxbxx")
+    assert not glob_match("a*b", "acbd")
+    assert glob_match("*", "")
+end

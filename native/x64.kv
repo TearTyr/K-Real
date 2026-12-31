@@ -1,0 +1,2733 @@
+# x86-64 machine code (x86-64-v2) from IR.
+#
+# compile(m) returns {code, fixups, starts, calls}: bytes from address 0, places to
+# patch when the addresses are known, the start of each function, and the frame table.
+#
+# Registers: rsp stack, r15 call depth left, r10 r11 and xmm15 scratch. Arguments go in
+# rdi rsi rdx rcx r8 r9 and xmm0-7, the rest on the stack; the result is in rax or xmm0.
+# rbx rbp r12-r14 and xmm8-13 survive a call.
+#
+# Frame, from the stack pointer up: outgoing arguments, spilled values, IR slots,
+# 32-byte try records, registers saved by `savedsp`, saved float registers, pushed
+# registers, return address.
+
+use bit
+use "./ir.kv"
+use "./regalloc.kv" as ra
+
+const RAX = 0
+const RCX = 1
+const RDX = 2
+const RSI = 6
+const RDI = 7
+const R10 = 10
+const R11 = 11
+const DEPTH = 15
+const X15 = 47
+
+# Fixup kinds. `target` is a function, a data item or a pool entry; `add` is added.
+# All are 32 bits relative to the byte after the field, so code can be loaded anywhere.
+const REL_CODE = 1    # function start; -1 is the copy routine
+const REL_DATA = 2
+const REL_STATE = 3
+const REL_POOL = 4
+const REL_RELOCS = 5   # the list of words in the data that hold addresses
+const REL_IMAGE = 6    # the first byte of the file in memory
+
+ARG_I = [7, 6, 2, 1, 8, 9]
+ARG_F = [32, 33, 34, 35, 36, 37, 38, 39]
+SYS_ARGS = [0, 7, 6, 2, 10, 8, 9]
+KEEP_I = [3, 5, 12, 13, 14]
+KEEP_F = [40, 41, 42, 43, 44, 45]
+
+when every(list, step):
+    out = []
+    i = 0
+    while i < len(list):
+        out.add(list[i])
+        i += step
+    end
+    return out
+end
+
+# Hands out every `step`-th register only. For tests: few registers, many frame words.
+when make_target(step):
+    saved = ra.filled(64, false)
+    for each r in KEEP_I: saved[r] = true end
+    for each r in KEEP_F: saved[r] = true end
+    ints = [0, 1, 2, 6, 7, 8, 9, 3, 5, 12, 13, 14]
+    floats = [32, 33, 34, 35, 36, 37, 38, 39, 46, 40, 41, 42, 43, 44, 45]
+    return ra.new_target(every(ints, step), every(floats, step), saved)
+end
+
+TARGET = make_target(1)
+
+when use_registers(step):
+    TARGET = make_target(step)
+end
+
+# Condition codes: the low bit negates. 16 is an unconditional jump; feq and fne need
+# two flags.
+const CC_O = 0
+const CC_B = 2
+const CC_AE = 3
+const CC_E = 4
+const CC_NE = 5
+const CC_BE = 6
+const CC_A = 7
+const CC_S = 8
+const CC_P = 10
+const CC_NP = 11
+const JMP = 16
+const CC_FEQ = 32
+const CC_FNE = 33
+
+INT_CC = {eq: 4, ne: 5, lt: 12, ge: 13, le: 14, gt: 15, ult: 2, ule: 6}
+SWAP_CC = [0, 1, 7, 6, 4, 5, 3, 2, 8, 9, 10, 11, 15, 14, 13, 12]
+FLOAT_CC = {feq: 32, fne: 33, flt: 7, fle: 3, fgt: 7, fge: 3}
+
+# --- the function being compiled ---
+
+M = none
+F = none
+W = none
+OP = []
+ARG = []
+IMM = []
+TY = []
+LOC = []
+KIND = []
+HOME = []
+USES = []
+USED = []        # number of uses per value
+WANT = []        # how often a constant would like to be in a register
+ADDR = []        # per load, store or folded load: [base, index, shift, offset, symbol, id]
+CC = []          # per value that reads flags: the comparison folded into it, or -1
+WRITES = []      # per load: writes seen before it in its block
+nwrites = 0
+here = 0         # block being planned
+weight = 0
+outgoing = 0     # frame words for arguments of calls
+
+buf = []         # code of this function without its jumps
+jump_at = []     # position in `buf`, condition and label per jump
+jump_cc = []
+jump_to = []
+label_at = []    # per label: position, and jumps before it
+label_n = []
+trap_ids = []
+trap_label = {}
+fix_at = []
+fix_kind = []
+fix_to = []
+fix_add = []
+ret_at = []      # position after a call, its line, and the distance to our return address
+ret_line = []      # (line * 1024 + column)
+ret_size = []
+
+pool = []        # 64-bit constants, and where they are
+pool_index = {}
+pool_used = false
+
+frame_words = 0
+pushed = []
+
+# --- encoding ---
+
+when put32(x):
+    buf.add(bit.band(x, 255))
+    buf.add(bit.band(bit.shr(x, 8), 255))
+    buf.add(bit.band(bit.shr(x, 16), 255))
+    buf.add(bit.band(bit.shr(x, 24), 255))
+end
+
+when put64(x):
+    put32(x)
+    put32(bit.shr(x, 32))
+end
+
+when fits32(x):
+    return x >= -2147483648 and x <= 2147483647
+end
+
+when fixup(kind, to, add):
+    fix_at.add(len(buf))
+    fix_kind.add(kind)
+    fix_to.add(to)
+    fix_add.add(add)
+    put32(0)
+end
+
+# The operand byte(s) for a frame word; `r` is 0-7.
+when frame_operand(r, loc):
+    d = (loc - 64) * 8
+    if d == 0:
+        buf.add(4 + r * 8)
+        buf.add(36)
+    elseif d < 128:
+        buf.add(68 + r * 8)
+        buf.add(36)
+        buf.add(d)
+    else:
+        buf.add(132 + r * 8)
+        buf.add(36)
+        put32(d)
+    end
+end
+
+# `opc r, l` with 64-bit operands: l is a register or a frame word. A float register
+# may be given by its location or number.
+when op_rl(opc, r, l):
+    rex = 72
+    if r > 7:
+        rex = 76
+        r -= 8
+    end
+    if l < 64:
+        if l > 31: l -= 32 end
+        if l > 7:
+            rex += 1
+            l -= 8
+        end
+        buf.add(rex)
+        buf.add(opc)
+        buf.add(192 + r * 8 + l)
+    else:
+        buf.add(rex)
+        buf.add(opc)
+        frame_operand(r, l)
+    end
+end
+
+# The same with a prefix byte (0 for none), the 0F escape and an optional REX.W.
+when op_0f(prefix, wide, opc, r, l):
+    if prefix > 0: buf.add(prefix) end
+    if r > 31: r -= 32 end
+    rex = 64
+    if wide: rex = 72 end
+    if r > 7:
+        rex += 4
+        r -= 8
+    end
+    if l < 64:
+        if l > 31: l -= 32 end
+        if l > 7:
+            rex += 1
+            l -= 8
+        end
+        if rex > 64: buf.add(rex) end
+        buf.add(15)
+        buf.add(opc)
+        buf.add(192 + r * 8 + l)
+    else:
+        if rex > 64: buf.add(rex) end
+        buf.add(15)
+        buf.add(opc)
+        frame_operand(r, l)
+    end
+end
+
+# `opc /ext l, imm`: 131 with one byte when it fits, else 129.
+when op_imm(ext, l, x):
+    small = x >= -128 and x <= 127
+    if small: op_rl(131, ext, l) else: op_rl(129, ext, l) end
+    if small: buf.add(bit.band(x, 255)) else: put32(x) end
+end
+
+when mov_ri(r, x):
+    if x >= 0 and x <= 4294967295:
+        if r > 7: buf.add(65) end
+        buf.add(184 + bit.band(r, 7))
+        put32(x)
+    elseif x >= -2147483648 and x < 0:
+        op_rl(199, 0, r)
+        put32(x)
+    else:
+        if r > 7: buf.add(73) else: buf.add(72) end
+        buf.add(184 + bit.band(r, 7))
+        put64(x)
+    end
+end
+
+when clear(r):
+    if r > 7:
+        buf.add(69)
+        r -= 8
+    end
+    buf.add(49)
+    buf.add(192 + r * 9)
+end
+
+# A constant into a register. Flags are lost.
+when set_ri(r, x):
+    if x == 0: clear(r) else: mov_ri(r, x) end
+end
+
+when is_reg(l):
+    return l >= 0 and l < 32
+end
+
+# Any location to any other. Flags are kept.
+when move(d, s):
+    if d == s: return none end
+    if d < 32:
+        if s < 32:
+            op_rl(139, d, s)
+        elseif s < 64:
+            op_0f(102, true, 126, s, d)
+        else:
+            op_rl(139, d, s)
+        end
+    elseif d < 64:
+        if s < 32:
+            op_0f(102, true, 110, d, s)
+        elseif s < 64:
+            op_0f(0, false, 40, d, s)
+        else:
+            op_0f(242, false, 16, d, s)
+        end
+    else:
+        if s < 32:
+            op_rl(137, s, d)
+        elseif s < 64:
+            op_0f(242, false, 17, s, d)
+        else:
+            op_0f(242, false, 16, X15, s)
+            op_0f(242, false, 17, X15, d)
+        end
+    end
+    return none
+end
+
+when label():
+    label_at.add(-1)
+    label_n.add(0)
+    return len(label_at) - 1
+end
+
+when bind(l):
+    label_at[l] = len(buf)
+    label_n[l] = len(jump_at)
+end
+
+when jump(cc, l):
+    jump_at.add(len(buf))
+    jump_cc.add(cc)
+    jump_to.add(l)
+end
+
+when pool_slot(x):
+    key = text(x)
+    at = pool_index.get(key, -1)
+    if at < 0:
+        at = len(pool)
+        pool.add(x)
+        pool_index[key] = at
+    end
+    return at
+end
+
+# --- operands with an address: [base, index, shift, offset, symbol, id] ---
+
+# Emits `prefix [0F] opc r, [address]`. `tail` is the number of bytes that follow.
+# mode: 0 32-bit, 1 64-bit, 2 byte register (needs REX for sil, dil).
+when op_mem(prefix, escape, opc, mode, r, a, tail):
+    base = a[0]
+    index = a[1]
+    off = a[3]
+    sym = a[4]
+    if index >= 0:
+        if is_reg(LOC[index]):
+            index = LOC[index]
+        else:
+            into(R11, index)
+            index = R11
+        end
+    end
+    if base >= 0:
+        l = LOC[base]
+        if l >= 0 and l < 32:
+            base = l
+        elseif index != R11:
+            into(R11, base)
+            base = R11
+        else:
+            # Both are far: add them up in r11.
+            shift_imm(4, R11, a[2])
+            if l >= 0:
+                op_rl(3, R11, l)
+            else:
+                op_push(R10)
+                constant(base, R10)
+                op_rl(3, R11, R10)
+                op_pop(R10)
+            end
+            base = R11
+            index = -1
+        end
+    end
+    if prefix > 0: buf.add(prefix) end
+    if r > 31: r -= 32 end
+    rex = 64
+    if mode == 1: rex = 72 end
+    if mode == 2 and r > 3: rex = 256 + 64 end
+    if r > 7:
+        rex += 4
+        r -= 8
+    end
+    if index > 7: rex += 2 end
+    b = base
+    if b > 7:
+        rex += 1
+        b -= 8
+    end
+    if rex > 64: buf.add(bit.band(rex, 255)) end
+    if escape: buf.add(15) end
+    buf.add(opc)
+    if index < 0:
+        if base < 0:
+            if sym == 0:
+                buf.add(4 + r * 8)
+                buf.add(37)
+                put32(off)
+            else:
+                buf.add(5 + r * 8)
+                kind = REL_DATA
+                if sym == 2: kind = REL_STATE end
+                fixup(kind, a[5], off - tail)
+            end
+            return none
+        end
+        if off == 0 and b != 5:
+            buf.add(r * 8 + b)
+            if b == 4: buf.add(36) end
+        elseif off >= -128 and off < 128:
+            buf.add(64 + r * 8 + b)
+            if b == 4: buf.add(36) end
+            buf.add(bit.band(off, 255))
+        else:
+            buf.add(128 + r * 8 + b)
+            if b == 4: buf.add(36) end
+            put32(off)
+        end
+        return none
+    end
+    sib = a[2] * 64 + bit.band(index, 7) * 8
+    if base < 0:
+        buf.add(4 + r * 8)
+        buf.add(sib + 5)
+        put32(off)
+        return none
+    end
+    if off == 0 and b != 5:
+        buf.add(4 + r * 8)
+        buf.add(sib + b)
+    elseif off >= -128 and off < 128:
+        buf.add(68 + r * 8)
+        buf.add(sib + b)
+        buf.add(bit.band(off, 255))
+    else:
+        buf.add(132 + r * 8)
+        buf.add(sib + b)
+        put32(off)
+    end
+    return none
+end
+
+# Makes the constant v in register r (integer or float). Flags are kept.
+when constant(v, r):
+    o = OP[v]
+    if o == "iconst":
+        mov_ri(r, IMM[v])
+    elseif o == "fconst":
+        if IMM[v] == 0:
+            op_0f(0, false, 87, r, r)
+        else:
+            pool_load(16, r, IMM[v])
+        end
+    else:
+        # lea r, [address]
+        if r > 7: buf.add(76) else: buf.add(72) end
+        buf.add(141)
+        buf.add(5 + bit.band(r, 7) * 8)
+        if o == "saddr":
+            fixup(REL_STATE, 0, IMM[v])
+        elseif o == "daddr":
+            fixup(REL_DATA, IMM[v], 0)
+        else:
+            fixup(REL_CODE, IMM[v], 0)
+        end
+    end
+end
+
+# F2 0F opc x, [pool entry]
+when pool_load(opc, x, bits):
+    pool_op(242, opc, x, bits)
+end
+
+when pool_op(prefix, opc, x, bits):
+    pool_at(prefix, opc, x, pool_slot(bits))
+end
+
+when pool_at(prefix, opc, x, slot):
+    pool_used = true
+    if x > 31: x -= 32 end
+    if prefix > 0: buf.add(prefix) end
+    if x > 7:
+        buf.add(68)
+        x -= 8
+    end
+    buf.add(15)
+    buf.add(opc)
+    buf.add(5 + x * 8)
+    fixup(REL_POOL, slot, 0)
+end
+
+# --- values as operands ---
+
+when is_const(v):
+    o = OP[v]
+    return o == "iconst" or o == "fconst" or o == "saddr" or o == "daddr" or o == "faddr"
+end
+
+# Is this a load that is part of its user?
+when is_folded(v):
+    return LOC[v] < 0 and not is_const(v)
+end
+
+# A register that holds v, loading or making it in `temp` when needed.
+when in_reg(v, temp):
+    l = LOC[v]
+    if l >= 0 and l < 64: return l end
+    into(temp, v)
+    return temp
+end
+
+when into(r, v):
+    if is_const(v):
+        constant(v, r)
+    elseif LOC[v] >= 0:
+        move(r, LOC[v])
+    elseif r < 32:
+        op_mem(0, false, 139, 1, r, ADDR[v], 0)
+    else:
+        op_mem(242, true, 16, 0, r, ADDR[v], 0)
+    end
+end
+
+# `opc r, v` for integers, where v may be in memory.
+when op_rv(opc, r, v):
+    l = LOC[v]
+    if l >= 0:
+        op_rl(opc, r, l)
+    elseif is_const(v):
+        constant(v, R11)
+        op_rl(opc, r, R11)
+    else:
+        op_mem(0, false, opc, 1, r, ADDR[v], 0)
+    end
+end
+
+# The same for float operations.
+when op_xv(prefix, opc, x, v):
+    l = LOC[v]
+    if l >= 0:
+        op_0f(prefix, false, opc, x, l)
+    elseif is_const(v):
+        pool_op(prefix, opc, x, IMM[v])
+    else:
+        op_mem(prefix, true, opc, 0, x, ADDR[v], 0)
+    end
+end
+
+when op_vimm(ext, v, x):
+    l = LOC[v]
+    if l >= 0:
+        op_imm(ext, l, x)
+    elseif is_const(v):
+        constant(v, R11)
+        op_imm(ext, R11, x)
+    elseif x >= -128 and x <= 127:
+        op_mem(0, false, 131, 1, ext, ADDR[v], 1)
+        buf.add(bit.band(x, 255))
+    else:
+        op_mem(0, false, 129, 1, ext, ADDR[v], 4)
+        put32(x)
+    end
+end
+
+when result_reg(v, temp):
+    l = LOC[v]
+    if l >= 0 and l < 64: return l end
+    return temp
+end
+
+when finish(v, r):
+    l = LOC[v]
+    if l >= 0 and l != r: move(l, r) end
+end
+
+# --- planning: what each instruction needs, before registers are given out ---
+
+when imm32(v):
+    return OP[v] == "iconst" and fits32(IMM[v])
+end
+
+# Notes that this instruction would like constant v in a register.
+when want(v):
+    WANT[v] = WANT[v] + weight
+end
+
+when needs(list):
+    for each v in list:
+        if KIND[v] == 1 and is_const(v): want(v) end
+    end
+    return list
+end
+
+# May the load v be done as part of an instruction here?
+when can_fold(v, op):
+    return OP[v] == op and USED[v] == 1 and HOME[v] == here and WRITES[v] == nwrites
+end
+
+when fold_load(v):
+    KIND[v] = 1
+    out = []
+    a = ADDR[v]
+    if a[0] >= 0: out.add(a[0]) end
+    if a[1] >= 0: out.add(a[1]) end
+    return out
+end
+
+when plan_address(v, p, index, shift, off):
+    base = p
+    sym = 0
+    id = 0
+    if index >= 0:
+        # Constant parts of the index go into the offset.
+        if OP[index] == "iconst" and fits32(IMM[index]) and fits32(off + bit.shl(IMM[index], shift)):
+            off += bit.shl(IMM[index], shift)
+            index = -1
+        elseif OP[index] == "add" and USED[index] == 1 and HOME[index] == here:
+            c = ARG[index][1]
+            if OP[c] == "iconst" and fits32(IMM[c]) and fits32(off + bit.shl(IMM[c], shift)):
+                off += bit.shl(IMM[c], shift)
+                USED[index] = 0
+                index = ARG[index][0]
+            end
+        end
+    end
+    while OP[base] == "add":
+        x = ARG[base][0]
+        y = ARG[base][1]
+        if OP[y] == "iconst" and fits32(IMM[y]) and fits32(off + IMM[y]):
+            off += IMM[y]
+            USED[base] = USED[base] - 1
+            if USED[base] > 0: USED[x] = USED[x] + 1 end
+            base = x
+        elseif index < 0 and USED[base] == 1 and HOME[base] == here and KIND[x] != 1 and KIND[y] != 1:
+            if OP[x] == "shl" and OP[y] != "shl":
+                z = x
+                x = y
+                y = z
+            end
+            USED[base] = 0
+            base = x
+            index = y
+            shift = 0
+            if OP[y] == "shl" and USED[y] == 1 and HOME[y] == here:
+                c = ARG[y][1]
+                if OP[c] == "iconst" and IMM[c] <= 3 and IMM[c] >= 0:
+                    shift = IMM[c]
+                    USED[y] = 0
+                    index = ARG[y][0]
+                end
+            end
+        else:
+            break
+        end
+    end
+    if index >= 0:
+        # An address relative to the code has no room for an index.
+    elseif OP[base] == "saddr" and fits32(off + IMM[base]):
+        sym = 2
+        off += IMM[base]
+        base = -1
+    elseif OP[base] == "daddr":
+        sym = 1
+        id = IMM[base]
+        base = -1
+    elseif OP[base] == "iconst" and fits32(IMM[base]) and fits32(off + IMM[base]):
+        off += IMM[base]
+        base = -1
+    end
+    ADDR[v] = [base, index, shift, off, sym, id]
+    out = []
+    if base >= 0: out.add(base) end
+    if index >= 0: out.add(index) end
+    return out
+end
+
+when plan_load(v):
+    a = ARG[v]
+    o = OP[v]
+    WRITES[v] = nwrites
+    if o == "load" or o == "load8" or o == "loadf":
+        USES[v] = needs(plan_address(v, a[0], -1, 0, IMM[v]))
+    elseif o == "loadx8":
+        USES[v] = needs(plan_address(v, a[0], a[1], 0, IMM[v]))
+    else:
+        USES[v] = needs(plan_address(v, a[0], a[1], 3, IMM[v]))
+    end
+end
+
+when plan_store(v):
+    a = ARG[v]
+    o = OP[v]
+    if o == "store" or o == "store8" or o == "storef":
+        x = a[1]
+        u = plan_address(v, a[0], -1, 0, IMM[v])
+    else:
+        x = a[2]
+        scale = 3
+        if o == "storex8": scale = 0 end
+        u = plan_address(v, a[0], a[1], scale, IMM[v])
+    end
+    if not imm32(x): u.add(x) end
+    USES[v] = needs(u)
+end
+
+when tie(d, s):
+    ra.link(W.aff, d, s, weight)
+    ra.link(W.aff, s, d, weight)
+end
+
+when prefer(v, r):
+    ra.link(W.aff, v, -1 - r, weight)
+end
+
+# d = a op b, where the operation overwrites its first operand.
+when plan_two(v, swaps, load_op):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    if swaps and is_const(a) and not is_const(b):
+        x = a
+        a = b
+        b = x
+        ARG[v] = [a, b]
+    end
+    if swaps and can_fold(a, load_op) and not is_const(b):
+        x = a
+        a = b
+        b = x
+        ARG[v] = [a, b]
+    end
+    u = [a]
+    if imm32(b):
+        KIND[b] = 1
+    elseif a != b and can_fold(b, load_op):
+        more = fold_load(b)
+        for each x in more: u.add(x) end
+        W.late[v] = more
+        needs(more)
+    else:
+        u.add(b)
+        if not swaps: W.late[v] = [b] end
+        if is_const(b): want(b) end
+    end
+    USES[v] = u
+    if not is_const(a): tie(v, a) end
+    if swaps and not is_const(b): tie(v, b) end
+    if not is_const(a) and HOME[a] == here and KIND[a] != 1:
+        W.pairs.add(a)
+        W.pairs.add(v)
+    end
+end
+
+when plan_int(v): plan_two(v, true, "load") end
+when plan_sub(v): plan_two(v, false, "load") end
+
+when plan_band(v):
+    if low_half(ARG[v][0]) and not is_const(ARG[v][1]): ARG[v] = [ARG[v][1], ARG[v][0]] end
+    if low_half(ARG[v][1]):
+        KIND[ARG[v][1]] = 1
+        USES[v] = needs([ARG[v][0]])
+        return none
+    end
+    plan_int(v)
+end
+
+when plan_float(v): plan_two(v, true, "loadf") end
+when plan_fsub(v): plan_two(v, false, "loadf") end
+
+when plan_shift(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    USES[v] = needs([a])
+    if OP[b] != "iconst":
+        USES[v] = needs([a, b])
+        W.lose[v] = [RCX]
+        prefer(b, RCX)
+    end
+    tie(v, a)
+end
+
+when plan_div(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    if OP[b] == "iconst" and IMM[b] != 0 and IMM[b] != bit.shl(1, 63):
+        USES[v] = needs([a])
+        W.late[v] = [a]
+        c = IMM[b]
+        if c < 0: c = -c end
+        if not ra.power_of_two(c):
+            W.lose[v] = [RAX, RDX]
+            W.after[v] = true
+        end
+        return none
+    end
+    USES[v] = needs([a, b])
+    W.late[v] = [b]
+    W.lose[v] = [RAX, RDX]
+    W.after[v] = true
+    prefer(a, RAX)
+    if OP[v] == "sdiv": prefer(v, RAX) else: prefer(v, RDX) end
+    return none
+end
+
+when plan_mulhu(v):
+    USES[v] = needs(ARG[v])
+    W.late[v] = [ARG[v][1]]
+    W.lose[v] = [RAX, RDX]
+    W.after[v] = true
+    prefer(ARG[v][0], RAX)
+    prefer(v, RDX)
+end
+
+# Are both operands values of their own, not loads folded into the instruction?
+when whole(args):
+    return (KIND[args[0]] != 1 or is_const(args[0])) and (KIND[args[1]] != 1 or is_const(args[1]))
+end
+
+# The operands of comparison c when it is made at the point of use.
+when plan_compare(c):
+    a = ARG[c][0]
+    b = ARG[c][1]
+    if OP[c][0] == "f":
+        o = OP[c]
+        if o == "flt" or o == "fle":
+            # Written as b > a, so that NaN gives false.
+            x = a
+            a = b
+            b = x
+        end
+        ADDR[c] = [a, b]
+        u = [a]
+        if can_fold(b, "loadf"):
+            for each x in fold_load(b): u.add(x) end
+        elseif is_const(b):
+            want(b)
+            u.add(b)
+        else:
+            u.add(b)
+        end
+        if is_const(a): want(a) end
+        return u
+    end
+    cc = INT_CC[OP[c]]
+    if is_const(a) and not is_const(b):
+        x = a
+        a = b
+        b = x
+        cc = SWAP_CC[cc]
+    end
+    # A bit test: (x & y) == 0.
+    if (cc == 4 or cc == 5) and OP[b] == "iconst" and IMM[b] == 0 and OP[a] == "band" and USED[a] == 1 and HOME[a] == here and whole(ARG[a]):
+        x = ARG[a][0]
+        y = ARG[a][1]
+        KIND[a] = 1
+        ADDR[c] = [x, y, cc, 1]
+        u = [x]
+        if not imm32(y): u.add(y) end
+        return needs(u)
+    end
+    ADDR[c] = [a, b, cc, 0]
+    if can_fold(a, "load") and (imm32(b) or a != b):
+        u = fold_load(a)
+        if not imm32(b): u.add(b) end
+        return needs(u)
+    end
+    u = [a]
+    if imm32(b): return needs(u) end
+    if can_fold(b, "load"):
+        for each x in fold_load(b): u.add(x) end
+    else:
+        u.add(b)
+    end
+    return needs(u)
+end
+
+# Values read to test `c` in instruction or terminator `at`.
+when plan_test(c):
+    if INT_CC.has(OP[c]) or FLOAT_CC.has(OP[c]):
+        # A load in it must not move past a write.
+        if USED[c] == 1 and HOME[c] == here and (WRITES[c] < 0 or WRITES[c] == nwrites):
+            KIND[c] = 1
+            return plan_compare(c)
+        end
+    elseif OP[c] == "band" and USED[c] == 1 and HOME[c] == here and whole(ARG[c]):
+        x = ARG[c][0]
+        y = ARG[c][1]
+        KIND[c] = 1
+        ADDR[c] = [x, y, 5, 1]
+        u = [x]
+        if not imm32(y): u.add(y) end
+        return needs(u)
+    end
+    return needs([c])
+end
+
+when plan_setcc(v):
+    USES[v] = plan_compare(v)
+    WRITES[v] = -1
+    if not whole(ARG[v]): WRITES[v] = nwrites end
+end
+
+when plan_check(v):
+    USES[v] = plan_test(ARG[v][0])
+end
+
+when plan_select(v):
+    a = ARG[v]
+    u = plan_test(a[0])
+    x = a[1]
+    y = a[2]
+    if TY[v] == "i" and is_const(x): want(x) end
+    u.add(x)
+    u.add(y)
+    USES[v] = u
+    tie(v, x)
+    tie(v, y)
+end
+
+when plan_args(args, first):
+    ni = 0
+    nf = 0
+    stack = 0
+    i = first
+    out = []
+    while i < len(args):
+        a = args[i]
+        if TY[a] == "f":
+            if nf < 8:
+                if not is_const(a): prefer(a, ARG_F[nf]) end
+            else:
+                stack += 1
+            end
+            nf += 1
+        else:
+            if ni < 6:
+                if not is_const(a): prefer(a, ARG_I[ni]) end
+            else:
+                stack += 1
+            end
+            ni += 1
+        end
+        if not is_const(a): out.add(a) end
+        i += 1
+    end
+    if stack > outgoing: outgoing = stack end
+    return out
+end
+
+when plan_call(v):
+    W.calls[v] = true
+    W.after[v] = true
+    if OP[v] == "calli":
+        u = plan_args(ARG[v], 1)
+        if not is_const(ARG[v][0]): u.add(ARG[v][0]) end
+        USES[v] = u
+    else:
+        USES[v] = plan_args(ARG[v], 0)
+    end
+    if TY[v] == "i":
+        prefer(v, RAX)
+    elseif TY[v] == "f":
+        prefer(v, 32)
+    end
+    nwrites += 1
+end
+
+when plan_syscall(v):
+    W.after[v] = true
+    u = []
+    lose = [RAX, RCX]
+    i = 0
+    for each a in ARG[v]:
+        if not is_const(a):
+            u.add(a)
+            prefer(a, SYS_ARGS[i])
+        end
+        if i > 0: lose.add(SYS_ARGS[i]) end
+        i += 1
+    end
+    USES[v] = u
+    W.lose[v] = lose
+    prefer(v, RAX)
+    nwrites += 1
+end
+
+when plan_copy(v):
+    USES[v] = plan_args(ARG[v], 0)
+    W.lose[v] = [RDI, RSI, RDX, RCX]
+    nwrites += 1
+end
+
+when plan_stackcall(v):
+    W.calls[v] = true
+    u = []
+    for each a in ARG[v]:
+        if not is_const(a): u.add(a) end
+    end
+    USES[v] = u
+    nwrites += 1
+end
+
+when plan_write(v):
+    USES[v] = needs(ARG[v])
+    nwrites += 1
+end
+
+when plan_stores(v):
+    plan_store(v)
+    nwrites += 1
+end
+
+when plan_plain(v):
+    USES[v] = needs(ARG[v])
+end
+
+when plan_unary(v):
+    a = ARG[v][0]
+    USES[v] = needs([a])
+    if TY[a] == TY[v]: tie(v, a) end
+end
+
+when plan_scan(v):
+    USES[v] = needs(ARG[v])
+    tie(v, ARG[v][0])
+end
+
+when plan_none(v):
+    USES[v] = []
+end
+
+PLAN = {
+    iconst: plan_none, fconst: plan_none, saddr: plan_none, daddr: plan_none, faddr: plan_none,
+    add: plan_int, sub: plan_sub, mul: plan_int, mulhu: plan_mulhu,
+    addc: plan_int, subc: plan_sub, mulc: plan_int, sdiv: plan_div, srem: plan_div,
+    band: plan_band, bor: plan_int, bxor: plan_int, shl: plan_shift, shr: plan_shift, sar: plan_shift,
+    clz: plan_scan, ctz: plan_scan,
+    eq: plan_setcc, ne: plan_setcc, lt: plan_setcc, le: plan_setcc, gt: plan_setcc, ge: plan_setcc,
+    ult: plan_setcc, ule: plan_setcc, feq: plan_setcc, fne: plan_setcc, flt: plan_setcc,
+    fle: plan_setcc, fgt: plan_setcc, fge: plan_setcc,
+    fadd: plan_float, fmul: plan_float, fsub: plan_fsub, fdiv: plan_fsub,
+    fneg: plan_unary, fabs: plan_unary, fsqrt: plan_plain, ffloor: plan_plain, fceil: plan_plain,
+    ftrunc: plan_plain, itof: plan_plain, ftoi: plan_plain, fbits: plan_plain, bitsf: plan_plain,
+    select: plan_select,
+    load: plan_load, load8: plan_load, loadf: plan_load, loadx: plan_load, loadx8: plan_load, loadxf: plan_load,
+    store: plan_stores, store8: plan_stores, storef: plan_stores, storex: plan_stores,
+    storex8: plan_stores, storexf: plan_stores, copy: plan_copy,
+    sload: plan_none, sstore: plan_write, check: plan_check,
+    call: plan_call, calli: plan_call, syscall: plan_syscall,
+    trypush: plan_write, trypop: plan_write, savedsp: plan_write, stackcall: plan_stackcall, retslot: plan_none,
+    keep: plan_plain
+}
+
+when plan():
+    n = len(OP)
+    USED = ra.filled(n, 0)
+    WANT = ra.filled(n, 0)
+    ADDR = ra.filled(n, none)
+    WRITES = ra.filled(n, 0)
+    for each b in W.order:
+        k = F.blocks[b]
+        for each v in k.insts:
+            if is_const(v):
+                KIND[v] = 1
+            else:
+                for each u in ARG[v]: USED[u] = USED[u] + 1 end
+            end
+        end
+        for each u in k.then_args: USED[u] = USED[u] + 1 end
+        if k.cond >= 0: USED[k.cond] = USED[k.cond] + 1 end
+    end
+    for each b in W.order:
+        here = b
+        weight = W.freq[b]
+        nwrites = 0
+        k = F.blocks[b]
+        for each v in k.insts: PLAN[OP[v]](v) end
+        if k.term == "br":
+            W.tuse[b] = plan_test(k.cond)
+        elseif k.term == "jmp":
+            u = []
+            for each a in k.then_args:
+                u.add(a)
+                if is_const(a): want(a) end
+            end
+            W.tuse[b] = u
+        elseif k.cond >= 0:
+            if k.term == "ret":
+                if TY[k.cond] == "f": prefer(k.cond, 32) else: prefer(k.cond, RAX) end
+            end
+            W.tuse[b] = needs([k.cond])
+        else:
+            W.tuse[b] = []
+        end
+    end
+    # Entry parameters arrive in registers.
+    weight = 4096
+    ni = 0
+    nf = 0
+    for each p in F.blocks[0].params:
+        if TY[p] == "f":
+            if nf < 8: prefer(p, ARG_F[nf]) end
+            nf += 1
+        else:
+            if ni < 6: prefer(p, ARG_I[ni]) end
+            ni += 1
+        end
+    end
+    # Dead values, and constants that are used often enough to keep in a register.
+    for each b in W.order:
+        for each v in F.blocks[b].insts:
+            if is_const(v):
+                if WANT[v] > 2 * W.freq[b]: KIND[v] = 2 end
+            elseif USED[v] == 0 and KIND[v] != 1:
+                if removable(OP[v]): KIND[v] = 1 end
+            end
+        end
+    end
+end
+
+when removable(o):
+    flags = ir.OPS[o][2]
+    return flags.contains("p") or flags.contains("l")
+end
+
+# --- emitting instructions ---
+
+when emit_const(v):
+    l = LOC[v]
+    if l >= 0: constant(v, l) end
+end
+
+# d = a op b with the usual two-operand form; `ext` selects the immediate form.
+when two(v, opc, ext, swaps):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = result_reg(v, R10)
+    la = LOC[a]
+    lb = LOC[b]
+    if imm32(b):
+        if la >= 64 and la == LOC[v]:
+            op_imm(ext, la, IMM[b])
+            return none
+        end
+        into(d, a)
+        op_imm(ext, d, IMM[b])
+    elseif lb >= 0 and lb == d and a != b:
+        op_rv(opc, d, a)
+    else:
+        into(d, a)
+        op_rv(opc, d, b)
+    end
+    finish(v, d)
+    return none
+end
+
+when lea_ok(l):
+    return l >= 0 and l < 32
+end
+
+# lea d, [base + index * 2^shift + off]; base may be -1.
+when lea(d, base, index, shift, off):
+    rex = 72
+    if d > 7:
+        rex += 4
+        d -= 8
+    end
+    if index > 7: rex += 2 end
+    b = base
+    if b > 7:
+        rex += 1
+        b -= 8
+    end
+    buf.add(rex)
+    buf.add(141)
+    if index < 0:
+        if off >= -128 and off < 128:
+            buf.add(64 + d * 8 + b)
+            if b == 4: buf.add(36) end
+            buf.add(bit.band(off, 255))
+        else:
+            buf.add(128 + d * 8 + b)
+            if b == 4: buf.add(36) end
+            put32(off)
+        end
+        return none
+    end
+    sib = shift * 64 + bit.band(index, 7) * 8
+    if base < 0:
+        buf.add(4 + d * 8)
+        buf.add(sib + 5)
+        put32(off)
+    elseif off == 0 and b != 5:
+        buf.add(4 + d * 8)
+        buf.add(sib + b)
+    elseif off >= -128 and off < 128:
+        buf.add(68 + d * 8)
+        buf.add(sib + b)
+        buf.add(bit.band(off, 255))
+    else:
+        buf.add(132 + d * 8)
+        buf.add(sib + b)
+        put32(off)
+    end
+    return none
+end
+
+when emit_add(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = LOC[v]
+    la = LOC[a]
+    if d >= 0 and d < 32 and la >= 0 and la < 32 and la != d:
+        if imm32(b):
+            lea(d, la, -1, 0, IMM[b])
+            return none
+        end
+        lb = LOC[b]
+        if lb >= 0 and lb < 32 and lb != d:
+            lea(d, la, lb, 0, 0)
+            return none
+        end
+    end
+    two(v, 3, 0, true)
+    return none
+end
+
+when emit_sub(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = LOC[v]
+    la = LOC[a]
+    if d >= 0 and d < 32 and la >= 0 and la < 32 and la != d and imm32(b) and IMM[b] != -2147483648:
+        lea(d, la, -1, 0, -IMM[b])
+        return none
+    end
+    two(v, 43, 5, false)
+    return none
+end
+when emit_band(v):
+    if not low_half(ARG[v][1]):
+        two(v, 35, 4, true)
+        return none
+    end
+    # mov d32, s32 clears the upper half
+    d = result_reg(v, R10)
+    s = in_reg(ARG[v][0], R10)
+    rex = bit.shr(d, 3) * 4 + bit.shr(s, 3)
+    if rex > 0: buf.add(64 + rex) end
+    buf.add(139)
+    buf.add(192 + bit.band(d, 7) * 8 + bit.band(s, 7))
+    finish(v, d)
+    return none
+end
+
+when low_half(v):
+    return OP[v] == "iconst" and IMM[v] == 4294967295
+end
+when emit_bor(v): two(v, 11, 1, true) end
+when emit_bxor(v): two(v, 51, 6, true) end
+
+when trap_if(cc, id):
+    key = text(id)
+    l = trap_label.get(key, -1)
+    if l < 0:
+        l = label()
+        trap_label[key] = l
+        trap_ids.add(id)
+        trap_ids.add(l)
+    end
+    jump(cc, l)
+end
+
+when emit_addc(v):
+    two(v, 3, 0, true)
+    trap_overflow(v)
+end
+
+when emit_subc(v):
+    two(v, 43, 5, false)
+    trap_overflow(v)
+end
+
+# The result may have been stored to the frame after the operation: a move keeps flags.
+when trap_overflow(v):
+    trap_if(CC_O, IMM[v])
+end
+
+when imul(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = result_reg(v, R10)
+    if imm32(b):
+        # imul d, a, imm
+        x = IMM[b]
+        l = LOC[a]
+        if l < 0:
+            into(R11, a)
+            l = R11
+        end
+        if x >= -128 and x <= 127:
+            op_rl(107, d, l)
+            buf.add(bit.band(x, 255))
+        else:
+            op_rl(105, d, l)
+            put32(x)
+        end
+    else:
+        if LOC[b] >= 0 and LOC[b] == d and a != b:
+            x = a
+            a = b
+            b = x
+        end
+        into(d, a)
+        l = LOC[b]
+        if l >= 0:
+            op_0f(0, true, 175, d, l)
+        elseif is_const(b):
+            constant(b, R11)
+            op_0f(0, true, 175, d, R11)
+        else:
+            op_mem(0, true, 175, 1, d, ADDR[b], 0)
+        end
+    end
+    finish(v, d)
+end
+
+when emit_mul(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    if OP[b] == "iconst":
+        x = IMM[b]
+        if ra.power_of_two(x):
+            d = result_reg(v, R10)
+            into(d, a)
+            shift_imm(4, d, ra.bit_index(x))
+            finish(v, d)
+            return none
+        end
+        l = LOC[a]
+        if (x == 3 or x == 5 or x == 9) and l >= 0 and l < 32:
+            d = result_reg(v, R10)
+            lea(d, l, l, ra.bit_index(x - 1), 0)
+            finish(v, d)
+            return none
+        end
+    end
+    imul(v)
+    return none
+end
+
+when emit_mulc(v):
+    imul(v)
+    trap_overflow(v)
+end
+
+when shift_imm(ext, r, n):
+    if n == 0: return none end
+    if n == 1:
+        op_rl(209, ext, r)
+    else:
+        op_rl(193, ext, r)
+        buf.add(n)
+    end
+    return none
+end
+
+when shift(v, ext):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = result_reg(v, R10)
+    if OP[b] == "iconst":
+        n = bit.band(IMM[b], 63)      # as the processor does; code after a trap can hold any count
+        if ext == 4 and n > 0 and n < 4 and LOC[a] >= 0 and LOC[a] < 32 and d != LOC[a]:
+            if n == 1: lea(d, LOC[a], LOC[a], 0, 0) else: lea(d, -1, LOC[a], n, 0) end
+            finish(v, d)
+            return none
+        end
+        into(d, a)
+        shift_imm(ext, d, n)
+    else:
+        if LOC[a] == RCX and LOC[b] != RCX:
+            move(R11, RCX)
+            into(RCX, b)
+            move(d, R11)
+        else:
+            into(RCX, b)
+            into(d, a)
+        end
+        op_rl(211, ext, d)
+    end
+    finish(v, d)
+    return none
+end
+
+when emit_shl(v): shift(v, 4) end
+when emit_shr(v): shift(v, 5) end
+when emit_sar(v): shift(v, 7) end
+
+when emit_div(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    rem = OP[v] == "srem"
+    if OP[b] == "iconst" and IMM[b] != 0 and IMM[b] != bit.shl(1, 63):
+        c = IMM[b]
+        neg = c < 0
+        if neg: c = -c end
+        x = in_reg(a, R11)
+        if ra.power_of_two(c):
+            n = ra.bit_index(c)
+            d = R10
+            if n == 0:
+                if rem: clear(d) else: move(d, x) end
+            elseif rem:
+                # d = x - ((x + bias) & -c)
+                move(d, x)
+                shift_imm(7, d, 63)
+                shift_imm(5, d, 64 - n)
+                op_rl(3, d, x)
+                if n < 32:
+                    op_imm(4, d, -c)
+                else:
+                    shift_imm(5, d, n)
+                    shift_imm(4, d, n)
+                end
+                op_rl(247, 3, d)
+                op_rl(3, d, x)
+            else:
+                move(d, x)
+                shift_imm(7, d, 63)
+                shift_imm(5, d, 64 - n)
+                op_rl(3, d, x)
+                shift_imm(7, d, n)
+            end
+            if neg and not rem: op_rl(247, 3, d) end
+            finish(v, d)
+            return none
+        end
+        k = ra.magic(c)
+        mov_ri(RAX, k[0])
+        op_rl(247, 5, x)
+        if k[0] < 0: op_rl(3, RDX, x) end
+        shift_imm(7, RDX, k[1])
+        move(RAX, x)
+        shift_imm(5, RAX, 63)
+        op_rl(3, RDX, RAX)
+        if rem:
+            if fits32(c):
+                if c <= 127:
+                    op_rl(107, RDX, RDX)
+                    buf.add(c)
+                else:
+                    op_rl(105, RDX, RDX)
+                    put32(c)
+                end
+            else:
+                mov_ri(RAX, c)
+                op_0f(0, true, 175, RDX, RAX)
+            end
+            d = result_reg(v, R10)
+            if d == RDX: d = R10 end
+            move(d, x)
+            op_rl(43, d, RDX)
+            finish(v, d)
+        else:
+            if neg: op_rl(247, 3, RDX) end
+            finish(v, RDX)
+        end
+        return none
+    end
+    into(RAX, a)
+    l = LOC[b]
+    if l < 0:
+        into(R11, b)
+        l = R11
+    end
+    buf.add(72)
+    buf.add(153)
+    op_rl(247, 7, l)
+    if rem: finish(v, RDX) else: finish(v, RAX) end
+    return none
+end
+
+when emit_mulhu(v):
+    into(RAX, ARG[v][0])
+    l = LOC[ARG[v][1]]
+    if l < 0:
+        into(R11, ARG[v][1])
+        l = R11
+    end
+    op_rl(247, 4, l)
+    finish(v, RDX)
+end
+
+when emit_clz(v):
+    a = in_reg(ARG[v][0], R11)
+    d = result_reg(v, R10)
+    op_0f(0, true, 189, d, a)
+    mov_ri(R11, 127)
+    op_0f(0, true, 68, d, R11)
+    op_imm(6, d, 63)
+    finish(v, d)
+end
+
+when emit_ctz(v):
+    a = in_reg(ARG[v][0], R11)
+    d = result_reg(v, R10)
+    op_0f(0, true, 188, d, a)
+    mov_ri(R11, 64)
+    op_0f(0, true, 68, d, R11)
+    finish(v, d)
+end
+
+# Compares for c, which was planned with `plan_compare`; returns the condition.
+when emit_compare(c):
+    p = ADDR[c]
+    a = p[0]
+    b = p[1]
+    if OP[c][0] == "f":
+        x = in_reg(a, X15)
+        if LOC[b] < 0 and is_const(b) and IMM[b] == 0 and x != X15:
+            op_0f(0, false, 87, X15, X15)
+            op_0f(102, false, 46, x, X15)
+        else:
+            op_xv(102, 46, x, b)
+        end
+        return FLOAT_CC[OP[c]]
+    end
+    if p[3] == 1:
+        # test a, b
+        l = LOC[a]
+        if l < 0:
+            into(R10, a)
+            l = R10
+        end
+        if imm32(b):
+            x = IMM[b]
+            if x >= 0 and x <= 127 and l < 4:
+                buf.add(246)
+                buf.add(192 + l)
+                buf.add(x)
+            else:
+                op_rl(247, 0, l)
+                put32(x)
+            end
+        else:
+            op_rl(133, in_reg(b, R11), l)
+        end
+        return p[2]
+    end
+    if imm32(b):
+        x = IMM[b]
+        if x == 0 and is_reg(LOC[a]):
+            op_rl(133, LOC[a], LOC[a])
+        else:
+            op_vimm(7, a, x)
+        end
+        return p[2]
+    end
+    la = LOC[a]
+    lb = LOC[b]
+    if la >= 0 and la < 32:
+        op_rv(59, la, b)
+    elseif lb >= 0 and lb < 32:
+        if la >= 0:
+            op_rl(57, lb, la)
+        elseif is_const(a):
+            into(R11, a)
+            op_rl(57, lb, R11)
+        else:
+            op_mem(0, false, 57, 1, lb, ADDR[a], 0)
+        end
+    elseif lb >= 64 and la < 0 and not is_const(a):
+        # cmp [memory], frame word
+        move(R10, lb)
+        op_mem(0, false, 57, 1, R10, ADDR[a], 0)
+    else:
+        into(R10, a)
+        op_rv(59, R10, b)
+    end
+    return p[2]
+end
+
+# Sets the flags for "c is not 0" and returns the condition.
+when emit_test(c):
+    if KIND[c] == 1 and not is_const(c): return emit_compare(c) end
+    l = LOC[c]
+    if l < 0:
+        into(R11, c)
+        l = R11
+    end
+    if l < 32: op_rl(133, l, l) else: op_imm(7, l, 0) end
+    return CC_NE
+end
+
+when emit_setcc(v):
+    p = ADDR[v]
+    d = result_reg(v, R11)
+    # The register can be cleared first unless the comparison reads it.
+    early = d != R11
+    for each u in USES[v]:
+        if LOC[u] == d: early = false end
+    end
+    if early: clear(d) end
+    cc = emit_compare(v)
+    if cc >= 32:
+        # Equal and not NaN, or its opposite: combine two flags.
+        set_byte(CC_NP - (cc - 32), R10)
+        set_byte(CC_E + (cc - 32), R11)
+        if cc == 32: op_rl(35, R11, R10) else: op_rl(11, R11, R10) end
+        # movzx d, r11b
+        op_0f(0, true, 182, d, R11)
+    else:
+        set_byte(cc, d)
+        if not early: op_0f(0, true, 182, d, d) end
+    end
+    finish(v, d)
+end
+
+when set_byte(cc, r):
+    if r > 7:
+        buf.add(65)
+    elseif r > 3:
+        buf.add(64)
+    end
+    buf.add(15)
+    buf.add(144 + cc)
+    buf.add(192 + bit.band(r, 7))
+end
+
+when negated(cc):
+    return bit.bxor(cc, 1)
+end
+
+when emit_check(v):
+    cc = emit_test(ARG[v][0])
+    id = IMM[v]
+    if cc == CC_FEQ:
+        trap_if(CC_NE, id)
+        trap_if(CC_P, id)
+    elseif cc == CC_FNE:
+        ok = label()
+        jump(CC_P, ok)
+        trap_if(CC_E, id)
+        bind(ok)
+    else:
+        trap_if(negated(cc), id)
+    end
+end
+
+when emit_select(v):
+    x = ARG[v][1]
+    y = ARG[v][2]
+    cc = emit_test(ARG[v][0])
+    if TY[v] == "f":
+        d = result_reg(v, X15)
+        if LOC[x] == d and LOC[x] >= 0:
+            # Already there: take y when the condition is false.
+            done = label()
+            keep_if(cc, done)
+            into(d, y)
+            bind(done)
+        else:
+            into(d, y)
+            done = label()
+            if cc == CC_FEQ:
+                jump(CC_NE, done)
+                jump(CC_P, done)
+            elseif cc == CC_FNE:
+                yes = label()
+                jump(CC_P, yes)
+                jump(CC_E, done)
+                bind(yes)
+            else:
+                jump(negated(cc), done)
+            end
+            into(d, x)
+            bind(done)
+        end
+        finish(v, d)
+        return none
+    end
+    d = result_reg(v, R10)
+    if cc >= 32:
+        # Two flags: go through a branch.
+        r = in_reg(x, R11)
+        done = label()
+        other = R10
+        move(other, r)
+        keep_if(cc, done)
+        into(other, y)
+        bind(done)
+        finish(v, other)
+        return none
+    end
+    if LOC[x] == d and d != R10:
+        # cmov d, y on the opposite condition
+        l = LOC[y]
+        if l < 0:
+            into(R11, y)
+            l = R11
+        end
+        op_0f(0, true, 64 + negated(cc), d, l)
+    else:
+        l = LOC[x]
+        if l < 0:
+            into(R11, x)
+            l = R11
+        end
+        into(d, y)
+        op_0f(0, true, 64 + cc, d, l)
+    end
+    finish(v, d)
+    return none
+end
+
+# Jumps to l when the condition holds.
+when keep_if(cc, l):
+    if cc == CC_FEQ:
+        no = label()
+        jump(CC_P, no)
+        jump(CC_E, l)
+        bind(no)
+    elseif cc == CC_FNE:
+        jump(CC_P, l)
+        jump(CC_NE, l)
+    else:
+        jump(cc, l)
+    end
+end
+
+when float_two(v, opc, swaps):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = result_reg(v, X15)
+    if swaps and LOC[b] >= 0 and LOC[b] == d and a != b:
+        op_xv(242, opc, d, a)
+    else:
+        into(d, a)
+        op_xv(242, opc, d, b)
+    end
+    finish(v, d)
+end
+
+when emit_fadd(v): float_two(v, 88, true) end
+when emit_fmul(v): float_two(v, 89, true) end
+when emit_fsub(v): float_two(v, 92, false) end
+when emit_fdiv(v): float_two(v, 94, false) end
+
+when emit_fneg(v):
+    d = result_reg(v, X15)
+    into(d, ARG[v][0])
+    # The masks are the first two pairs of the pool: xorps, andps.
+    if OP[v] == "fneg": pool_at(0, 87, d, 0) else: pool_at(0, 84, d, 2) end
+    finish(v, d)
+end
+
+when emit_fsqrt(v):
+    d = result_reg(v, X15)
+    op_xv(242, 81, d, ARG[v][0])
+    finish(v, d)
+end
+
+when emit_round(v):
+    mode = 9
+    if OP[v] == "fceil": mode = 10 elseif OP[v] == "ftrunc": mode = 11 end
+    d = result_reg(v, X15)
+    x = in_reg(ARG[v][0], X15)
+    # roundsd d, x, mode
+    dn = d - 32
+    xn = x - 32
+    buf.add(102)
+    rex = 64
+    if dn > 7:
+        rex += 4
+        dn -= 8
+    end
+    if xn > 7:
+        rex += 1
+        xn -= 8
+    end
+    if rex > 64: buf.add(rex) end
+    buf.add(15)
+    buf.add(58)
+    buf.add(11)
+    buf.add(192 + dn * 8 + xn)
+    buf.add(mode)
+    finish(v, d)
+end
+
+when emit_itof(v):
+    d = result_reg(v, X15)
+    a = ARG[v][0]
+    l = LOC[a]
+    if l < 0:
+        into(R11, a)
+        l = R11
+    end
+    op_0f(0, false, 87, d, d)
+    op_0f(242, true, 42, d, l)
+    finish(v, d)
+end
+
+when emit_ftoi(v):
+    d = result_reg(v, R10)
+    x = in_reg(ARG[v][0], X15)
+    op_0f(242, true, 44, d, x)
+    finish(v, d)
+end
+
+when emit_fbits(v):
+    l = LOC[v]
+    if l >= 0:
+        if LOC[ARG[v][0]] >= 0: move(l, LOC[ARG[v][0]]) else: move(l, in_reg(ARG[v][0], X15)) end
+    end
+end
+
+when emit_bitsf(v):
+    l = LOC[v]
+    if l >= 0:
+        if LOC[ARG[v][0]] >= 0: move(l, LOC[ARG[v][0]]) else: move(l, in_reg(ARG[v][0], R11)) end
+    end
+end
+
+when emit_load(v):
+    o = OP[v]
+    if o == "loadf" or o == "loadxf":
+        d = result_reg(v, X15)
+        op_mem(242, true, 16, 0, d, ADDR[v], 0)
+    elseif o == "load8" or o == "loadx8":
+        d = result_reg(v, R10)
+        op_mem(0, true, 182, 0, d, ADDR[v], 0)
+    else:
+        d = result_reg(v, R10)
+        op_mem(0, false, 139, 1, d, ADDR[v], 0)
+    end
+    finish(v, d)
+end
+
+when emit_store(v):
+    o = OP[v]
+    a = ARG[v]
+    x = a[len(a) - 1]
+    m = ADDR[v]
+    byte = o == "store8" or o == "storex8"
+    if imm32(x):
+        if byte:
+            op_mem(0, false, 198, 0, 0, m, 1)
+            buf.add(bit.band(IMM[x], 255))
+        else:
+            op_mem(0, false, 199, 1, 0, m, 4)
+            put32(IMM[x])
+        end
+        return none
+    end
+    l = LOC[x]
+    if TY[x] == "f":
+        op_mem(242, true, 17, 0, in_reg(x, X15), m, 0)
+        return none
+    end
+    if l < 0 or l >= 64:
+        into(R10, x)
+        l = R10
+    end
+    if byte: op_mem(0, false, 136, 2, l, m, 0) else: op_mem(0, false, 137, 1, l, m, 0) end
+    return none
+end
+
+when slot_loc(i):
+    return 64 + slot_base + i
+end
+
+slot_base = 0
+try_base = 0
+try_used = 0
+keep_base = 0
+float_base = 0
+
+when emit_sload(v):
+    l = LOC[v]
+    if l >= 0: move(l, slot_loc(IMM[v])) end
+end
+
+when emit_sstore(v):
+    a = ARG[v][0]
+    s = slot_loc(IMM[v])
+    if LOC[a] >= 0:
+        move(s, LOC[a])
+    elseif imm32(a):
+        op_rl(199, 0, s)
+        put32(IMM[a])
+    else:
+        t = R10
+        if TY[a] == "f": t = X15 end
+        move(s, in_reg(a, t))
+    end
+end
+
+# Moves arguments to their places. Constants are made last, when nothing is read any more.
+when emit_args(args, first, more_dst, more_src):
+    dst = more_dst
+    src = more_src
+    consts = []
+    ni = 0
+    nf = 0
+    word = 64
+    i = first
+    while i < len(args):
+        a = args[i]
+        if TY[a] == "f":
+            if nf < 8:
+                to = ARG_F[nf]
+            else:
+                to = word
+                word += 1
+            end
+            nf += 1
+        else:
+            if ni < 6:
+                to = ARG_I[ni]
+            else:
+                to = word
+                word += 1
+            end
+            ni += 1
+        end
+        if to >= 64:
+            # Outgoing words are not read by anything else: write them now.
+            if imm32(a):
+                op_rl(199, 0, to)
+                put32(IMM[a])
+            else:
+                t = R10
+                if TY[a] == "f": t = X15 end
+                move(to, in_reg(a, t))
+            end
+        elseif is_const(a):
+            consts.add(to)
+            consts.add(a)
+        else:
+            dst.add(to)
+            src.add(LOC[a])
+        end
+        i += 1
+    end
+    ra.parallel(dst, src, R10, move)
+    set_constants(consts)
+end
+
+# [register, constant, ...]. Flags are lost.
+when set_constants(list):
+    i = 0
+    while i < len(list):
+        if OP[list[i + 1]] == "iconst" and IMM[list[i + 1]] == 0:
+            clear(list[i])
+        else:
+            constant(list[i + 1], list[i])
+        end
+        i += 2
+    end
+end
+
+# Fixed registers for args; constants are not in the plan's uses, so they are made here.
+when emit_fixed(args, to, temp):
+    dst = []
+    src = []
+    consts = []
+    i = 0
+    for each a in args:
+        if is_const(a):
+            consts.add(to[i])
+            consts.add(a)
+        else:
+            dst.add(to[i])
+            src.add(LOC[a])
+        end
+        i += 1
+    end
+    ra.parallel(dst, src, temp, move)
+    set_constants(consts)
+end
+
+# Registers that do not survive a call and hold values that are needed after it.
+when keep_around(save):
+    if save is none: return none end
+    i = 0
+    while i < len(save):
+        move(save[i + 1], save[i])
+        i += 2
+    end
+    return none
+end
+
+when bring_back(save):
+    if save is none: return none end
+    i = 0
+    while i < len(save):
+        move(save[i], save[i + 1])
+        i += 2
+    end
+    return none
+end
+
+when call_code(to):
+    buf.add(232)
+    fixup(REL_CODE, to, 0)
+end
+
+when note_return(line):
+    ret_at.add(len(buf))
+    ret_line.add(line)
+    ret_size.add(8 * (frame_words + len(pushed)))
+end
+
+when emit_call(v):
+    keep_around(W.save[v])
+    args = ARG[v]
+    if OP[v] == "calli":
+        p = args[0]
+        if is_const(p):
+            emit_args(args, 1, [], [])
+            constant(p, R11)
+        else:
+            emit_args(args, 1, [R11], [LOC[p]])
+        end
+        buf.add(65)
+        buf.add(255)
+        buf.add(211)
+    else:
+        emit_args(args, 0, [], [])
+        call_code(IMM[v])
+    end
+    note_return(F.pos[v])
+    if TY[v] == "f": finish(v, 32) elseif TY[v] == "i": finish(v, RAX) end
+    bring_back(W.save[v])
+end
+
+when emit_syscall(v):
+    emit_fixed(ARG[v], SYS_ARGS, R11)
+    buf.add(15)
+    buf.add(5)
+    finish(v, RAX)
+end
+
+when emit_copy(v):
+    # The shared routine takes rdi, rsi, rdx.
+    emit_args(ARG[v], 0, [], [])
+    call_code(-1)
+end
+
+when emit_trypush(v):
+    # {previous, sp, handler, depth}, then make it the newest.
+    rec = 64 + try_base + 4 * try_used
+    try_used += 1
+    state_op(139, R10)
+    move(rec, R10)
+    move(rec + 1, 4)
+    # lea r10, [handler]
+    buf.add(76)
+    buf.add(141)
+    buf.add(21)
+    lea_label(IMM[v])
+    move(rec + 2, R10)
+    move(rec + 3, DEPTH)
+    op_rl(141, R10, rec)
+    state_op(137, R10)
+end
+
+# mov between a register and state word 0
+when state_op(opc, r):
+    if r > 7: buf.add(76) else: buf.add(72) end
+    buf.add(opc)
+    buf.add(5 + bit.band(r, 7) * 8)
+    fixup(REL_STATE, 0, 0)
+end
+
+addr_at = []     # places that hold the distance to a label
+addr_to = []
+
+when lea_label(l):
+    addr_at.add(len(buf))
+    addr_to.add(l)
+    put32(0)
+end
+
+when emit_trypop(v):
+    state_op(139, R10)
+    # mov r10, [r10]
+    buf.add(77)
+    buf.add(139)
+    buf.add(18)
+    state_op(137, R10)
+end
+
+when emit_savedsp(v):
+    i = 0
+    for each r in KEEP_I:
+        move(64 + keep_base + i, r)
+        i += 1
+    end
+    d = LOC[v]
+    if d >= 0: move(d, 4) end
+end
+
+when emit_stackcall(v):
+    keep_around(W.save[v])
+    emit_fixed(ARG[v], [RDX, RSI, RDI], R10)
+    # and rsi, -16; mov [rsi - 8], rsp; lea rsp, [rsi - 8]; call rdx; mov rsp, [rsp]
+    for each x in [72, 131, 230, 240, 72, 137, 102, 248, 72, 141, 102, 248, 255, 210]: buf.add(x) end
+    # Not in the frame table: a walk up the stack ends here.
+    for each x in [72, 139, 36, 36]: buf.add(x) end
+    bring_back(W.save[v])
+end
+
+when emit_retslot(v):
+    d = result_reg(v, R10)
+    op_rl(141, d, 64 + frame_words + len(pushed))
+    finish(v, d)
+end
+
+when emit_nothing(v):
+    return none
+end
+
+EMIT = {
+    iconst: emit_const, fconst: emit_const, saddr: emit_const, daddr: emit_const, faddr: emit_const,
+    add: emit_add, sub: emit_sub, mul: emit_mul, mulhu: emit_mulhu,
+    addc: emit_addc, subc: emit_subc, mulc: emit_mulc, sdiv: emit_div, srem: emit_div,
+    band: emit_band, bor: emit_bor, bxor: emit_bxor, shl: emit_shl, shr: emit_shr, sar: emit_sar,
+    clz: emit_clz, ctz: emit_ctz,
+    eq: emit_setcc, ne: emit_setcc, lt: emit_setcc, le: emit_setcc, gt: emit_setcc, ge: emit_setcc,
+    ult: emit_setcc, ule: emit_setcc, feq: emit_setcc, fne: emit_setcc, flt: emit_setcc,
+    fle: emit_setcc, fgt: emit_setcc, fge: emit_setcc,
+    fadd: emit_fadd, fmul: emit_fmul, fsub: emit_fsub, fdiv: emit_fdiv,
+    fneg: emit_fneg, fabs: emit_fneg, fsqrt: emit_fsqrt, ffloor: emit_round, fceil: emit_round,
+    ftrunc: emit_round, itof: emit_itof, ftoi: emit_ftoi, fbits: emit_fbits, bitsf: emit_bitsf,
+    select: emit_select,
+    load: emit_load, load8: emit_load, loadf: emit_load, loadx: emit_load, loadx8: emit_load, loadxf: emit_load,
+    store: emit_store, store8: emit_store, storef: emit_store, storex: emit_store,
+    storex8: emit_store, storexf: emit_store, copy: emit_copy,
+    sload: emit_sload, sstore: emit_sstore, check: emit_check,
+    call: emit_call, calli: emit_call, syscall: emit_syscall,
+    trypush: emit_trypush, trypop: emit_trypop, savedsp: emit_savedsp, stackcall: emit_stackcall, retslot: emit_retslot,
+    keep: emit_nothing
+}
+
+# --- blocks ---
+
+# The moves for `jmp b(args)`: [to, from] lists and constants.
+when edge_moves(k):
+    ps = F.blocks[k.then_to].params
+    dst = []
+    src = []
+    consts = []
+    i = 0
+    for each a in k.then_args:
+        d = LOC[ps[i]]
+        i += 1
+        if d >= 0:
+            if LOC[a] >= 0:
+                if LOC[a] != d:
+                    dst.add(d)
+                    src.add(LOC[a])
+                end
+            else:
+                consts.add(d)
+                consts.add(a)
+            end
+        end
+    end
+    return [dst, src, consts]
+end
+
+when emit_edge(k):
+    e = edge_moves(k)
+    ra.parallel(e[0], e[1], R10, move)
+    c = e[2]
+    i = 0
+    while i < len(c):
+        d = c[i]
+        a = c[i + 1]
+        if d >= 64:
+            if imm32(a):
+                op_rl(199, 0, d)
+                put32(IMM[a])
+            else:
+                t = R10
+                if TY[a] == "f": t = X15 end
+                constant(a, t)
+                move(d, t)
+            end
+        elseif OP[a] == "iconst" and IMM[a] == 0:
+            clear(d)
+        else:
+            constant(a, d)
+        end
+        i += 2
+    end
+end
+
+# Blocks that do nothing but jump on are skipped by what jumps to them.
+when find_empty():
+    alias = ra.filled(len(F.blocks), -1)
+    for each b in W.order:
+        k = F.blocks[b]
+        if k.term == "jmp" and b != 0 and not k.handler and k.then_to != b:
+            empty = true
+            for each v in k.insts:
+                if KIND[v] != 1:
+                    empty = false
+                    break
+                end
+            end
+            if empty and len(k.then_args) > 0:
+                e = edge_moves(k)
+                if len(e[0]) > 0 or len(e[2]) > 0: empty = false end
+            end
+            if empty: alias[b] = k.then_to end
+        end
+    end
+    return alias
+end
+
+when follow(alias, b):
+    i = 0
+    while alias[b] >= 0 and i < 1000:
+        b = alias[b]
+        i += 1
+    end
+    if i == 1000: return -1 end
+    return b
+end
+
+when op_push(r):
+    if r > 7: buf.add(65) end
+    buf.add(80 + bit.band(r, 7))
+end
+
+when op_pop(r):
+    if r > 7: buf.add(65) end
+    buf.add(88 + bit.band(r, 7))
+end
+
+when adjust_sp(ext, words):
+    if words > 0:
+        if words == 16 and ext == 5:
+            op_imm(0, 4, -128)
+        else:
+            op_imm(ext, 4, words * 8)
+        end
+    end
+end
+
+when epilogue(leaf):
+    i = 0
+    for each r in saved_floats:
+        move(r, 64 + float_base + i)
+        i += 1
+    end
+    adjust_sp(0, frame_words)
+    i = len(pushed) - 1
+    while i >= 0:
+        op_pop(pushed[i])
+        i -= 1
+    end
+    if F.counted and not leaf: op_imm(0, DEPTH, 1) end
+    buf.add(195)
+end
+
+saved_floats = []
+
+when emit_function():
+    calls = false
+    keeps = false
+    tries = 0
+    for each b in W.order:
+        for each v in F.blocks[b].insts:
+            o = OP[v]
+            if o == "call" or o == "calli" or o == "stackcall": calls = true end
+            if o == "savedsp": keeps = true end
+            if o == "trypush": tries += 1 end
+        end
+    end
+    slot_base = W.nslots
+    try_base = slot_base + F.slots
+    try_used = 0
+    keep_base = try_base + 4 * tries
+    float_base = keep_base
+    if keeps: float_base += len(KEEP_I) end
+    pushed = []
+    saved_floats = []
+    for each r in KEEP_I:
+        if W.used[r] or tries > 0: pushed.add(r) end
+    end
+    for each r in KEEP_F:
+        if W.used[r] or tries > 0: saved_floats.add(r) end
+    end
+    frame_words = float_base + len(saved_floats)
+
+    leaf = not calls
+    for each b in F.blocks: label() end
+    deep = -1
+    if F.counted:
+        deep = label()
+        if leaf:
+            op_rl(133, DEPTH, DEPTH)
+            jump(CC_E, deep)
+        else:
+            op_imm(5, DEPTH, 1)
+            jump(CC_S, deep)
+        end
+    end
+    for each r in pushed: op_push(r) end
+    adjust_sp(5, frame_words)
+    i = 0
+    for each r in saved_floats:
+        move(64 + float_base + i, r)
+        i += 1
+    end
+    clear_slots()
+
+    # Parameters go from their registers to where the allocator wants them.
+    dst = []
+    src = []
+    ni = 0
+    nf = 0
+    word = 64 + frame_words + len(pushed) + 1
+    for each p in F.blocks[0].params:
+        if TY[p] == "f":
+            if nf < 8:
+                from = ARG_F[nf]
+            else:
+                from = word
+                word += 1
+            end
+            nf += 1
+        else:
+            if ni < 6:
+                from = ARG_I[ni]
+            else:
+                from = word
+                word += 1
+            end
+            ni += 1
+        end
+        if LOC[p] >= 0:
+            dst.add(LOC[p])
+            src.add(from)
+        end
+    end
+    ra.parallel(dst, src, R10, move)
+
+    alias = find_empty()
+    shown = []
+    for each b in W.order:
+        if alias[b] < 0 or follow(alias, b) < 0:
+            alias[b] = -1
+            shown.add(b)
+        end
+    end
+    n = len(shown)
+    i = 0
+    while i < n:
+        b = shown[i]
+        next = -1
+        if i + 1 < n: next = shown[i + 1] end
+        bind(b)
+        k = F.blocks[b]
+        for each v in k.insts:
+            if KIND[v] != 1: EMIT[OP[v]](v) end
+        end
+        t = k.term
+        if t == "jmp":
+            emit_edge(k)
+            to = follow(alias, k.then_to)
+            if to != next: jump(JMP, to) end
+        elseif t == "br":
+            emit_branch(emit_test(k.cond), follow(alias, k.then_to), follow(alias, k.else_to), next)
+        elseif t == "ret":
+            if k.cond >= 0:
+                if TY[k.cond] == "f": into(32, k.cond) else: into(RAX, k.cond) end
+            end
+            epilogue(leaf)
+        elseif t == "trap":
+            trap_if(JMP, k.imm)
+        elseif t == "unwind":
+            p = in_reg(k.cond, R11)
+            if p != R11: move(R11, p) end
+            # mov rsp, [r11+8]; mov r15, [r11+24]; jmp [r11+16]
+            for each x in [73, 139, 99, 8, 77, 139, 123, 24, 65, 255, 99, 16]: buf.add(x) end
+        else:
+            # Never reached.
+            buf.add(15)
+            buf.add(11)
+        end
+        i += 1
+    end
+
+    # Errors, out of the way of everything else.
+    i = 0
+    while i < len(trap_ids):
+        bind(trap_ids[i + 1])
+        mov_ri(RDI, trap_ids[i])
+        if trap_func >= 0:
+            call_code(trap_func)
+            note_return(M.traps[trap_ids[i]].line * 1024 + M.traps[trap_ids[i]].col)
+        else:
+            # No runtime (tests): exit with the trap id as status.
+            for each x in [184, 231, 0, 0, 0, 15, 5]: buf.add(x) end
+        end
+        i += 2
+    end
+    if deep >= 0:
+        # No call depth left. Nothing has been pushed yet.
+        bind(deep)
+        if not leaf: op_imm(0, DEPTH, 1) end
+        if deep_func >= 0:
+            call_code(deep_func)
+            note_return(0)
+            ret_size[len(ret_size) - 1] = 0
+        else:
+            for each x in [191, 99, 0, 0, 0, 184, 231, 0, 0, 0, 15, 5]: buf.add(x) end
+        end
+    end
+end
+
+trap_func = -1
+deep_func = -1
+
+# The index of a runtime function, or -1 when the module does not have it (tests).
+when body_of(m, name):
+    at = m.func_index.get(name, -1)
+    if at >= 0 and len(m.funcs[at].blocks) == 0: return -1 end
+    return at
+end
+
+when emit_branch(cc, yes, no, next):
+    if yes == no:
+        if yes != next: jump(JMP, yes) end
+        return none
+    end
+    if cc == CC_FNE:
+        # The same as "equal" with the targets exchanged.
+        x = yes
+        yes = no
+        no = x
+        cc = CC_FEQ
+    end
+    if cc == CC_FEQ:
+        jump(CC_P, no)
+        if yes == next:
+            jump(CC_NE, no)
+        else:
+            jump(CC_E, yes)
+            if no != next: jump(JMP, no) end
+        end
+        return none
+    end
+    if yes == next:
+        jump(negated(cc), no)
+    else:
+        jump(cc, yes)
+        if no != next: jump(JMP, no) end
+    end
+    return none
+end
+
+# Slots start as 0, except those that the entry block writes before anything can read them.
+when clear_slots():
+    if F.slots == 0: return none end
+    state = ra.filled(F.slots, 0)
+    for each v in F.blocks[0].insts:
+        o = OP[v]
+        if o == "trypush": break end
+        if o == "sstore" and state[IMM[v]] == 0: state[IMM[v]] = 1 end
+        if o == "sload" and state[IMM[v]] == 0: state[IMM[v]] = 2 end
+    end
+    count = 0
+    for each s in state:
+        if s != 1: count += 1 end
+    end
+    if count == 0: return none end
+    clear(R10)
+    i = 0
+    for each s in state:
+        if s != 1: move(slot_loc(i), R10) end
+        i += 1
+    end
+    return none
+end
+
+# --- putting functions together ---
+
+code = []
+fixups = []
+calls_out = []
+
+# Chooses short or long jumps and appends the function to `code`.
+when append_function(index):
+    nj = len(jump_at)
+    long = ra.filled(nj, false)
+    sizes = ra.filled(nj + 1, 0)     # bytes of the first i jumps
+    again = true
+    while again:
+        again = false
+        total = 0
+        i = 0
+        while i < nj:
+            sizes[i] = total
+            if long[i]:
+                total += 5
+                if jump_cc[i] != JMP: total += 1 end
+            else:
+                total += 2
+            end
+            i += 1
+        end
+        sizes[nj] = total
+        i = 0
+        while i < nj:
+            if not long[i]:
+                to = jump_to[i]
+                d = label_at[to] + sizes[label_n[to]] - jump_at[i] - sizes[i] - 2
+                if d < -128 or d > 127:
+                    long[i] = true
+                    again = true
+                end
+            end
+            i += 1
+        end
+    end
+    base = len(code)
+    at = 0
+    i = 0
+    while i < nj:
+        stop = jump_at[i]
+        while at < stop:
+            code.add(buf[at])
+            at += 1
+        end
+        to = jump_to[i]
+        d = label_at[to] + sizes[label_n[to]] - jump_at[i] - sizes[i + 1]
+        cc = jump_cc[i]
+        if long[i]:
+            if cc == JMP:
+                code.add(233)
+            else:
+                code.add(15)
+                code.add(128 + cc)
+            end
+            code.add(bit.band(d, 255))
+            code.add(bit.band(bit.shr(d, 8), 255))
+            code.add(bit.band(bit.shr(d, 16), 255))
+            code.add(bit.band(bit.shr(d, 24), 255))
+        else:
+            if cc == JMP: code.add(235) else: code.add(112 + cc) end
+            code.add(bit.band(d, 255))
+        end
+        i += 1
+    end
+    stop = len(buf)
+    while at < stop:
+        code.add(buf[at])
+        at += 1
+    end
+    # Both lists are in order of position.
+    j = 0
+    i = 0
+    while i < len(fix_at):
+        p = fix_at[i]
+        while j < nj and jump_at[j] <= p: j += 1 end
+        fixups.add([base + p + sizes[j], fix_kind[i], fix_to[i], fix_add[i]])
+        i += 1
+    end
+    j = 0
+    i = 0
+    while i < len(ret_at):
+        p = ret_at[i]
+        while j < nj and jump_at[j] < p: j += 1 end
+        calls_out.add([base + p + sizes[j], ret_size[i], index, ret_line[i]])
+        i += 1
+    end
+    i = 0
+    while i < len(addr_at):
+        p = addr_at[i]
+        to = addr_to[i]
+        j = 0
+        while j < nj and jump_at[j] <= p: j += 1 end
+        from = p + sizes[j] + 4
+        d = label_at[to] + sizes[label_n[to]] - from
+        at = base + p + sizes[j]
+        code[at] = bit.band(d, 255)
+        code[at + 1] = bit.band(bit.shr(d, 8), 255)
+        code[at + 2] = bit.band(bit.shr(d, 16), 255)
+        code[at + 3] = bit.band(bit.shr(d, 24), 255)
+        i += 1
+    end
+end
+
+when reset():
+    buf = []
+    jump_at = []
+    jump_cc = []
+    jump_to = []
+    label_at = []
+    label_n = []
+    trap_ids = []
+    trap_label = {}
+    fix_at = []
+    fix_kind = []
+    fix_to = []
+    fix_add = []
+    ret_at = []
+    ret_line = []
+    ret_size = []
+    addr_at = []
+    addr_to = []
+end
+
+when compile_func(m, f):
+    M = m
+    F = f
+    reset()
+    W = ra.analyse(f)
+    OP = f.op
+    ARG = f.args
+    IMM = f.imm
+    TY = f.ty
+    KIND = W.kind
+    HOME = W.home
+    USES = W.uses
+    outgoing = 0
+    plan()
+    W.nslots = outgoing
+    ra.allocate(W, TARGET)
+    LOC = W.loc
+    emit_function()
+end
+
+when align_code(n, fill):
+    while bit.band(len(code), n - 1) != 0: code.add(fill) end
+end
+
+# copy(rdi to, rsi from, rdx bytes). Changes only those, rcx, r10, r11 and xmm15.
+# 16 bytes and more: the last 16, then 16 at a time from the start; from 2,048 on
+# `rep movsb`. Less: two overlapping words of 8 or 4 bytes, or single bytes.
+COPY = [
+    72, 131, 250, 16, 114, 51, 72, 129, 250, 0, 8, 0, 0, 115, 36, 76, 141, 82, 240, 70, 15, 16,
+    60, 22, 70, 15, 17, 60, 23, 49, 201, 68, 15, 16, 60, 14, 68, 15, 17, 60, 15, 72, 131, 193,
+    16, 76, 57, 209, 114, 237, 195, 72, 137, 209, 243, 164, 195, 131, 250, 8, 114, 17, 72, 139,
+    14, 76, 139, 84, 22, 248, 72, 137, 15, 76, 137, 84, 23, 248, 195, 131, 250, 4, 114, 15, 139,
+    14, 68, 139, 84, 22, 252, 137, 15, 68, 137, 84, 23, 252, 195, 133, 210, 116, 25, 15, 182,
+    14, 136, 15, 15, 182, 76, 22, 255, 136, 76, 23, 255, 209, 234, 68, 15, 182, 20, 22, 68, 136,
+    20, 23, 195
+]
+
+when compile(m):
+    code = []
+    fixups = []
+    calls_out = []
+    pool = [bit.shl(1, 63), 0, 9223372036854775807, 0]
+    pool_index = {}
+    pool_used = false
+    trap_func = body_of(m, "rt_trap")
+    deep_func = body_of(m, "rt_deep")
+    starts = []
+    # Entry. The addresses in the data get the place where the program was loaded:
+    #   lea rsi, [relocs]; lea rcx, [data]; lea rdx, [image]
+    #   next: mov eax, [rsi]; add rsi, 4; cmp eax, -1; je done; add [rcx + rax], rdx; jmp next
+    # Then the address of the argument block in rdi, call depth in r15, call m.entry,
+    # and exit with its result.
+    for each x in [72, 141, 53, 0, 0, 0, 0, 72, 141, 13, 0, 0, 0, 0, 72, 141, 21, 0, 0, 0, 0,
+        139, 6, 72, 131, 198, 4, 131, 248, 255, 116, 6, 72, 1, 20, 1, 235, 239,
+        72, 137, 231, 65, 191, 15, 39, 0, 0, 232, 0, 0, 0, 0]: code.add(x) end
+    fixups.add([3, REL_RELOCS, 0, 0])
+    fixups.add([10, REL_DATA, -1, 0])
+    fixups.add([17, REL_IMAGE, 0, 0])
+    fixups.add([48, REL_CODE, m.entry, 0])
+    if m.funcs[m.entry].ret == "i": code.add(137) else: code.add(49) end
+    if m.funcs[m.entry].ret == "i": code.add(199) else: code.add(255) end
+    for each x in [184, 231, 0, 0, 0, 15, 5]: code.add(x) end
+    for each f in m.funcs:
+        if len(f.blocks) > 0:
+            compile_func(m, f)
+            align_code(16, 204)
+            starts.add(len(code))
+            append_function(f.index)
+        else:
+            starts.add(-1)
+        end
+    end
+    align_code(16, 204)
+    copy_at = len(code)
+    for each x in COPY: code.add(x) end
+    if not pool_used: pool = [] end
+    return {code: code, fixups: fixups, starts: starts, copy_at: copy_at, calls: calls_out, pool: pool, size: len(code)}
+end
+
+# Address of a function relative to the code.
+when start_of(c, f):
+    return c.starts[f]
+end
+
+# Adds the code to the list `out` as bytes.
+when put_code(c, out):
+    for each x in c.code: out.add(x) end
+end
+
+# Writes the addresses into the code. `at` maps "code", "data", "state", "pool" to their
+# addresses and "items" to the offset of each data item.
+when patch(c, at):
+    out = c.code
+    base = at.code
+    for each x in c.fixups:
+        p = x[0]
+        kind = x[1]
+        to = x[2]
+        if kind == REL_CODE:
+            if to < 0: v = c.copy_at else: v = c.starts[to] end
+            assert v >= 0, "x64: call to a function without a body"
+            v += base
+        elseif kind == REL_DATA:
+            v = at.data
+            if to >= 0: v += at.items[to] end
+        elseif kind == REL_POOL:
+            v = at.pool + 8 * to
+        elseif kind == REL_STATE:
+            v = at.state
+        elseif kind == REL_RELOCS:
+            v = at.relocs
+        else:
+            v = 0
+        end
+        v += x[3] - (base + p + 4)
+        out[p] = bit.band(v, 255)
+        out[p + 1] = bit.band(bit.shr(v, 8), 255)
+        out[p + 2] = bit.band(bit.shr(v, 16), 255)
+        out[p + 3] = bit.band(bit.shr(v, 24), 255)
+    end
+end
