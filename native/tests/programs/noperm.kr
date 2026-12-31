@@ -1,0 +1,21 @@
+use sys
+use sys.fs
+when t(f):
+    try: print f()
+    catch e: print e end
+end
+t(when(): return fs.read("/etc/passwd") end)
+t(when(): return fs.read("") end)
+t(when(): return fs.write("/tmp/x", "x") end)
+t(when(): return fs.write_bytes("/tmp/x", "x") end)
+t(when(): return fs.write_bytes("", "x") end)
+t(when(): return fs.write_bytes("/tmp/x", [1]) end)
+t(when(): return fs.exists("/tmp") end)
+t(when(): return fs.list_dir("/tmp") end)
+t(when(): return fs.remove("/tmp/x") end)
+t(when(): return fs.mkdir("/tmp/x") end)
+t(when(): return fs.append("/tmp/x", "") end)
+t(when(): return fs.size("/tmp/x") end)
+t(when(): return sys.env("HOME") end)
+t(when(): return sys.args() end)
+print input("q ")

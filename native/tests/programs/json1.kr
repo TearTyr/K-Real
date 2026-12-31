@@ -1,0 +1,65 @@
+# json.parse and json.stringify: values, layouts, every error.
+use json
+use bit
+good = ["null", "true", "false", "0", "-0", "12", "-12", "9223372036854775807", "-9223372036854775808", "9223372036854775808",
+    "123456789012345678901234567890", "1.5", "-0.0", "1e5", "1E+5", "1.25e-3", "0.1", "\"\"", "\"a\"", "\"häl 日本\"",
+    "\"a\\n\\t\\r\\b\\f\\/\\\\\\\"z\"", "\"\\u0041\\u00e9\\u65E5\\uD83D\\uDE00\"", "\"\\u0000\\u001f\"", "[]", " [ ] ", "[1,2,3]", "[1, [2, [3, []]]]",
+    "\{}", " \{ } ", "\{\"a\":1}", "\{\"a\":1,\"b\":[true,null],\"a\":2}", "\{\"\":\{\"\":\{}}}", "\t[ 1 ,\n2 ]\r\n",
+    "\{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10,\"k\\n\":11,\"l\":12,\"m\":13}"]
+bad = ["", "  ", "nul", "nulx", "tru", "falsy", "01", "-", "1.", "1.e5", "1e", "1e+", "1e999", "-1e999", ".5", "+1", "\"", "\"abc", "\"a\\", "\"\\x\"", "\"\\é\"",
+    "\"\\u12\"", "\"\\u12", "\"\\u12G4\"", "\"\\uD800\"", "\"\\uD800\\u0041\"", "\"\\uDC00\"", "\"a\nb\"", "[", "[1", "[1,", "[1,]", "[1 2]", "[,", "\{", "\{\"a\"", "\{\"a\":", "\{\"a\":1", "\{\"a\":1,}",
+    "\{a:1}", "\{\"a\" 1}", "\{\"a\":1 \"b\":2}", "1 2", "[] []", "é", "@", "日本", "]", "}"]
+for each s in good:
+    v = json.parse(s)
+    print v
+    print type_of(v)
+    print json.stringify(v)
+end
+for each s in bad:
+    try: print json.parse(s)
+    catch e: print "{s} -> {e}" end
+end
+deep = ""
+i = 0
+while i < 70:
+    deep = "[" + deep + "]"
+    if i > 60:
+        try:
+            v = json.parse(deep)
+            print json.stringify(v)
+            print json.stringify([v])
+        catch e: print e end
+    end
+    i += 1
+end
+model P:
+    x = 1.5
+    y = "q"
+end
+when f(a): return a end
+data = {ints: [1, 2, 3], floats: [1.0, 0.1, num("1e21"), num("1e-7")], oks: [true, false], texts: ["a", "\"q\"", "tab\t"], no: none, p: P(2, [P()]), deep: {a: {b: {c: []}}}}
+print json.stringify(data)
+print json.stringify(P())
+for each v in [f, P, json, num("inf"), num("nan"), len, [1, f], {a: f}]:
+    try: print json.stringify(v)
+    catch e: print e end
+end
+c = [1]
+c.add(c)
+m = {a: 1}
+m.b = [m]
+p = P()
+p.x = p
+for each v in [c, m, p]:
+    try: print json.stringify(v)
+    catch e: print e end
+end
+all = ""
+i = 1
+while i < 128:
+    all = all + bit.chr(i)
+    i += 1
+end
+print json.stringify(all)
+print json.parse(json.stringify(all)) == all
+print json.stringify([1, "x", {k: all.slice(0, 40)}])

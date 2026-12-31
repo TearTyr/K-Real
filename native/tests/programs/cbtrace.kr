@@ -1,0 +1,14 @@
+when f(q): return 1 % (q - q) end
+when go(xs): return xs.map(f) end
+when deep(n):
+    return [n].map(when(x):
+        try: return [x].map(f)
+        catch e: print e end
+        show x
+        if x == 0: return go([1]) end
+        return deep(x - 1)
+    end)
+end
+try: print go([1])
+catch e: print e end
+deep(3)

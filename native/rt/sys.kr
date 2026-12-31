@@ -1,0 +1,592 @@
+# The outside world: random numbers, clocks, arguments, input and files.
+use raw
+
+# --- random numbers: the same series as the VM's ---
+
+const RANDOM = raw.state("random", 8)
+const RANDOM_START = -7046029254386353131
+
+when rt_rand_seed(n):
+    if n == 0: n = RANDOM_START end
+    RANDOM[0] = n
+end
+
+when rt_random():
+    x = RANDOM[0]
+    if x == 0: x = RANDOM_START end
+    x = raw.bxor(x, raw.shr(x, 12))
+    x = raw.bxor(x, raw.shl(x, 25))
+    x = raw.bxor(x, raw.shr(x, 27))
+    RANDOM[0] = x
+    return x * 2685821657736338717
+end
+
+when rt_rand_float():
+    return raw.fmul(raw.itof(raw.shr(rt_random(), 11)), 0.00000000000000011102230246251565)
+end
+
+when rt_rand_int(low, high, line):
+    if low > high: rt_raise(raw.text("random.int requires min <= max"), line) end
+    span = high - low + 1
+    x = rt_random()
+    if span == 0: return low + x end
+    if span > 0:
+        x -= raw.shr(x, 1) / span * 2 * span
+        while not raw.ult(x, span): x -= span end
+    elseif not raw.ult(x, span):
+        x -= span
+    end
+    return low + x
+end
+
+# --- clocks ---
+
+when rt_time_ms():
+    return raw.fdiv(raw.itof(rt_clock(0)), 1000000.0)
+end
+
+when rt_mono_ms():
+    return raw.fdiv(raw.itof(rt_clock(1) - T_START[0]), 1000000.0)
+end
+
+# --- text from outside ---
+
+# Bytes of the character at p if it is right UTF-8; else 0 minus how many bytes to
+# replace by one sign.
+when rt_utf8_size(p, stop):
+    c = raw.load8(p, 0)
+    if c < 128: return 1 end
+    if c < 194 or c > 244: return -1 end
+    if p + 1 >= stop: return -1 end
+    b = raw.load8(p, 1)
+    if raw.band(b, 192) != 128: return -1 end
+    if c < 224: return 2 end
+    if c == 224 and b < 160 or c == 237 and b > 159 or c == 240 and b < 144 or c == 244 and b > 143: return -1 end
+    if p + 2 >= stop: return -2 end
+    if raw.band(raw.load8(p, 2), 192) != 128: return -2 end
+    if c < 240: return 3 end
+    if p + 3 >= stop: return -3 end
+    if raw.band(raw.load8(p, 3), 192) != 128: return -3 end
+    return 4
+end
+
+# 1 if the bytes from p to stop are right UTF-8.
+when rt_is_utf8(p, stop):
+    while p < stop:
+        if p + 8 <= stop and raw.band(p[0], TOPS) == 0:
+            p += 8
+        else:
+            n = rt_utf8_size(p, stop)
+            if n < 0: return 0 end
+            p += n
+        end
+    end
+    return 1
+end
+
+# The bytes up to a 0 byte as a text; what is not UTF-8 becomes a sign for it.
+when rt_text_c(p):
+    n = 0
+    while raw.loadx8(p, n) != 0: n += 1 end
+    stop = p + n
+    rt_sb_begin()
+    while p < stop:
+        n = rt_utf8_size(p, stop)
+        if n > 0:
+            rt_sb_bytes(p, n)
+        else:
+            rt_sb_char(65533)
+            n = 0 - n
+        end
+        p += n
+    end
+    return rt_sb_end()
+end
+
+when rt_args():
+    n = raw.load(ARGS[0], 0)
+    r = rt_list_new(PTR, n)
+    i = 1
+    while i < n:
+        rt_list_push(r, rt_text_c(raw.loadx(ARGS[0], i + 1)))
+        i += 1
+    end
+    return r
+end
+
+when rt_env(key, line):
+    if key[1] == 0: rt_raise(raw.text("sys.env key cannot be empty"), line) end
+    if raw.band(INFO[0][INFO_FLAGS], 2) == 0:
+        rt_raise(raw.text("Environment access disabled — pass --allow-env to enable sys.env"), line)
+    end
+    # the variables stand after the arguments and a 0
+    at = ARGS[0] + 8 * raw.load(ARGS[0], 0) + 16
+    n = key[1]
+    while at[0] != 0:
+        p = at[0]
+        i = 0
+        while i < n and raw.loadx8(p, i) == raw.loadx8(key[4], i) and raw.loadx8(p, i) != 0: i += 1 end
+        if i == n:
+            if raw.loadx8(p, n) == 61:
+                p += n + 1
+                n = 0
+                while raw.loadx8(p, n) != 0: n += 1 end
+                if rt_is_utf8(p, p + n) == 0: rt_raise("Environment variable '{key}' is not valid UTF-8", line) end
+                return rt_bytes_text(p, n)
+            end
+        end
+        at += 8
+    end
+    return T_NONE
+end
+
+when rt_bytes_text(p, n):
+    r = rt_text_new(n)
+    raw.copy(r + 48, p, n)
+    return r
+end
+
+# --- input ---
+
+const IN = raw.state("in", 8192)
+const IN_AT = raw.state("in at", 16)        # next byte, bytes there
+const IN_MAX = 65536                        # longest line
+
+when rt_input(prompt, line):
+    if prompt != T_UNSET: rt_write(prompt) end
+    return rt_read_line(line)
+end
+
+when rt_read_line(line):
+    rt_flush()
+    rt_sb_begin()
+    size = 0
+    while size < IN_MAX:
+        if IN_AT[0] == IN_AT[1]:
+            n = rt_read_fd(0, IN, 8192)
+            if n < 0: rt_raise(rt_os_error(raw.text("Failed to read stdin"), 0, n), line) end
+            if n == 0: break end
+            IN_AT[0] = 0
+            IN_AT[1] = n
+        end
+        from = IN_AT[0]
+        at = from
+        stop = IN_AT[1]
+        if stop - from > IN_MAX - size: stop = from + IN_MAX - size end
+        c = 0
+        while at < stop and c != 10:
+            c = raw.loadx8(IN, at)
+            at += 1
+        end
+        rt_sb_bytes(IN + from, at - from)
+        size += at - from
+        IN_AT[0] = at
+        if c == 10: break end
+    end
+    if size == 0: return T_NONE end
+    b = ROOTS[ROOT_SB]
+    if rt_is_utf8(b + 16, b + 16 + size) == 0:
+        rt_raise(raw.text("Failed to read stdin: stream did not contain valid UTF-8"), line)
+    end
+    while size > 0 and (raw.loadx8(b, size, 15) == 10 or raw.loadx8(b, size, 15) == 13): size -= 1 end
+    b[1] = size
+    return rt_sb_end()
+end
+
+when rt_read_fd(fd, p, n):
+    while true:
+        if raw.arch() == 0:
+            r = raw.syscall(0, fd, p, n)
+        else:
+            r = raw.syscall(63, fd, p, n)
+        end
+        if r != -4: return r end        # interrupted: again
+    end
+end
+
+# --- files ---
+
+const PATH = raw.state("path", 4352)        # a path with a 0 at its end
+const STAT = raw.state("stat", 256)
+const FILE_MAX = 16777216
+const READ_FLAGS = 524288                   # all with "close on exec"
+const WRITE_FLAGS = 524865                  # write only, make it, empty it
+const APPEND_FLAGS = 525377                 # write only, make it, at the end
+
+# "before 'path': message (os error N)" for the result -N of a system call.
+when rt_os_error(before, path, n):
+    n = 0 - n
+    rt_sb_begin()
+    rt_sb_text(before)
+    if path != 0:
+        rt_sb_text(raw.text(" '"))
+        rt_sb_text(path)
+        rt_sb_text(raw.text("'"))
+    end
+    rt_sb_text(raw.text(": "))
+    if n == 1000:
+        rt_sb_text(raw.text("file name contained an unexpected NUL byte"))
+        return rt_sb_end()
+    end
+    p = raw.text("Operation not permitted|No such file or directory|No such process|Interrupted system call|Input/output error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Resource temporarily unavailable|Cannot allocate memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Invalid cross-device link|No such device|Not a directory|Is a directory|Invalid argument|Too many open files in system|Too many open files|Inappropriate ioctl for device|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Numerical argument out of domain|Numerical result out of range|Resource deadlock avoided|File name too long|No locks available|Function not implemented|Directory not empty|Too many levels of symbolic links|") + 48
+    if n <= 40:
+        i = n
+        while i > 1:
+            while raw.load8(p, 0) != 124: p += 1 end
+            p += 1
+            i -= 1
+        end
+        while raw.load8(p, 0) != 124:
+            rt_sb_byte(raw.load8(p, 0))
+            p += 1
+        end
+    elseif n == 116:
+        rt_sb_text(raw.text("Stale file handle"))
+    elseif n == 122:
+        rt_sb_text(raw.text("Disk quota exceeded"))
+    else:
+        rt_sb_text(raw.text("Unknown error "))
+        rt_sb_int(n)
+    end
+    rt_sb_text(raw.text(" (os error "))
+    rt_sb_int(n)
+    rt_sb_byte(41)
+    return rt_sb_end()
+end
+
+# Checks a path and that files are allowed; copies the path to PATH.
+# The result is 0, or an error number for paths no file can have.
+when rt_path(name, t, line):
+    if t[1] == 0: rt_raise("'{name}' path cannot be empty", line) end
+    if raw.band(INFO[0][INFO_FLAGS], 1) == 0:
+        rt_raise(raw.text("File access disabled — pass --allow-fs to enable sys.fs"), line)
+    end
+    n = t[1]
+    i = 0
+    while i < n:
+        if raw.loadx8(t[4], i) == 0: return -1000 end
+        i += 1
+    end
+    if n > 4300: return -36 end
+    raw.copy(PATH, t[4], n)
+    raw.storex8(PATH, n, 0)
+    return 0
+end
+
+when rt_open(flags):
+    while true:
+        if raw.arch() == 0:
+            r = raw.syscall(257, -100, PATH, flags, 438)
+        else:
+            r = raw.syscall(56, -100, PATH, flags, 438)
+        end
+        if r != -4: return r end
+    end
+end
+
+when rt_close(fd):
+    if raw.arch() == 0: return raw.syscall(3, fd) end
+    return raw.syscall(57, fd)
+end
+
+# What there is at PATH, into STAT. 0 or an error.
+when rt_stat():
+    if raw.arch() == 0: return raw.syscall(262, -100, PATH, STAT, 0) end
+    return raw.syscall(79, -100, PATH, STAT, 0)
+end
+
+when rt_stat_size():
+    return STAT[6]
+end
+
+when rt_stat_is_dir():
+    mode = STAT[3]
+    if raw.arch() == 1: mode = STAT[2] end
+    return raw.band(mode, 61440) == 16384
+end
+
+# Reads the file into the builder.
+when rt_read_file(t, line):
+    fd = rt_open(READ_FLAGS)
+    if fd < 0: rt_raise(rt_os_error(raw.text("Cannot open"), t, fd), line) end
+    size = 0
+    if raw.arch() == 0:
+        n = raw.syscall(5, fd, STAT)
+    else:
+        n = raw.syscall(80, fd, STAT)
+    end
+    if n == 0: size = rt_stat_size() end
+    n = 1
+    rt_sb_begin()
+    at = 0
+    if size > FILE_MAX: at = FILE_MAX + 1 end
+    while at <= FILE_MAX:
+        if size <= at: size = at + 65536 end
+        b = rt_sb_need(size + 1 - at)
+        n = rt_read_fd(fd, b + 16 + at, size + 1 - at)
+        if n <= 0: break end
+        at += n
+        b[1] = at
+    end
+    rt_close(fd)
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot read"), t, n), line) end
+    if at > FILE_MAX: rt_raise("File '{t}' exceeds 16 MiB read limit", line) end
+    return at
+end
+
+when rt_read_path(name, t, line):
+    n = rt_path(name, t, line)
+    if n != 0: rt_raise(rt_os_error(raw.text("Cannot open"), t, n), line) end
+    return rt_read_file(t, line)
+end
+
+when rt_check_utf8(t, n, line):
+    b = ROOTS[ROOT_SB]
+    if rt_is_utf8(b + 16, b + 16 + n) == 0: rt_raise("File '{t}' is not valid UTF-8 text", line) end
+end
+
+when rt_fs_read(t, line):
+    n = rt_read_path(raw.text("fs.read"), t, line)
+    rt_check_utf8(t, n, line)
+    return rt_sb_end()
+end
+
+when rt_fs_read_bytes(t, line):
+    n = rt_read_path(raw.text("fs.read_bytes"), t, line)
+    r = rt_list_new(INT, n)
+    p = ROOTS[ROOT_SB] + 16
+    to = r[3]
+    i = 0
+    while i < n:
+        to[i] = raw.loadx8(p, i)
+        i += 1
+    end
+    r[1] = n
+    return r
+end
+
+when rt_fs_read_lines(t, line):
+    n = rt_read_path(raw.text("fs.read_lines"), t, line)
+    rt_check_utf8(t, n, line)
+    all = rt_sb_end()
+    r = rt_list_new(PTR, 8)
+    p = all[4]
+    stop = p + n
+    while p < stop:
+        q = rt_find(p, stop, raw.text("\n") + 48, 1)
+        next = q + 1
+        if q == 0:
+            q = stop
+            next = stop
+        elseif q > p:
+            if raw.load8(q - 1, 0) == 13: q -= 1 end
+        end
+        rt_list_push(r, rt_text_piece(all, p - all[4], q - all[4]))
+        p = next
+    end
+    return r
+end
+
+# Writes n bytes at p to PATH and closes it. 0 or an error.
+when rt_write_file(flags, p, n):
+    fd = rt_open(flags)
+    if fd < 0: return fd end
+    r = rt_write_rest(fd, p, n)
+    rt_close(fd)
+    return r
+end
+
+when rt_write_rest(fd, p, n):
+    while n > 0:
+        r = rt_write_fd(fd, p, n)
+        if r < 0:
+            if r != -4: return r end
+        else:
+            p += r
+            n -= r
+        end
+    end
+    return 0
+end
+
+when rt_write_path(n, t, p, size, line):
+    if size > FILE_MAX: rt_raise(raw.text("Write payload exceeds 16 MiB limit"), line) end
+    if n == 0: n = rt_write_file(WRITE_FLAGS, p, size) end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot write"), t, n), line) end
+end
+
+when rt_fs_write(t, data, line):
+    n = rt_path(raw.text("fs.write"), t, line)
+    rt_write_path(n, t, data[4], data[1], line)
+    raw.keep(data)
+end
+
+when rt_fs_write_bytes(t, list, line):
+    if t[1] == 0: rt_path(raw.text("fs.write_bytes"), t, line) end
+    good = rt_kind(list) == K_LIST
+    if good:
+        n = list[1]
+        kind = raw.band(raw.shr(list[0], 8), 255)
+        rt_sb_begin()
+        b = rt_sb_need(n + 1)
+        i = 0
+        while i < n:
+            v = raw.loadx(list[3], i)
+            if kind != INT:
+                if raw.band(v, 1) == 0 or kind != ANY: break end
+                v = raw.sar(v, 1)
+            end
+            if raw.ult(255, v): break end
+            raw.storex8(b, i, 16, v)
+            i += 1
+        end
+        good = i == n
+    end
+    if good == 0: rt_raise(raw.text("fs.write_bytes needs a list of ints from 0 to 255"), line) end
+    e = rt_path(raw.text("fs.write_bytes"), t, line)
+    rt_write_path(e, t, ROOTS[ROOT_SB] + 16, n, line)
+end
+
+when rt_fs_append(t, data, line):
+    n = rt_path(raw.text("fs.append"), t, line)
+    if data[1] > FILE_MAX: rt_raise(raw.text("Append payload exceeds 16 MiB limit"), line) end
+    if n == 0:
+        size = 0
+        if rt_stat() == 0: size = rt_stat_size() end
+        if size + data[1] > FILE_MAX: rt_raise("Appending to '{t}' exceeds 16 MiB limit", line) end
+        n = rt_open(APPEND_FLAGS)
+    end
+    if n < 0:
+        n = 0 - n
+        e = rt_os_error(raw.text("Cannot open"), t, 0 - n)
+        e = rt_text_replace(e, raw.text("': "), raw.text("' for append: "), line)
+        rt_raise(e, line)
+    end
+    r = rt_write_rest(n, data[4], data[1])
+    raw.keep(data)
+    rt_close(n)
+    if r < 0: rt_raise(rt_os_error(raw.text("Cannot append to"), t, r), line) end
+end
+
+when rt_fs_exists(t, line):
+    if rt_path(raw.text("fs.exists"), t, line) != 0: return 0 end
+    return rt_stat() == 0
+end
+
+when rt_fs_is_dir(t, line):
+    if rt_path(raw.text("fs.is_dir"), t, line) != 0: return 0 end
+    if rt_stat() != 0: return 0 end
+    return rt_stat_is_dir()
+end
+
+when rt_fs_size(t, line):
+    n = rt_path(raw.text("fs.size"), t, line)
+    if n == 0: n = rt_stat() end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot stat"), t, n), line) end
+    return rt_stat_size()
+end
+
+when rt_mkdir():
+    if raw.arch() == 0: return raw.syscall(258, -100, PATH, 511) end
+    return raw.syscall(34, -100, PATH, 511)
+end
+
+# Makes the directory of the first n bytes of PATH, and those it is in.
+when rt_make_dirs(n):
+    c = raw.loadx8(PATH, n)
+    raw.storex8(PATH, n, 0)
+    r = rt_mkdir()
+    if r == -2:
+        # the part before the last name
+        up = n
+        while up > 0 and raw.loadx8(PATH, up, -1) == 47: up -= 1 end
+        while up > 0 and raw.loadx8(PATH, up, -1) != 47: up -= 1 end
+        while up > 1 and raw.loadx8(PATH, up, -1) == 47: up -= 1 end
+        if up > 0:
+            r = rt_make_dirs(up)
+            if r == 0: r = rt_mkdir() end
+        end
+    end
+    if r < 0:
+        if rt_stat() == 0:
+            if rt_stat_is_dir(): r = 0 end
+        end
+    end
+    raw.storex8(PATH, n, c)
+    return r
+end
+
+when rt_fs_mkdir(t, line):
+    n = rt_path(raw.text("fs.mkdir"), t, line)
+    if n == 0: n = rt_make_dirs(t[1]) end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot create directory"), t, n), line) end
+end
+
+when rt_fs_remove(t, line):
+    n = rt_path(raw.text("fs.remove"), t, line)
+    flag = 0
+    if n == 0:
+        if rt_stat() == 0:
+            if rt_stat_is_dir(): flag = 512 end
+        end
+        if raw.arch() == 0:
+            n = raw.syscall(263, -100, PATH, flag)
+        else:
+            n = raw.syscall(35, -100, PATH, flag)
+        end
+    end
+    if n < 0:
+        if flag: rt_raise(rt_os_error(raw.text("Cannot remove directory"), t, n), line) end
+        rt_raise(rt_os_error(raw.text("Cannot remove"), t, n), line)
+    end
+end
+
+when rt_fs_list_dir(t, line):
+    n = rt_path(raw.text("fs.list_dir"), t, line)
+    if n == 0:
+        # only a directory will do; the flag for that is not the same everywhere
+        if raw.arch() == 0:
+            n = rt_open(READ_FLAGS + 65536)
+        else:
+            n = rt_open(READ_FLAGS + 16384)
+        end
+    end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot list directory"), t, n), line) end
+    fd = n
+    r = rt_list_new(PTR, 8)
+    block = rt_alloc(8208, K_BUF)
+    block[1] = 8192
+    b = block + 16
+    while true:
+        if raw.arch() == 0:
+            n = raw.syscall(217, fd, b, 8192)
+        else:
+            n = raw.syscall(61, fd, b, 8192)
+        end
+        if n <= 0: break end
+        p = b
+        stop = b + n
+        while p < stop:
+            # "." and ".." do not count
+            name = p + 19
+            c = raw.load8(name, 0)
+            if c == 46:
+                c = raw.load8(name, 1)
+                if c == 46: c = raw.load8(name, 2) end
+            end
+            if c != 0:
+                if r[1] >= 10000:
+                    rt_close(fd)
+                    rt_raise("Directory '{t}' exceeds 10000 entry limit", line)
+                end
+                rt_list_push(r, rt_text_c(name))
+            end
+            p += raw.load8(p, 16) + 256 * raw.load8(p, 17)
+        end
+        raw.keep(block)
+    end
+    rt_close(fd)
+    if n < 0: rt_raise(rt_os_error(raw.text("Directory read error"), 0, n), line) end
+    rt_list_sort(r, line)
+    return r
+end

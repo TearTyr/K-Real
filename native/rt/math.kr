@@ -65,7 +65,8 @@ when rt_series2(t, step, n, xh, xl, minus):
 end
 
 # The float h:l / 2^128 * 2^e, times -1 if `minus`. `off` is how far h may be off;
-# if that matters, UNSURE is set. For the last try `off` is 0.
+# if that matters, UNSURE is set. For the last try `off` is 0, or below 0 for a result
+# that may lie exactly between two floats: then l may be off by -off * 2^21.
 when rt_round(h, l, e, minus, off):
     if h >= 0:
         # one more bit
@@ -87,13 +88,14 @@ when rt_round(h, l, e, minus, off):
         rest = raw.shl(h, 64 - cut) + raw.shr(l, cut)
     end
     from_half = rest - MIN_INT
-    if off != 0:
+    if off > 0:
         if raw.shr(off, cut - 1) != 0: UNSURE[0] = 1 end
         off = raw.shl(off, 64 - cut)
         if from_half <= off and from_half >= 0 - off: UNSURE[0] = 1 end
-    elseif raw.shr(from_half + raw.shr(16777216, cut - 11) + 1, 1) <= raw.shr(16777216, cut - 11):
-        # exactly between two floats: the even one
-        from_half = raw.band(q, 1) - 1
+    elseif off < 0:
+        # the last bits are noise; so close to one half means one half
+        off = raw.shr(raw.shl(0 - off, 21), cut)
+        if from_half >= -1 - off and from_half <= off: from_half = raw.band(q, 1) - 1 end
     end
     if from_half >= 0: q += 1 end
     if cut == 11: q += raw.shl(e + 1022, 52) end
@@ -123,7 +125,7 @@ when rt_exp2(n, fh, fl, minus, off, exact):
     h = rt_mul2(h, l, t[0], t[1])
     l = LO[0] + t[1]
     h += t[0] + raw.ult(l, t[1])
-    return rt_round(h, l, n + 1, minus, 0)
+    return rt_round(h, l, n + 1, minus, off)
 end
 
 # 2^z for z = h:l / 2^128 * 2^e, times -1 if `down`.
@@ -356,7 +358,7 @@ when rt_pow_try(a, y, b, minus, exact):
     end
     m = raw.shl(raw.bor(m, F_BITS + 1), 11)
     h = rt_mul2(LOG[1], LOG[2], m, 0)
-    return rt_exp2_of(h, LO[0], e + LOG[3], raw.bxor(LOG[0], y < 0), minus, 3 * (1 - exact), exact)
+    return rt_exp2_of(h, LO[0], e + LOG[3], raw.bxor(LOG[0], y < 0), minus, raw.select(exact, -1, 3), exact)
 end
 
 # int ^ int. A negative or very large exponent gives a float.

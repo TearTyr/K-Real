@@ -7,7 +7,9 @@ const JOIN_MAX = 16777216
 const COUNTS = raw.state("sort counts", 2048)
 const MIN_WORD = -9223372036854775808
 
-when rt_list_kind(l): return raw.band(raw.shr(l[0], 8), 255) end
+when rt_list_kind(l):
+    return raw.band(raw.shr(l[0], 8), 255)
+end
 
 when rt_list_new(kind, n):
     l = rt_alloc(32, K_LIST + raw.shl(kind, 8))

@@ -2,8 +2,14 @@
 
 `native/` turns K-Real programs into standalone executables. It is written in
 K-Real and uses no outside tool: no Clang, C compiler, assembler, linker or C
-library. The only thing it needs to run is `kreal`, and later not even that,
-because it can compile itself.
+library. It needs `kreal` once, to compile itself. After that it runs on its own:
+
+```bash
+kreal run --allow-fs native/build.kr -- native/build.kr -o kn --allow-fs
+chmod +x kn && ./kn app.kr -o app
+```
+
+Without that step, `kreal` can run it directly:
 
 ```bash
 kreal run --allow-fs native/build.kr -- app.kr -o app
@@ -227,16 +233,17 @@ Only runtime functions that a program reaches are compiled into it.
 | IR, text form, checker | works (`kreal test native/ir.kr`) |
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
-| `json`, `sys`, `sys.fs`, `random`, `path` | being built; refused for now |
+| `json`, `sys`, `sys.fs`, `random` | work |
+| `path`, `py`, `dom` | refused for now |
 | Optimizer | not started |
-| Compiling itself | not started |
+| Compiling itself | works on x86-64: the result compiles itself again to the same 1.9 MB file, byte for byte |
 
 ```bash
 python3 native/tests/native.py --kreal target/release/kreal             # programs in native/tests/programs
 python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # random programs
 ```
 
-23 of the 25 programs in `benchmarks/suite` build and match the VM on both machines. The other two need `json`.
+All 25 programs in `benchmarks/suite` build and match the VM.
 
 `math` functions such as `sin` and `exp` round correctly. The VM uses the system's math library, which is off in the last digit for about 1 in 1,000 inputs, so that digit can differ.
 
@@ -260,4 +267,4 @@ python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # ra
 | `map_ops` 1,000,000 | 116.2 | 54.9 | 43.5 | 53.9 |
 | **Mean speed against the VM** | 1x | 12x | 14x | 12x |
 
-A "hello" program is 8 KB (Blood 82.6 KB, C 14.5 KB). Building takes about 0.3 s, because the compiler itself still runs on the VM and compiles its runtime each time. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.
+A "hello" program is 8 KB (Blood 82.6 KB, C 14.5 KB). Run on the VM, the compiler builds small programs in about 0.3 s; compiled by itself it builds `fib` in 0.009 s and its own source in 2.5 s instead of 17 s. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.

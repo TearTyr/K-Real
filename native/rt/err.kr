@@ -3,7 +3,7 @@ use raw
 
 const ERR = raw.state("error", 16)          # text and line of the error on its way
 const SKIP = raw.state("skip frame", 8)     # 1: the innermost function is not in the trace
-const CALLBACKS = raw.state("callbacks", 328)  # how many are active, then their stack pointers
+const CALLBACKS = raw.state("callbacks", 328)  # how many are active, then where each keeps its return address
 
 when rt_raise(t, line):
     rec = HANDLER[0]
@@ -47,7 +47,7 @@ end
 when rt_cb_enter(line):
     n = CALLBACKS[0]
     if n >= 40: rt_raise(raw.text("Maximum callback depth (40) exceeded"), line) end
-    CALLBACKS[n + 1] = raw.savedsp()
+    CALLBACKS[n + 1] = raw.retslot()      # the function that is called uses the same word
     CALLBACKS[0] = n + 1
 end
 
@@ -147,8 +147,8 @@ when rt_die(t, line):
     end
     # the calls that led there, at most 20 of them
     a = raw.retslot()
-    total = rt_count_frames(a)
     skip = SKIP[0]
+    total = rt_count_frames(a)
     total -= skip
     i = 0
     while true:

@@ -9,6 +9,7 @@ compiler refuses is listed with the reason; --strict counts it as a failure.
 """
 import argparse
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -16,10 +17,12 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+# Real hardware when this is an ARM64 machine.
+EMULATOR = {} if platform.machine() in ("aarch64", "arm64") else {"arm64": ["qemu-aarch64"]}
 
 
-def run(cmd):
-    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=300, cwd=ROOT)
+def run(cmd, given=b""):
+    p = subprocess.run(cmd, input=given, capture_output=True, timeout=300, cwd=ROOT)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -27,15 +30,19 @@ def check(kreal, target, path, out, options=()):
     """'same', 'refused: reason' or what differs."""
     if os.path.exists(out):
         os.remove(out)
-    code, _, err = run([kreal, "run", "--allow-fs", "native/build.kr", "--", path, "-o", out, "--target", target, *options])
+    # "# needs: --allow-fs" in a program gives it permissions; what FILE.in holds is its input
+    first = open(path, encoding="utf-8").read().split("# needs: ")
+    allow = first[1].split("\n")[0].split() if len(first) > 1 else []
+    given = open(path + ".in", "rb").read() if os.path.exists(path + ".in") else b""
+    code, _, err = run([kreal, "run", "--allow-fs", "native/build.kr", "--", path, "-o", out, "--target", target, *options, *allow])
     if code != 0 or not os.path.exists(out):
         text = err.decode(errors="replace").strip()
         ok = text.startswith("native: ") and "internal error" not in text
         kind = "refused" if ok else "COMPILER ERROR"
         return kind + ": " + text[:300]
     os.chmod(out, 0o755)
-    vm = run([kreal, "run", path])
-    native = run((["qemu-aarch64"] if target == "arm64" else []) + [out])
+    vm = run([kreal, "run", *allow, path], given)
+    native = run(EMULATOR.get(target, []) + [out], given)
     # `show` prints the time since the start
     vm, native = ([re.sub(rb"(?m)^\[\d+\.\d{3}ms\]", b"[time]", x) if type(x) is bytes else x for x in r] for r in (vm, native))
     names = ["exit code", "output", "error text"]

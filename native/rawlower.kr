@@ -62,6 +62,7 @@ SHARED = {
 model Library:
     funcs = {}       # name -> {fn, prog, file}
     consts = {}      # name -> int, text, {place, bytes} or {table, words}
+    later = {}       # name -> {file, text}: not compiled until a program needs it
 end
 
 when bad(file, line, what):
@@ -77,8 +78,53 @@ when library(files):
     return lib
 end
 
+# As `library`, but each function and constant is compiled when it is first used.
+# The files must be written plainly: `when`, its `end` and `const` in the first column.
+when lazy_library(files):
+    lib = library([])
+    for each f in files:
+        parts = ("\n" + f[1]).split("\nwhen ")
+        put_later(lib, f[0], parts[0])
+        i = 1
+        while i < len(parts):
+            body = parts[i].split("\nend\n")
+            if len(body) != 2: raise "{f[0]}: cannot find the end of 'when {first_name(parts[i])}'" end
+            put_name(lib, f[0], first_name(body[0]), "when {body[0]}\nend\n")
+            put_later(lib, f[0], "\n" + body[1])
+            i += 1
+        end
+    end
+    return lib
+end
+
+when first_name(part): return part.split("(")[0] end
+
+when put_later(lib, file, part):
+    parts = part.split("\nconst ")
+    i = 1
+    while i < len(parts):
+        put_name(lib, file, parts[i].split(" ")[0], "const {parts[i]}\n")
+        i += 1
+    end
+end
+
+when put_name(lib, file, name, source):
+    if lib.later.has(name) or lib.consts.has(name): raise "{file}: '{name}' is defined twice" end
+    lib.later[name] = {file: file, text: source}
+end
+
+# Whether there is a function or constant of this name; it is compiled if need be.
+when find(lib, table, name):
+    if table.has(name): return true end
+    if not lib.later.has(name): return false end
+    if lib.funcs.has(name) or lib.consts.has(name): return false end
+    d = lib.later[name]
+    add_file(lib, "{d.file} ({name})", "use raw\n" + d.text, false, true)
+    return table.has(name)
+end
+
 # `traced`: its functions show up in call traces, as K-Real functions do (tests).
-when add_file(lib, file, source, traced = false):
+when add_file(lib, file, source, traced = false, known = false):
     lexed = lexer.tokenize(source)
     if lexed.error is not none: raise "{file}: {lexed.error}" end
     parsed = parser.parse(lexed.tokens)
@@ -113,15 +159,15 @@ when add_file(lib, file, source, traced = false):
             name = prog.global_names[bx]
             if name == "raw":
                 regs[a] = {raw: true}
-            elseif lib.consts.has(name):
+            elseif find(lib, lib.consts, name):
                 regs[a] = lib.consts[name]
             else:
-                bad(file, line, "unknown constant '{name}' (it may be defined in a later file)")
+                bad(file, line, "unknown constant '{name}' ")
             end
         elseif op == codegen.OP_STORE_G or op == codegen.OP_STORE_CONST_G:
             name = prog.global_names[bx]
             v = regs[a]
-            if lib.consts.has(name) or lib.funcs.has(name): bad(file, line, "'{name}' is defined twice") end
+            if lib.consts.has(name) or lib.funcs.has(name) or lib.later.has(name) and not known: bad(file, line, "'{name}' is defined twice") end
             if type_of(v) == "map" and v.has("fn"):
                 lib.funcs[name] = {fn: prog.funcs[v.fn], prog: prog, file: file, traced: traced}
             elseif op == codegen.OP_STORE_G:
@@ -308,9 +354,9 @@ model Lowering:
     when global_into(dst, name):
         if name == "raw":
             self.mark(dst, S_RAW, name)
-        elseif self.lib.funcs.has(name):
+        elseif find(self.lib, self.lib.funcs, name):
             self.mark(dst, S_FN, name)
-        elseif self.lib.consts.has(name):
+        elseif find(self.lib, self.lib.consts, name):
             v = self.lib.consts[name]
             k = type_of(v)
             if k == "int":
@@ -674,7 +720,7 @@ when declare(lib, m, name):
     if rtsig.known(name):
         return ir.declare(m, name, rtsig.ptypes(name), rtsig.result(name))
     end
-    if not lib.funcs.has(name): raise "the runtime has no function '{name}'" end
+    if not find(lib, lib.funcs, name): raise "the runtime has no function '{name}'" end
     fn = lib.funcs[name].fn
     ret = "i"
     if returns_nothing(fn): ret = "-" end
@@ -698,10 +744,11 @@ when named_data(m, name):
         m.named[name] = d
         if name == "trap_texts":
             i = 0
+            used = {}
+            for each t in m.traps: used[t.kind] = true end
             for each t in rtsig.TRAPS:
-                item = ir.add_text(m, t[1])
                 if i > 0: m.data[d].words.add(0) end
-                m.data[d].relocs.add([i, "d", item])
+                if used.has(t[0]): m.data[d].relocs.add([i, "d", ir.add_text(m, t[1])]) end
                 i += 1
             end
         end
@@ -715,7 +762,7 @@ when add_functions(lib, m, names):
         name = work.pop()
         f = declare(lib, m, name)
         if len(f.blocks) == 0:
-            if not lib.funcs.has(name): raise "the runtime does not have '{name}' yet" end
+            if not find(lib, lib.funcs, name): raise "the runtime does not have '{name}' yet" end
             src = lib.funcs[name]
             if len(src.fn.params) != len(f.ptypes):
                 raise "{src.file}: {name} has {len(src.fn.params)} parameters, native/rtsig.kr says {len(f.ptypes)}"
@@ -728,12 +775,11 @@ when add_functions(lib, m, names):
     end
 end
 
-# The files of the runtime. A constant must stand in an earlier file than a constant
-# made from it; functions may be anywhere.
-RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode"]
+# The files of the runtime. They share one name space; the order does not matter.
+RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode", "json", "sys"]
 
 when read_library(dir):
-    return library(RT_FILES.map(when(n): return ["{dir}/{n}.kr", fs.read("{dir}/{n}.kr")] end))
+    return lazy_library(RT_FILES.map(when(n): return ["{dir}/{n}.kr", fs.read("{dir}/{n}.kr")] end))
 end
 
 # Adds the runtime functions a program needs, with all they reach. Without names:

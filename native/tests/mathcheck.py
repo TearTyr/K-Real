@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 from fractions import Fraction
 
+import native
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = 1400
 ONE = 1 << P
@@ -116,6 +118,8 @@ def want(name, x, y):
     if name == "log":
         return to_float(log_f(x))
     if name == "fpow":
+        if y == int(y) and abs(y) < 60:
+            return to_float(Fraction(x) ** int(y))
         f = to_float(exp_f(log_f(abs(x)) * Fraction(y)))
         return -f if x < 0 and y % 2 == 1 else f
     s, c = sincos(x)
@@ -189,7 +193,7 @@ def main():
         open(ir, "w").write(text)
         subprocess.run(env + ["native/tests/irbuild.kr", "--", a.arch, ir, out], check=True)
         os.chmod(out, 0o755)
-        r = subprocess.run((["qemu-aarch64"] if a.arch == "arm64" else []) + [out], capture_output=True, text=True)
+        r = subprocess.run(native.EMULATOR.get(a.arch, []) + [out], capture_output=True, text=True)
         got = [int(v) for v in r.stdout.split()]
         assert len(got) == len(names) * a.count, r.stderr
     at = bad = 0

@@ -1,0 +1,20 @@
+use random
+use math
+when f(seed):
+    random.seed(seed)
+    i = 0
+    while i < 20:
+        print random.float()
+        print random.int(1, 6)
+        print random.int(-9223372036854775807 - 1, 9223372036854775807)
+        print random.int(-9223372036854775807 - 1, 5)
+        print random.int(0, 9223372036854775807)
+        print random.int(-5000000000000000000, 5000000000000000000)
+        print random.int(7, 7)
+        i += 1
+    end
+end
+print random.int(1, 1000000)
+for each s in [0, 1, -1, 12345]: f(s) end
+try: print random.int(2, 1)
+catch e: print e end

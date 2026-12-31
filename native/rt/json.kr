@@ -1,0 +1,507 @@
+# json.parse and json.stringify.
+use raw
+
+const JS = raw.state("json", 32)             # next byte, end, nesting, line
+const JS_PATH = raw.state("json path", 536)  # lists and maps around the current value
+const JS_DEPTH = 64
+const ROOT_JSON = 6                          # the text that is read
+const ROOT_KEYS = 7                          # keys seen lately, by hash: most come again
+const QUOTES = 2459565876494606882           # '"' in every byte
+const SLASHES = 6655295901103053916          # '\' in every byte
+const SPACES = 2314885530818453536           # ' ' in every byte
+
+when rt_js_fail(t):
+    rt_raise(t, JS[3])
+end
+
+# --- reading ---
+
+when rt_json_parse(t, line):
+    JS[3] = line
+    if t[1] > TEXT_MAX: rt_js_fail(raw.text("JSON input exceeds 16 MiB size limit")) end
+    ROOTS[ROOT_JSON] = t
+    if ROOTS[ROOT_KEYS] == 0: ROOTS[ROOT_KEYS] = rt_words(256) end
+    JS[0] = t[4]
+    JS[1] = t[4] + t[1]
+    JS[2] = 0
+    v = rt_js_value()
+    if rt_js_skip() != -1: rt_js_fail(raw.text("Unexpected trailing data in JSON")) end
+    ROOTS[ROOT_JSON] = 0
+    return v
+end
+
+# Goes past spaces. The byte that comes then, or -1 at the end.
+when rt_js_skip():
+    p = JS[0]
+    stop = JS[1]
+    while p < stop:
+        c = raw.load8(p, 0)
+        if c > 32 or c != 32 and c != 10 and c != 13 and c != 9:
+            JS[0] = p
+            return c
+        end
+        p += 1
+    end
+    JS[0] = p
+    return -1
+end
+
+when rt_js_value():
+    c = rt_js_skip()
+    if c == 34:
+        n = rt_js_text()
+        if n < 0: return rt_sb_end() end
+        return rt_js_piece(JS[0] - 1 - n, n)
+    end
+    if c == 45 or raw.ult(c - 48, 10): return rt_js_number() end
+    if c == 123: return rt_js_map() end
+    if c == 91: return rt_js_list() end
+    if c == 110: return rt_js_word(raw.text("null"), T_NONE) end
+    if c == 116: return rt_js_word(raw.text("true"), T_TRUE) end
+    if c == 102: return rt_js_word(raw.text("false"), T_FALSE) end
+    if c < 0: rt_js_fail(raw.text("Unexpected end of JSON input")) end
+    c = rt_js_char(JS[0])
+    rt_js_fail("Unexpected JSON character '{c}'")
+    return 0
+end
+
+when rt_js_piece(p, n):
+    if n == 1:
+        if raw.load8(p, 0) < 128: return rt_char(raw.load8(p, 0)) end
+    end
+    r = rt_text_new(n)
+    raw.copy(r + 48, p, n)
+    return r
+end
+
+# The character at p as a text.
+when rt_js_char(p):
+    return rt_js_piece(p, rt_char_size(raw.load8(p, 0)))
+end
+
+when rt_js_word(t, v):
+    p = JS[0]
+    if p + t[1] <= JS[1]:
+        if rt_same_bytes(p, t[4], t[1]):
+            JS[0] = p + t[1]
+            return v
+        end
+    end
+    rt_js_fail("Invalid JSON token (expected '{t}')")
+    return 0
+end
+
+# From p on, the first byte that is '"', '\' or a control character; `stop` if none.
+when rt_js_scan(p, stop):
+    while p + 8 <= stop:
+        w = p[0]
+        q = raw.bxor(w, QUOTES)
+        s = raw.bxor(w, SLASHES)
+        m = raw.band(q - ONES, raw.bxor(q, -1))
+        m = raw.bor(m, raw.band(s - ONES, raw.bxor(s, -1)))
+        m = raw.bor(m, raw.band(w - SPACES, raw.bxor(w, -1)))
+        m = raw.band(m, TOPS)
+        if m != 0: return p + raw.shr(raw.ctz(m), 3) end
+        p += 8
+    end
+    while p < stop:
+        c = raw.load8(p, 0)
+        if c == 34 or c == 92 or c < 32: return p end
+        p += 1
+    end
+    return p
+end
+
+# Reads a text. Without escapes: its length, and it ends just before the last byte
+# read. Otherwise -1, and it is in the builder.
+when rt_js_text():
+    from = JS[0] + 1
+    stop = JS[1]
+    p = rt_js_scan(from, stop)
+    if p < stop:
+        if raw.load8(p, 0) == 34:
+            JS[0] = p + 1
+            return p - from
+        end
+    end
+    rt_sb_begin()
+    while true:
+        if p >= stop: rt_js_fail(raw.text("Unterminated JSON string")) end
+        rt_sb_bytes(from, p - from)
+        c = raw.load8(p, 0)
+        if c == 34:
+            JS[0] = p + 1
+            return -1
+        end
+        if c != 92: rt_js_fail(raw.text("Unescaped control character in JSON string")) end
+        p += 1
+        if p >= stop: rt_js_fail(raw.text("Unterminated escape in JSON string")) end
+        c = raw.load8(p, 0)
+        p += 1
+        if c == 117:
+            JS[0] = p
+            rt_sb_char(rt_js_escape())
+            p = JS[0]
+        elseif c == 34 or c == 92 or c == 47:
+            rt_sb_byte(c)
+        elseif c == 110:
+            rt_sb_byte(10)
+        elseif c == 116:
+            rt_sb_byte(9)
+        elseif c == 114:
+            rt_sb_byte(13)
+        elseif c == 98:
+            rt_sb_byte(8)
+        elseif c == 102:
+            rt_sb_byte(12)
+        else:
+            c = rt_js_char(p - 1)
+            rt_js_fail("Invalid JSON escape '\\{c}'")
+        end
+        from = p
+        p = rt_js_scan(from, stop)
+    end
+end
+
+when rt_js_hex():
+    v = 0
+    n = 4
+    while n > 0:
+        p = JS[0]
+        if p >= JS[1]: rt_js_fail(raw.text("Incomplete \\u escape in JSON string")) end
+        c = raw.load8(p, 0)
+        JS[0] = p + 1
+        d = c - 48
+        if raw.ult(9, d):
+            d = raw.bor(c, 32) - 87
+            if d < 10 or d > 15: rt_js_fail(raw.text("Invalid hex digit in JSON \\u escape")) end
+        end
+        v = v * 16 + d
+        n -= 1
+    end
+    return v
+end
+
+when rt_js_next(c):
+    p = JS[0]
+    if p >= JS[1]: return 0 end
+    JS[0] = p + 1
+    return raw.load8(p, 0) == c
+end
+
+when rt_js_escape():
+    c = rt_js_hex()
+    if raw.ult(c - 55296, 1024):
+        good = rt_js_next(92)
+        if good: good = rt_js_next(117) end
+        if good == 0: rt_js_fail(raw.text("Invalid Unicode surrogate in JSON")) end
+        d = rt_js_hex()
+        if not raw.ult(d - 56320, 1024): rt_js_fail(raw.text("Invalid Unicode surrogate pair in JSON")) end
+        return 65536 + raw.shl(c - 55296, 10) + d - 56320
+    end
+    if raw.ult(c - 56320, 1024): rt_js_fail(raw.text("Invalid lone low surrogate in JSON")) end
+    return c
+end
+
+when rt_js_digits(p, stop):
+    while p < stop and raw.ult(raw.load8(p, 0) - 48, 10): p += 1 end
+    return p
+end
+
+when rt_js_number():
+    from = JS[0]
+    stop = JS[1]
+    p = from
+    minus = raw.load8(p, 0) == 45
+    if minus: p += 1 end
+    first = p
+    v = 0
+    while p < stop:
+        c = raw.load8(p, 0) - 48
+        if raw.ult(9, c): break end
+        v = v * 10 + c
+        p += 1
+        if v == 0: break end      # no digits after a leading 0
+    end
+    if p == first: rt_js_fail(raw.text("Invalid JSON number")) end
+    whole = 1
+    digits = p - first
+    if p < stop:
+        c = raw.load8(p, 0)
+        if c == 46:
+            whole = 0
+            first = p + 1
+            p = rt_js_digits(first, stop)
+            if p == first: rt_js_fail(raw.text("Invalid fraction in JSON number")) end
+            c = 0
+            if p < stop: c = raw.load8(p, 0) end
+        end
+        if c == 101 or c == 69:
+            whole = 0
+            first = p + 1
+            if first < stop:
+                c = raw.load8(first, 0)
+                if c == 43 or c == 45: first += 1 end
+            end
+            p = rt_js_digits(first, stop)
+            if p == first: rt_js_fail(raw.text("Invalid exponent in JSON number")) end
+        end
+    end
+    JS[0] = p
+    if whole:
+        if digits > 18:
+            v = rt_read_int(from, p)
+            whole = NUM_OK[0]
+        elseif minus:
+            v = 0 - v
+        end
+        if whole: return rt_box_int(v) end
+    end
+    v = rt_read_float(from, p)
+    if raw.band(v, LOW63) >= 9218868437227405312: rt_js_fail(raw.text("JSON number out of range")) end
+    return rt_box_float(v)
+end
+
+when rt_js_enter():
+    n = JS[2] + 1
+    JS[2] = n
+    JS[0] += 1
+    if n > JS_DEPTH: rt_js_fail(raw.text("JSON nesting exceeds limit (64)")) end
+end
+
+when rt_js_list():
+    rt_js_enter()
+    r = rt_list_new(ANY, 0)
+    c = rt_js_skip()
+    if c == 93:
+        JS[0] += 1
+        JS[2] -= 1
+        return r
+    end
+    while true:
+        rt_list_push(r, rt_js_value())
+        c = rt_js_skip()
+        if c >= 0: JS[0] += 1 end
+        if c == 93: break end
+        if c != 44: rt_js_fail(raw.text("Expected ',' or ']' in JSON array")) end
+    end
+    JS[2] -= 1
+    return r
+end
+
+when rt_js_map():
+    rt_js_enter()
+    r = rt_map_new(0)
+    c = rt_js_skip()
+    if c == 125:
+        JS[0] += 1
+        JS[2] -= 1
+        return r
+    end
+    while true:
+        if rt_js_skip() != 34: rt_js_fail(raw.text("Expected string key in JSON object")) end
+        n = rt_js_text()
+        if n < 0:
+            key = rt_sb_end()
+        else:
+            key = rt_js_key(JS[0] - 1 - n, n)
+        end
+        if rt_js_skip() != 58: rt_js_fail(raw.text("Expected ':' in JSON object")) end
+        JS[0] += 1
+        rt_map_set(r, key, rt_js_value())
+        c = rt_js_skip()
+        if c >= 0: JS[0] += 1 end
+        if c == 125: break end
+        if c != 44: rt_js_fail(raw.text("Expected ',' or '}' in JSON object")) end
+    end
+    JS[2] -= 1
+    return r
+end
+
+# The text of a key; the same object as last time, if it is still there.
+when rt_js_key(p, n):
+    if n > 64: return rt_js_piece(p, n) end
+    h = n
+    if n >= 8:
+        h = raw.bxor(p[0], raw.load(p + n - 8, 0) * 31) + n
+    else:
+        i = 0
+        while i < n:
+            h = h * 257 + raw.loadx8(p, i)
+            i += 1
+        end
+    end
+    at = 2 + raw.shr(h * -7046029254386353131, 56)
+    t = raw.loadx(ROOTS[ROOT_KEYS], at)
+    if t != T_NONE:
+        if t[1] == n:
+            if rt_same_bytes(p, t[4], n): return t end
+        end
+    end
+    t = rt_js_piece(p, n)
+    raw.storex(ROOTS[ROOT_KEYS], at, t)
+    return t
+end
+
+# --- writing ---
+
+when rt_json_text(v, line):
+    JS[2] = 0
+    JS[3] = line
+    rt_sb_begin()
+    rt_js_put(v, ANY)
+    return rt_sb_end()
+end
+
+when rt_js_size():
+    if raw.load(ROOTS[ROOT_SB], 8) > TEXT_MAX: rt_js_fail(raw.text("JSON output exceeds 16 MiB size limit")) end
+end
+
+when rt_js_put(w, kind):
+    depth = JS[2]
+    if depth > JS_DEPTH: rt_js_fail(raw.text("JSON nesting exceeds limit (64)")) end
+    k = kind
+    if k == ANY or k == PTR:
+        k = rt_kind(w)
+        if k == K_LIST:
+            rt_js_mark(w, raw.text("list"))
+            rt_js_put_list(w)
+            JS[2] = depth
+            return
+        end
+        if k == K_MAP or k == K_MODEL:
+            if k == K_MODEL:
+                if rt_is_record(w): k = K_MAP end
+            end
+            if k == K_MAP:
+                rt_js_mark(w, raw.text("map"))
+            else:
+                rt_js_mark(w, raw.text("instance"))
+            end
+            rt_js_put_map(w)
+            JS[2] = depth
+            return
+        end
+        if k == K_INT:
+            w = rt_int(w)
+            k = INT
+        elseif k == K_FLOAT:
+            w = w[1]
+            k = FLOAT
+        elseif k == K_BOOL:
+            w = w == T_TRUE
+            k = BOOL
+        else:
+            k += 100
+        end
+    end
+    if k == INT:
+        rt_sb_int(w)
+    elseif k == FLOAT:
+        if raw.band(w, LOW63) >= 9218868437227405312: rt_js_fail(raw.text("Cannot serialize NaN or Infinity to JSON")) end
+        rt_sb_float_plain(w)
+    elseif k == BOOL:
+        if w:
+            rt_sb_text(raw.text("true"))
+        else:
+            rt_sb_text(raw.text("false"))
+        end
+    elseif k == K_TEXT + 100:
+        rt_js_put_text(w)
+    elseif k == K_NONE + 100:
+        rt_sb_text(raw.text("null"))
+    else:
+        a = rt_type_of(w)
+        rt_js_fail("Cannot serialize {a} to JSON")
+    end
+    rt_js_size()
+end
+
+# Notes that the parts of v come next.
+when rt_js_mark(v, name):
+    n = JS[2]
+    i = 0
+    while i < n:
+        if JS_PATH[i] == v: rt_js_fail("Cannot serialize circular {name} to JSON") end
+        i += 1
+    end
+    JS_PATH[n] = v
+    JS[2] = n + 1
+end
+
+when rt_js_put_list(v):
+    rt_sb_byte(91)
+    rt_js_size()
+    kind = raw.band(raw.shr(v[0], 8), 255)
+    i = 0
+    while i < v[1]:
+        if i > 0: rt_sb_byte(44) end
+        rt_js_put(raw.loadx(v[3], i), kind)
+        i += 1
+    end
+    rt_sb_byte(93)
+    rt_js_size()
+end
+
+when rt_js_put_map(v):
+    rt_sb_byte(123)
+    rt_js_size()
+    n = rt_map_slots(v)
+    info = 0
+    if raw.band(v[0], 255) == K_MODEL: info = rt_model_info(v) end
+    more = 0
+    i = 0
+    while i < n:
+        key = rt_map_key(v, i)
+        if key != 0:
+            if more: rt_sb_byte(44) end
+            more = 1
+            rt_js_put_text(key)
+            rt_sb_byte(58)
+            rt_js_size()
+            if info != 0:
+                rt_js_put(v[1 + i], info[MODEL_FIELDS + 1 + 2 * i])
+            else:
+                rt_js_put(raw.load(v[4] + 16 * i, 8), ANY)
+            end
+        end
+        i += 1
+    end
+    rt_sb_byte(125)
+    rt_js_size()
+end
+
+when rt_js_put_text(t):
+    rt_sb_byte(34)
+    p = t[4]
+    stop = p + t[1]
+    while true:
+        q = rt_js_scan(p, stop)
+        rt_sb_bytes(p, q - p)
+        if q == stop: break end
+        c = raw.load8(q, 0)
+        rt_sb_byte(92)
+        if c == 34 or c == 92:
+            rt_sb_byte(c)
+        elseif c == 10:
+            rt_sb_byte(110)
+        elseif c == 9:
+            rt_sb_byte(116)
+        elseif c == 13:
+            rt_sb_byte(114)
+        elseif c == 8:
+            rt_sb_byte(98)
+        elseif c == 12:
+            rt_sb_byte(102)
+        else:
+            rt_sb_text(raw.text("u00"))
+            rt_sb_byte(48 + raw.shr(c, 4))
+            c = raw.band(c, 15)
+            rt_sb_byte(c + raw.select(c < 10, 48, 87))
+        end
+        p = q + 1
+    end
+    # t is still needed here: its bytes were read until now
+    raw.keep(t)
+    rt_sb_byte(34)
+end
