@@ -118,5 +118,3 @@ it does not cost the programs that never do it.
 
 Two sources could not be loaded from here, and only their descriptions in search results were seen: Microsoft's paper on
 Perceus (counting that is worked out by the compiler) and Serrano's paper on compiling JavaScript ahead of time.
-[kakko](https://github.com/peachey2k2/kakko), which was the first idea for this round, turned out to be a joke and has
-nothing to take over.
