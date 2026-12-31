@@ -1,0 +1,27 @@
+# The most milliseconds that a program of benchmarks/suite may take in CI (tests/speed.kv).
+# About five times what it takes on a PC, at least 5: this finds what became much slower.
+bit_crc32	5
+closures	18
+dispatch_poly	5
+fib	11
+float_math	5
+gc_churn	11
+gc_large_live	5
+json_records	59
+list_ops	17
+log_scan	9
+loop_fn	13
+loop_top	6
+map_churn	19
+map_ops	52
+nbody	6
+ndjson_filter	25
+objects	5
+quicksort	7
+sieve	7
+startup	5
+text_build	20
+text_ops	76
+tickets	7
+trees	20
+upvalue_hot	5
