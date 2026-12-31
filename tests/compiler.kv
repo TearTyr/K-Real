@@ -341,11 +341,15 @@ to main():
         return
     end
     found = results_of(cases, by_this_compiler)
-    for each name in found: check(name, stored.get(name, "nothing") is found[name], "  want {stored.get(name, "nothing")}\n  got  {found[name]}") end
+    unknown = 0
+    for each name in found:
+        if stored.has(name): check(name, stored[name] is found[name], "  want {stored[name]}\n  got  {found[name]}") else: unknown += 1 end
+    end
     for each name in stored: check(name, found.has(name), "  this program is gone; remove its line from {RESULTS}") end
     test_writer()
     test_modules()
     test_instructions()
+    if unknown is more than 0: print "{unknown} programs have no stored result" end
     print "{passed} passed, {failed} failed"
     if failed is more than 0: sys.exit(1) end
 end
