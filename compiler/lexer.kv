@@ -306,7 +306,7 @@ when tokenize(src, line = 1, col = 1):
     return {tokens: out, error: lx.error}
 end
 
-# The same text as `kreal dump --tokens`.
+# The same text as `kravo dump --tokens`.
 when quote(s):
     escaped = s.replace("\\", "\\\\").replace("\"", "\\\"")
     escaped = escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")

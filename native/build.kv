@@ -1,6 +1,6 @@
 # The native compiler: turns a Kravo program into an executable of its own.
 #
-#   kreal run --allow-fs native/build.kv -- app.kv -o app
+#   kravo run --allow-fs native/build.kv -- app.kv -o app
 #
 #   -o FILE            where to write (default: the program's name without .kv)
 #   --target NAME      x64 or arm64 (default: x64, or what this compiler itself runs on)
@@ -15,9 +15,9 @@
 #
 # The command people use is `kravo build` (cli/). This one is what the released
 # compiler builds first, and what the tests use. It compiles itself, and the result
-# needs neither kreal nor any other file:
+# needs no other file:
 #
-#   kreal run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
+#   kravo run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
 
 use sys
 use sys.fs

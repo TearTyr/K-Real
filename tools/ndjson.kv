@@ -1,14 +1,14 @@
 # tools/ndjson.kv — Self-hosted NDJSON / JSON-lines CLI utility (Phase 5).
 # Usage:
-#   kreal run --allow-fs tools/ndjson.kv -- validate <file>
-#   kreal run --allow-fs tools/ndjson.kv -- filter <file> <key>=<value> [--fields a,b] [--out <dest>]
-#   kreal run --allow-fs tools/ndjson.kv -- select <file> <a,b> [--tsv] [--out <dest>]
-#   kreal run --allow-fs tools/ndjson.kv -- stats <file> <key> [--json] [--out <dest>]
-#   kreal run tools/ndjson.kv -- help
+#   kravo run --allow-fs tools/ndjson.kv -- validate <file>
+#   kravo run --allow-fs tools/ndjson.kv -- filter <file> <key>=<value> [--fields a,b] [--out <dest>]
+#   kravo run --allow-fs tools/ndjson.kv -- select <file> <a,b> [--tsv] [--out <dest>]
+#   kravo run --allow-fs tools/ndjson.kv -- stats <file> <key> [--json] [--out <dest>]
+#   kravo run tools/ndjson.kv -- help
 #
 # Built-in tests (in-memory via provide {fs}):
-#   kreal test tools/ndjson.kv
-#   kreal test --mutate tools/ndjson.kv
+#   kravo test tools/ndjson.kv
+#   kravo test --mutate tools/ndjson.kv
 
 use sys
 use sys.fs
@@ -16,7 +16,7 @@ use json
 
 when usage_text():
     lines = [
-        "Usage: kreal run --allow-fs tools/ndjson.kv -- <command> ...",
+        "Usage: kravo run --allow-fs tools/ndjson.kv -- <command> ...",
         "Commands:",
         "  validate <file>                                    Verify every non-empty line is valid JSON",
         "  filter <file> <key>=<value> [--fields a,b] [--out <dest>] Keep matching map records (dot-paths supported)",
@@ -345,7 +345,7 @@ when run_cli(args):
     return none
 end
 
-# Guard top-level execution so `kreal test tools/ndjson.kv` stays clean.
+# Guard top-level execution so `kravo test tools/ndjson.kv` stays clean.
 if len(sys.args()) > 0:
     run_cli(sys.args())
 end
