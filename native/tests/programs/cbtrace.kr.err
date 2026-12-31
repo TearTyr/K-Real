@@ -1,0 +1,15 @@
+exit 1
+RuntimeError at line 1:1 — Modulo by zero
+     1 | when f(q): return 1 % (q - q) end
+       | ^
+  in f (line 1)
+  in go (line 2)
+  in <lambda> (line 8)
+  in deep (line 4)
+  in <lambda> (line 9)
+  in deep (line 4)
+  in <lambda> (line 9)
+  in deep (line 4)
+  in <lambda> (line 9)
+  in deep (line 4)
+  in <script> (line 14)

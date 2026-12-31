@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 1:1 — Cannot apply '+' to int and text
+     1 | when f(a, b): return a + b end
+       | ^
+  in f (line 1)
+  in <script> (line 3)

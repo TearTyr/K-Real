@@ -1,0 +1,5 @@
+Ticket #1 issued to Kai
+[time] [line:17] [depth:1] [map] {id: 1, owner: "Kai", status: "open"}
+Ticket #2 issued to Mira
+[time] [line:17] [depth:1] [map] {id: 2, owner: "Mira", status: "open"}
+Total issued: 2

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 19:1 — Too many arguments for model 'A'
+    19 | print A(1, 2)
+       | ^
+  in <script> (line 19)

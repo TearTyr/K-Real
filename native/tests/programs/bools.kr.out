@@ -1,0 +1,23 @@
+[true, false, true, false, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true]
+34
+[true, false, true]
+[false, false, false, false, false, true, false, false]
+true
+[true, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, false, false, false, true]
+[32, false]
+[true, false]
+[true, false, true, true, false]
+[true, true, true, true, true, true, true, true, true, true]
+[false, true, true]
+true-false
+[true, false, false]
+10
+[true, 1, "a", false]
+[true, [true, false]]
+[1, [1, 2]]
+{a: [true], b: [1]}
+true
+[true, false]
+[[true], [false, true]]
+[false, true, false, false, false]
+[false, true, false]

@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 2:1 — Undefined variable 'countr' (Did you mean 'counter'?)
+     2 | when f(): return countr end
+       | ^
+  in f (line 2)
+  in <script> (line 3)

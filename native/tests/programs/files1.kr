@@ -3,7 +3,7 @@
 use sys
 use sys.fs
 use bit
-dir = "/tmp/kreal-native-test-" + text(sys.args())
+dir = "kreal-native-test-" + text(sys.args())
 when t(f):
     try: print f()
     catch e: print e end
@@ -36,7 +36,7 @@ while i < 500:
     long = long + "0123456789"
     i += 1
 end
-for each p in ["", dir + "/nope", dir + "/nope/x", dir + "/f.txt/x", dir + "/a", dir, nul, long, dir + "/f.txt", "/proc/self/nope", "/etc/shadow/x"]:
+for each p in ["", dir + "/nope", dir + "/nope/x", dir + "/f.txt/x", dir + "/a", dir, nul, long, dir + "/f.txt", "/proc/self/nope", "/dev/null/x"]:
     t(when(): return fs.read(p) end)
     t(when(): return fs.read_lines(p) end)
     t(when(): return fs.read_bytes(p) end)

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 30:1 — Undefined variable 'q' (Did you mean 'f'?)
+    30 | print q
+       | ^
+  in <script> (line 30)

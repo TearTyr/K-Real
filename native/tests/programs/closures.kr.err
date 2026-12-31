@@ -1,0 +1,7 @@
+exit 1
+RuntimeError at line 15:1 — Integer overflow in addition
+    15 | when adder(k): return when(x): return x + k end end
+       | ^
+  in <lambda> (line 15)
+  in apply (line 18)
+  in <script> (line 21)

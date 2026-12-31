@@ -1,0 +1,25 @@
+todo — type 'help' or 'quit'
+todo> Added #1: ship it
+todo> Added #2: write docs
+todo> Added #3: rest
+todo> Finished #2: write docs
+todo> id  done  pri   due                tag   title
+--  ----  ----  -----------------  ----  ----------
+ 1        high  2020-01-15 (late)  work  ship it
+ 2  x     mid                      home  write docs
+ 3        low                            rest
+todo> Renamed #3: rest more
+todo> not_found: No task with id 9
+todo> bad_args: Unknown command 'bogus'. Try 'help'.
+todo> total: 3
+open: 2
+done: 1
+late: 1
+tag home: 1
+tag work: 1
+todo> Cleared 1
+todo> id  done  pri   due                tag   title
+--  ----  ----  -----------------  ----  ---------
+ 1        high  2020-01-15 (late)  work  ship it
+ 3        low                            rest more
+todo> bye

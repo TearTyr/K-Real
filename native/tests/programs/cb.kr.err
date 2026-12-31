@@ -1,0 +1,25 @@
+exit 1
+RuntimeError at line 3:1 — Maximum call depth (10000) exceeded
+     3 |     return down(n - 1) + 1
+       | ^
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  ... 9980 more calls ...
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in down (line 3)
+  in go (line 5)
+  in <script> (line 7)

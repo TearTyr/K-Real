@@ -6,7 +6,7 @@ Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
 The current goal is to remove Rust. Read Part 1 of `docs/PLAN.md`, take the first step that is not done, and do that one only.
 - The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in K-Real.
 - No new syntax or bytecode until Rust is gone. New library functions go into `native/` only.
-- You do not need Cargo: the v0.5.0 release has the compiler (`kn-linux-x86_64`, `kn-linux-arm64`).
+- You do not need Cargo: `bash scripts/get-seed.sh kn` gets the released compiler for this machine (`bootstrap/seed.txt`).
 
 ## Project Overview
 - Zero-dependency Rust 2024 crate implementing the K-Real (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
@@ -59,7 +59,8 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
 - `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kr` — Self-hosted front end.
-- `native/` — Native compiler in K-Real (`docs/NATIVE.md`). It must match the VM or refuse; check with `native/tests/native.py` and `progfuzz.py`.
+- `native/` — Native compiler in K-Real (`docs/NATIVE.md`). It must match the reference or refuse; check with `native/tests/native.py` and `progfuzz.py`.
+- `FILE.kr.out`, `FILE.kr.err` — What the reference prints for `FILE.kr`; `FILE.kr.in` and `FILE.kr.args` are its input and arguments. Only `native.py --save` with the reference writes them. Never save what new code prints.
 - `apps/*.kr`, `apps/lib/ui.kr` — Programs and the UI prototype (`docs/UI.md`), written in K-Real.
 - `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
 

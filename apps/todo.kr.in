@@ -1,0 +1,12 @@
+add "ship it" --due 2020-01-15 --pri high --tag work
+add write docs --tag home
+add rest --pri low
+done 2
+list --all --sort pri
+edit 3 "rest more"
+rm 9
+bogus
+stats
+clear
+list
+quit

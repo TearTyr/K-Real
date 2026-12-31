@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 6:1 — Integer overflow in modulo
+     6 | print a % b
+       | ^
+  in <script> (line 6)

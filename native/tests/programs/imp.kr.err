@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 7:1 — Map has no key 'nothing'
+     7 | print m.nothing
+       | ^
+  in <script> (line 7)

@@ -247,13 +247,19 @@ kreal run --allow-fs native/build.kr -- native/build.kr -o knative --target arm6
 ```
 
 ```bash
-python3 native/tests/native.py --kreal target/release/kreal             # programs in native/tests/programs
+python3 native/tests/native.py --compiler ./kn                           # programs in native/tests/programs
+python3 native/tests/native.py --kreal target/release/kreal --reference   # the same programs on kreal itself
 python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # random programs
 python3 native/tests/snippets.py --kreal target/release/kreal           # the programs inside tests/*.rs
 python3 native/tests/snippets.py --kreal target/release/kreal --random 300  # those of benchmarks/crossfuzz.py and difftest.py
 ```
 
-All 25 programs in `benchmarks/suite` build and match the VM.
+`native.py` compares with files beside each program: `.out` and `.err` hold what the reference printed (`show`'s
+time as `[time]`), `.in` and `.args` its input and arguments. For a new program, `--save` writes them with the
+reference: `bash scripts/get-seed.sh kreal kreal-linux-x86_64`, then `native.py --kreal ./kreal --save FILE.kr`.
+The other scripts make their programs as they go and run them on the VM too.
+
+All programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` build and match the reference.
 
 `math` functions such as `sin` and `exp` round correctly. The VM uses the system's math library, which is off in the last digit for about 1 in 1,000 inputs, so that digit can differ.
 

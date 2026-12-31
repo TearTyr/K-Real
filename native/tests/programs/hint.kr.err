@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 4:1 — Undefined variable 'later'
+     4 |     return later
+       | ^
+  in f (line 4)
+  in <script> (line 6)

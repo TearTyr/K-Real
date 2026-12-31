@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 2:1 — too big
+     2 |     if n > 2: raise "too big" end
+       | ^
+  in f (line 2)
+  in <script> (line 6)

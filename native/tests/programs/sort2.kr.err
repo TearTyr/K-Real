@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 19:1 — sort() requires all numbers or all text
+    19 | [[1], [2]].sort()
+       | ^
+  in <script> (line 19)

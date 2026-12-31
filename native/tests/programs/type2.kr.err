@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 4:1 — Cannot apply subtraction to text and int
+     4 | print x - 1
+       | ^
+  in <script> (line 4)

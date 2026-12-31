@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 36:1 — Model 'P' has no field 'nope'
+    36 | print p.nope otherwise "typo is still an error"
+       | ^
+  in <script> (line 36)

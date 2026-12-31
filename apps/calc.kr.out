@@ -1,0 +1,17 @@
+calc — 'history', 'vars' or 'quit'
+calc> 5
+calc> 19
+calc> 9.0
+calc> math: Division by zero
+calc> syntax: Expected ')'
+calc> name: 'pi' is read-only
+calc> 8.5
+calc> pi = 3.141592653589793
+e = 2.718281828459045
+ans = 8.5
+r = 5
+calc> r = 5 -> 5
+r * 2 + 3 ^ 2 -> 19
+sqrt(16) + max(2, min(9, 5)) -> 9.0
+ans - 0.5 -> 8.5
+calc> 

@@ -1,0 +1,25 @@
+exit 1
+RuntimeError at line 3:1 — Maximum call depth (10000) exceeded
+     3 |     return odd(n - 1)
+       | ^
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  ... 9980 more calls ...
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in odd (line 7)
+  in even (line 3)
+  in <script> (line 11)

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 18:1 — list has no method 'push'
+    18 | ys.push(1)
+       | ^
+  in <script> (line 18)

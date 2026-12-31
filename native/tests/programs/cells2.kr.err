@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 23:1 — Undefined variable 'max'
+    23 |     return [total, xs, max(total, n)]
+       | ^
+  in h (line 23)
+  in <script> (line 25)

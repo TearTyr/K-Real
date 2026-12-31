@@ -1,0 +1,21 @@
+-1
+-0.0
+0
+1
+1.0
+1.5
+2
+2.0
+3
+9007199254740992.0
+9007199254740993
+9223372036854775807
+9223372036854775808.0
+[-1, -0.0, 0, 1, 1.0, 1.5, 2, 2.0, 3, 9007199254740992.0, 9007199254740993, 9223372036854775807, 9223372036854775808.0]
+["", "Fig", "app", "apple", "apple", "applesauce", "fig", "pear", "zebra", "éa"]
+item number 0,item number 1,item number 10,item number 11,item number 12,item number 13,item number 14,item number 15,item number 16,item number 17,item number 18,item number 19,item number 2,item number 20,item number 21,item number 22,item number 23,item number 25,item number 26,item number 27,item number 28,item number 29,item number 3,item number 30,item number 31,item number 32,item number 33,item number 34,item number 35,item number 36,item number 37,item number 38,item number 39,item number 4,item number 40,item number 41,item number 42,item number 43,item number 44,item number 45,item number 46,item number 47,item number 48,item number 49,item number 5,item number 50,item number 51,item number 52,item number 53,item number 54,item number 55,item number 56,item number 57,item number 58,item number 59,item number 6,item number 60,item number 7,item number 8,item number 9
+1-2.5-a-none-[true]
+
+only
+[line:16] sort() requires all numbers or all text
+[1, "a"]

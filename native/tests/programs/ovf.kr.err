@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 1:1 — Integer overflow in multiplication
+     1 | when f(n): return n * 3037000500 end
+       | ^
+  in f (line 1)
+  in <script> (line 3)

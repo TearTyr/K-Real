@@ -1,0 +1,12 @@
+20
+[time] [line:11] [depth:1] [int] 3
+14
+12297829382473033728.0
+[time] [line:11] [depth:1] [int] 3
+[line:9] Index 7 out of bounds for length 2
+10
+[line:2] Integer overflow in addition
+10
+[4, 6, 8]
+5
+[time] [line:11] [depth:1] [int] 9223372036854775807

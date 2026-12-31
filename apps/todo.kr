@@ -6,6 +6,7 @@
 #   kreal run --allow-fs apps/todo.kr -- stats
 #   kreal run --allow-fs apps/todo.kr -- repl       (interactive)
 # Use --file <path> to pick the data file (default: todo.json).
+# needs: --allow-fs
 
 use sys
 use sys.fs

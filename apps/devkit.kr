@@ -7,6 +7,7 @@
 #   kreal run --allow-fs apps/devkit.kr -- big [dir] [-n N]    largest files
 #   kreal run --allow-fs apps/devkit.kr -- dupes [dir]         files with equal contents
 # Hidden entries, target/ and node_modules/ are skipped.
+# needs: --allow-fs
 
 use sys
 use sys.fs

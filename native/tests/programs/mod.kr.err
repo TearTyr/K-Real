@@ -1,0 +1,6 @@
+exit 1
+RuntimeError at line 1:1 — Modulo by zero
+     1 | when d(a, b): return a % b end
+       | ^
+  in d (line 1)
+  in <script> (line 4)

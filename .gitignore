@@ -1,4 +1,7 @@
 /target
+/kn
+/k1
+/kreal
 /crates/*/target
 __pycache__/
 *.wasm

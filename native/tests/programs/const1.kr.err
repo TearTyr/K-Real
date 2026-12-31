@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 5:1 — Cannot reassign constant 'A'
+     5 | A = 6
+       | ^
+  in <script> (line 5)

@@ -333,7 +333,7 @@ def main():
             with open(path, "w") as f:
                 f.write(src)
             try:
-                r = native.check(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
+                r = native.check_with_vm(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
             except subprocess.TimeoutExpired:
                 r = "slow"
             word = r.split(":")[0].split(" ")[0]

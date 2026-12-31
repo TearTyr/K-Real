@@ -1,0 +1,15 @@
+[line:7] File access disabled — pass --allow-fs to enable sys.fs
+[line:8] 'fs.read' path cannot be empty
+[line:9] File access disabled — pass --allow-fs to enable sys.fs
+[line:10] fs.write_bytes needs a list of ints from 0 to 255
+[line:11] 'fs.write_bytes' path cannot be empty
+[line:12] File access disabled — pass --allow-fs to enable sys.fs
+[line:13] File access disabled — pass --allow-fs to enable sys.fs
+[line:14] File access disabled — pass --allow-fs to enable sys.fs
+[line:15] File access disabled — pass --allow-fs to enable sys.fs
+[line:16] File access disabled — pass --allow-fs to enable sys.fs
+[line:17] File access disabled — pass --allow-fs to enable sys.fs
+[line:18] File access disabled — pass --allow-fs to enable sys.fs
+[line:19] Environment access disabled — pass --allow-env to enable sys.env
+[]
+q none

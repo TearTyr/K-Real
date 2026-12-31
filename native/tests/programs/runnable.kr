@@ -1,6 +1,6 @@
 # needs: --allow-fs
 use sys.fs
-name = "/tmp/kreal-runnable-test"
+name = "kreal-runnable-test"
 fs.write(name, "x")
 print fs.make_runnable(name)
 fs.remove(name)

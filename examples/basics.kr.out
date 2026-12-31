@@ -1,0 +1,9 @@
+Welcome to K-Real v0.5!
+[time] [line:6] [depth:0] [float] 4.0
+[time] [line:17] [depth:0] [instance] Ticket(id: 101, owner: "Kai", status: "done")
+Completed!
+Sum 1..5 = 15
+tick
+tick
+tick
+[time] [line:41] [depth:0] [text] "Caught safely: [line:39] Division by zero"

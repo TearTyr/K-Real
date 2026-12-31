@@ -1,0 +1,9 @@
+[line:1] Modulo by zero
+[line:1] Modulo by zero
+[time] [line:7] [depth:2] [int] 3
+[line:1] Modulo by zero
+[time] [line:7] [depth:4] [int] 2
+[line:1] Modulo by zero
+[time] [line:7] [depth:6] [int] 1
+[line:1] Modulo by zero
+[time] [line:7] [depth:8] [int] 0

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 10:1 — Shift amount must be 0 to 63
+    10 | print bit.shr(1, -1)
+       | ^
+  in <script> (line 10)

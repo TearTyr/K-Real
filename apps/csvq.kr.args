@@ -1,0 +1,7 @@
+show
+-
+--where
+total>=100
+--sort
+total
+--desc

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 41:1 — Cannot pop from empty list
+    41 | print xs.pop()
+       | ^
+  in <script> (line 41)

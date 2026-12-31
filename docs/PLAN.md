@@ -17,15 +17,16 @@ For a new session:
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
-You do not need Rust or Cargo on your machine. Get the compiler from the [v0.5.0 release](https://github.com/TearTyr/K-Real/releases/tag/v0.5.0) (`kn-linux-x86_64`, or `kn-linux-arm64` on a phone):
+You do not need Rust or Cargo on your machine. Get the compiler of the [v0.5.0 release](https://github.com/TearTyr/K-Real/releases/tag/v0.5.0), on a PC or a phone:
 
 ```bash
-chmod +x kn
+bash scripts/get-seed.sh kn               # for this machine; the hash is checked
 ./kn native/build.kr -o k1 --allow-fs     # the compiler, built from this source (5 s)
 ./k1 app.kr -o app && ./app
+python3 native/tests/native.py --compiler ./k1    # programs do what the reference did
 ```
 
-The same release has the Rust-built `kreal`. It is the reference: until a step says otherwise, new code must behave as it does.
+The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kreal-linux-x86_64`). It is the reference: until a step says otherwise, new code must behave as it does. What it prints for the programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` stands beside them in `.out` and `.err` files.
 
 ---
 
@@ -75,7 +76,7 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 - Add `bootstrap/seed.txt`: version, file names and SHA-256 of the two compilers and of the `kreal` reference, copied from the release's `SHA256SUMS.txt`. Add a short script that downloads one and stops if the hash differs.
 - Add a CI job without Rust: download the seed, build the compiler with it twice, compare the two files, run `native/tests/programs`.
 - Save what the reference prints for every program in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` as files. From here on the tests compare with the files.
-- Run `kn` on a phone in Termux once, and write down how it went.
+- Run `kn` on a phone in Termux once, and write down how it went. In Termux: `pkg install git curl python`, then the four commands under [Start here](#start-here), in a folder inside Termux's home (`/sdcard` cannot run programs).
 
 **Done when** the new CI job passes on x86-64 and ARM64.
 

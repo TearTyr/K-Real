@@ -1,0 +1,8 @@
+[line:2] Index -4 out of bounds for length 3
+[line:4] Index 5 out of bounds for length 3
+[line:6] Index 3 out of bounds for length 3
+[line:8] Index 9 out of bounds for length 3
+[line:11] Cannot pop from empty list
+[line:13] range() size limit (1,000,000) exceeded
+0
+0

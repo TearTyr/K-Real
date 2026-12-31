@@ -1,0 +1,5 @@
+[1, "[line:6] a"]
+[line:14] Cannot compare none and int
+1
+[line:23] Cannot compare none and float
+[line:28] Undefined variable 'z' (Did you mean 'f'?)

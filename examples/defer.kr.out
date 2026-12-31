@@ -1,0 +1,10 @@
+open good
+  seen 1
+  seen 2
+close good
+3
+open bad
+  seen 3
+  seen -1
+close bad
+[line:11] negative value -1

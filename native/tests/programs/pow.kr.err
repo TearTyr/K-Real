@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 6:1 — Integer overflow in power
+     6 | print x ^ 64
+       | ^
+  in <script> (line 6)

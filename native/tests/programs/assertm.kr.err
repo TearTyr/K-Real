@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 2:1 — x is wrong
+     2 | assert x == 4, "x is wrong"
+       | ^
+  in <script> (line 2)

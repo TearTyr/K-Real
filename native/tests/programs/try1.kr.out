@@ -1,0 +1,7 @@
+[line:2] too big: 3
+[line:2] too big: 4
+[line:2] too big: 5
+6
+[line:11] Maximum call depth (10000) exceeded
+[line:14] Division by zero
+end

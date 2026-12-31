@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 5:1 — Integer overflow in addition
+     5 | print y + 2
+       | ^
+  in <script> (line 5)

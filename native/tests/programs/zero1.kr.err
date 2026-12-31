@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 14:1 — Undefined variable 'o' (Did you mean 'i'?)
+    14 | print o.n
+       | ^
+  in <script> (line 14)

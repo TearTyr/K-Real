@@ -30,7 +30,7 @@ def main():
             if subprocess.run([kreal, "check", path], capture_output=True).returncode:
                 return "bad program"
             try:
-                return native.check(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
+                return native.check_with_vm(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
             except subprocess.TimeoutExpired:
                 return "too slow"
 

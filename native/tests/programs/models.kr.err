@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 28:1 — Model 'Point' has no field 'z'
+    28 | print p.z
+       | ^
+  in <script> (line 28)

@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 2:1 — repeat count cannot be negative
+     2 | repeat n times: print 1 end
+       | ^
+  in <script> (line 2)

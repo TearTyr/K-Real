@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 3:1 — Assertion failed
+     3 | assert x == 4
+       | ^
+  in <script> (line 3)

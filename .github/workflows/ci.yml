@@ -111,6 +111,42 @@ jobs:
           echo "Formatting failed — download the 'rustfmt-patch' artifact and run: git apply rustfmt.patch" >&2
           exit 1
 
+  without-rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Take Rust off the machine
+        run: |
+          set -euo pipefail
+          rm -rf ~/.cargo ~/.rustup
+          if command -v cargo rustc rustup; then exit 1; fi
+
+      - name: The seed builds the compiler, which builds itself to the same file
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP"
+          bash scripts/get-seed.sh "$T/kn"
+          # k1 may differ from k2: the seed made it, with the machine code of the last release.
+          env -i "$T/kn" native/build.kr -o "$T/k1" --allow-fs
+          env -i "$T/k1" native/build.kr -o "$T/k2" --allow-fs
+          env -i "$T/k2" native/build.kr -o "$T/k3" --allow-fs
+          cmp "$T/k2" "$T/k3"
+
+      - name: Programs do what the reference did
+        run: |
+          set -euo pipefail
+          python3 native/tests/native.py --compiler "$RUNNER_TEMP/k2" --strict
+          python3 native/tests/native.py --compiler "$RUNNER_TEMP/k2" --strict benchmarks/suite/*.kr examples/*.kr apps/*.kr
+
   test-and-bootstrap:
     needs: [ policy-and-lint ]
     strategy:
@@ -176,8 +212,10 @@ jobs:
           set -euo pipefail
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
           case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
-          python3 native/tests/native.py --kreal "$BIN" --target "$target"
-          python3 native/tests/native.py --kreal "$BIN" --target "$target" benchmarks/suite/*.kr examples/*.kr apps/*.kr
+          python3 native/tests/native.py --kreal "$BIN" --reference
+          python3 native/tests/native.py --kreal "$BIN" --reference benchmarks/suite/*.kr examples/*.kr apps/*.kr
+          python3 native/tests/native.py --kreal "$BIN"
+          python3 native/tests/native.py --kreal "$BIN" benchmarks/suite/*.kr examples/*.kr apps/*.kr
           python3 native/tests/progfuzz.py --kreal "$BIN" --target "$target" --count 200
 
       - name: Native compiler compiles itself

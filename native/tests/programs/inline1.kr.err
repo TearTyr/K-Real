@@ -1,0 +1,9 @@
+exit 1
+RuntimeError at line 2:1 — Integer overflow in addition
+     2 | when add(a, b): return a + b end
+       | ^
+  in add (line 2)
+  in twice (line 4)
+  in four (line 8)
+  in pick (line 12)
+  in <script> (line 46)

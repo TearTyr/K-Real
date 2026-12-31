@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 1:1 — range() size limit (1,000,000) exceeded
+     1 | for each i in range(1000001): print i end
+       | ^
+  in <script> (line 1)
