@@ -1,5 +1,5 @@
 # Kravo parser, written in Kravo (part of GEC — Get Compiled).
-# Must match src/parser.rs and src/dump.rs exactly.
+# tests/compiler.kv compares its trees and errors with stored ones.
 
 use bit
 use "./lexer.kv"
@@ -53,7 +53,7 @@ EXAMPLE_STARTS = {
 #
 # These read like speech and give exactly the tree of the older spelling, so nothing
 # after the parser knows them. The words are not reserved: they still name things.
-# The Rust parser does not have them (docs/PLAN.md, Spoken syntax).
+# Release 0.5.0 does not have them (docs/PLAN.md, Spoken syntax).
 #
 #   to f(x):              when f(x):
 #   else if c:            elseif c:

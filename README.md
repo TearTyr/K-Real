@@ -55,7 +55,7 @@ There is more to read in [`examples/`](examples), and bigger programs are in [`a
 
 ## Your first program
 
-You need Linux on an x86-64 or ARM64 machine, with `git`, `bash` and `curl`. You need no Rust and no C compiler.
+You need Linux on an x86-64 or ARM64 machine, with `git`, `bash` and `curl`. You need no other compiler.
 
 1. Get Kravo. This makes the command `kravo` and takes about 15 seconds on a PC:
 
@@ -94,15 +94,12 @@ Kravo is young and changes often. This is where it stands on 31 December 2026, i
 
 | | |
 |---|---|
-| **Works** | The language, and programs for Linux on x86-64 and ARM64. The commands `new`, `init`, `run`, `test`, `build`, `fmt`, `doc`, `clean`, `doctor`, `explain` and `guide`. |
-| **Not in `kravo` yet** | `check`, `map`, `repl`, `dis` and `dump`. The old command has them, see below. |
-| **Only in the old command** | Windows, macOS and the browser. |
+| **Works** | The language, and programs for Linux on x86-64 and ARM64. The commands `new`, `init`, `run`, `test`, `check`, `map`, `build`, `fmt`, `repl`, `doc`, `dis`, `dump`, `clean`, `doctor`, `explain` and `guide`. |
+| **Not yet** | Windows and the browser. For these there is only the old [release 0.5.0](https://github.com/TearTyr/K-Real/releases), whose command is called `kreal`. |
 | **Not tried yet** | A real phone. The programs for ARM64 are tested on Linux servers. |
 | **Missing** | A place to share packages, and app screens (there is an [experiment](docs/UI.md)). |
 
-**The old command** is `kreal`, from [release 0.5.0](https://github.com/TearTyr/K-Real/releases). It knows only files called `.kr` and not the newest way of writing (`to`, `is at least`, `else if`): each of these [has an older spelling](docs/SPEC.md#spoken-forms) that both commands read. It is written in Rust and will go away when `kravo` can do everything. [Architecture](docs/ARCHITECTURE.md#the-old-command-kreal) describes it. Building it from this source needs [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml).
-
-**What comes next:** first the missing commands, then no more Rust, then a larger language and library, and later app screens and Android. The [plan](docs/PLAN.md) has every step.
+**What comes next:** files of other languages in one program, faster building, then a larger language and library, and later app screens and Android. The [plan](docs/PLAN.md) has every step.
 
 ## Documentation
 

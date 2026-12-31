@@ -6,6 +6,3 @@ version 0.5.0
 # the compiler
 efcdd19d1de253981135589a313519cd6e6e3c4f22f0e03695493ebd47c9c2c7  kn-linux-x86_64
 d3f2009f71d3aa3fff5b160c94228776c651b7806b363e8b0b9a61a7d20633a5  kn-linux-arm64
-
-# the reference: `kreal` as built from Rust
-9457a593109b5d8b9f14603c357c1493d30718dd592ab9073b41df6ba2e4417b  kreal-linux-x86_64

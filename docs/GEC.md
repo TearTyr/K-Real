@@ -4,13 +4,12 @@ This page describes the file format. How GEC builds programs, and how it gets fa
 [plan](PLAN.md#gec-from-source-to-program-in-no-time).
 
 A `.gec` file holds a program with all the files it uses, as bytecode. `kravo build --target gec app.kv`
-makes one, and `kreal run app.gec` runs it. The native compiler starts from the same bytecode, but
+makes one, and `kravo run app.gec` runs it. The native compiler starts from the same bytecode, but
 keeps it in memory.
 
-Two compilers write this format, and they must give the same bytes for every program that both can
-read: the one in Kravo (`compiler/codegen.kv`, `gec.kv`, `bundler.kv`) and the one in Rust
-(`src/kir.rs`, `gec.rs`, `bundle.rs`, with the instructions in `src/regcode.rs`). Where this page
-differs from them, the Rust code is right as long as it is there.
+`compiler/codegen.kv`, `gec.kv` and `bundler.kv` write this format, and `vm/gec.kv` and `vm/verify.kv` read
+and check it. `tests/compiler.kv` compares the bytes with those that release 0.5.0 gave: every spelling that
+it knew must still give the same file.
 
 All integers are little-endian. A `str` is a `u32` byte length followed by UTF-8. Older `.krc` files
 use the same bytes and still load.
@@ -19,7 +18,7 @@ use the same bytes and still load.
 `"KRL\x03"`, `u16` version (3), `u32` payload length, `u32` CRC32 (IEEE, reflected,
 polynomial `0xEDB88320`) of the payload. Version 2 files (no module table) still load.
 
-Limits enforced by `src/gec.rs` and `src/verify.rs`:
+Limits, which `vm/gec.kv` and `vm/verify.kv` enforce:
 - Maximum encoded payload / file size: `16,777,216` bytes (16 MiB); minimum file size: `14` bytes.
 - Maximum table length (`u16` counts and pool/table counts): `65,535`.
 - Maximum `code` and `spans` length per function: `1,000,000` words.
@@ -62,9 +61,9 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
   - Plain assignments skip adding a local if `name` is in any enclosing function's locals or
     is a scoped global; `const`, `model`, `when`, `use`, `for each`, and `catch` always reserve
     a local slot in the function. Local `const` reassignment is enforced dynamically via
-    `defined_local_consts` in both `src/kir.rs` and `compiler/codegen.kv`.
-- A constant is added on first use and reused if equal (`0.0` equals `-0.0` in Rust `f64`
-  equality; `NaN` never equals itself). Preserve raw IEEE-754 bits for floats (from
+    `defined_local_consts` in `compiler/codegen.kv`.
+- A constant is added on first use and reused if equal (`0.0` equals `-0.0` as
+  floats; `NaN` never equals itself). Preserve raw IEEE-754 bits for floats (from
   `bit.float_bits`) so `-0.0` and literal payloads stay exact.
 - Functions are numbered in the order the compiler pushes them (entry function before child
   functions declared inside it; child functions are reserved before compiling their body, so
@@ -73,7 +72,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
     `"<lambda>"`, `"test::<name>"`, `"<Model>.<method>"` (methods prepend `self` unless the
     first declared parameter is already named `"self"`).
 - `spans` has one entry per `code` word (two-word instructions push the same span twice).
-  `src/kir.rs` sets `col = 1` on every span; trailing `LoadNone; Return` at entry end uses
+  The compiler sets `col = 1` on every span; trailing `LoadNone; Return` at entry end uses
   line `0`; trailing `LoadNone; Return` at child function end is emitted unconditionally with
   the function's opening line.
 - Modules are numbered by first import: the entry script's imports in function and
@@ -87,7 +86,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
 
 | Number | Opcode | Format | Operands & semantics |
 |---:|---|---|---|
-| 0 | `Nop` | ABC | Unused (`a=0, b=0, c=0`). Verified & executed; not emitted by `src/kir.rs`. |
+| 0 | `Nop` | ABC | Unused (`a=0, b=0, c=0`). Verified & executed; not emitted by the compiler. |
 | 1 | `LoadK` | ABx | `R[a] = consts[bx]`. |
 | 2 | `LoadG` | ABx | `R[a] = globals[bx]` (errors if uninitialized). |
 | 3 | `StoreG` | ABx | `globals[bx] = R[a]` (errors if `bx` is a const). |
@@ -135,7 +134,7 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
 | 45 | `GeIK` | ABC | `R[a] = (R[b] >= c)`. |
 | 46 | `LoadUpval` | ABC | `R[a] = upvalues[b]`, `c=0`. |
 | 47 | `StoreUpval` | ABC | `upvalues[b] = R[a]`, `c=0`. |
-| 48 | `CloseUpvals` | ABC | Close open upvalues at register `>= a`, `b=0, c=0`. Not emitted by `src/kir.rs`. |
+| 48 | `CloseUpvals` | ABC | Close open upvalues at register `>= a`, `b=0, c=0`. Not emitted by the compiler. |
 | 49 | `Raise` | ABC | Raise `R[a]`; `b=1` re-raises a caught message and keeps its line. `c=0`. |
 | 50 | `Jmp` | AUX | `a=0, bx=0, aux=target_ip`. |
 | 51 | `JmpIfFalse` | AUX | If `!truthy(R[a])`, jump to `aux` (`bx=0`). |
@@ -154,8 +153,8 @@ Limits enforced by `src/gec.rs` and `src/verify.rs`:
 | 64 | `ImportFile` | ABx+AUX | Import file `consts[aux]` (or `"bundle:N"` when bundled); store into `(a, bx)`. |
 | 65 | `EnterRange` | ABC+AUX | If `R[a]` is built-in `range` with `b` (1 or 2) int args in `R[a+1 ..= a+b]` and span <= 1,000,000, push range loop and jump to `aux`; else fall through to `CallPos` + `EnterIter`. |
 
-## Register allocation & emission order (`src/kir.rs`)
-To produce identical bytes to Rust, `compiler/codegen.kv` must follow these exact rules:
+## Register allocation & emission order
+`compiler/codegen.kv` follows these rules, so that a program always gives the same bytes:
 
 - **Fixed locals first:** At top level (`is_top_level = true`), there are no locals (`temp_top = 0`).
   Inside functions, params occupy `0 .. params.len()` in declaration order, followed by new
@@ -211,18 +210,17 @@ To produce identical bytes to Rust, `compiler/codegen.kv` must follow these exac
 
 ## Evaluation: `.gec` v3 vs. potential v4
 
-Version 3 is enough for now, and there is no new bytecode until Rust is gone (`AGENTS.md`). A version 4
+Version 3 is enough for now. A version 4
 comes only when measurements ask for it: [step G10](PLAN.md#g10-gec-version-4) of the plan. These are
 the candidates:
 
 | Candidate change | Benefit | Today |
 |---|---|---|
 | A header for each function | Check and decode only what is needed, or several at once | Whole files are read at once |
-| One instruction for "compare and jump" | Smaller bytecode, simpler VM | `src/fuse.rs` joins the two when a file is loaded |
-| Instructions for fields | Faster reads and writes of fields in the VM | Each place in the code remembers what it saw last |
-| Storing `provide` masks | Running `test ... provide {fs, clock}` from a `.gec` | `kreal test` runs from source only |
+| One instruction for "compare and jump" | Smaller bytecode, simpler VM | Two instructions |
+| Instructions for fields | Faster reads and writes of fields in the VM | A look into the map of names |
+| Storing `provide` masks | Running `test ... provide {fs, clock}` from a `.gec` | `kravo test` runs from source only |
 | A new version number for `Raise` | Older programs refuse the file by its version | They refuse opcode 49 when they check the file |
-| One generated table of opcodes | No second list to keep in step | `scripts/gen_opcodes.py` writes the Kravo list from `src/regcode.rs`, and a test compares all 66 |
 
 Compatibility: version 2 and version 3 files stay readable. New syntax does not need a new version: the
 [spoken forms](SPEC.md#spoken-forms) give the bytecode of the older spelling.

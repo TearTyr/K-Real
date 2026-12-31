@@ -1,35 +1,32 @@
 #!/usr/bin/env bash
-# Lightweight pre-push sanity check for Termux (zero local cargo compilation).
+# Quick checks before a push. They need nothing but bash and git, and ./kravo if it is there.
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 branch="$(git rev-parse --abbrev-ref HEAD)"
-if [ "$branch" = "main" ]; then
-  echo "Refusing to prepush from 'main'. Switch to a dedicated branch first." >&2
+if [ "$branch" = "main" ] && [ -z "${CI:-}" ]; then
+  echo "You are on 'main'. Work on 'dev'." >&2
   exit 1
 fi
 
-for kr in compiler/*.kv cli/*.kv native/*.kv native/rt/*.kv tests/*.kv examples/*.kv tools/*.kv benchmarks/*.kv benchmarks/suite/*.kv; do
-  [ -e "$kr" ] || continue
-  if LC_ALL=C grep -q $'\r' "$kr"; then
-    echo "CRLF line ending found in $kr" >&2
-    exit 1
-  fi
-done
+if files="$(git grep -lI $'\r' -- '*.kv' '*.md' '*.sh' '*.yml' '*.toml' '*.txt')"; then
+  echo "CRLF line endings in:" >&2
+  echo "$files" >&2
+  exit 1
+fi
 
 if grep -nE '^[[:space:]]*![[:space:]]' .github/workflows/*.yml; then
-  echo "Use must_fail (or if/exit) for negative checks in .github/workflows/*.yml, not '!'" >&2
+  echo "Bash does not stop at a failing '! command'. Use if and exit in .github/workflows/*.yml." >&2
   exit 1
 fi
 
-bash -n benchmarks/*.sh scripts/*.sh
-if command -v python3 > /dev/null 2>&1; then
-  python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py scripts/*.py
-  python3 scripts/gen_opcodes.py --check
+git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
+
+if [ -x ./kravo ]; then
+  # tests/cli.kv checks the same.
+  git ls-files -z 'cli/*.kv' 'check/*.kv' 'vm/*.kv' 'compiler/*.kv' 'native/*.kv' 'tests/*.kv' 'apps/*.kv' 'examples/*.kv' |
+    xargs -0 ./kravo fmt --check
 fi
 
-if [ -f scripts/ai-dump.py ] && command -v python3 > /dev/null 2>&1; then
-  python3 scripts/ai-dump.py --preset session --diff
-fi
-
-echo "Termux lightweight checks passed on '$branch' (no local cargo run)."
+echo "Quick checks passed on '$branch'."
 git status --short

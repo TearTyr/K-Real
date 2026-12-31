@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds ./kravo from this source, starting from the released compiler. No Rust needed.
+# Builds ./kravo from this source, starting from the released compiler.
 #
 #   bash scripts/build.sh
 #

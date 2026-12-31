@@ -1,0 +1,170 @@
+What `kravo WORDS` answers in a folder with the files of test_answers in tests/cli.kv: exit code, then text.
+
+=== doc doc.kv
+0
+# doc.kv
+
+About.
+More.
+
+## Functions
+
+### `dbl(n, by = 2, s = "a\tb", x = -1.5, l = [], m = {}, z = …) needs {fs} fails {bad, worse}`
+
+Doubles.
+  indented
+
+## Models
+
+### `Point`
+
+A model
+
+Fields:
+
+- `x = 0`
+- `y`
+
+#### `move(dx, dy = 1)`
+
+Moves
+
+## Constants
+
+### `BIG = 1000.25`
+
+### `F = 1.0`
+
+F
+
+### `T = …`
+
+### `Q = …`
+
+### `B = true`
+
+=== doc item.kv
+0
+# item.kv
+
+## Functions
+
+### `f()`
+
+Of the item.
+
+=== doc bad.kv
+1
+ParseError at line 3:1 — Expected expression, found Eof
+
+=== doc none.kv
+1
+IoError — Could not read 'none.kv': No such file or directory (os error 2)
+
+=== doc a b
+1
+Usage: kravo doc [file.kv] [-o out.md]
+
+=== explain
+0
+use-before-set  A local may be read before assignment. Assign on every path.
+dead-code       Code after return/raise/break/continue never runs. Remove it.
+unused-import   A top-level 'use' binding is never read. Remove or prefix with '_'.
+defer-raise     An uncaught 'raise' inside 'defer' masks the error in flight.
+empty-test      A 'test' block has no 'assert' or call. Add an assertion.
+needs           Declare host reach on top-level fns: to f() needs {fs}: ... end
+fails           Declare raised tags: to f() fails {bad}: raise "bad: msg" end
+provide         Use in-memory services in tests: test "t" provide {fs, clock}: ... end
+comptime        Use + - * % on integer literals only (no overflow, no % 0, no names).
+defer           Cleanup cannot use return, break, continue, defer, const, use, model, test.
+overflow        Integer math is checked 64-bit signed. Use float or smaller values.
+fuel            Execution hit --fuel N. Fix the loop or raise the fuel budget.
+example         Top-level test sugar: example f(2) is 4 (runs under kravo test).
+
+=== explain defer
+0
+defer: Cleanup cannot use return, break, continue, defer, const, use, model, test.
+
+=== explain zz
+1
+Unknown code 'zz'. Run 'kravo explain' to list codes.
+
+=== explain a b
+1
+Usage: kravo explain [code]
+
+=== dance
+1
+IoError — Unknown command 'dance'. Run 'kravo help' for usage.
+
+=== new
+1
+Usage: kravo new [--template app|cli|lib] <dir>
+
+=== init x
+1
+Usage: kravo init
+
+=== doctor x
+1
+Usage: kravo doctor [--json]
+
+=== clean x
+1
+Usage: kravo clean [--dry-run]
+
+=== clean
+1
+IoError — 'kravo clean' needs a kravo.toml in this directory
+
+=== fmt
+1
+Usage: kravo fmt [--write | --check] file.kv...
+
+=== build -o
+1
+IoError — Missing output path after '-o'
+
+=== build none.kv
+1
+IoError — Could not read 'none.kv': No such file or directory (os error 2)
+
+=== build --json none.kv
+1
+{"col":0,"error":"Could not read 'none.kv': No such file or directory (os error 2)","kind":"IoError","line":0,"ok":false,"path":"none.kv"}
+
+=== build a b
+1
+IoError — Unexpected argument 'b'
+
+=== build --cache
+1
+IoError — Missing directory after '--cache'
+
+=== new --template zz x
+1
+IoError — Unknown template 'zz'. Expected app, cli, or lib.
+
+=== build bad.kv
+1
+ParseError at line 3:1 — Expected expression, found Eof
+
+=== build --json bad.kv
+1
+{"col":1,"error":"Expected expression, found Eof","kind":"ParseError","line":3,"ok":false,"path":"bad.kv"}
+
+=== build odd.kv
+1
+LexError at line 1:5 — Unterminated text literal
+
+=== build --json odd.kv
+1
+{"col":5,"error":"Unterminated text literal","kind":"LexError","line":1,"ok":false,"path":"odd.kv"}
+
+=== build name.kv
+1
+CompileError at line 1:1 — 'break' used outside a loop
+
+=== build --json name.kv
+1
+{"col":1,"error":"'break' used outside a loop","kind":"CompileError","line":1,"ok":false,"path":"name.kv"}

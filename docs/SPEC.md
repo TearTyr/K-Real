@@ -2,9 +2,7 @@
 
 > ***"How you say it is how you code it."***
 
-This page describes the language as `kravo build` compiles it, in version 0.6.0-dev. To learn the language, start with [`SKILL.md`](../SKILL.md).
-
-The old command `kreal`, of release 0.5.0, reads the same language without the [spoken forms](#spoken-forms), `sys.run` and `fs.full_path`, and only files called `.kr`. This page says so where the two differ.
+This page describes the language as `kravo` has it, in version 0.6.0-dev. To learn the language, start with [`SKILL.md`](../SKILL.md).
 
 - **Files:** `.kv`, in UTF-8. They were called `.kr` up to release 0.5.0, and those still work. Compiled bytecode is `.gec` ([GEC.md](GEC.md)).
 - **Comments:** `#` to the end of the line.
@@ -130,8 +128,7 @@ end
 ### Spoken forms
 
 These say the same thing as the older spelling beside them, in words you would use
-aloud. Both give the same bytecode. New programs use the spoken form. The old `kreal`
-knows only the older spelling.
+aloud. Both give the same bytecode. New programs use the spoken form.
 
 | Say it | Older spelling |
 |---|---|
@@ -218,7 +215,7 @@ The rest comes with `use`:
 | `time_ms()`, `monotonic_ms()` | Milliseconds since 1970; milliseconds since the program started. Both are a `float` |
 | `exit(code?)` | Ends the program, with a code from 0 to 255 |
 | `env(name)` | An environment variable, or `none` (needs `--allow-env`) |
-| `run(program, args)` | Starts another program (needs `--allow-run`; not in `kreal`) |
+| `run(program, args)` | Starts another program (needs `--allow-run`) |
 
 `sys.run` waits for the end of the program and gives `{code, output, error}`: `sys.run("git", ["status"]).output`.
   - The arguments are a list of texts and arrive as they are; no shell reads them. A name without `/` is looked up in `PATH`.
@@ -237,7 +234,7 @@ The rest comes with `use`:
 | `mkdir(path)` | Makes a folder and those above it. One that is there already is fine |
 | `remove(path)` | Removes a file or an empty folder |
 | `make_runnable(path)` | Whoever may read the file may also run it |
-| `full_path(path)` | The path from `/`, without links (not in `kreal`) |
+| `full_path(path)` | The path from `/`, without links |
 
 **`use py`** calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)).
 
@@ -270,7 +267,7 @@ The rest comes with `use`:
 
 `to load(path) needs {fs}:` declares what a top-level function may reach:
 `clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `py`, `rand` or `run`
-(`sys.run` and the rest that starts programs; `kreal` does not know this one).
+(`sys.run` and the rest that starts programs).
 `needs {}` means no host access. It does not mean the function leaves lists or
 globals unchanged.
 
@@ -343,8 +340,8 @@ and `example()` remain valid.
 
 `run`, `test`, `check`, `build` and `doc` use the manifest's `entry` when no file is
 named. Without a manifest or an `entry`, that is `main.kv`. Only the current folder
-is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
-only `kreal.toml`.
+is searched. `kreal.toml`, from before release 0.6.0, counts where there is no
+`kravo.toml`.
 
 ```toml
 name = "my-app"
@@ -381,7 +378,6 @@ entry = "src/app.kv"
 - `s = s + piece` takes time in proportion to `piece`, not to `s`, once `s` is a few hundred bytes long.
 - `text[i]`, `len(text)` and `text.slice(a, b)` count characters. A long text builds an
   index once; after that they take the same short time everywhere in the text.
-- `map.remove` takes the same short time on average, however large the map is. In `kreal`,
-  removed keys stay in memory until the program ends.
+- `map.remove` takes the same short time on average, however large the map is.
 - `==` on two values that contain themselves gives true when no path through them finds a
   difference.

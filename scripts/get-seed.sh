@@ -3,8 +3,8 @@
 #
 #   bash scripts/get-seed.sh OUT [NAME]
 #
-#   bash scripts/get-seed.sh kn                          the compiler for this machine
-#   bash scripts/get-seed.sh kreal kreal-linux-x86_64    the reference
+#   bash scripts/get-seed.sh kn                      the compiler for this machine
+#   bash scripts/get-seed.sh kn-arm kn-linux-arm64   another file
 set -euo pipefail
 
 seed="$(dirname "${BASH_SOURCE[0]}")/../bootstrap/seed.txt"

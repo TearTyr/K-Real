@@ -2,7 +2,7 @@ name: Kravo CI
 
 on:
   push:
-    branches: [ "main", "dev", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**", "varia/**", "infra/**", "ci/**", "refactor/**", "claude/**" ]
+    branches: [ "main", "dev", "claude/**" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -14,9 +14,18 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
+  KRAVO_MOST_BYTES: 5500000
+
 jobs:
-  policy-and-lint:
-    runs-on: ubuntu-latest
+  # The released compiler builds this source, and the result builds and tests everything.
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -24,111 +33,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Policy and safety gates (zero-dep, forbid unsafe, no panic, LF, syntax)
-        run: |
-          set -euo pipefail
-          if grep -qE '^\[.*dependencies.*\]' Cargo.toml; then
-            echo "Core Cargo.toml must remain zero-dependency" >&2
-            exit 1
-          fi
-          for f in src/lib.rs src/main.rs; do
-            if ! grep -q '#!\[forbid(unsafe_code)\]' "$f"; then
-              echo "Missing #![forbid(unsafe_code)] in $f" >&2
-              exit 1
-            fi
-          done
-          if grep -rnE '\.(unwrap|expect)\(' src/ | grep -v 'self\.expect(' | grep -vE '^[^:]+:[0-9]+:\s*//'; then
-            echo "Forbidden .unwrap()/.expect() found in src/" >&2
-            exit 1
-          fi
-          if grep -rnE '\b(panic|todo|unimplemented|dbg)!\(' src/ | grep -vE '^[^:]+:[0-9]+:\s*//'; then
-            echo "Forbidden panic!/todo!/unimplemented!/dbg! found in src/" >&2
-            exit 1
-          fi
-          for kr in compiler/*.kv cli/*.kv native/*.kv native/rt/*.kv tests/*.kv examples/*.kv tools/*.kv benchmarks/*.kv benchmarks/suite/*.kv; do
-            if LC_ALL=C grep -q $'\r' "$kr"; then
-              echo "CRLF line ending found in $kr" >&2
-              exit 1
-            fi
-          done
-          # `! command` never fails a `set -e` script, so it cannot be used as a check.
-          if grep -nE '^[[:space:]]*![[:space:]]' .github/workflows/*.yml; then
-            echo "Use must_fail (or if/exit) for negative checks, not '!'" >&2
-            exit 1
-          fi
-          bash -n benchmarks/*.sh scripts/*.sh
-          python3 -m py_compile benchmarks/*.py benchmarks/suite/*.py scripts/*.py
-          python3 scripts/gen_opcodes.py --check
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        id: fmt
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          ok=0
-          cargo fmt --all -- --check || ok=1
-          cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all -- --check || ok=1
-          cargo fmt --manifest-path crates/kreal-jit/Cargo.toml --all -- --check || ok=1
-          if [[ "$ok" -ne 0 ]]; then
-            cargo fmt --all
-            cargo fmt --manifest-path crates/kreal-wasm/Cargo.toml --all
-            cargo fmt --manifest-path crates/kreal-jit/Cargo.toml --all
-            git diff > "$RUNNER_TEMP/rustfmt.patch"
-            git checkout -- .
-            exit 1
-          fi
-
-      - name: Upload rustfmt patch
-        if: steps.fmt.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: rustfmt-patch
-          path: ${{ runner.temp }}/rustfmt.patch
-          retention-days: 3
-          if-no-files-found: warn
-
-      - name: Strict lint and rustdoc check
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          set -euo pipefail
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path crates/kreal-jit/Cargo.toml --all-targets -- -D warnings
-          cargo doc --locked --no-deps
-          cargo doc --manifest-path crates/kreal-jit/Cargo.toml --locked --no-deps
-
-      - name: Enforce formatting gate
-        if: steps.fmt.outcome == 'failure'
-        run: |
-          echo "Formatting failed — download the 'rustfmt-patch' artifact and run: git apply rustfmt.patch" >&2
-          exit 1
-
-  without-rust:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, ubuntu-24.04-arm ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Take Rust off the machine
+      - name: Take other compilers off the machine
         run: |
           set -euo pipefail
           rm -rf ~/.cargo ~/.rustup
           if command -v cargo rustc rustup; then exit 1; fi
+
+      - name: Line endings, scripts and workflows
+        run: bash scripts/prepush-check.sh
 
       - name: The seed builds the compiler and the command, which build themselves to the same files
         run: |
@@ -140,27 +52,35 @@ jobs:
           cmp k3 k4
           env -i ./kravo build -o kravo2 --allow-fs --allow-env --allow-run
           cmp kravo kravo2
+          size=$(wc -c < kravo)
+          echo "kravo: ${size} bytes (at most ${KRAVO_MOST_BYTES})" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$size" -le "$KRAVO_MOST_BYTES" ]
 
-      - name: Programs do what the reference did
+      - name: Programs do what is written beside them
         run: |
           set -euo pipefail
           ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
           ./programs --build "./k2 --check" --strict
+          # Memory is collected at every allocation.
+          ./programs --build ./k2 --stress
           # Once from the source, once from what the first time kept.
           ./programs --run "./kravo run" --strict
           ./programs --run "./kravo run" --strict
 
-      - name: Compile time grows with the size of a program, not with its square
-        run: |
-          set -euo pipefail
-          ./k2 native/tests/scale.kv -o scale --allow-fs --allow-run
-          ./scale ./k2 "$RUNNER_TEMP/scale"
+      - name: The compiler gives the stored tokens, trees, bytecode and errors
+        run: ./kravo run --allow-fs tests/compiler.kv
 
       - name: The kravo command
         run: |
           set -euo pipefail
           ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run
           ./cli-tests ./kravo
+
+      - name: Random programs, native and in the small VM, and broken files
+        run: |
+          set -euo pipefail
+          ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
+          ./random-tests ./kravo --count 1000
 
       - name: Tests that stand in the files of this repository
         run: |
@@ -169,485 +89,14 @@ jobs:
             ./kravo test --allow-fs "$f" > out.txt || { echo "$f"; cat out.txt; exit 1; }
           done
 
-  test-and-bootstrap:
-    needs: [ policy-and-lint ]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, ubuntu-24.04-arm ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Prepare CI log directory
-        run: mkdir -p "$RUNNER_TEMP/ci-logs"
-
-      - name: Run hardened test suite (debug, release, and gc-stress)
+      - name: Compile time grows with the size of a program, not with its square
         run: |
           set -euo pipefail
-          {
-            cargo test --locked --verbose
-            cargo test --locked --release
-            cargo test --locked --release --features gc-stress --test integration_tests
-            cargo test --locked --release --features gc-stress --test selfhost_tests -- --skip codegen_slice4_matches_rust_on_real_programs
-          } 2>&1 | tee "$RUNNER_TEMP/ci-logs/cargo-tests.log"
+          ./k2 native/tests/scale.kv -o scale --allow-fs --allow-run
+          ./scale ./k2 "$RUNNER_TEMP/scale"
 
-      - name: Build release binary
-        run: cargo build --locked --release 2>&1 | tee "$RUNNER_TEMP/ci-logs/release-build.log"
-
-      - name: Binary size budget
-        if: matrix.os == 'ubuntu-latest'
+      - name: Speed
         run: |
           set -euo pipefail
-          # A ratchet: lower this when the binary shrinks. Raising it needs a reason.
-          limit=1320000
-          size=$(wc -c < target/release/kreal)
-          echo "kreal: ${size} bytes (limit ${limit})" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$size" -le "$limit" ]
-
-      - name: Verify examples and .gec roundtrip
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          for ex in examples/*.kv; do
-            "$BIN" check "$ex"
-            "$BIN" run "$ex" > /dev/null
-          done
-          "$BIN" build examples/ticket_system.kv -o "$RUNNER_TEMP/tickets.gec"
-          "$BIN" run "$RUNNER_TEMP/tickets.gec"
-          "$BIN" dis "$RUNNER_TEMP/tickets.gec" | grep -q "CallMethod"
-          "$BIN" build examples/basics.kv -o "$RUNNER_TEMP/basics.gec"
-          "$BIN" run "$RUNNER_TEMP/basics.gec" > /dev/null
-
-      - name: Native compiler matches the VM
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
-          python3 native/tests/native.py --kreal "$BIN" --reference
-          python3 native/tests/native.py --kreal "$BIN" --reference benchmarks/suite/*.kv examples/*.kv apps/*.kv
-          python3 native/tests/native.py --kreal "$BIN"
-          python3 native/tests/native.py --kreal "$BIN" benchmarks/suite/*.kv examples/*.kv apps/*.kv
-          python3 native/tests/progfuzz.py --kreal "$BIN" --target "$target" --count 200
-
-      - name: Native compiler compiles itself
-        run: |
-          set -euo pipefail
-          T="$RUNNER_TEMP"
-          case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
-          target/release/kreal run --allow-fs native/build.kv -- native/build.kv -o "$T/k1" --target "$target" --allow-fs
-          "$T/k1" native/build.kv -o "$T/k2" --allow-fs
-          cmp "$T/k1" "$T/k2"
-          "$T/k2" cli/kravo.kv -o "$T/kravo" --allow-fs --allow-env --allow-run
-          "$T/kravo" build tests/cli.kv -o "$T/cli-tests" --allow-fs --allow-env --allow-run
-          "$T/cli-tests" "$T/kravo" target/release/kreal
-          "$T/k2" benchmarks/suite/fib.kv -o "$T/fib"
-          [ "$("$T/fib")" = "$(target/release/kreal run benchmarks/suite/fib.kv)" ]
-          python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target"
-          python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target" --random 500
-
-      - name: Verify token and AST parity
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          for f in compiler/*.kv examples/*.kv tools/*.kv; do
-            diff -u <("$BIN" dump --tokens "$f") <("$BIN" run --allow-fs compiler/dump_tokens.kv -- "$f") >> "$RUNNER_TEMP/ci-logs/token-parity.diff" || { echo "Token parity failed on $f" >&2; exit 1; }
-            diff -u <("$BIN" dump --ast "$f") <("$BIN" run --allow-fs compiler/dump_ast.kv -- "$f") >> "$RUNNER_TEMP/ci-logs/ast-parity.diff" || { echo "AST parity failed on $f" >&2; exit 1; }
-          done
-
-      - name: Verify 3-stage self-hosted bootstrap (A == B == C)
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          "$BIN" build compiler/build.kv -o "$RUNNER_TEMP/gec_a.gec"
-          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_a.gec" -- compiler/build.kv -o "$RUNNER_TEMP/gec_b.gec"
-          "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kv -o "$RUNNER_TEMP/gec_c.gec"
-          cmp "$RUNNER_TEMP/gec_a.gec" "$RUNNER_TEMP/gec_b.gec"
-          cmp "$RUNNER_TEMP/gec_b.gec" "$RUNNER_TEMP/gec_c.gec"
-
-          # Prove bundled Stage B runs from an empty directory with zero .kv compiler sources
-          iso="$(mktemp -d)"
-          cp "$RUNNER_TEMP/gec_b.gec" "$iso/gec_b.gec"
-          (
-            cd "$iso"
-            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/ticket_system.kv" -o "$RUNNER_TEMP/tickets_b.gec"
-            "$BIN" run --allow-fs ./gec_b.gec -- "$GITHUB_WORKSPACE/examples/basics.kv" -o "$RUNNER_TEMP/basics_b.gec"
-          )
-          rm -rf "$iso"
-          cmp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_b.gec"
-          cmp "$RUNNER_TEMP/basics.gec" "$RUNNER_TEMP/basics_b.gec"
-
-      - name: Verify negative CLI, sandbox, fuel, and .gec gates
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          must_fail() {
-            local status=0
-            "$@" > /dev/null 2>&1 || status=$?
-            if [ "$status" -ne 1 ]; then
-              echo "expected exit 1, got $status: $*" >&2
-              exit 1
-            fi
-          }
-          must_fail "$BIN" dump --tokens
-          { "$BIN" dump --tokens 2>&1 || true; } | grep -q "Usage: kreal dump"
-          must_fail "$BIN" dump --bad examples/basics.kv
-          { "$BIN" dump --bad examples/basics.kv 2>&1 || true; } | grep -q "Usage: kreal dump"
-
-          cp "$RUNNER_TEMP/tickets.gec" "$RUNNER_TEMP/tickets_bad.gec"
-          python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-1]^=0xff; open(p,"wb").write(b)' "$RUNNER_TEMP/tickets_bad.gec"
-          must_fail "$BIN" run "$RUNNER_TEMP/tickets_bad.gec"
-
-          printf 'use sys.fs\nprint fs.exists(".")\n' > "$RUNNER_TEMP/fs_deny.kv"
-          must_fail "$BIN" run "$RUNNER_TEMP/fs_deny.kv"
-          printf 'use sys\nprint sys.env("PATH")\n' > "$RUNNER_TEMP/env_deny.kv"
-          must_fail "$BIN" run "$RUNNER_TEMP/env_deny.kv"
-          printf 'while true:\nend\n' > "$RUNNER_TEMP/spin.kv"
-          must_fail "$BIN" run --fuel 500 "$RUNNER_TEMP/spin.kv"
-
-          bad="$(mktemp -d)"
-          printf 'break\n' > "$bad/bad.kv"
-          printf 'use "./b.kv"\n' > "$bad/a.kv"
-          printf 'use "./a.kv"\n' > "$bad/b.kv"
-          for target in "$bad/bad.kv" "$bad/a.kv"; do
-            must_fail "$BIN" build "$target" -o "$bad/out.gec"
-            must_fail "$BIN" run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- "$target" -o "$bad/out.gec"
-          done
-          rm -rf "$bad"
-
-      - name: Verify WASM AOT execution and trap suite
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          if command -v node > /dev/null 2>&1; then
-            printf '%s\n' \
-              'when add_check(a, b):' \
-              '    return (a + b) * 2' \
-              'end' \
-              'when sum_to(n):' \
-              '    i = 0' \
-              '    s = 0' \
-              '    while i < n:' \
-              '        s += i' \
-              '        i += 1' \
-              '    end' \
-              '    return s' \
-              'end' \
-              'when neg_x(x):' \
-              '    return -x' \
-              'end' \
-              'when exact_div(a, b):' \
-              '    return a / b' \
-              'end' \
-              'when rem_x(a, b):' \
-              '    return a % b' \
-              'end' > "$RUNNER_TEMP/wasm_math.kv"
-            "$BIN" build --target wasm "$RUNNER_TEMP/wasm_math.kv" -o "$RUNNER_TEMP/wasm_math.wasm"
-            node -e '
-              const fs = require("fs");
-              const bytes = fs.readFileSync(process.argv[1]);
-              WebAssembly.compile(bytes).then(async mod => {
-                if (WebAssembly.Module.imports(mod).length !== 0) process.exit(1);
-                const inst = await WebAssembly.instantiate(mod);
-                const e = inst.exports;
-                const mustEq = (got, want, label) => {
-                  if (got !== want) { console.error(label, got, "!=", want); process.exit(1); }
-                };
-                const mustTrap = (fn, label) => {
-                  let trapped = false;
-                  try { fn(); } catch (_) { trapped = true; }
-                  if (!trapped) { console.error("expected trap:", label); process.exit(1); }
-                };
-                mustEq(e.add_check(2n, 3n), 10n, "add_check");
-                mustEq(e.sum_to(10n), 45n, "sum_to");
-                mustEq(e.neg_x(7n), -7n, "neg_x");
-                mustEq(e.exact_div(20n, 4n), 5n, "exact_div");
-                mustEq(e.rem_x(-7n, 3n), -1n, "rem_x");
-                mustTrap(() => e.add_check(9223372036854775807n, 1n), "add overflow");
-                mustTrap(() => e.neg_x(-9223372036854775808n), "neg overflow");
-                mustTrap(() => e.exact_div(10n, 0n), "div zero");
-                mustTrap(() => e.exact_div(5n, 2n), "inexact div");
-                mustTrap(() => e.rem_x(10n, 0n), "mod zero");
-                console.log("WASM AOT V8 execution & trap suite passed");
-              });
-            ' "$RUNNER_TEMP/wasm_math.wasm"
-          fi
-
-      - name: Verify native JIT crate and standalone ELF64 backend
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          cargo test --manifest-path crates/kreal-jit/Cargo.toml --locked
-          cargo test --manifest-path crates/kreal-jit/Cargo.toml --locked --release
-          cargo run --manifest-path crates/kreal-jit/Cargo.toml --locked --release -- benchmarks/suite/fib.kv > "$RUNNER_TEMP/jit_fib.out"
-          "$BIN" run benchmarks/suite/fib.kv > "$RUNNER_TEMP/vm_fib.out"
-          cmp "$RUNNER_TEMP/jit_fib.out" "$RUNNER_TEMP/vm_fib.out"
-
-          printf 'when main():\n    return 42\nend\n' > "$RUNNER_TEMP/elf_exit.kv"
-          if [ "$(uname -m)" = "aarch64" ]; then
-            "$BIN" build --target elf-arm64 "$RUNNER_TEMP/elf_exit.kv" -o "$RUNNER_TEMP/elf_exit"
-          else
-            "$BIN" build --target elf-x64 "$RUNNER_TEMP/elf_exit.kv" -o "$RUNNER_TEMP/elf_exit"
-          fi
-          elf_status=0
-          "$RUNNER_TEMP/elf_exit" || elf_status=$?
-          if [ "$elf_status" -ne 42 ]; then
-            echo "expected ELF64 exit 42, got $elf_status" >&2
-            exit 1
-          fi
-
-      - name: Verify test runner, mutation, explain, map --diff, cache, and REPL
-        run: |
-          set -euo pipefail
-          BIN="$GITHUB_WORKSPACE/target/release/kreal"
-          must_fail() {
-            local status=0
-            "$@" > /dev/null 2>&1 || status=$?
-            if [ "$status" -ne 1 ]; then
-              echo "expected exit 1, got $status: $*" >&2
-              exit 1
-            fi
-          }
-          printf 'when dbl(n):\n    return n * 2\nend\nexample dbl(2) == 4\ntest "ci":\n    assert dbl(3) == 6\nend\n' > "$RUNNER_TEMP/ci_smoke.kv"
-          "$BIN" test "$RUNNER_TEMP/ci_smoke.kv"
-          "$BIN" test --mutate "$RUNNER_TEMP/ci_smoke.kv"
-          printf 'when add(a, b):\n    return a + b\nend\ntest "weak":\n    add(1, 2)\n    assert true\nend\n' > "$RUNNER_TEMP/weak_mut.kv"
-          must_fail "$BIN" test --mutate "$RUNNER_TEMP/weak_mut.kv"
-          "$BIN" explain | grep -q "example"
-          "$BIN" explain use-before-set | grep -q "use-before-set"
-          must_fail "$BIN" explain bogus-code
-          printf 'when a():\n    return 1\nend\n' > "$RUNNER_TEMP/cap_old.kv"
-          printf 'when a():\n    print 1\n    return 1\nend\n' > "$RUNNER_TEMP/cap_new.kv"
-          "$BIN" map --diff "$RUNNER_TEMP/cap_old.kv" "$RUNNER_TEMP/cap_old.kv"
-          must_fail "$BIN" map --diff "$RUNNER_TEMP/cap_old.kv" "$RUNNER_TEMP/cap_new.kv"
-          cdir="$(mktemp -d)"
-          "$BIN" build --cache "$cdir" examples/basics.kv -o "$RUNNER_TEMP/cache_1.gec"
-          test -n "$(ls -A "$cdir")"
-          "$BIN" build --cache "$cdir" examples/basics.kv -o "$RUNNER_TEMP/cache_2.gec"
-          cmp "$RUNNER_TEMP/cache_1.gec" "$RUNNER_TEMP/cache_2.gec"
-          rm -rf "$cdir"
-          printf '2 + 3\n:quit\n' | "$BIN" repl | grep -q '=> 5'
-
-      - name: Upload failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-diagnostics-${{ matrix.os }}
-          path: |
-            ${{ runner.temp }}/ci-logs/
-            ${{ runner.temp }}/gec_*.gec
-          retention-days: 7
-          if-no-files-found: ignore
-
-  fuzz:
-    needs: [ policy-and-lint ]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release binaries and run seeded fuzz gate
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/fuzz-logs"
-          cargo build --locked --release
-          python3 benchmarks/fuzz.py --bin ./target/release/kreal --count 400 --seed 20261227 2>&1 | tee "$RUNNER_TEMP/fuzz-logs/fuzz.log"
-          cargo build --locked --release --features gc-stress --target-dir target/stress
-          python3 benchmarks/crossfuzz.py --bin ./target/release/kreal \
-            --also ./target/stress/release/kreal --count 500 --seed 20261227 2>&1 | tee "$RUNNER_TEMP/fuzz-logs/crossfuzz.log"
-
-      - name: Upload fuzz failure logs
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: fuzz-diagnostics
-          path: ${{ runner.temp }}/fuzz-logs/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  targets-and-wasm:
-    needs: [ policy-and-lint ]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: wasm32-unknown-unknown, aarch64-apple-ios, aarch64-linux-android
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check mobile and WebAssembly targets and record WASM size
-        run: |
-          set -euo pipefail
-          cargo clippy --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
-          cargo check --locked --lib --target wasm32-unknown-unknown
-          cargo check --locked --lib --target aarch64-apple-ios
-          cargo check --locked --lib --bin kreal --target aarch64-linux-android
-          cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
-          WASM="crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm"
-          test -s "$WASM"
-          raw=$(wc -c < "$WASM")
-          gz=$(gzip -c "$WASM" | wc -c)
-          {
-            echo "### WebAssembly Module Size"
-            echo "- \`kreal_wasm.wasm\`: ${raw} bytes raw, ${gz} bytes gzip"
-            echo "- Note: \`aarch64-linux-android\` and \`aarch64-apple-ios\` are compile-only cross-checks."
-          } >> "$GITHUB_STEP_SUMMARY"
-          if command -v node > /dev/null 2>&1; then
-            node -e '
-              const fs = require("fs");
-              const bytes = fs.readFileSync(process.argv[1]);
-              WebAssembly.compile(bytes).then(async mod => {
-                if (WebAssembly.Module.imports(mod).length !== 0) {
-                  console.log("Skipping Node smoke: wasm module has host imports");
-                  return;
-                }
-                const inst = await WebAssembly.instantiate(mod);
-                const e = inst.exports;
-                const src = new TextEncoder().encode("print 2 + 2");
-                const ptr = e.kr_alloc(src.length);
-                new Uint8Array(e.memory.buffer, ptr, src.length).set(src);
-                const ok = e.kr_eval(ptr, src.length, 0);
-                const out = new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.kr_out_ptr(), e.kr_out_len()));
-                e.kr_dealloc(ptr, src.length);
-                const res = JSON.parse(out);
-                if (ok !== 1 || !res.ok || res.output !== "4\n") {
-                  console.error("WASM smoke failed:", ok, out);
-                  process.exit(1);
-                }
-                console.log("WASM Node smoke passed");
-              });
-            ' "$WASM"
-          fi
-
-  benchmarks:
-    needs: [ policy-and-lint ]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ ubuntu-latest, ubuntu-24.04-arm ]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build plain release binary and run benchmark suite
-        run: |
-          set -euo pipefail
-          cargo build --locked --release
-          ./target/release/kreal build compiler/build.kv -o "$RUNNER_TEMP/gec_b.gec"
-          {
-            echo "### Benchmarks (${{ matrix.os }})"
-            BUDGETS_FILE="benchmarks/budgets-$(uname -m).tsv" BENCH_JSON="$RUNNER_TEMP/bench-results.json" bash benchmarks/run_suite.sh ./target/release/kreal ""
-            echo ""
-            echo "### GEC Front-End & Self-Host Timings (median of 5)"
-            for d in compiler/dump_tokens.kv compiler/dump_ast.kv; do
-              ms=$(for _ in 1 2 3 4 5; do
-                t0=$(date +%s%N)
-                ./target/release/kreal run --allow-fs "$d" -- compiler/lexer.kv > /dev/null
-                t1=$(date +%s%N)
-                echo $((t1 - t0))
-              done | sort -n | awk 'NR==3 { printf "%.1f", $1 / 1e6 }')
-              echo "- \`$d\` (lexer.kv): ${ms} ms"
-            done
-            ms=$(for _ in 1 2 3 4 5; do
-              t0=$(date +%s%N)
-              ./target/release/kreal run --allow-fs "$RUNNER_TEMP/gec_b.gec" -- compiler/build.kv -o "$RUNNER_TEMP/gec_bench.gec" > /dev/null
-              t1=$(date +%s%N)
-              echo $((t1 - t0))
-            done | sort -n | awk 'NR==3 { printf "%.1f", $1 / 1e6 }')
-            echo "- \`gec_b.gec\` self-build (\`compiler/build.kv\`): ${ms} ms"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Speed floor (no benchmark may fall behind Python)
-        run: |
-          python3 - "$RUNNER_TEMP/bench-results.json" <<'PY'
-          import json, sys
-          rows = json.load(open(sys.argv[1]))["results"]
-          # 0.85 leaves room for runner noise. A benchmark that failed to run is absent.
-          slow = [f"{r['name']}: {r['py_over_warm']}x" for r in rows if r["py_over_warm"] < 0.85]
-          want = 25
-          if slow or len(rows) != want:
-              sys.exit(f"{len(rows)}/{want} benchmarks ran; below floor: {slow}")
-          PY
-
-      - name: Upload benchmark JSON receipt
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: bench-results-${{ matrix.os }}
-          path: ${{ runner.temp }}/bench-results.json
-          retention-days: 30
-          if-no-files-found: warn
-
-  cross-platform:
-    needs: [ policy-and-lint ]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            bin: target/release/kreal.exe
-          - os: macos-latest
-            bin: target/release/kreal
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build and smoke-test release binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked --release
-          ./${{ matrix.bin }} version
-          ./${{ matrix.bin }} check examples/ticket_system.kv
-          ./${{ matrix.bin }} run examples/ticket_system.kv > /dev/null
-          ./${{ matrix.bin }} build examples/ticket_system.kv -o "$RUNNER_TEMP/tickets.gec"
-          ./${{ matrix.bin }} run "$RUNNER_TEMP/tickets.gec" > /dev/null
-          cargo test --locked --release
+          ./kravo build tests/speed.kv -o speed --allow-fs --allow-env --allow-run
+          ./speed ./kravo --limits benchmarks/limits.tsv | tee -a "$GITHUB_STEP_SUMMARY"

@@ -128,8 +128,8 @@ to script(o, job, emulator):
     if o.build is not none:
         target = ""
         if o.target is not "": target = "--target {o.target}" end
-        # Built from the folder that the programs of this repository are in: the reference
-        # was, and some of its messages name the file.
+        # Built from the folder that the programs of this repository are in: some messages
+        # name the file.
         lines.add("(cd {shell(fs.full_path("."))} && {o.build} {allow} {target} {path} -o {shell(job.folder)}/app) > made 2>&1 || \{ echo refused; exit; \}")
         start = "{emulator} ../app {args}"
     end

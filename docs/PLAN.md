@@ -1,10 +1,10 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** remove Rust ([Part 1](#part-1-removing-rust)), then finish the [Bridge](#bridge-every-language-in-one-program) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
+> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Next: finish the [Bridge](#bridge-every-language-in-one-program) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
-> **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
+> **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0, which was written in Rust. A web and registry search found no other Kravo; no lawyer has checked the name.
 
 Version 3.0 (31 December 2026) replaces v2.2. Sections about the old Rust layout and finished work are gone, so some section numbers in Part 2 are missing. The full v2.2 text: `git show e2c2704:docs/PLAN.md`.
 
@@ -17,17 +17,15 @@ For a new session:
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
-You do not need Rust or Cargo on your machine. This works on a PC and on a phone, and takes about 20 seconds:
+This works on a PC and on a phone, needs only `bash`, `curl` and `git`, and takes about 20 seconds:
 
 ```bash
 bash scripts/build.sh                     # gets the released compiler, checks its hash, builds ./k2 and ./kravo
 ./kravo build app.kv && ./app
 ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
-./programs --run "./kravo run"             # programs do what the reference did
+./programs --run "./kravo run"            # programs print what stands beside them
 ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo
 ```
-
-The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kreal-linux-x86_64`). It is the reference: until a step says otherwise, new code must behave as it does. What it prints for the programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` stands beside them in `.out` and `.err` files.
 
 ---
 
@@ -35,38 +33,18 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 
 ## Where it stands
 
-**The compiler is done. The command has begun.** Tested on 31 December 2026, from a clean copy without Rust, Cargo, a linker or any other program in reach: the compiler builds itself, the result builds itself again, and both are the same file, byte for byte.
+**Rust is gone from this repository since 31 December 2026.** The compiler, the runtime, the command and the tests are written in Kravo. The compiler of the last release builds them, and CI does this on x86-64 and ARM64 without Rust, Cargo, a linker or Python. What is left of Part 1 is the run on a phone, Windows (step 10) and the browser (step 11).
 
-| Part | Rust | Kravo | State |
-|---|---|---|---|
-| Read a program, make bytecode | `src/lexer.rs`, `parser.rs`, `kir.rs`, `bundle.rs`, `gec.rs` | `compiler/*.kv` | **Done.** Both give the same bytes |
-| Make an executable | | `native/*.kv` | **Done** for Linux x86-64 and ARM64 |
-| Memory, texts, lists, maps, `math`, `json`, `sys`, `sys.fs` | `src/arena.rs`, `value.rs`, `stdlib.rs`, `json.rs`, ... | `native/rt/*.kv` | **Done** |
-| The command: `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain` | `src/main.rs`, `project.rs`, `tools/fmt.kv` | `cli/*.kv` | **Done** |
-| Start other programs: `sys.run` | | `native/rt/sys.kv` | **Done** |
-| `run` without making a file first | `src/vm.rs`, `vm/fast.rs`, `fuse.rs` | `cli/run.kv` | **Done** |
-| `test`, `example`, `provide` | `src/testkit.rs`, `provide.rs` | `cli/test.kv`, `bridge/testing.kv`, `native/rt/tests.kv` | **Done** |
-| `test --mutate` | `src/mutate.rs` | | Missing |
-| `check`, `map` | `src/lint.rs`, `needs.rs`, `ownership.rs`, `store.rs` | the parser reads the clauses | Missing |
-| `repl`, `--fuel`, running a `.gec` file, `dis` | `src/vm.rs`, `verify.rs`, `lib.rs` | | Missing |
-| `use py` | `src/pybridge.rs`, `pybridge.py` | `bridge/py.kv`, `bridge/py.py` | **Done** |
-| Browser playground, `use web.dom` | `crates/kreal-wasm` | | Missing |
-| Windows programs | `kreal-windows-x86_64.exe` | | Missing |
-| 184 tests, CI, releases | `tests/*.rs`, Cargo | programs in `native/tests/` | Missing |
-
-There are 25,700 lines of Rust and 5,800 lines of Rust tests, against about 32,000 lines of Kravo in `compiler/` and `native/`. Much of the Rust has no successor to write: `ssa.rs`, `lir.rs`, `emit_*.rs`, `wasm_emit.rs`, `kreal-jit`, `fuse.rs` and `vm/fast.rs` are replaced by `native/`.
-
-Time to compile and start a program with the native compiler, on x86-64: "hello" 9 ms, `examples/` 19 to 34 ms, `apps/` 85 to 156 ms. The Rust VM starts "hello" in 2 ms. Step 2 closes that gap with a cache.
+25,700 lines of Rust and 5,800 lines of Rust tests went. Their source is in the history: `git show v0.5.0:src/vm.rs`.
 
 ## Decisions
 
-1. **The new command, `kravo`, is a Kravo program**, compiled by our own compiler into one file. `kn` goes away: `kravo build` does its work.
+1. **The command, `kravo`, is a Kravo program**, compiled by our own compiler into one file.
 2. **`kravo run` compiles to machine code, keeps the result and starts it.** The second start costs no compile time.
-3. **A small VM in Kravo stays** for `repl`, `--fuel`, `--mutate`, `.gec` files and the playground. It runs the bytecode of `compiler/`. It uses Kravo's own lists, maps, texts and collector, so it is far smaller than the Rust one, and it does not have to be fast. It is also the second opinion: native code and VM must print the same.
-4. **The Rust code is frozen.** Only fixes for wrong results go in. No new bytecode until step 9 is done, because it would have to be written twice. New library functions go into `native/` only. New syntax goes into `compiler/` only, and must give the same bytecode as a spelling that Rust knows (see [Spoken syntax](#spoken-syntax)).
-5. **One compiler builds the next.** Each release carries the compiler as a file. The source must always build with the last release's compiler (the *seed*). So `compiler/` and `native/` may use a new language feature or library function only one release after it was added. `cli/`, `check/` and `vm/` are compiled by the new compiler and may use it at once.
-6. **Windows and the playground do not hold up the removal.** Both keep the files of release 0.5.0 until steps 10 and 11. The playground works as it does today. macOS gets no new versions; Apple systems are not a target (section J).
-7. **Python may stay as a test tool** until step 8. Kravo itself never needs it, except for `use py`.
+3. **A small VM in Kravo** runs `repl`, `--fuel`, `--mutate`, `.gec` files and later the playground. It uses Kravo's own lists, maps, texts and collector, and does not have to be fast. It is also the second opinion: native code and VM must do the same.
+4. **One compiler builds the next.** Each release carries the compiler as a file. The source must always build with the last release's compiler (the *seed*). So `compiler/` and `native/` may use a new language feature or library function only one release after it was added. `cli/`, `check/` and `vm/` are compiled by the new compiler and may use it at once.
+5. **Windows and the playground did not hold up the removal.** Both keep the files of release 0.5.0 until steps 10 and 11. macOS gets no new versions; Apple systems are not a target (section J).
+6. **Python stays only where other languages are the subject:** `use py`, the Bridge, and the comparison in `benchmarks/versus`. Three tools in `native/tests/` for work on machine code and `math` still need it too; nothing builds or releases with them.
 
 ## Steps
 
@@ -114,27 +92,26 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 **Done when** `kravo test` gives the reference's report on every file in the repository that has tests.
 
-### 4. `kravo check` and `kravo map`
+### 4. `kravo check` and `kravo map` *(done 31 December 2026)*
 
-- One pass that collects facts, then the checks: `needs` and `fails` clauses, the lints, ownership. Then `map --sig`, `--own`, `--caps`, `--diff`.
+- `check/` works on the syntax tree of `compiler/parser.kv`: `needs` and `fails` clauses, the lints, ownership. Then `map --sig`, `--own`, `--caps`, `--diff`.
 - Rule for lints: a check that cannot prove its finding stays quiet. It comes with a program it must flag and a nearly identical one it must accept.
+- New: starting programs is the capability `run`.
+- It gave the same findings as the reference on 190 files of the repository, and on 982 programs from the old Rust tests, apart from `run`. `check` never differed on 30,000 changed programs either.
 
-**Done when** both versions give the same findings on the whole repository and on every program inside `tests/*.rs`.
+### 5. The small VM *(done 31 December 2026)*
 
-### 5. The small VM
+- `vm/` reads `.gec` files, checks them and runs bytecode; [ARCHITECTURE.md](ARCHITECTURE.md) lists its files. It brought `repl`, `run --fuel`, `.gec` files, `test --fuel`, `test --mutate`, `dis` and `dump --tokens|--ast`.
+- It printed the same as the stored results for 146 of 149 programs; the other three need `--max-memory`. 5,000 random programs did the same natively and in it, and thousands of damaged `.gec` files gave an error and never a crash.
+- Different from the old command on purpose: running out of fuel cannot be caught, as `SPEC.md` always said, and `--mutate` works for programs with several files.
+- It refuses, with a message, `--max-memory`, `use py` and files of other languages: those need a compiled program.
+- **Open:** when a program in it needs more than 1 GB, the message still says to raise `--max-memory`, which does not work there.
 
-- `vm/vm.kv` runs all 66 instructions. `vm/verify.kv` checks a `.gec` file before it runs. Nothing may run unverified.
-- `repl`, `dis`, `dump --tokens`, `dump --ast`, `run --fuel`, `run app.gec`, `test --mutate`.
-- `scripts/gen_opcodes.py` writes the instruction table for it. Port that script in step 8.
+### 6. The tests *(done 31 December 2026)*
 
-**Done when** VM and native code agree on all test programs and on 1,000 random ones, and damaged `.gec` files are refused with an error.
-
-### 6. The tests
-
-- Move the programs inside `tests/*.rs` to `.kv` files with their expected output or error beside them, and run them with a test runner in Kravo. Keep every case. Those that test the inside of a Rust module go only with that module; list them in the commit.
-- Memory: the `--stress` build (collect at every allocation) runs in CI.
-
-**Done when** each of the 184 tests has a successor or a reason in the commit message.
+- Each of the 184 Rust tests has a successor or a reason; the table is in the message of commit 311582b. `tests/programs/` has 49 new programs with the results that the reference gave.
+- `tests/compiler.kv` compares tokens, syntax trees, bytecode and errors with what the old compiler gave.
+- CI collects memory at every allocation in one run of all programs (`k2 --stress`).
 
 ### 7. `use py` *(done 31 December 2026; the run in Termux is still open)*
 
@@ -143,21 +120,16 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 **Done when** the cases of `tests/bridge_tests.rs` pass on Linux, and once in Termux.
 
-### 8. CI and releases without Cargo
+### 8. CI and releases without Cargo *(done 31 December 2026)*
 
-- `ci.yml`, `nightly.yml` and `release.yml` build from the seed. The version comes from `kravo.toml`.
-- Limits: `kravo` at most 3,500,000 bytes at first (the compiler alone is 2.4 MB). Lower the limit whenever the file shrinks. Speed budgets as in `benchmarks/budgets-*.tsv`, measured on native code.
-- Port `fuzz.py`, `crossfuzz.py`, `difftest.py`, `native/tests/*.py` and `gen_opcodes.py` to Kravo, the ones CI uses first.
+- `ci.yml`, `nightly.yml` and `release.yml` build from the seed and use neither Rust nor Python; only the test of `use py` starts a Python. The version comes from `kravo.toml`; one that ends in `-dev` is never released.
+- `kravo` has at most 5,500,000 bytes (5,373,936 now). The planned 3,500,000 was too low: the compiler with the bridge has 3 MB, the other commands brought 1.3 MB and the VM another 1 MB. Smaller machine code is part of [GEC](#the-goal-in-numbers), whose goal is under 1 MB. Lower the limit whenever the file shrinks.
+- `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
 
-**Done when** no job of `ci.yml` or `release.yml` uses Rust or Python, except the job that tests `use py`.
+### 9. Remove Rust *(done 31 December 2026; the release is open)*
 
-### 9. Remove Rust
-
-- Delete `src/`, `crates/`, `tests/*.rs`, `build.rs`, `Cargo.toml`, `Cargo.lock`, `.cargo/`. Keep the last `kreal_wasm.wasm` for the playground: `pages.yml` takes it from the 0.5.0 release.
-- Rewrite `AGENTS.md`, `SKILL.md`, `README.md` and `ARCHITECTURE.md` for the new layout.
-- Release it as 0.6.0. Its compiler is the new seed.
-
-**Done when** the [proof](#proof-that-rust-is-gone) passes.
+- `src/`, `crates/`, `tests/*.rs`, `build.rs`, `Cargo.toml` and `.cargo/` are gone, and the Python tools with them. `pages.yml` takes `kreal_wasm.wasm` for the playground from release 0.5.0.
+- **Open, for the owner:** release it as 0.6.0. Set that version in `kravo.toml` and `cli/kravo.kv`, and push to `main`. Then put the version and the hashes of `kravo-linux-x86_64` and `kravo-linux-arm64` into `bootstrap/seed.txt` and let `scripts/build.sh` start from `kravo build`: `kravo` is the new seed, and `kn` goes away.
 
 ### 10. Windows
 
@@ -169,13 +141,15 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 ## Proof that Rust is gone
 
-Do not call Kravo independent of Rust before all of this holds, on Linux x86-64, Linux ARM64 and a phone in Termux:
+Do not call Kravo independent of Rust on a system before all of this holds there. It must hold on Linux x86-64, Linux ARM64 and a phone in Termux:
 
 1. A clean machine without Rust, Cargo, Clang, a linker or Python gets this repository and the seed, and builds `kravo`.
 2. That `kravo` builds itself again, and the two files are the same.
 3. All tests pass with it.
 4. `git grep -il "cargo\|rustc"` finds only history, the list of foreign languages and comparisons.
 5. Every command in the README works.
+
+@@PROOF@@
 
 ## After Rust
 
@@ -187,7 +161,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 
 ## Rules
 
-- **Own work only.** No LLVM, Clang, C, assembler, linker or C library, and no outside packages. Rust, C, Python and others stay possible as things a program may *call* (sections E and Q.4).
+- **Own work only.** No LLVM, Clang, C, assembler, linker or C library, and no outside packages. Other languages stay possible as things a program may *call* (sections E and Q.4).
 - **Never guess.** What the compiler cannot do, it refuses with the line and the reason.
 - **Speed must not change output.** Drop an optimization when its gain is within the noise.
 - **No silent conversion:** `5 + "hi"` is an error. `print` stays raw; `show` gives details.
@@ -203,10 +177,9 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | 4 (of step 0, the run on a phone is open) |
-| Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated |
+| Current step | B1 (of steps 0 and 7, the run on a phone is open) |
+| Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
-| Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
 | Not tested | anything native on a real phone |
 
 ## Bridge: every language in one program
@@ -277,23 +250,20 @@ pages = links.map(fetch) at the same time
 
 Found while the guides were brought up to date on 31 December 2026:
 
-- `cli/kravo.kv`: `explain` describes `example`, `fuel` and `provide` as if `kravo` had them.
 - `native/infer.kv`: an unknown module gives "not supported by the native compiler" instead of "Unknown module".
-- An error in an imported file shows the right line number, but the text of that line from the main file (in `kreal` too).
-- `native/tests/native.py --save` needs a `kreal` built from this source; the released one saves an import error as the right output of programs with several files.
-- Usage texts that still say `kreal run`: `tools/ndjson.kv`, `tools/fmt.kv`, `apps/*.kv`, `compiler/build.kv`, `dump_ast.kv`, `dump_tokens.kv`, `native/build.kv`, `native/unicode.kv`, `native/tests/irbuild.kv`, `irrun.kv`.
+- An error in an imported file shows the right line number, but the text of that line from the main file.
 - `main` has no `scripts/build.sh` yet, so the first steps in the README need `dev` until `main` is updated.
-- `AGENTS.md`: rule 11 names `benchmarks/ab.sh`, which compares only `kreal` builds; native code needs `benchmarks/versus/run.sh --build`.
+- `kravo check` finds a name that is used before it is set in `native/elf.kv`, `native/rt/mem.kv`, `proc.kv`, `sys.kv` and `native/unicode.kv`, and unused imports in `bridge/build.kv`, `native/rttest.kv`, `native/unicode.kv` and `native/tests/stages.kv`. Look at each, then let CI run `kravo check` on the repository.
 
 ## Spoken syntax
 
-The owner's wish of 31 December 2026: the language should read as people speak. So the word forms came before Rust is gone, but only as other spellings of what exists. The list is in [SPEC.md](SPEC.md#spoken-forms).
+The owner's wish of 31 December 2026: the language should read as people speak. The word forms came first as other spellings of what exists. The list is in [SPEC.md](SPEC.md#spoken-forms).
 
 - **Where:** `compiler/parser.kv` only. A spoken form gives the same syntax tree as the older spelling, so the bytecode, the native compiler and the runtime do not know about it.
 - **Test:** `tests/cli.kv` compiles each form and its older spelling, and every program of this repository in both (`tools/speak.kv` rewrites them). The bytes must be the same.
 - **Choices:** words for asking, looping and naming; signs for arithmetic and assignment, because people read those aloud without trouble. No spoken word is reserved.
-- **Not yet:** programs in `compiler/`, `native/`, `examples/`, `apps/` and `benchmarks/` keep the older spelling. The seed or Rust must read them. New programs for `kravo` alone (`cli/` from release 0.6.0 on, templates, documentation) use the spoken forms.
-- **After step 9:** `tools/speak.kv` rewrites everything, `kravo fmt` does the same for users, and `kravo check` points at the older spelling. Then there is one way to say each thing again.
+- **Not yet:** programs in `compiler/`, `native/`, `examples/`, `apps/` and `benchmarks/` keep the older spelling until the seed is release 0.6.0. New programs outside `compiler/` and `native/` use the spoken forms.
+- **With the seed 0.6.0:** `tools/speak.kv` rewrites everything, `kravo fmt` does the same for users, and `kravo check` points at the older spelling. Then there is one way to say each thing again.
 
 Ideas for the next round, each to be read aloud first. The first group needs no new bytecode:
 
@@ -340,7 +310,7 @@ What stands in the way of large programs, apart from speed:
 | Nothing changed | hashes every file | 10 ms, and 1 s for 1 GB |
 | "Hello", from nothing | 28 ms | 5 ms |
 | 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
-| The `kravo` file | 2.5 MB | under 1 MB |
+| The `kravo` file | 5.4 MB | under 1 MB |
 
 Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
 
@@ -462,7 +432,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1 and [step 2](#2-kravo-run) (done), then steps 3 to 9 of Part 1, then B1 (what is left), B2, G2 to G7, B3 and G8 to G10. On 31 December 2026 the owner asked for Rust to go first.
+G1 and steps 1 to 9 of Part 1 are done. Next: B1 (what is left), B2, G2 to G7, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 
@@ -479,7 +449,7 @@ What Kravo should become. These sections say what is wanted, not what exists. Wh
 3. **Kravo is a language plus platform.** The ambition is a practical, dynamic, approachable systems-and-application language combining Python-like speed of expression with Rust-inspired safety, predictable performance, and tooling. It is not a promise to replace Rust or Python in every workload.
 4. **Integrations are a core feature.** Kravo should interoperate with existing ecosystems rather than require developers to rewrite everything: Python/PyPI, .NET (C#/F#/CLR), C ABI, Rust libraries as foreign libraries, Java/Kotlin Android APIs, JavaScript/TypeScript and Web APIs, native system libraries, assembly/machine-level interfaces, databases, cloud services, and sandboxed plugins.
 5. **UI and rendering are independent platform layers.** A first-class declarative, reactive, retained UI framework and portable renderer are required for polished native applications. They must not be placed inside the compiler's zero-dependency core.
-6. **Self-reliant.** Compiler, runtime, standard library and tools are written in the language itself and build themselves. Part 1 removes the last Rust.
+6. **Self-reliant.** Compiler, runtime, standard library and tools are written in the language itself and build themselves. Part 1 removed the last Rust.
 7. **Own the language paradigm.** Kravo must not be defined as an object-oriented language or as a functional-language clone. Design an original, coherent programming model that supports dynamic, direct expression while retaining explicit safety, concurrency, and low-level escape hatches. Do not prematurely force a paradigm label before its semantics are specified and tested.
 8. **Read and interoperate broadly.** Kravo should be able to parse, inspect, call, embed, or exchange data with other languages and formats through explicit adapters. Assembly and machine-code access are advanced backend capabilities, not a shortcut around verification or a requirement for ordinary users.
 9. **Measure claims.** Performance, “better than GPUI,” broad device support, and ecosystem compatibility are goals to prove with reproducible benchmarks and real-device tests—not marketing claims made in advance.
@@ -799,7 +769,7 @@ Python code imported by Kravo must not silently bypass Kravo's sandbox (`--allow
 
 ## 10.1 Commands
 
-All of these exist in release 0.5.0 as `kreal`, built with Rust. Part 1 moves them to `kravo`.
+`kravo` has all of these.
 
 | Command | What it does | Step |
 |---|---|---|
@@ -895,7 +865,7 @@ Provide a lightweight, focused development environment built on top of the offic
 Before building a custom GUI IDE:
 
 1. Build an official Kravo LSP in Kravo, on `compiler/lexer.kv`, `compiler/parser.kv` and the checks of Part 1, step 4.
-2. Support diagnostics, completion, hover (signature and `explain`), go-to-definition, document symbols (`map --sig`), and formatting (`tools/fmt.kv`).
+2. Support diagnostics, completion, hover (signature and `explain`), go-to-definition, document symbols (`map --sig`), and formatting (`cli/fmt.kv`).
 3. Verify integration in VS Code, Neovim, and Termux-friendly editors.
 4. Then build **Kravo Studio** (editor, integrated terminal, build/test runner, debugger with breakpoints/step/variable inspection) communicating with the LSP and compiler.
 
@@ -1304,7 +1274,7 @@ All performance numbers must be measured on named devices and checked into versi
 2. `kravo` reads `kravo.toml`, and `kreal.toml` where a project still has only that. It never rewrites either.
 3. `.kv` and `.gec` stay. There is no new file extension.
 4. The files of release 0.5.0 keep their names (`kreal-*`, `kn-*`). From 0.6.0 on they are `kravo-*`.
-5. The Rust code is not renamed. It goes in step 9, and the name `kreal` with it.
+5. The name `kreal` went with the Rust code.
 6. Before 1.0: have the name checked by someone who knows trademark law, and reserve it on npm, crates.io and PyPI.
 
 ## N. Revised roadmap and critical path
@@ -1314,7 +1284,7 @@ Deliverables—not calendar estimates—determine completion.
 ### Phase 0 — Name *(done, except the legal check)*
 - Section M.
 
-### Phase 1 — Remove Rust *(now)*
+### Phase 1 — Remove Rust *(done, but for the phone, Windows and the browser)*
 - Part 1 of this plan. No other phase starts before step 9 is done.
 
 ### Phase 2 — Integration bridge foundation *(started)*
@@ -1324,7 +1294,7 @@ Deliverables—not calendar estimates—determine completion.
 - Validate pure Python package calls, then document native-wheel limitations.
 - Establish API generation for C headers and Android/Kotlin bindings.
 
-### Phase 3 — UI and renderer proof of concept *(started, paused until Rust is gone)*
+### Phase 3 — UI and renderer proof of concept *(started, paused)*
 - *(Built)* Specification ([UI.md](UI.md)) and prototype in `apps/lib/ui.kv`: tree, state, layout, focus, taps. Try it on a phone in Termux.
 - Text fields, scrolling and theming.
 - Build CPU renderer and a single Android accelerated backend.

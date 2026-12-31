@@ -1,7 +1,7 @@
 # GEC (Get Compiled) .gec v3 binary writer, written in Kravo.
-# Must match src/gec.rs byte for byte. All integers are little-endian.
+# Old files must stay readable. All integers are little-endian; docs/GEC.md describes them.
 #
-# Expected program shape (map or model matching src/regcode.rs):
+# Expected program shape (a map or a model, see compiler/codegen.kv):
 #   global_names: [text]
 #   consts: [{kind, value}]
 #     kind in "None", "Bool", "Int", "Float" (i64 IEEE-754 bits), "Text", "Fn" (func_id)
