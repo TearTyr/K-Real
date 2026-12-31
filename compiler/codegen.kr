@@ -1572,7 +1572,6 @@ model FnCompiler:
         if ck is none:
             return
         end
-        base = self.temp_top
         obj_r = self.alloc_temp(line)
         if obj_r is none:
             return
@@ -1581,6 +1580,11 @@ model FnCompiler:
         if self.error is not none:
             return
         end
+        self.emit_method(obj_r, ck, args, dst, line)
+    end
+
+    # Calls method `ck` of the temporary `base`, and frees it.
+    when emit_method(base, ck, args, dst, line):
         argc = len(args)
         if argc > MAX_CALL_ARGS:
             self.fail("Too many method arguments (max 255)", line)
@@ -1598,7 +1602,7 @@ model FnCompiler:
             end
             i += 1
         end
-        self.emit_pair(gec.abc(OP_CALL_METHOD, obj_r, argc, dst), ck, line)
+        self.emit_pair(gec.abc(OP_CALL_METHOD, base, argc, dst), ck, line)
         self.temp_top = base
     end
 
@@ -2000,6 +2004,188 @@ model FnCompiler:
         end
     end
 
+    # `out = name(value)` with the built-in itself.
+    when emit_builtin(name, value, out, line):
+        if self.scope_id == 0 and has_export(self.exports, name):
+            why = "This line needs the built-in '{name}', so give your own '{name}' another name"
+            self.fail(why, line)
+            return
+        end
+        slot = ensure_global(self.prog, name, line)
+        if slot.error is not none:
+            self.error = slot.error
+            return
+        end
+        callee = self.alloc_temp(line)
+        if callee is none:
+            return
+        end
+        arg = self.alloc_temp(line)
+        if arg is none:
+            return
+        end
+        self.emit_single(gec.abx(OP_LOAD_G, callee, slot.slot), line)
+        self.emit_single(gec.abc(OP_MOVE, arg, value, 0), line)
+        self.emit_single(gec.abc(OP_CALL_POS, callee, 1, out), line)
+        self.free_temp(callee)
+    end
+
+    # Tests `op lhs rhs` and returns the jump taken when the answer is `on`.
+    when emit_test(op, lhs, rhs, on, line):
+        flag = self.alloc_temp(line)
+        if flag is none:
+            return none
+        end
+        self.emit_single(gec.abc(op, flag, lhs, rhs), line)
+        self.free_temp(flag)
+        return self.emit_pair(gec.abc(on, flag, 0, 0), 0, line)
+    end
+
+    # The jump taken when `type_of(value)` is not `kind`.
+    when emit_unless_kind(value, kind, line):
+        have = self.alloc_temp(line)
+        if have is none:
+            return none
+        end
+        want = self.alloc_temp(line)
+        if want is none:
+            return none
+        end
+        self.emit_builtin("type_of", value, have, line)
+        if self.error is not none:
+            return none
+        end
+        ck = self.add_const("Text", kind)
+        if ck is none:
+            return none
+        end
+        self.emit_single(gec.abx(OP_LOAD_K, want, ck), line)
+        jump = self.emit_test(OP_EQ, have, want, OP_JMP_IF_FALSE, line)
+        self.free_temp(have)
+        return jump
+    end
+
+    # Points jumps at the next instruction.
+    when patch_all(jumps):
+        for each ip in jumps:
+            self.patch_aux(ip, len(self.code))
+        end
+    end
+
+    # `a otherwise b otherwise c` into the temporary `out`.
+    when compile_otherwise(expr, out):
+        ends = []
+        while expr.kind == "Binary" and expr.a == "Otherwise":
+            missing = []
+            self.compile_path(expr.b, out, missing)
+            if self.error is not none:
+                return
+            end
+            ends.add(self.emit_test(OP_IS_NOT_NONE, out, 0, OP_JMP_IF_TRUE, expr.line))
+            if self.error is not none:
+                return
+            end
+            self.patch_all(missing)
+            expr = expr.c
+        end
+        self.compile_expr_into(expr, out)
+        if self.error is not none:
+            return
+        end
+        self.patch_all(ends)
+    end
+
+    # The left side of `otherwise`, into the temporary `out`. Adds a jump to
+    # `missing` wherever a step can find nothing: none, no such key in a map,
+    # a place outside a list or text. Any other mistake is still an error.
+    when compile_path(expr, out, missing):
+        line = expr.line
+        k = expr.kind
+        if k != "Field" and k != "MethodCall" and k != "Index":
+            self.compile_expr_into(expr, out)
+            return
+        end
+        self.compile_path(expr.a, out, missing)
+        if self.error is not none:
+            return
+        end
+        missing.add(self.emit_test(OP_IS_NONE, out, 0, OP_JMP_IF_TRUE, line))
+        if self.error is not none:
+            return
+        end
+        base = self.alloc_temp(line)
+        if base is none:
+            return
+        end
+        if k == "MethodCall":
+            ck = self.add_const("Text", expr.b)
+            if ck is none:
+                return
+            end
+            self.emit_single(gec.abc(OP_MOVE, base, out, 0), line)
+            self.emit_method(base, ck, expr.c, out, line)
+            return
+        end
+        key = self.alloc_temp(line)
+        if key is none:
+            return
+        end
+        name_k = none
+        if k == "Index":
+            self.compile_expr_into(expr.b, key)
+            if self.error is not none:
+                return
+            end
+        else:
+            name_k = self.add_const("Text", expr.b)
+            if name_k is none:
+                return
+            end
+            self.emit_single(gec.abx(OP_LOAD_K, key, name_k), line)
+        end
+        not_map = self.emit_unless_kind(out, "map", line)
+        if self.error is not none:
+            return
+        end
+        self.emit_single(gec.abc(OP_MOVE, base, out, 0), line)
+        get = self.add_const("Text", "get")
+        if get is none:
+            return
+        end
+        self.emit_pair(gec.abc(OP_CALL_METHOD, base, 1, out), get, line)
+        done = self.emit_pair(gec.abc(OP_JMP, 0, 0, 0), 0, line)
+        self.patch_all([not_map])
+        if k == "Field":
+            ic = self.alloc_ic(line)
+            if ic is none:
+                return
+            end
+            aux = bit.bor(bit.shl(ic, 16), name_k)
+            self.emit_pair(gec.abc(OP_GET_FIELD, out, out, 0), aux, line)
+        else:
+            # Only a whole number can be past the end; the plain index
+            # reports anything else.
+            plain = self.emit_unless_kind(key, "int", line)
+            if self.error is not none:
+                return
+            end
+            self.emit_builtin("len", out, base, line)
+            if self.error is not none:
+                return
+            end
+            missing.add(self.emit_test(OP_GT_EQ, key, base, OP_JMP_IF_TRUE, line))
+            if self.error is not none:
+                return
+            end
+            self.emit_single(gec.abc(OP_NEG, base, base, 0), line)
+            missing.add(self.emit_test(OP_LT, key, base, OP_JMP_IF_TRUE, line))
+            self.patch_all([plain])
+            self.emit_single(gec.abc(OP_GET_INDEX, out, out, key), line)
+        end
+        self.patch_all([done])
+        self.free_temp(base)
+    end
+
     when compile_binary_into(op, left, right, dst, line):
         if op == "And" or op == "Or":
             mark = self.temp_top
@@ -2120,6 +2306,17 @@ model FnCompiler:
             end
             self.emit_single(gec.abc(UNARY_OPS[expr.a], dst, src, 0), line)
             self.temp_top = mark
+        elseif k == "Binary" and expr.a == "Otherwise":
+            out = self.alloc_temp(line)
+            if out is none:
+                return
+            end
+            self.compile_otherwise(expr, out)
+            if self.error is not none:
+                return
+            end
+            self.emit_single(gec.abc(OP_MOVE, dst, out, 0), line)
+            self.free_temp(out)
         elseif k == "Binary":
             self.compile_binary_into(expr.a, expr.b, expr.c, dst, line)
         elseif k == "Field":

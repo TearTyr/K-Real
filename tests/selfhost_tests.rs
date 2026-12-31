@@ -192,6 +192,8 @@ fn parsers_agree_on_edge_cases_and_errors() {
         "1 = 2\n",
         "if true:\n",
         "print (1 +\n",
+        "print a.b[0].c() otherwise d + 1 otherwise otherwise > 2\n",
+        "print a otherwise\n",
     ];
     for src in cases {
         assert_eq!(kreal_ast(src), rust_ast(src), "source: {src:?}");
@@ -768,6 +770,12 @@ fn codegen_slice3_matches_rust_byte_for_byte() {
             "print greet(\"Kai\")\n",
             "print greet(prefix: \"yo\", name: \"Mira\")\n",
             "print \"abc\".upper()\n",
+        ),
+        concat!(
+            "when city(user, i):\n",
+            "    return user.homes[i].city.trim() otherwise user.city otherwise \"none\"\n",
+            "end\n",
+            "print city({}, 0) otherwise 1 + 1\n",
         ),
         concat!(
             "when nest(a):\n",

@@ -1,0 +1,36 @@
+model P:
+    name = none
+    pal = none
+    when tag(): return none end
+end
+user = {address: {city: "Oslo"}, tags: ["a", "b"], zero: 0, no: false, nothing: none}
+print user.name otherwise "guest"
+print user.address.city otherwise "nowhere"
+print user.address.street otherwise "nowhere"
+print user.work.phone.home otherwise "no phone"
+print user.tags[1] otherwise "none"
+print user.tags[5] otherwise "past the end"
+print user.tags[-2] otherwise "x"
+print user.tags[-3] otherwise "before the start"
+print user["zero"] otherwise 9
+print user.no otherwise true
+print user.nothing otherwise user.none2 otherwise "third"
+print "abc"[9] otherwise "?"
+p = P(name: "Ann")
+print p.name otherwise "x"
+print p.pal.name otherwise "no pal"
+print p.tag() otherwise "no tag"
+print p.tag().size otherwise "deep"
+n = none
+print n otherwise 1 + 1
+print (n otherwise 1) + 1
+print n otherwise 3 > 2
+otherwise = 5
+print otherwise
+print n otherwise otherwise
+print "hi {user.nick otherwise "you"}"
+when f(m): return m.a.b[0] otherwise "none" end
+print f({})
+print f({a: {b: [7]}})
+print f({a: {b: []}})
+print p.nope otherwise "typo is still an error"

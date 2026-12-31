@@ -920,6 +920,29 @@ model Parser:
         return e
     end
 
+    # `name otherwise "guest"`: binds tighter than a comparison. The word
+    # is not reserved, so it can still name things.
+    when parse_otherwise():
+        expr = self.parse_add()
+        if self.error is not none:
+            return none
+        end
+        tok = self.current()
+        if tok.kind != "Ident" or tok.value != "otherwise":
+            return expr
+        end
+        if not self.enter() or not self.count_op():
+            return none
+        end
+        line = self.advance().line
+        right = self.parse_otherwise()
+        if self.error is not none:
+            return none
+        end
+        self.depth -= 1
+        return Node("Binary", line, "Otherwise", expr, right)
+    end
+
     when parse_or():
         expr = self.parse_and()
         if self.error is not none:
@@ -975,7 +998,7 @@ model Parser:
     end
 
     when parse_comparison():
-        expr = self.parse_add()
+        expr = self.parse_otherwise()
         if self.error is not none:
             return none
         end
@@ -1001,7 +1024,7 @@ model Parser:
                     return none
                 end
                 self.advance()
-                right = self.parse_add()
+                right = self.parse_otherwise()
                 if self.error is not none:
                     return none
                 end

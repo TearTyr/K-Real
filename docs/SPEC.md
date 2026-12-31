@@ -37,11 +37,18 @@ Notes:
 2. `and` (short-circuit)
 3. `not` (unary)
 4. `==`, `!=`, `<`, `>`, `<=`, `>=`, `in`, `is none`, `is not none`
-5. `+`, `-` (`+` joins two `text` values)
-6. `*`, `/`, `%` (integer `/` returns `int` if exact, else `float`)
-7. unary `-`
-8. `^` (right-associative, so `-2 ^ 2` is `-4`)
-9. postfix `.field`, `.method(args)`, `[index]`, `(args)`
+5. `otherwise`
+6. `+`, `-` (`+` joins two `text` values)
+7. `*`, `/`, `%` (integer `/` returns `int` if exact, else `float`)
+8. unary `-`
+9. `^` (right-associative, so `-2 ^ 2` is `-4`)
+10. postfix `.field`, `.method(args)`, `[index]`, `(args)`
+
+`a otherwise b` is `a`, or `b` when there is nothing at `a`: `print user.address.city otherwise "unknown"`.
+- Nothing means `none`, a key that a map does not have, or an index outside a list or text, at any step of the path on the left. `0`, `false` and `""` are values, so they stay.
+- `b` runs only when it is needed. `a otherwise b otherwise c` takes the first that is there.
+- Every other mistake is still an error, such as a field that a model does not have.
+- `otherwise` is not reserved: `otherwise = 5` still names a variable.
 
 ## 4. Output: `print` vs `show`
 - `print expr` → raw, fast output (`text` unquoted).

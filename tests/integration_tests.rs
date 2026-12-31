@@ -2869,3 +2869,34 @@ fn integer_targets_refuse_what_they_would_get_wrong() {
     let kept = f.insts.iter().any(|op| matches!(op, SsaOp::Div(..)));
     assert!(kept, "an error was optimized away");
 }
+
+#[test]
+fn otherwise_fills_in_for_what_is_not_there() {
+    let setup = "model P:\n    name\n    pal = none\nend\np = P(name: \"Ann\")\n\
+                 m = {a: {b: [7, 8]}, zero: 0, no: false, gone: none}\n";
+    let value = |expr: &str| run_out(&format!("{setup}print {expr} otherwise \"x\"\n"));
+    for (expr, want) in [
+        ("m.a.b[1]", "8"),
+        ("m.a.b[-2]", "7"),
+        ("m.a.b[2]", "x"),
+        ("m.a.b[-3]", "x"),
+        ("m.c.d[0].e", "x"),
+        ("m[\"c\"]", "x"),
+        ("m.gone.size", "x"),
+        ("m.zero", "0"),
+        ("m.no", "false"),
+        ("\"abc\"[3]", "x"),
+        ("p.name", "Ann"),
+        ("p.pal.name.upper()", "x"),
+        ("m.gone otherwise m.a.b[0]", "7"),
+        ("1 + 1", "2"),
+    ] {
+        assert_eq!(value(expr).unwrap(), format!("{want}\n"), "{expr}");
+    }
+    for expr in ["p.nope", "m.a.b[\"k\"]", "m.zero.size", "1 / 0"] {
+        assert!(value(expr).is_err(), "{expr}");
+    }
+    // The right side runs only when it is needed, and the word can still be a name.
+    let src = "otherwise = 5\nprint 1 otherwise 1 / 0\nprint none otherwise otherwise\n";
+    assert_eq!(run_out(src).unwrap(), "1\n5\n");
+}

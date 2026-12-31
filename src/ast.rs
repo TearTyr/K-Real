@@ -15,6 +15,8 @@ pub enum BinOp {
     In,
     And,
     Or,
+    /// `a otherwise b`: `b` when `a` is none or there is nothing at its path.
+    Otherwise,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

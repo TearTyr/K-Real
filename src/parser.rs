@@ -816,6 +816,21 @@ impl Parser {
         expr
     }
 
+    /// `name otherwise "guest"`: binds tighter than a comparison. The word is not
+    /// reserved, so it can still name things.
+    fn parse_otherwise(&mut self) -> Result<Expr, KError> {
+        let expr = self.parse_add()?;
+        if !matches!(&self.current().kind, TokenKind::Ident(n) if n == "otherwise") {
+            return Ok(expr);
+        }
+        self.enter()?;
+        self.count_op()?;
+        let line = self.advance().line;
+        let right = self.parse_otherwise()?;
+        self.depth -= 1;
+        Ok(binary(BinOp::Otherwise, expr, right, line))
+    }
+
     fn parse_or(&mut self) -> Result<Expr, KError> {
         let mut expr = self.parse_and()?;
         while self.current().kind == TokenKind::Or {
@@ -850,7 +865,7 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, KError> {
-        let mut expr = self.parse_add()?;
+        let mut expr = self.parse_otherwise()?;
         loop {
             let line = self.current().line;
             let op = match self.current().kind {
@@ -883,7 +898,7 @@ impl Parser {
             };
             self.count_op()?;
             self.advance();
-            let right = self.parse_add()?;
+            let right = self.parse_otherwise()?;
             expr = binary(op, expr, right, line);
         }
         Ok(expr)

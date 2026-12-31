@@ -1405,7 +1405,7 @@ impl FnCompiler<'_> {
             BinOp::LtEq => Op::LtEq,
             BinOp::GtEq => Op::GtEq,
             BinOp::In => Op::In,
-            BinOp::And | BinOp::Or => return,
+            BinOp::And | BinOp::Or | BinOp::Otherwise => return,
         };
         self.emit_single(abc(code, dst, lhs, rhs), line);
     }
@@ -1538,6 +1538,12 @@ impl FnCompiler<'_> {
                 self.temp_top = mark;
             }
             ExprKind::Binary { op, left, right } => match op {
+                BinOp::Otherwise => {
+                    let out = self.alloc_temp(line)?;
+                    self.compile_otherwise(expr, out)?;
+                    self.emit_single(abc(Op::Move, dst, out, 0), line);
+                    self.free_temp(out);
+                }
                 BinOp::And | BinOp::Or => {
                     // Writing straight into a local would clobber it before
                     // the right side reads it (`x = check() or x`).
@@ -1637,17 +1643,9 @@ impl FnCompiler<'_> {
                 args,
             } => {
                 let k = self.add_const(ConstVal::Text(method.clone()))?;
-                let base = self.temp_top;
                 let obj_r = self.alloc_temp(line)?;
                 self.compile_expr_into(object, obj_r)?;
-                let argc = u8::try_from(args.len())
-                    .map_err(|_| KError::compile("Too many method arguments (max 255)", line, 1))?;
-                for arg in args {
-                    let r = self.alloc_temp(line)?;
-                    self.compile_expr_into(arg, r)?;
-                }
-                self.emit_pair(abc(Op::CallMethod, obj_r, argc, dst), u32::from(k), line);
-                self.temp_top = base;
+                self.emit_method(obj_r, k, args, dst, line)?;
             }
             ExprKind::Index { object, index } => {
                 let obj_r = self.alloc_temp(line)?;
@@ -1658,6 +1656,157 @@ impl FnCompiler<'_> {
                 self.free_temp(obj_r);
             }
         }
+        Ok(())
+    }
+
+    /// Calls method `k` of the temporary `base`, and frees it.
+    fn emit_method(
+        &mut self,
+        base: u8,
+        k: u16,
+        args: &[Expr],
+        dst: u8,
+        line: usize,
+    ) -> Result<(), KError> {
+        let argc = u8::try_from(args.len())
+            .map_err(|_| KError::compile("Too many method arguments (max 255)", line, 1))?;
+        for arg in args {
+            let r = self.alloc_temp(line)?;
+            self.compile_expr_into(arg, r)?;
+        }
+        self.emit_pair(abc(Op::CallMethod, base, argc, dst), u32::from(k), line);
+        self.free_temp(base);
+        Ok(())
+    }
+
+    /// `out = name(value)` with the built-in itself, whatever the file calls
+    /// its own functions in an inner scope.
+    fn emit_builtin(&mut self, name: &str, value: u8, out: u8, line: usize) -> Result<(), KError> {
+        if self.scope_id == 0 && self.exports.iter().any(|(n, _)| n == name) {
+            return Err(KError::compile(
+                format!(
+                    "This line needs the built-in '{name}', so give your own '{name}' another name"
+                ),
+                line,
+                1,
+            ));
+        }
+        let slot = self.program.ensure_global(name)?;
+        let callee = self.alloc_temp(line)?;
+        let arg = self.alloc_temp(line)?;
+        self.emit_single(abx(Op::LoadG, callee, slot), line);
+        self.emit_single(abc(Op::Move, arg, value, 0), line);
+        self.emit_single(abc(Op::CallPos, callee, 1, out), line);
+        self.free_temp(callee);
+        Ok(())
+    }
+
+    /// Tests `op lhs rhs` and returns the jump taken when the answer is `on`.
+    fn emit_test(
+        &mut self,
+        op: Op,
+        lhs: u8,
+        rhs: u8,
+        on: Op,
+        line: usize,
+    ) -> Result<usize, KError> {
+        let test = self.alloc_temp(line)?;
+        self.emit_single(abc(op, test, lhs, rhs), line);
+        self.free_temp(test);
+        Ok(self.emit_pair(abc(on, test, 0, 0), 0, line))
+    }
+
+    /// The jump taken when `type_of(value)` is not `kind`.
+    fn emit_unless_kind(&mut self, value: u8, kind: &str, line: usize) -> Result<usize, KError> {
+        let have = self.alloc_temp(line)?;
+        let want = self.alloc_temp(line)?;
+        self.emit_builtin("type_of", value, have, line)?;
+        let k = self.add_const(ConstVal::Text(kind.to_string()))?;
+        self.emit_single(abx(Op::LoadK, want, k), line);
+        let jump = self.emit_test(Op::Eq, have, want, Op::JmpIfFalse, line)?;
+        self.free_temp(have);
+        Ok(jump)
+    }
+
+    /// Points jumps at the next instruction.
+    fn patch_all(&mut self, jumps: &[usize]) -> Result<(), KError> {
+        let here = self.code.len();
+        jumps.iter().try_for_each(|&ip| self.patch_aux(ip, here))
+    }
+
+    /// `a otherwise b otherwise c` into the temporary `out`.
+    fn compile_otherwise(&mut self, mut expr: &Expr, out: u8) -> Result<(), KError> {
+        let mut ends = Vec::new();
+        while let ExprKind::Binary {
+            op: BinOp::Otherwise,
+            left,
+            right,
+        } = &expr.kind
+        {
+            let mut missing = Vec::new();
+            self.compile_path(left, out, &mut missing)?;
+            ends.push(self.emit_test(Op::IsNotNone, out, 0, Op::JmpIfTrue, expr.line)?);
+            self.patch_all(&missing)?;
+            expr = right;
+        }
+        self.compile_expr_into(expr, out)?;
+        self.patch_all(&ends)
+    }
+
+    /// The left side of `otherwise`, into the temporary `out`. Adds a jump to
+    /// `missing` wherever a step can find nothing: none, no such key in a map,
+    /// a place outside a list or text. Any other mistake is still an error.
+    fn compile_path(
+        &mut self,
+        expr: &Expr,
+        out: u8,
+        missing: &mut Vec<usize>,
+    ) -> Result<(), KError> {
+        let line = expr.line;
+        let (object, name) = match &expr.kind {
+            ExprKind::Field { object, name } => (object, Some(name)),
+            ExprKind::MethodCall { object, method, .. } => (object, Some(method)),
+            ExprKind::Index { object, .. } => (object, None),
+            _ => return self.compile_expr_into(expr, out),
+        };
+        self.compile_path(object, out, missing)?;
+        missing.push(self.emit_test(Op::IsNone, out, 0, Op::JmpIfTrue, line)?);
+        let base = self.alloc_temp(line)?;
+        if let ExprKind::MethodCall { method, args, .. } = &expr.kind {
+            let k = self.add_const(ConstVal::Text(method.clone()))?;
+            self.emit_single(abc(Op::Move, base, out, 0), line);
+            return self.emit_method(base, k, args, out, line);
+        }
+        let key = self.alloc_temp(line)?;
+        let mut name_k = 0;
+        if let ExprKind::Index { index, .. } = &expr.kind {
+            self.compile_expr_into(index, key)?;
+        } else if let Some(name) = name {
+            name_k = self.add_const(ConstVal::Text(name.clone()))?;
+            self.emit_single(abx(Op::LoadK, key, name_k), line);
+        }
+        let not_map = self.emit_unless_kind(out, "map", line)?;
+        self.emit_single(abc(Op::Move, base, out, 0), line);
+        let get = self.add_const(ConstVal::Text("get".to_string()))?;
+        self.emit_pair(abc(Op::CallMethod, base, 1, out), u32::from(get), line);
+        let done = self.emit_pair(abc(Op::Jmp, 0, 0, 0), 0, line);
+        self.patch_all(&[not_map])?;
+        if name.is_some() {
+            let aux = (u32::from(self.alloc_ic(line)?) << 16) | u32::from(name_k);
+            self.emit_pair(abc(Op::GetField, out, out, 0), aux, line);
+        } else {
+            // Only a whole number can be past the end; the plain index
+            // reports anything else.
+            let plain = self.emit_unless_kind(key, "int", line)?;
+            self.emit_builtin("len", out, base, line)?;
+            missing.push(self.emit_test(Op::GtEq, key, base, Op::JmpIfTrue, line)?);
+            self.emit_single(abc(Op::Neg, base, base, 0), line);
+            missing.push(self.emit_test(Op::Lt, key, base, Op::JmpIfTrue, line)?);
+            self.patch_all(&[plain])?;
+            self.emit_single(abc(Op::GetIndex, out, out, key), line);
+        }
+        self.patch_all(&[done])?;
+        self.free_temp(base);
         Ok(())
     }
 
