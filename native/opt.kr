@@ -49,6 +49,7 @@ CODES = {
 const FIELDS_OF_LIST = 16          # 1 << 4
 const ELEMENTS = 2031616           # classes 16 to 20
 const FIELDS_OF_TEXT = 8
+const RUNTIME_STATE = 8388608      # 1 << 23, a class only this file knows: words the runtime keeps for itself
 QUIET_CALLS = {
     rt_alloc: 0, rt_box_int: 0, rt_box_float: 0,
     rt_print_int: 0, rt_print_float: 0, rt_print_bool: 0,
@@ -215,8 +216,9 @@ when through(t, args, values):
 end
 
 # Where an edge to block `to` really ends: skips blocks without instructions.
-# Returns [block, args]. `loose` tells which blocks may be skipped.
-when final_target(f, to, args, loose):
+# Returns [block, args]. `loose` tells which blocks may be skipped. On this edge
+# `cond` is known to be true or not, as `truth` says.
+when final_target(f, to, args, loose, cond = -1, truth = false):
     steps = 0
     while steps < 32 and loose[to]:
         t = f.blocks[to]
@@ -227,8 +229,12 @@ when final_target(f, to, args, loose):
             to = t.then_to
         elseif t.term == "br":
             c = through(t, args, [t.cond])[0]
-            if f.op[c] != "iconst": return [to, args] end
-            if f.imm[c] != 0:
+            yes = truth
+            if c != cond:
+                if f.op[c] != "iconst": return [to, args] end
+                yes = f.imm[c] != 0
+            end
+            if yes:
                 args = through(t, args, t.then_args)
                 to = t.then_to
             else:
@@ -288,14 +294,16 @@ when clean(f):
         for each b in order:
             blk = f.blocks[b]
             if blk.term == "jmp" or blk.term == "br":
+                here = -1
+                if blk.term == "br": here = blk.cond end
                 if loose[blk.then_to]:
-                    t = final_target(f, blk.then_to, blk.then_args, loose)
+                    t = final_target(f, blk.then_to, blk.then_args, loose, here, true)
                     blk.then_to = t[0]
                     blk.then_args = t[1]
                 end
                 if blk.term == "br":
                     if loose[blk.else_to]:
-                        t = final_target(f, blk.else_to, blk.else_args, loose)
+                        t = final_target(f, blk.else_to, blk.else_args, loose, here, false)
                         blk.else_to = t[0]
                         blk.else_args = t[1]
                     end
@@ -308,6 +316,15 @@ when clean(f):
                         if t.cond >= 0: blk.cond = through(t, blk.then_args, [t.cond])[0] end
                         blk.then_to = -1
                         blk.then_args = []
+                    elseif t.term == "br" and t.cond in t.params:
+                        # A branch on a value that came along this edge is made here.
+                        args = blk.then_args
+                        blk.term = "br"
+                        blk.cond = through(t, args, [t.cond])[0]
+                        blk.then_to = t.then_to
+                        blk.then_args = through(t, args, t.then_args)
+                        blk.else_to = t.else_to
+                        blk.else_args = through(t, args, t.else_args)
                     end
                 end
             end
@@ -1451,6 +1468,13 @@ when is_indexed(code):
     return code > 53 and code < 57 or code > 59 and code < 63
 end
 
+# The class of a word of state: the program's globals come first.
+own_state = 0
+when state_class(offset):
+    if offset < own_state: return 22 end
+    return 23
+end
+
 when memory_of(m, f, effects):
     mem = Memory()
     for each o in f.op:
@@ -1467,7 +1491,7 @@ when memory_of(m, f, effects):
                 c = 0
                 if (kind == 0 or kind == 22) and f.op[base] == "saddr" and not is_indexed(code):
                     off += f.imm[base]
-                    if off % 8 == 0 or code == 52 or code == 58: c = cell(mem, "s{bit.shr(off, 3)}", 22) end
+                    if off % 8 == 0 or code == 52 or code == 58: c = cell(mem, "s{bit.shr(off, 3)}", state_class(off)) end
                 elseif kind > 0 and kind < 16:
                     c = cell(mem, "f{kind} {off}", kind)
                 elseif kind > 15 and kind < 22:
@@ -1533,7 +1557,7 @@ when call_effects(m):
     out = []
     for each f in m.funcs:
         if QUIET_CALLS.has(f.name):
-            out.add(QUIET_CALLS[f.name])
+            out.add(bit.bor(QUIET_CALLS[f.name], RUNTIME_STATE))
         elseif len(f.blocks) == 0:
             out.add(1)
         else:
@@ -1551,7 +1575,8 @@ when call_effects(m):
                     code = CODES[f.op[v]]
                     if code > 56 and code < 64:
                         kind = f.pos[v]
-                        if kind == 0 and f.op[f.args[v][0]] == "saddr" and not is_indexed(code) and code != 63: kind = 22 end
+                        base = f.args[v][0]
+                        if kind == 0 and f.op[base] == "saddr" and not is_indexed(code) and code != 63: kind = state_class(f.imm[base] + f.imm[v]) end
                         k = bit.bor(k, bit.shl(1, kind))
                     elseif code == 67:
                         to.add(f.imm[v])
@@ -2389,9 +2414,11 @@ when size_of(f):
     return n
 end
 
-# Can calls of this function be replaced by its code?
+# Can calls of this function be replaced by its code? Not those of the runtime:
+# that made programs larger and one of them 15% slower. The program's own functions
+# have a number at the end of their names: `run.1`.
 when can_inline(g):
-    if g.counted or g.slots > 0 or len(g.blocks) == 0: return false end
+    if g.counted or g.slots > 0 or len(g.blocks) == 0 or not g.name.contains("."): return false end
     if size_of(g) > SMALL + len(g.blocks[0].insts): return false end
     n = 0
     for each b in g.blocks:
@@ -2582,6 +2609,10 @@ when drop_unused(m, last):
     seen = []
     for each f in m.funcs: seen.add(false) end
     work = [m.entry]
+    # The encoders call these on their own.
+    for each name in ["rt_trap", "rt_deep"]:
+        if m.func_index.has(name): work.add(m.func_index[name]) end
+    end
     for each d in m.data:
         for each r in d.relocs:
             if r[1] == "f": work.add(r[2]) end
@@ -2633,9 +2664,11 @@ when improve(m, f, effects):
     end
 end
 
-# Optimizes the program's own functions: the first `last` ones. The functions of the
-# runtime are known by what QUIET_CALLS says.
-when run(m, last):
+# Optimizes all functions that have a body. QUIET_CALLS says more about the runtime's.
+# The program's globals are the first `globals` bytes of the state.
+when run(m, globals):
+    own_state = globals
+    last = len(m.funcs)
     effects = call_effects(m)
     able = []
     for each f in m.funcs: able.add(false) end

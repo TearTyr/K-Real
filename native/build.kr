@@ -83,7 +83,14 @@ when compile(source, path, opts):
         if e.ends_with(infer.NO_SUPPORT): raise "{REFUSED}{plain(e)}" end
         raise "internal error: {e}"
     end
-    if opts.get("optimize", true): opt.run(m, len(m.funcs)) end
+    globals = m.state
+    lib = rawlower.lazy_library(runtime_files())
+    needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
+    for each name in needed:
+        try: rawlower.add_functions(lib, m, [name])
+        catch e: raise "{REFUSED}{opts.uses.get(name, "start")}: {plain(e)}" end
+    end
+    if opts.get("optimize", true): opt.run(m, globals) end
     if opts.get("check", false):
         wrong = []
         for each f in m.funcs:
@@ -92,12 +99,6 @@ when compile(source, path, opts):
             end
         end
         if len(wrong) > 0: raise "internal error: {wrong.slice(0, 5).join("; ")}" end
-    end
-    lib = rawlower.lazy_library(runtime_files())
-    needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
-    for each name in needed:
-        try: rawlower.add_functions(lib, m, [name])
-        catch e: raise "{REFUSED}{opts.uses.get(name, "start")}: {plain(e)}" end
     end
     return m
 end

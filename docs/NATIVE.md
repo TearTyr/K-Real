@@ -37,7 +37,7 @@ Status: being built. This page is the design; the table at the end says what wor
 |---|---|---|
 | Front end | `compiler/bundler.kr` | `.kr` files → bytecode program |
 | Lower | `native/hir.kr`, `native/infer.kr`, `native/lower.kr` | bytecode → typed SSA → IR |
-| Optimize | `native/opt.kr` | IR → IR |
+| Optimize, the runtime's functions too | `native/opt.kr` | IR → IR |
 | Machine code | `native/regalloc.kr`, `native/x64.kr`, `native/arm64.kr` | IR → bytes and fixups |
 | Write | `native/elf.kr` | bytes → executable |
 | Runtime | `native/rt/*.kr`, `native/rawlower.kr` | K-Real with `raw` → IR |
@@ -237,7 +237,7 @@ Only runtime functions that a program reaches are compiled into it.
 | `json`, `sys`, `sys.fs`, `random`, `path` | work |
 | `py`, `dom` | refused for now |
 | Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
-| Compiling itself | works on x86-64 and ARM64 (tested under qemu): the result compiles itself again to the same 2.5 MB file, byte for byte |
+| Compiling itself | works on x86-64 and ARM64 (tested under qemu): the result compiles itself again to the same 2.4 MB file, byte for byte |
 
 A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository:
 
@@ -277,4 +277,4 @@ All 25 programs in `benchmarks/suite` build and match the VM.
 | `map_ops` 1,000,000 | 115.0 | 39.3 | 33.8 | 47.1 |
 | **Mean speed against the VM** | 1x | 17x | 14x | 13x |
 
-A "hello" program is 6.4 KB (Blood 82.6 KB, C 14.5 KB). Run on the VM, the compiler builds small programs in about 0.3 s; compiled by itself it builds `fib` in 0.009 s and its own source in 5 s instead of 34 s. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.
+A "hello" program is 6.3 KB (Blood 82.6 KB, C 14.5 KB). Run on the VM, the compiler builds small programs in about 0.3 s; compiled by itself it builds `fib` in 0.009 s and its own source in 5 s instead of 34 s. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.
