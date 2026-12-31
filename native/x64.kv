@@ -1067,7 +1067,7 @@ PLAN = {
     iconst: plan_none, fconst: plan_none, saddr: plan_none, daddr: plan_none, faddr: plan_none,
     add: plan_int, sub: plan_sub, mul: plan_int, mulhu: plan_mulhu,
     addc: plan_int, subc: plan_sub, mulc: plan_int, sdiv: plan_div, srem: plan_div,
-    band: plan_band, bor: plan_int, bxor: plan_int, shl: plan_shift, shr: plan_shift, sar: plan_shift,
+    band: plan_band, bor: plan_int, bxor: plan_int, shl: plan_shift, shr: plan_shift, sar: plan_shift, ror: plan_shift,
     clz: plan_scan, ctz: plan_scan,
     eq: plan_setcc, ne: plan_setcc, lt: plan_setcc, le: plan_setcc, gt: plan_setcc, ge: plan_setcc,
     ult: plan_setcc, ule: plan_setcc, feq: plan_setcc, fne: plan_setcc, flt: plan_setcc,
@@ -1442,6 +1442,7 @@ end
 when emit_shl(v): shift(v, 4) end
 when emit_shr(v): shift(v, 5) end
 when emit_sar(v): shift(v, 7) end
+when emit_ror(v): shift(v, 1) end
 
 when emit_div(v):
     a = ARG[v][0]
@@ -2254,7 +2255,7 @@ EMIT = {
     iconst: emit_const, fconst: emit_const, saddr: emit_const, daddr: emit_const, faddr: emit_const,
     add: emit_add, sub: emit_sub, mul: emit_mul, mulhu: emit_mulhu,
     addc: emit_addc, subc: emit_subc, mulc: emit_mulc, sdiv: emit_div, srem: emit_div,
-    band: emit_band, bor: emit_bor, bxor: emit_bxor, shl: emit_shl, shr: emit_shr, sar: emit_sar,
+    band: emit_band, bor: emit_bor, bxor: emit_bxor, shl: emit_shl, shr: emit_shr, sar: emit_sar, ror: emit_ror,
     clz: emit_clz, ctz: emit_ctz,
     eq: emit_setcc, ne: emit_setcc, lt: emit_setcc, le: emit_setcc, gt: emit_setcc, ge: emit_setcc,
     ult: emit_setcc, ule: emit_setcc, feq: emit_setcc, fne: emit_setcc, flt: emit_setcc,

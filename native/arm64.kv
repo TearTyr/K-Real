@@ -41,6 +41,8 @@ const SDIV = 2596277248          # 9AC00C00
 const LSLV = 2596282368          # 9AC02000
 const LSRV = 2596283392          # 9AC02400
 const ASRV = 2596284416          # 9AC02800
+const RORV = 2596285440          # 9AC02C00
+const EXTR = 2478833664          # 93C00000
 const UBFM = 3544186880          # D3400000
 const SBFM = 2470445056          # 93400000
 const CLZ = 3670020096           # DAC01000
@@ -955,7 +957,7 @@ PLAN = {
     iconst: plan_none, fconst: plan_none, saddr: plan_none, daddr: plan_none, faddr: plan_none,
     add: plan_add, sub: plan_sub, mul: plan_mul, mulhu: plan_plain,
     addc: plan_checked, subc: plan_checked, mulc: plan_mul, sdiv: plan_div, srem: plan_div,
-    band: plan_logic, bor: plan_logic, bxor: plan_logic, shl: plan_shift, shr: plan_shift, sar: plan_shift,
+    band: plan_logic, bor: plan_logic, bxor: plan_logic, shl: plan_shift, shr: plan_shift, sar: plan_shift, ror: plan_shift,
     clz: plan_plain, ctz: plan_plain,
     eq: plan_setcc, ne: plan_setcc, lt: plan_setcc, le: plan_setcc, gt: plan_setcc, ge: plan_setcc,
     ult: plan_setcc, ule: plan_setcc, feq: plan_setcc, fne: plan_setcc, flt: plan_setcc,
@@ -1171,6 +1173,8 @@ when shift_imm(o, d, a, n):
         buf.add(UBFM + bit.band(64 - n, 63) * 65536 + (63 - n) * 1024 + a * 32 + d)
     elseif o == "shr":
         buf.add(UBFM + n * 65536 + 64512 + a * 32 + d)
+    elseif o == "ror":
+        buf.add(EXTR + a * 65536 + n * 1024 + a * 32 + d)
     else:
         buf.add(SBFM + n * 65536 + 64512 + a * 32 + d)
     end
@@ -1185,7 +1189,7 @@ when emit_shift(v):
         shift_imm(o, d, x, bit.band(IMM[b], 63))      # code after a trap can hold any count
     else:
         op = LSLV
-        if o == "shr": op = LSRV elseif o == "sar": op = ASRV end
+        if o == "shr": op = LSRV elseif o == "sar": op = ASRV elseif o == "ror": op = RORV end
         rrr(op, d, x, in_reg(b, T2))
     end
     finish(v, d)
@@ -1743,7 +1747,7 @@ EMIT = {
     iconst: emit_const, fconst: emit_const, saddr: emit_const, daddr: emit_const, faddr: emit_const,
     add: emit_arith, sub: emit_arith, mul: emit_mul, mulhu: emit_mulhu,
     addc: emit_checked, subc: emit_checked, mulc: emit_checked, sdiv: emit_div, srem: emit_div,
-    band: emit_arith, bor: emit_arith, bxor: emit_arith, shl: emit_shift, shr: emit_shift, sar: emit_shift,
+    band: emit_arith, bor: emit_arith, bxor: emit_arith, shl: emit_shift, shr: emit_shift, sar: emit_shift, ror: emit_shift,
     clz: emit_scan, ctz: emit_scan,
     eq: emit_setcc, ne: emit_setcc, lt: emit_setcc, le: emit_setcc, gt: emit_setcc, ge: emit_setcc,
     ult: emit_setcc, ule: emit_setcc, feq: emit_setcc, fne: emit_setcc, flt: emit_setcc,

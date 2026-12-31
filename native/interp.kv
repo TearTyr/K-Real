@@ -47,7 +47,7 @@ STEPS = {
     trypush: 56, trypop: 57, calli: 58, syscall: 59, savedsp: 60, stackcall: 61, copy: 62, slow: 63, retslot: 64
 }
 # Pure instructions of one or two values that go through `eval_slow`.
-SLOW = ["mulhu", "clz", "ctz", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "ftrunc", "itof", "ftoi", "fbits", "bitsf"]
+SLOW = ["mulhu", "ror", "clz", "ctz", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "ftrunc", "itof", "ftoi", "fbits", "bitsf"]
 
 STEP_NAMES = {}
 for each name in STEPS.keys(): STEP_NAMES[text(STEPS[name])] = name end

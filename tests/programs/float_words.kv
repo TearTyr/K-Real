@@ -1,0 +1,97 @@
+# A float of a kind that is not known when building sits in the value itself if its size is
+# usual, and in memory if not (docs/NATIVE.md, Values). Nothing of that may show.
+use json
+use math
+
+big = 10.0
+repeat 200 times: big = big * 10 end
+small = 1 / big
+nothing = 0.0
+below = nothing * -1
+endless = big * big
+strange = endless - endless
+
+# Of every size, in one list with other kinds of values.
+all = ["text", 7, none]
+for each x in [0.0, 1.0, -1.0, 0.1, 1.5, 36028797018963968.5, 9000000000000000000.0]: all.add(x) end
+for each x in [40000000000000000000.0, num("1e-19"), num("2e-19"), big, small, -big, -small, below, endless, -endless]: all.add(x) end
+for each x in all: print x end
+
+# Around both ends of what fits into the value.
+x = 1.0
+sum = 0
+repeat 70 times:
+    x = x / 2
+    all.add(x)
+    sum += x
+end
+print sum
+print x
+x = 1.0
+repeat 70 times:
+    x = x * 2
+    all.add(x)
+end
+print x
+print len(all)
+
+same = 0
+for each i from 3 to len(all) - 1:
+    if all[i] is all[i]: same += 1 end
+    if all[i] * 1 is all[i] + 0: same += 1 end
+    if -(-all[i]) is all[i]: same += 1 end
+end
+print same
+
+# Not a number is not even itself.
+odd = [strange, 1.0, "a"]
+print odd[0] == odd[0]
+print odd == odd
+print strange < 1.0
+print strange > 1.0
+print nothing == below
+print 1 / endless
+
+# Compared with whole numbers and with each other.
+mixed = [3, 2.5, big, -7, small, 0, -0.5, num("1e19"), 4611686018427387904]
+mixed.sort()
+for each m in mixed: print m end
+print mixed[2] is less than mixed[3]
+print mixed[7] is more than mixed[1]
+print [1, 2.0, 3] == [1.0, 2, 3.0]
+
+# In maps, texts, JSON and the library.
+row = {name: "a", price: 2.5, far: big, count: 3}
+row.price = row.price * row.count
+row.far = row.far / big
+print row
+print json.stringify([row, 0.1, small])
+back = json.parse("[1.5, 1e300, 2, -0.0, 1e-300]")
+for each b in back: print b end
+print math.abs(back[0] * -1)
+print math.abs(0 - back[1])
+print math.max(back[0], 2)
+print math.floor(back[0])
+print type_of(back[0])
+print type_of(back[1])
+print type_of(back[2])
+print "{back[0]} and {back[1]}"
+if back[3]: print "wrong" else: print "zero counts as false" end
+if odd[0]: print "wrong" else: print "so does not a number" end
+if back[4]: print "small counts as true" end
+
+to add(a, b): return a + b end
+print add(0.1, 0.2)
+print add(1, 0.5)
+print add(big, big)
+print add(small, 1)
+try:
+    print add(back[0], "x")
+catch e:
+    print e
+end
+try:
+    print back[0] / nothing
+catch e:
+    print e
+end

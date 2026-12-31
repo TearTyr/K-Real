@@ -396,7 +396,7 @@ when rt_js_put(w, kind):
             w = rt_int(w)
             k = INT
         elseif k == K_FLOAT:
-            w = w[1]
+            w = rt_unbox_float(w)
             k = FLOAT
         elseif k == K_BOOL:
             w = w == T_TRUE

@@ -132,8 +132,15 @@ when float_to_int(x):
     raise "ftoi out of range"
 end
 
-# The ops of one value, and `mulhu`, by name.
+# The bits of x, n places to the right; what leaves there comes in on the left. n is 0 to 63.
+when ror(x, n):
+    if n == 0: return x end
+    return bit.bor(bit.shr(x, n), bit.shl(x, 64 - n))
+end
+
+# The ops of one value, `mulhu` and `ror`, by name.
 when unary(op, x, y = 0):
+    if op == "ror": return ror(x, bit.band(y, 63)) end
     if op == "clz": return clz(x) end
     if op == "ctz": return ctz(x) end
     if op == "mulhu": return mulhu(x, y) end
@@ -176,6 +183,7 @@ test "wrapping arithmetic":
     assert mulhu(top, 4) == 1
     assert mulhu(1234567890123, 9876543210987) == 660998
     assert clz(0) == 64 and clz(1) == 63 and clz(-1) == 0 and ctz(MIN) == 63 and ctz(12) == 2 and ctz(0) == 64
+    assert ror(1, 1) == MIN and ror(-1, 7) == -1 and ror(6, 0) == 6 and ror(ror(top, 5), 59) == top
     assert ult(1, -1) and not ult(-1, 1) and ult(2, 3) and ult(-3, -2)
 end
 

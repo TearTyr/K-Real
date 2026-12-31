@@ -631,11 +631,7 @@ when rt_k_field(x, name, kept):
             v = 0
             if rt_text_eq(name, raw.text("PI")): v = 4614256656552045848 end
             if rt_text_eq(name, raw.text("E")): v = 4613303445314885481 end
-            if v != 0:
-                p = rt_alloc(16, K_FLOAT)
-                p[1] = v
-                return p
-            end
+            if v != 0: return rt_box_float(v) end
         end
     end
     return rt_field(x, name, HIDDEN_LINE)

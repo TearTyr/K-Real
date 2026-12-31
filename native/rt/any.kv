@@ -9,6 +9,7 @@ const K_NONE = 15
 when rt_kind(v):
     if raw.band(v, 1): return K_INT end
     if raw.band(v, 7) == 0: return raw.band(v[0], 255) end
+    if raw.band(v, T_FLOAT): return K_FLOAT end
     if v >= T_FALSE: return K_BOOL end
     return K_NONE
 end
@@ -52,7 +53,10 @@ when rt_truthy(v):
     if k == K_BOOL: return v == T_TRUE end
     if k == K_NONE: return 0 end
     if k == K_INT: return v != 1 end
-    if k == K_FLOAT: return raw.bor(raw.flt(v[1], 0), raw.flt(0, v[1])) end
+    if k == K_FLOAT:
+        v = rt_unbox_float(v)
+        return raw.bor(raw.flt(v, 0), raw.flt(0, v))
+    end
     if k == K_TEXT or k == K_LIST or k == K_MAP: return v[1] != 0 end
     if k == K_MODEL:
         if rt_is_record(v): return raw.load(rt_model_info(v), 8) != 0 end
@@ -75,7 +79,7 @@ when rt_from_any(v, kind):
     end
     if kind == FLOAT:
         if rt_kind(v) != K_FLOAT: rt_misfit() end
-        return v[1]
+        return rt_unbox_float(v)
     end
     if kind == BOOL: return v == T_TRUE end
     return v
@@ -230,7 +234,7 @@ when rt_fmt(v):
     if k == K_INT:
         rt_sb_int(rt_int(v))
     elseif k == K_FLOAT:
-        rt_sb_float(v[1])
+        rt_sb_float(rt_unbox_float(v))
     elseif k == K_TEXT:
         rt_sb_byte(34)
         rt_sb_text(v)
@@ -452,9 +456,12 @@ end
 
 # --- numbers ---
 
+# Two floats in the words themselves are the most common case after small ints, which the
+# caller has done: one test finds them.
+
 # The float for arithmetic, as bits; `x` is an int or a float.
 when rt_float(x, k):
-    if k == K_FLOAT: return x[1] end
+    if k == K_FLOAT: return rt_unbox_float(x) end
     return raw.itof(rt_int(x))
 end
 
@@ -470,6 +477,7 @@ when rt_as_float(c, x, line):
 end
 
 when rt_add(x, y, line):
+    if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0: return rt_box_float(raw.fadd(raw.ror(x, 5) - FLOAT_BIAS, raw.ror(y, 5) - FLOAT_BIAS)) end
     j = rt_kind(x)
     k = rt_kind(y)
     if j == K_INT and k == K_INT:
@@ -485,6 +493,7 @@ when rt_add(x, y, line):
 end
 
 when rt_sub(x, y, line):
+    if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0: return rt_box_float(raw.fsub(raw.ror(x, 5) - FLOAT_BIAS, raw.ror(y, 5) - FLOAT_BIAS)) end
     j = rt_kind(x)
     k = rt_kind(y)
     if j == K_INT and k == K_INT:
@@ -507,6 +516,7 @@ when rt_mul_over(a, b):
 end
 
 when rt_mul(x, y, line):
+    if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0: return rt_box_float(raw.fmul(raw.ror(x, 5) - FLOAT_BIAS, raw.ror(y, 5) - FLOAT_BIAS)) end
     j = rt_kind(x)
     k = rt_kind(y)
     if j == K_INT and k == K_INT:
@@ -571,11 +581,19 @@ when rt_neg(x, line):
         return rt_box_int(0 - a)
     end
     if k != K_FLOAT: rt_err_type(raw.text("Cannot negate "), x, line) end
-    return rt_box_float(raw.fneg(x[1]))
+    return rt_box_float(raw.fneg(rt_unbox_float(x)))
 end
 
 # op 0 <, 1 <=, 2 >, 3 >=
 when rt_cmp(x, y, op, line):
+    if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0:
+        f = raw.ror(x, 5) - FLOAT_BIAS
+        g = raw.ror(y, 5) - FLOAT_BIAS
+        if op == 0: return raw.flt(f, g) end
+        if op == 1: return raw.fle(f, g) end
+        if op == 2: return raw.fgt(f, g) end
+        return raw.fge(f, g)
+    end
     j = rt_kind(x)
     k = rt_kind(y)
     if j == K_INT and k == K_INT:
@@ -633,9 +651,13 @@ end
 
 # 0 different, 1 equal, 2 two containers that need a closer look.
 when rt_eq_flat(x, y):
+    if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0: return raw.feq(raw.ror(x, 5) - FLOAT_BIAS, raw.ror(y, 5) - FLOAT_BIAS) end
     j = rt_kind(x)
     if x == y:
-        if j == K_FLOAT: return raw.feq(x[1], x[1]) end
+        if j == K_FLOAT:
+            x = rt_unbox_float(x)
+            return raw.feq(x, x)
+        end
         return 1
     end
     k = rt_kind(y)

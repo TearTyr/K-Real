@@ -168,7 +168,7 @@ class Func:
             self.op("i", "%s %s %s" % (r.choice(FCMP), self.pick("f"), self.pick("f")))
         elif k < 0.43:
             c = self.iconst(r.randrange(64)) if r.random() < 0.6 else self.small(63)
-            self.op("i", "%s %s %s" % (r.choice(["shl", "shr", "sar"]), self.pick("i"), c))
+            self.op("i", "%s %s %s" % (r.choice(["shl", "shr", "sar", "ror"]), self.pick("i"), c))
         elif k < 0.48:
             a = self.pick("i")
             if r.random() < 0.6:

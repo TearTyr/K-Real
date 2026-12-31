@@ -368,7 +368,7 @@ when rt_list_sort(l, line):
                 if rt_kind(v) == K_INT:
                     f = raw.fbits(raw.itof(rt_int(v)))
                 else:
-                    f = v[1]
+                    f = rt_unbox_float(v)
                 end
             end
             if raw.fne(f, f): rt_raise(raw.text("Cannot sort list containing NaN"), line) end
@@ -442,12 +442,12 @@ end
 # Is this the float 2^63, which no int reaches?
 when rt_beyond(v):
     if rt_kind(v) == K_INT: return 0 end
-    return v[1] == 4890909195324358656
+    return rt_unbox_float(v) == 4890909195324358656
 end
 
 when rt_whole(v):
     if rt_kind(v) == K_INT: return rt_int(v) end
-    return raw.ftoi(v[1])
+    return raw.ftoi(rt_unbox_float(v))
 end
 
 # Sorts n pairs at a, with as much room at b. Returns where the result is.

@@ -360,8 +360,18 @@ functions per argument type where that keeps a hot path unboxed.
 | not known (`any`) | tagged word |
 
 A tagged word: lowest bit 1 is a 63-bit int (value in the upper bits); lowest
-three bits 0 is a pointer; `unset` 2, `none` 10, `false` 18, `true` 26. Floats
-and ints that need 64 bits are boxed when they must be `any`.
+three bits 0 is a pointer; `unset` 2, `none` 10, `false` 18, `true` 26. An int
+that needs 64 bits is boxed when it must be `any`.
+
+Lowest three bits `100` is a float, all 64 bits of it: `ror(bits + FLOAT_BIAS, 59)`.
+Adding moves the exponents that programs use, and those of 0, infinity and NaN, to a
+place where three bits of the sum are always `100`; the rotation brings these three to
+the end. So 0 and everything from about 1e-19 to 3.6e19 need no memory, with either sign.
+`(x - 4 | y - 4) & 7` is 0 when both are such floats: one test for an operation of two.
+Other floats (from 2e-289 to 1e-19, and from 3.6e19 to 2e289) are boxed as before,
+and which way it is never shows. The method is "Float Self-Tagging" by Melançon, Serrano
+and Feeley ([arXiv 2411.16544](https://arxiv.org/abs/2411.16544)), with one tag, since our
+ints take every odd word.
 
 The bytes of a text start at a multiple of 8, and the rest of their last word may be
 read. `ir.add_text(m, s)` makes a constant text; `ir.state_place(m, name, bytes)`

@@ -12,6 +12,7 @@ use "./hir.kv"
 use "./infer.kv"
 use "./ir.kv"
 use "./rtsig.kv"
+use "./word.kv"
 
 const ANY = 0
 const INT = 1
@@ -222,16 +223,47 @@ when tag(l, x, r):
     if r == FLOAT:
         if l.f.op[x] == "fconst":
             n = l.f.imm[x]
+            w = word.ror(word.wrap_add(n, rtsig.FLOAT_BIAS), 59)
+            if bit.band(w, 7) == rtsig.T_FLOAT: return int(l, w) end
             return op(l, "daddr", [], static(l.s, "float{n}", [rtsig.K_FLOAT, n]))
         end
-        return rt(l, "rt_box_float", [x])
+        w = op(l, "ror", [op(l, "add", [op(l, "fbits", [x]), int(l, rtsig.FLOAT_BIAS)]), int(l, 59)])
+        far = block(l)
+        done = block(l)
+        p = ir.add_param(l.f, done, "i")
+        fits = op(l, "eq", [op(l, "band", [w, int(l, 7)]), int(l, rtsig.T_FLOAT)])
+        ir.branch(l.f, l.cur, fits, done, [w], far, [])
+        l.cur = far
+        jump(l, done, [rt(l, "rt_box_float", [x])])
+        l.cur = done
+        return p
     end
     return x
 end
 
+# The float in a tagged word with the tag T_FLOAT.
+when near_float(l, x):
+    return op(l, "bitsf", [op(l, "sub", [op(l, "ror", [x, int(l, 5)]), int(l, rtsig.FLOAT_BIAS)])])
+end
+
+# The float in a tagged word that is known to hold one.
+when any_float(l, x):
+    near = block(l)
+    far = block(l)
+    done = block(l)
+    p = ir.add_param(l.f, done, "f")
+    branch(l, op(l, "band", [x, int(l, rtsig.T_FLOAT)]), near, far)
+    l.cur = near
+    jump(l, done, [near_float(l, x)])
+    l.cur = far
+    jump(l, done, [op(l, "loadf", [x], 8, 1)])
+    l.cur = done
+    return p
+end
+
 when untag(l, x, r):
     if r == BOOL: return op(l, "eq", [x, int(l, rtsig.T_TRUE)]) end
-    if r == FLOAT: return op(l, "loadf", [x], 8, 1) end
+    if r == FLOAT: return any_float(l, x) end
     if r != INT: return x end
     small = block(l)
     big = block(l)
@@ -313,7 +345,15 @@ when test_int(l, x):
 end
 
 when test_number(l, x):
-    return op(l, "bor", [test_int(l, x), has_kind(l, x, rtsig.K_FLOAT)])
+    low = op(l, "band", [x, int(l, 1 + rtsig.T_FLOAT)])
+    other = block(l)
+    done = block(l)
+    p = ir.add_param(l.f, done, "i")
+    ir.branch(l.f, l.cur, low, done, [int(l, 1)], other, [])
+    l.cur = other
+    jump(l, done, [op(l, "bor", [has_kind(l, x, rtsig.K_INT), has_kind(l, x, rtsig.K_FLOAT)])])
+    l.cur = done
+    return p
 end
 
 # 1 when `x` is a pointer to an object of this kind.
@@ -486,6 +526,16 @@ when want_float(l, x, t, name, line):
         l.cur = small
         jump(l, done, [op(l, "itof", [op(l, "sar", [y, int(l, 1)])])])
         l.cur = other
+    end
+    if bit.band(t, infer.FLOAT) != 0:
+        near = block(l)
+        other = block(l)
+        branch(l, op(l, "band", [y, int(l, rtsig.T_FLOAT)]), near, other)
+        l.cur = near
+        jump(l, done, [near_float(l, y)])
+        l.cur = other
+    end
+    if bit.band(t, infer.INT) != 0:
         big = block(l)
         other = block(l)
         branch(l, has_kind(l, y, rtsig.K_INT), big, other)
@@ -1425,7 +1475,7 @@ when module_call(l, v, full, args, line):
         l.cur = small
         jump(l, done, [tag_int(l, abs_int(l, untag(l, y, INT), line))])
         l.cur = other
-        jump(l, done, [tag(l, op(l, "fabs", [op(l, "loadf", [y], 8, 1)]), FLOAT)])
+        jump(l, done, [tag(l, op(l, "fabs", [any_float(l, y)]), FLOAT)])
         l.cur = done
         l.out = bit.band(t, infer.NUM)
         if infer.rep(l.out) != ANY: return untag(l, p, infer.rep(l.out)) end

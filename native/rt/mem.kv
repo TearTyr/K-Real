@@ -563,8 +563,17 @@ when rt_box_int(v):
     return p
 end
 
+# A float as a tagged word (native/rtsig.kv, T_FLOAT).
 when rt_box_float(f):
+    p = raw.ror(f + FLOAT_BIAS, 59)
+    if raw.band(p, 7) == T_FLOAT: return p end
     p = rt_alloc(16, K_FLOAT)
     p[1] = f
     return p
+end
+
+# The float in a tagged word that is known to hold one, as bits.
+when rt_unbox_float(v):
+    if raw.band(v, T_FLOAT): return raw.ror(v, 5) - FLOAT_BIAS end
+    return v[1]
 end

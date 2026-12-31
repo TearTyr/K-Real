@@ -34,6 +34,12 @@ const T_NONE = 10
 const T_FALSE = 18
 const T_TRUE = 26
 
+# A float as a tagged word: its bits plus FLOAT_BIAS, turned 5 places to the left. That puts three bits of
+# its exponent where the tag is, and they are T_FLOAT for 0, for 1.1e-19 to 3.6e19 and for
+# infinity and NaN. Any other float is an object of kind K_FLOAT (docs/NATIVE.md, "Values").
+const T_FLOAT = 4                       # the lowest three bits
+const FLOAT_BIAS = 2594073385365405696  # (1 + 2 * T_FLOAT) << 58
+
 # Errors with a fixed text. `traps` in the module holds {kind, line, col} with one
 # of these names; the trap table in the program info holds [position here, line].
 TRAPS = [

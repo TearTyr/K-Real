@@ -41,7 +41,7 @@ CODES = {
     load: 51, load8: 52, loadf: 53, loadx: 54, loadx8: 55, loadxf: 56,
     store: 57, store8: 58, storef: 59, storex: 60, storex8: 61, storexf: 62, copy: 63,
     sload: 64, sstore: 65, check: 66, call: 67, calli: 68, syscall: 69,
-    trypush: 70, trypop: 71, savedsp: 72, stackcall: 73, retslot: 74, keep: 75, param: 76, fresh: 77
+    trypush: 70, trypop: 71, savedsp: 72, stackcall: 73, retslot: 74, keep: 75, param: 76, fresh: 77, ror: 78
 }
 
 # What calls of runtime functions write, as a mask of alias classes, where the body
@@ -1009,6 +1009,24 @@ when learn(w, c, truth):
 end
 
 # --- folding ---
+
+# A float that is tagged and at once wanted plain again, or the other way round.
+when simplify_ror(w, v):
+    f = w.f
+    a = f.args[v][0]
+    b = f.args[v][1]
+    if f.op[b] != "iconst": return -1 end
+    k = bit.band(f.imm[b], 63)
+    if k == 0: return a end
+    if f.op[a] == "iconst": return int_const(w, word.ror(f.imm[a], k)) end
+    if has_const(f, a, "ror"):
+        k = bit.band(k + f.imm[f.args[a][1]], 63)
+        a = f.args[a][0]
+        if k == 0: return a end
+        return become(w, v, "ror", [a, int_const(w, k)])
+    end
+    return -1
+end
 
 when bool_int(x):
     if x: return 1 end
@@ -1978,13 +1996,15 @@ when values(m, f, s, effects):
                 end
                 continue
             end
-            if code < 51:
+            if code < 51 or code == 78:
                 r = CHANGED
                 n = 0
                 while r == CHANGED and n < 12:
                     code = CODES[ops[v]]
                     if code < 28:
                         r = simplify(w, v, code)
+                    elseif code == 78:
+                        r = simplify_ror(w, v)
                     elseif code > 29:
                         r = simplify_other(w, v, code)
                     else:
@@ -2306,7 +2326,7 @@ when licm(m, f, s, effects):
                 code = CODES[f.op[v]]
                 args = f.args[v]
                 move = false
-                if code > 4 and code < 57 and not (code > 7 and code < 11) and not (code > 16 and code < 25) and not (code > 33 and code < 40):
+                if (code > 4 and code < 57 or code == 78) and not (code > 7 and code < 11) and not (code > 16 and code < 25) and not (code > 33 and code < 40):
                     move = true
                     for each a in args:
                         if not outside(a): move = false end
@@ -2316,7 +2336,7 @@ when licm(m, f, s, effects):
                         if f.op[args[1]] == "iconst": k = f.imm[args[1]] end
                         move = k > 0
                     end
-                    if move and code > 50:
+                    if move and code > 50 and code < 57:
                         move = bit.band(kills, bit.shl(1, mem.of[v])) == 0 and (b == l.head or f.solid.has("{args[0]}") and code < 54)
                     end
                 end
