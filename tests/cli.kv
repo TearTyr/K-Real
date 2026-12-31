@@ -58,6 +58,181 @@ when folder(name):
     return p
 end
 
+# --- the VM: run --fuel, .gec files, test --fuel ---
+
+when test_vm():
+    d = folder("vm")
+    fs.write(d + "/helper.kv", "when twice(x): return x * 2 end\n")
+    fs.write(d + "/main.kv", "use sys\nuse \"./helper.kv\"\nprint \"\{helper.twice(21)\} \{sys.args()\}\"\nwhen f(x): return x / 0 end\nif len(sys.args()) == 0: sys.exit(7) end\nf(1)\n")
+    r = kravo(d, ["run", "--fuel", "1000", "main.kv"])
+    equal("run --fuel", [r.code, r.output, r.error], [7, "42 []\n", ""])
+    r = kravo(d, ["run", "--fuel", "1000", "main.kv", "--", "a"])
+    equal("an error in the VM", [r.code, r.output], [1, "42 [\"a\"]\n"])
+    equal("reads as that of an executable", r.error, kravo(d, ["run", "main.kv", "--", "a"]).error)
+    fs.write(d + "/loop.kv", "n = 0\ntry:\n    while true: n += 1 end\ncatch e: print \"caught\" end\n")
+    r = kravo(d, ["run", "--fuel", "100", "loop.kv"])
+    equal("fuel ends a loop and cannot be caught", [r.code, r.output, r.error.contains("Fuel budget exhausted")], [1, "", true])
+    fails("--fuel wants a number", kravo(d, ["run", "--fuel", "x", "loop.kv"]), "Invalid --fuel value 'x'")
+    fails("--fuel without one", kravo(d, ["run", "--fuel"]), "Missing numeric value after '--fuel'")
+    fails("the VM has no memory limit to set", kravo(d, ["run", "--fuel", "9", "--max-memory", "9", "loop.kv"]), "'--max-memory' only works for a compiled program")
+    fs.write(d + "/other.kv", "use \"./x.py\"\n")
+    fs.write(d + "/x.py", "def f(): return 1\n")
+    check("nor other languages", kravo(d, ["run", "--fuel", "9", "other.kv"]).code == 1)
+
+    fs.write(d + "/perm.kv", "use sys.fs\nuse sys\nprint fs.exists(\"perm.kv\")\nprint sys.env(\"HOME\") != 1\n")
+    for each words in [["run", "--fuel", "99", "perm.kv"], ["run", "perm.gec"]]:
+        if words[-1] == "perm.gec": works("build gec", kravo(d, ["build", "--target", "gec", "perm.kv", "-o", "perm.gec"])) end
+        ask = when(more):
+            all = words.slice(0)
+            for each w in more: all.add(w) end
+            return kravo(d, all)
+        end
+        fails("no files: {words}", ask([]), "File access disabled — pass --allow-fs")
+        fails("no environment: {words}", ask(["--allow-fs"]), "--allow-env")
+        equal("both: {words}", ask(["--allow-fs", "--allow-env"]).output, "true\ntrue\n")
+    end
+
+    works("build a program of two files", kravo(d, ["build", "--target", "gec", "main.kv", "-o", "main.gec"]))
+    fs.write(d + "/helper.kv", "gone")
+    r = kravo(d, ["run", "main.gec"])
+    equal("a .gec file has all it needs", [r.code, r.output], [7, "42 []\n"])
+    equal("and takes fuel", kravo(d, ["run", "--fuel", "1000", "main.gec"]).code, 7)
+    good = fs.read_bytes(d + "/main.gec")
+    ending = when(name, bytes):
+        fs.write_bytes("{d}/{name}", bytes)
+        return kravo(d, ["run", name])
+    end
+    equal("whatever its name", ending("noname", good).code, 7)
+    fails("half a file", ending("half.gec", good.slice(0, math.floor(len(good) / 2.0))), "")
+    fails("an empty file", ending("empty.gec", []), "")
+    # Any byte may be wrong; that is an error, never a crash.
+    bad = []
+    for each i in range(len(good)):
+        bytes = good.slice(0)
+        bytes[i] = (bytes[i] + 1 + i % 255) % 256
+        fs.write_bytes(d + "/bad.gec", bytes)
+        r = kravo(d, ["run", "bad.gec"])
+        if r.code != 1 or r.output != "" or r.error == "": bad.add([i, r]) end
+    end
+    equal("every changed byte is found", bad, [])
+
+    fs.write(d + "/tests.kv", "n = 1\ntest \"ends\": n += 1 end\ntest \"does not\":\n    while true: n += 1 end\nend\nexample n > 1\n")
+    r = kravo(d, ["test", "--fuel", "1000", "tests.kv"])
+    check("test --fuel", r.code == 1 and r.output.ends_with("2 passed, 1 failed\n") and r.error.starts_with("FAIL does not: RuntimeError at line 4:1 — Fuel budget exhausted"), r.output + r.error)
+    check("as JSON", kravo(d, ["test", "--fuel", "1000", "--json", "tests.kv"]).output.contains("[\"does not\",\"RuntimeError at line 4:1 — Fuel budget exhausted\"]"))
+end
+
+# --- test --mutate ---
+
+when test_mutate():
+    d = folder("mutate")
+    fs.write(d + "/lib.kv", "when one(): return 1 end\n")
+    fs.write(d + "/main.kv", "use \"./lib.kv\"
+when more(a): return a + lib.one() end
+when big(a):
+    if a > 10: return true end
+    return false
+end
+example more(1) == 2
+example big(20)
+example not big(1)
+")
+    r = kravo(d, ["test", "--mutate", "main.kv"])
+    equal("--mutate", [r.code, r.output, r.error], [1, "3/4 killed, 1 survived\n", "SURVIVED line 4: > -> >=\n"])
+    equal("as JSON", kravo(d, ["test", "--mutate", "--json", "main.kv"]).output, "\{\"killed\":3,\"ok\":false,\"survived\":[\{\"from\":\">\",\"line\":4,\"to\":\">=\"\}],\"total\":4\}\n")
+    fs.write(d + "/main.kv", fs.read(d + "/main.kv") + "example not big(10)\n")
+    r = kravo(d, ["test", "--mutate"])
+    equal("a test for the edge", [r.code, r.output, r.error], [0, "4/4 killed, 0 survived\n", ""])
+    fs.write(d + "/loop.kv", "when count(n):\n    i = 0\n    while i < n: i = i + 1 end\n    return i\nend\nexample count(3) == 3\n")
+    equal("a loop that no longer ends is noticed", kravo(d, ["test", "--mutate", "loop.kv"]).output, "2/2 killed, 0 survived\n")
+    fs.write(d + "/fails.kv", "x = 1 + 1\nexample x == 3\n")
+    r = kravo(d, ["test", "--mutate", "fails.kv"])
+    check("a test that fails comes first", r.code == 1 and r.output == "0 passed, 1 failed\n", r.output + r.error)
+    fs.write(d + "/none.kv", "x = 1 + 1\n")
+    fails("no tests", kravo(d, ["test", "--mutate", "none.kv"]), "No tests found for --mutate")
+    fs.write(d + "/quiet.kv", "use sys.fs\nwhen save(on):\n    if on == true: fs.write(\"made\", \"x\") end\n    print \"saved\"\nend\ntest \"a\" provide \{fs\}:\n    save(true)\n    assert fs.exists(\"made\")\nend\n")
+    r = kravo(d, ["test", "--mutate", "--allow-fs", "quiet.kv"])
+    equal("mutants print nothing", r.output, "saved\n2/2 killed, 0 survived\n")
+    check("and write no files", not fs.exists(d + "/made"))
+end
+
+# --- repl ---
+
+when test_repl():
+    d = folder("repl")
+    fs.write(d + "/lib.kv", "when one(): return 1 end\n")
+    # What it prints without its first line and the prompts, and what it says is wrong.
+    ask = when(typed, words = []):
+        fs.write(d + "/typed", typed)
+        all = ["-c", "p=$1; shift; exec \"$p\" repl \"$@\" < typed", "sh", kravo_path]
+        for each w in words: all.add(w) end
+        r = run_in(d, "sh", all)
+        equal("repl ends well: {json.stringify(typed)}", r.code, 0)
+        return [r.output.slice(len(r.output.split("\n")[0]) + 1).replace("kv> ", "").replace("... ", ""), r.error]
+    end
+    check("the first line", run_in(d, "sh", ["-c", "\"$0\" repl < /dev/null", kravo_path]).output.ends_with(" REPL — type ':help' for commands, ':quit' to exit.\nkv> "))
+    equal("values", ask("1 + 2\nx = \"a\"\nx\n[1, x, none]\nnone\nprint x\n"), ["=> 3\n=> \"a\"\n=> [1, \"a\", none]\na\n", ""])
+    equal("blocks over lines", ask("when f(n):\n    if n > 1:\n        return n * f(n - 1)\n    end\n    return 1\nend\nf(5)\n"), ["=> 120\n", ""])
+    equal("models", ask("model P: x; y = 2 end\np = P(3)\np.y = 5\np.x + p.y\n"), ["=> 8\n", ""])
+    equal(":vars and :reset", ask("b = 2\na = [1]\n:vars\n:reset\n:vars\n:quit\nprint 3\n"), ["  a = [1]\n  b = 2\nSession reset.\n(no variables defined)\n", ""])
+    equal(":help", ask(":help\n:exit\n1\n"), ["REPL commands: :help, :vars, :reset, :quit\n", ""])
+    r = ask("x = 1\nx = 1 / 0\n2 +\n\"a\" + 1\nmissing\nx\n")
+    equal("it goes on after errors", r[0], "=> 1\n")
+    for each part in ["Division by zero", "ParseError at line 1:", "Undefined variable 'missing'", "    1 | missing"]:
+        check("and tells: {part}", r[1].contains(part), r[1])
+    end
+    equal("a line that fails leaves nothing behind", ask("const A = 1\nA = 7; zz = 8\nzz = 9\nyy = 7\n[A, zz, yy, 7, 8]\n")[0], "=> [1, 9, 7, 7, 8]\n")
+    r = ask("use \"./lib.kv\"\nlib.one()\nuse \"./gone.kv\"\nuse \"./lib.kv\" as again\nagain.one()\n")
+    check("use of files", r[0] == "=> 1\n=> 1\n" and r[1].contains("gone.kv"), r[0] + r[1])
+    check("no permission", ask("use sys.fs\nfs.exists(\"lib.kv\")\n")[1].contains("--allow-fs"))
+    equal("with permission", ask("use sys.fs\nfs.exists(\"lib.kv\")\n", ["--allow-fs"])[0], "Note: sys.fs file access is enabled (--allow-fs).\n=> true\n")
+    fails("no other words", kravo(d, ["repl", "a.kv"]), "Unexpected argument 'a.kv'")
+end
+
+# --- dis, dump ---
+
+when test_dump():
+    d = folder("dump")
+    fs.write(d + "/a.kv", "when f(a): return a + 1 end\nprint f(2)\n")
+    r = kravo(d, ["dis", "a.kv"])
+    check("dis", r.code == 0 and r.output.starts_with("=== <script> (regs: ") and r.output.contains("\n\n=== when f (regs: ") and r.output.contains("0000  line    1  "), r.output + r.error)
+    works("build gec", kravo(d, ["build", "--target", "gec", "a.kv", "-o", "a.gec"]))
+    equal("dis of a .gec file", kravo(d, ["dis", "a.gec"]).output, r.output)
+    r = kravo(d, ["dump", "--tokens", "a.kv"])
+    check("dump --tokens", r.code == 0 and r.output.starts_with("1:1 When\n"), r.output + r.error)
+    r = kravo(d, ["dump", "--ast", "a.kv"])
+    check("dump --ast", r.code == 0 and r.output.starts_with("Function 1 f") and r.output.contains("Print 2"), r.output + r.error)
+    fs.write(d + "/empty.kv", "")
+    equal("nothing", kravo(d, ["dump", "--ast", "empty.kv"]).output, "")
+    fs.write(d + "/bad.kv", "print (\n")
+    for each words in [["dis"], ["dump", "--ast"]]:
+        words.add("bad.kv")
+        fails("{words}", kravo(d, words), "ParseError at line ")
+        words[-1] = "gone.kv"
+        fails("{words}", kravo(d, words), "IoError — Could not read 'gone.kv'")
+    end
+    fails("dis without a file", kravo(d, ["dis"]), "Missing file path for 'kravo dis <file>'")
+    for each words in [["dump"], ["dump", "--ast"], ["dump", "a.kv"], ["dump", "--lir", "a.kv"]]:
+        fails("usage: {words}", kravo(d, words), "Usage: kravo dump --tokens|--ast <file>")
+    end
+end
+
+# The same instructions, tokens, trees and answers as the reference.
+when test_vm_reference():
+    listed = sys.run("git", ["ls-files", "compiler/*.kv", "native/*.kv", "bridge/*.kv", "tools/*.kv", "examples/*.kv", "apps/*.kv", "benchmarks/*.kv", ":!examples/spoken*"]).output.split("\n")
+    for each f in listed:
+        if f == "": continue end
+        for each words in [["dis"], ["dump", "--tokens"], ["dump", "--ast"]]:
+            words.add(f)
+            a = sys.run(kravo_path, words)
+            b = sys.run(kreal_path, words)
+            # The reference cannot read spoken forms.
+            if b.code != 0 and a.code == 0: continue end
+            check("like the reference: {words}", a.code == b.code and a.output == b.output)
+        end
+    end
+end
+
 # --- new, init ---
 
 when test_new():
@@ -457,9 +632,6 @@ when test_words():
     equal("explain", kravo(d, ["explain", "fuel"]).output, "fuel: Execution hit --fuel N. Fix the loop or raise the fuel budget.\n")
     fails("explain nonsense", kravo(d, ["explain", "nonsense"]), "Unknown code 'nonsense'")
     fails("an unknown command", kravo(d, ["dance"]), "Unknown command 'dance'")
-    for each w in ["repl", "dis", "dump"]:
-        fails("what is not ready says so: {w}", kravo(d, [w]), "is not ready yet")
-    end
 end
 
 # --- check, map ---
@@ -909,6 +1081,10 @@ TESTS = {
     project: test_project,
     run: test_run,
     "test": test_test,
+    vm: test_vm,
+    mutate: test_mutate,
+    repl: test_repl,
+    dump: test_dump,
     python: test_python,
     build: test_build,
     endings: test_endings,
@@ -922,6 +1098,7 @@ TESTS = {
 if kreal_path is not none:
     TESTS.reference = test_reference
     TESTS.test_reference = test_test_reference
+    TESTS.vm_reference = test_vm_reference
     TESTS.checks = test_same_checks
 end
 

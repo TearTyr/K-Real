@@ -74,6 +74,7 @@ model Vm:
     prog
     host
     fuel = NO_LIMIT
+    spent = false           # out of fuel: `try` and `defer` get nothing more to do
     funcs = []
     consts = []
     functions = {}          # one value for each function that is no closure
@@ -155,7 +156,10 @@ when registers(n):
 end
 
 when use_fuel(vm):
-    if vm.fuel == 0: raise "Fuel budget exhausted" end
+    if vm.fuel == 0:
+        vm.spent = true
+        raise "Fuel budget exhausted"
+    end
     vm.fuel -= 1
 end
 
@@ -177,6 +181,7 @@ when run_function(vm, id):
     vm.left = []
     vm.raised = false
     vm.exit = none
+    vm.spent = false
     return run_own(vm, id)
 end
 
@@ -1032,7 +1037,7 @@ when run(vm, stop):
                 vm.line = line_at(f.func, at)
             end
             caught = false
-            if vm.exit is none and len(vm.handlers) > 0: caught = vm.handlers[-1].frames > stop end
+            if vm.exit is none and not vm.spent and len(vm.handlers) > 0: caught = vm.handlers[-1].frames > stop end
             if not caught:
                 vm.raised = true
                 raise vm.error

@@ -35,13 +35,19 @@ when gec_bytes(path):
     return bytes
 end
 
+when read_source(path):
+    if foreign.is_foreign(path): return {source: none, error: OTHER_LANGUAGE} end
+    return compile.read_source(path)
+end
+
+when whole(path):
+    if "/{path}".contains("/../"): return fs.full_path(path) end
+    return path
+end
+
 # {program, error} of a program and the files that it uses.
 when compile_program(source, path):
-    if "/{path}".contains("/../"): path = fs.full_path(path) end
-    made = bundler.compile_bundle(source, path, when(p):
-        if foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
-        return compile.read_source(p)
-    end, none, {})
+    made = bundler.compile_bundle(source, whole(path), read_source, none, {})
     if made.error is none: made.error = verify.check(made.program) end
     return made
 end
@@ -84,7 +90,16 @@ when run_tests(o, source, mutating, as_json, fail):
         if report.passed == 0: errors.stop("No tests found for --mutate") end
         fuel = mutate.FUEL
         if o.fuel is not none: fuel = o.fuel end
-        mutants(mutate.run(source, fuel), as_json)
+        # The other files are read once.
+        texts = {}
+        entry = bundler.normalize_path(whole(o.path))
+        mutants(mutate.run(source, fuel, when(prog):
+            files = bundler.Bundler(when(path):
+                if not texts.has(path): texts[path] = read_source(path) end
+                return texts[path]
+                end, [], [entry], {})
+            return files.link(prog, 0, len(prog.funcs), entry)
+            end), as_json)
         return
     end
     good = len(report.failed) == 0
