@@ -3,10 +3,10 @@ use std::rc::Rc;
 use crate::error::KError;
 use crate::fasthash::FastMap;
 use crate::intern::{Interner, SymId};
-use crate::shape::ShapeTable;
+use crate::shape::{ShapeId, ShapeTable};
 use crate::value::{
-    InlineText, Instance, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value, builtin_name,
-    module_name,
+    INLINE_TEXT_MAX, InlineText, Instance, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value,
+    builtin_name, itoa, module_name,
 };
 
 /// Pairs `values_equal` compares before it starts remembering them.
@@ -47,8 +47,9 @@ fn text_key(val: Value) -> u64 {
     }
 }
 
-const COLOR_WHITE: u8 = 0;
-const COLOR_BLACK: u8 = 2;
+/// Largest list or map buffer kept for reuse, in values, and how many of each size.
+const SPARE_VALUES: usize = 8;
+const SPARE_COUNT: usize = 1 << 15;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GcStats {
@@ -58,10 +59,8 @@ pub struct GcStats {
     pub gc_threshold: usize,
 }
 
-struct Slot {
-    obj: Option<Obj>,
-    color: u8,
-}
+/// Bytes a slot takes: the object and its mark.
+const SLOT_BYTES: usize = std::mem::size_of::<Option<Obj>>() + 1;
 
 /// Bytes an object owns outside its slot.
 #[inline]
@@ -94,11 +93,45 @@ fn find_root(parents: &mut FastMap<u32, u32>, mut id: u32) -> u32 {
     id
 }
 
-/// Flat arena heap with free-list slot reuse and iterative tri-color mark-sweep GC.
+/// Objects reached by the collection in progress.
+struct Marker<'a> {
+    marks: &'a mut [u8],
+    epoch: u8,
+    stack: &'a mut Vec<ObjId>,
+}
+
+impl Marker<'_> {
+    #[inline(always)]
+    fn id(&mut self, id: ObjId) {
+        if let Some(mark) = self.marks.get_mut(id.0 as usize)
+            && *mark != self.epoch
+        {
+            *mark = self.epoch;
+            self.stack.push(id);
+        }
+    }
+
+    #[inline(always)]
+    fn values(&mut self, items: &[Value]) {
+        for &item in items {
+            if let Value::Obj(id) = item {
+                self.id(id);
+            }
+        }
+    }
+}
+
+/// Flat arena heap with slot reuse and iterative mark-sweep GC.
 /// Collection runs strictly at VM instruction safepoints (never inside `alloc`).
 pub struct Arena {
-    slots: Vec<Slot>,
-    free_list: Vec<u32>,
+    slots: Vec<Option<Obj>>,
+    /// For each slot, the epoch of the last collection that reached it.
+    marks: Vec<u8>,
+    epoch: u8,
+    /// Slots below this one are taken. `alloc` looks for a free one from here.
+    cursor: usize,
+    /// Buffers of freed lists and maps, by capacity.
+    spare: [Vec<Vec<Value>>; SPARE_VALUES + 1],
     live_count: usize,
     gc_threshold: usize,
     /// Bytes owned by objects: exact after a collection, then estimated.
@@ -107,7 +140,6 @@ pub struct Arena {
     memory_limit: usize,
     collections: u64,
     mark_stack: Vec<ObjId>,
-    children: Vec<ObjId>,
     text_index: FastMap<u64, TextIndex>,
 }
 
@@ -121,7 +153,10 @@ impl Arena {
     pub fn new() -> Self {
         Self {
             slots: Vec::with_capacity(256),
-            free_list: Vec::new(),
+            marks: Vec::new(),
+            epoch: 0,
+            cursor: 0,
+            spare: Default::default(),
             live_count: 0,
             gc_threshold: INITIAL_GC_THRESHOLD,
             heap_bytes: 0,
@@ -129,7 +164,6 @@ impl Arena {
             memory_limit: DEFAULT_MEMORY_LIMIT,
             collections: 0,
             mark_stack: Vec::new(),
-            children: Vec::new(),
             text_index: FastMap::default(),
         }
     }
@@ -195,32 +229,86 @@ impl Arena {
                 return Err(self.out_of_memory(line));
             }
         }
-        if let Some(idx) = self.free_list.pop() {
-            let slot = &mut self.slots[idx as usize];
-            slot.obj = Some(obj);
-            slot.color = COLOR_WHITE;
-            self.live_count += 1;
-            return Ok(ObjId(idx));
+        self.place(obj, line)
+    }
+
+    /// `alloc` for an object that owns no memory outside its slot.
+    #[inline(always)]
+    fn place(&mut self, obj: Obj, line: usize) -> Result<ObjId, KError> {
+        match self.fill_slot(obj) {
+            Some(id) => Ok(id),
+            None => Err(self.no_slot(line)),
         }
-        if self.slots.len() == self.slots.capacity() {
-            // Double as usual, but never past what the limit allows.
-            let most = self.memory_limit / std::mem::size_of::<Slot>();
-            let room = most.saturating_sub(self.slots.len());
-            if room == 0 {
-                return Err(self.out_of_memory(line));
-            }
-            let more = self.slots.len().clamp(1, room);
-            self.slots.reserve_exact(more);
-            self.charge(more * std::mem::size_of::<Slot>());
-        }
-        let idx = u32::try_from(self.slots.len())
-            .map_err(|_| KError::runtime("Arena object limit exceeded", line))?;
-        self.slots.push(Slot {
-            obj: Some(obj),
-            color: COLOR_WHITE,
-        });
+    }
+
+    #[inline(never)]
+    fn fill_slot(&mut self, obj: Obj) -> Option<ObjId> {
         self.live_count += 1;
-        Ok(ObjId(idx))
+        while let Some(slot) = self.slots.get_mut(self.cursor) {
+            let at = self.cursor;
+            self.cursor += 1;
+            if slot.is_none() {
+                *slot = Some(obj);
+                return Some(ObjId(at as u32));
+            }
+        }
+        self.add_slot(obj)
+    }
+
+    #[inline(never)]
+    fn add_slot(&mut self, obj: Obj) -> Option<ObjId> {
+        let len = self.slots.len();
+        if len == self.slots.capacity() {
+            // Double as usual, but never past what the limit allows.
+            let most = (self.memory_limit / SLOT_BYTES).min(u32::MAX as usize);
+            let more = len.max(1).min(most.saturating_sub(len));
+            if more == 0 {
+                self.live_count -= 1;
+                return None;
+            }
+            self.slots.reserve_exact(more);
+            self.charge(more * SLOT_BYTES);
+        }
+        self.slots.push(Some(obj));
+        self.cursor = len + 1;
+        Some(ObjId(len as u32))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn no_slot(&self, line: usize) -> KError {
+        if self.slots.len() >= u32::MAX as usize {
+            return KError::runtime("Arena object limit exceeded", line);
+        }
+        self.out_of_memory(line)
+    }
+
+    /// An empty buffer for `len` values, reusing one from a freed list or map.
+    #[inline]
+    fn buffer(&mut self, len: usize) -> Vec<Value> {
+        match self.spare.get_mut(len).and_then(Vec::pop) {
+            Some(buffer) => buffer,
+            None => Vec::with_capacity(len),
+        }
+    }
+
+    /// A new list with a copy of `items`.
+    pub fn list_of(&mut self, items: &[Value], line: usize) -> Result<Value, KError> {
+        let mut list = self.buffer(items.len());
+        list.extend_from_slice(items);
+        self.alloc_list(list, line)
+    }
+
+    /// A new map of a known shape from alternating keys and values.
+    pub fn map_of(
+        &mut self,
+        shape: ShapeId,
+        pairs: &[Value],
+        line: usize,
+    ) -> Result<Value, KError> {
+        let mut slots = self.buffer(pairs.len() / 2);
+        slots.extend(pairs.as_chunks::<2>().0.iter().map(|pair| pair[1]));
+        self.alloc_map(MapRepr::Shaped { shape, slots }, line)
     }
 
     pub fn alloc_text(&mut self, text: String, line: usize) -> Result<Value, KError> {
@@ -236,7 +324,7 @@ impl Arena {
             return Ok(Value::Sym(SymId(0)));
         }
         if let Some(it) = InlineText::from_str_fit(s) {
-            return Ok(Value::Obj(self.alloc(Obj::InlineText(it), line)?));
+            return Ok(Value::Obj(self.place(Obj::InlineText(it), line)?));
         }
         Ok(Value::Obj(self.alloc(Obj::Text(s.to_string()), line)?))
     }
@@ -247,7 +335,7 @@ impl Arena {
             return Ok(Value::Sym(SymId(0)));
         }
         if let Some(it) = InlineText::from_utf8_bytes(bytes) {
-            return Ok(Value::Obj(self.alloc(Obj::InlineText(it), line)?));
+            return Ok(Value::Obj(self.place(Obj::InlineText(it), line)?));
         }
         let s =
             std::str::from_utf8(bytes).map_err(|_| KError::runtime("Invalid UTF-8 text", line))?;
@@ -271,7 +359,7 @@ impl Arena {
     }
 
     pub fn alloc_upvalue(&mut self, state: UpvalueState, line: usize) -> Result<ObjId, KError> {
-        self.alloc(Obj::Upvalue(state), line)
+        self.place(Obj::Upvalue(state), line)
     }
 
     pub fn alloc_closure(
@@ -286,13 +374,11 @@ impl Arena {
     }
 
     pub fn get(&self, id: ObjId) -> Option<&Obj> {
-        self.slots.get(id.0 as usize).and_then(|s| s.obj.as_ref())
+        self.slots.get(id.0 as usize)?.as_ref()
     }
 
     pub fn get_mut(&mut self, id: ObjId) -> Option<&mut Obj> {
-        self.slots
-            .get_mut(id.0 as usize)
-            .and_then(|s| s.obj.as_mut())
+        self.slots.get_mut(id.0 as usize)?.as_mut()
     }
 
     fn text_index(&mut self, val: Value, intern: &Interner) -> Option<&TextIndex> {
@@ -309,12 +395,7 @@ impl Arena {
         if let Value::Obj(id) = val
             && let Some(Obj::InlineText(it)) = self.get(id)
         {
-            return Some(
-                it.as_bytes()
-                    .iter()
-                    .filter(|&&b| (b & 0xc0) != 0x80)
-                    .count(),
-            );
+            return Some(it.char_count());
         }
         let s = self.str_of(val, intern)?;
         let bytes = s.len();
@@ -451,9 +532,154 @@ impl Arena {
         self.alloc_grown(buf, total, line)
     }
 
+    /// `upper` or `lower` of a short text, if it is all ASCII.
+    pub fn short_case(
+        &mut self,
+        text: InlineText,
+        upper: bool,
+        line: usize,
+    ) -> Result<Option<Value>, KError> {
+        if !text.is_ascii() {
+            return Ok(None);
+        }
+        self.alloc_inline(text.ascii_case(upper), line).map(Some)
+    }
+
+    /// `replace` in a short text, if it swaps one printable ASCII character.
+    pub fn short_replace(
+        &mut self,
+        text: InlineText,
+        from: Value,
+        to: Value,
+        intern: &Interner,
+        line: usize,
+    ) -> Result<Option<Value>, KError> {
+        match (self.bytes_of(from, intern), self.bytes_of(to, intern)) {
+            (Some(&[from @ b' '..=0x7f]), Some(&[to])) => self
+                .alloc_inline(text.replace_ascii(from, to), line)
+                .map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// `split` of a short text, if the separator is one character of ASCII.
+    pub fn short_split(
+        &mut self,
+        text: InlineText,
+        sep: Value,
+        intern: &Interner,
+        line: usize,
+    ) -> Result<Option<Value>, KError> {
+        match self.bytes_of(sep, intern) {
+            Some(&[sep]) => self.split_byte(text.as_bytes(), sep, line).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// Splits text at each ASCII character `sep`.
+    pub fn split_byte(&mut self, text: &[u8], sep: u8, line: usize) -> Result<Value, KError> {
+        let mut parts = self.buffer(4);
+        let mut start = 0;
+        for at in 0..=text.len() {
+            if text.get(at).is_none_or(|&b| b == sep) {
+                parts.push(self.alloc_piece(&text[start..at], line)?);
+                start = at + 1;
+            }
+        }
+        self.alloc_list(parts, line)
+    }
+
+    /// Text for bytes that were cut from other text between characters.
+    fn alloc_piece(&mut self, bytes: &[u8], line: usize) -> Result<Value, KError> {
+        let mut text = InlineText::EMPTY;
+        if text.push(bytes) {
+            return self.alloc_inline(text, line);
+        }
+        let long = std::str::from_utf8(bytes).unwrap_or("");
+        self.alloc_text(long.to_string(), line)
+    }
+
+    /// The items of a list joined by `sep`, if all are text and the result is short.
+    pub fn short_join(
+        &mut self,
+        list: ObjId,
+        sep: Value,
+        intern: &Interner,
+        line: usize,
+    ) -> Result<Option<Value>, KError> {
+        let (Some(Obj::List(items)), Some(sep)) = (self.get(list), self.bytes_of(sep, intern))
+        else {
+            return Ok(None);
+        };
+        let mut text = InlineText::EMPTY;
+        for (at, &item) in items.iter().enumerate() {
+            let piece = self.bytes_of(item, intern);
+            if (at > 0 && !text.push(sep)) || !piece.is_some_and(|bytes| text.push(bytes)) {
+                return Ok(None);
+            }
+        }
+        self.alloc_inline(text, line).map(Some)
+    }
+
+    fn alloc_inline(&mut self, text: InlineText, line: usize) -> Result<Value, KError> {
+        if text.is_empty() {
+            return Ok(Value::Sym(SymId(0)));
+        }
+        Ok(Value::Obj(self.place(Obj::InlineText(text), line)?))
+    }
+
+    /// The text `"{a}{b}.."` builds from its parts.
+    pub fn concat(
+        &mut self,
+        parts: &[Value],
+        intern: &Interner,
+        shapes: &ShapeTable,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let mut text = InlineText::EMPTY;
+        for (at, &part) in parts.iter().enumerate() {
+            let fits = match part {
+                Value::Int(n) => text.push_int(n),
+                _ => self
+                    .bytes_of(part, intern)
+                    .is_some_and(|bytes| text.push(bytes)),
+            };
+            if !fits {
+                return self.concat_long(text, &parts[at..], intern, shapes, line);
+            }
+        }
+        if let Some(sym) = intern.likely_key(text.as_bytes()) {
+            return Ok(Value::Sym(sym));
+        }
+        self.alloc_inline(text, line)
+    }
+
+    #[inline(never)]
+    fn concat_long(
+        &mut self,
+        start: InlineText,
+        parts: &[Value],
+        intern: &Interner,
+        shapes: &ShapeTable,
+        line: usize,
+    ) -> Result<Value, KError> {
+        let mut out = String::with_capacity(INLINE_TEXT_MAX + parts.len() * 8);
+        out.push_str(start.as_str());
+        for &part in parts {
+            if let Some(s) = self.str_of(part, intern) {
+                out.push_str(s);
+            } else if let Value::Int(n) = part {
+                out.push_str(itoa(n, &mut [0; 20]));
+            } else {
+                out.push_str(&self.display_raw(part, intern, shapes));
+            }
+        }
+        self.alloc_text(out, line)
+    }
+
     fn alloc_grown(&mut self, buf: ObjId, len: usize, line: usize) -> Result<Value, KError> {
         let len = u32::try_from(len).map_err(|_| KError::runtime("Text exceeds 4 GB", line))?;
-        Ok(Value::Obj(self.alloc(Obj::Grown { buf, len }, line)?))
+        Ok(Value::Obj(self.place(Obj::Grown { buf, len }, line)?))
     }
 
     /// Appends to a list. Returns the bytes to charge when its buffer grew.
@@ -843,111 +1069,103 @@ impl Arena {
         out
     }
 
-    /// Iterative tri-color mark-sweep collector. Reclaims cycles without native recursion.
+    /// Iterative mark-sweep collector. Reclaims cycles without native recursion.
+    /// Returns whether a model was freed, so that its id may be reused.
     pub fn collect(&mut self, roots: impl IntoIterator<Item = Value>) -> bool {
-        let mut mark_stack = std::mem::take(&mut self.mark_stack);
-        mark_stack.clear();
+        // A new epoch makes every old mark stale, so none needs clearing.
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.marks.fill(0);
+            self.epoch = 1;
+        }
+        self.marks.resize(self.slots.len(), 0);
+        self.mark_stack.clear();
+        let mut marker = Marker {
+            marks: &mut self.marks,
+            epoch: self.epoch,
+            stack: &mut self.mark_stack,
+        };
         // Values this collection has to look at. It sets how soon the next one runs.
         let mut scanned = 0usize;
         let mut bytes = 0usize;
+        let mut live = 0usize;
         for root in roots {
             scanned += 1;
-            if let Value::Obj(id) = root {
-                self.mark_gray(id, &mut mark_stack);
-            }
+            marker.values(&[root]);
         }
-
-        // One scratch buffer for the whole collection, not one Vec per object.
-        let mut children = std::mem::take(&mut self.children);
-        children.clear();
-        while let Some(id) = mark_stack.pop() {
-            let Some(slot) = self.slots.get_mut(id.0 as usize) else {
+        while let Some(id) = marker.stack.pop() {
+            let Some(Some(obj)) = self.slots.get(id.0 as usize) else {
                 continue;
             };
-            slot.color = COLOR_BLACK;
-            let Some(obj) = slot.obj.as_ref() else {
-                continue;
-            };
+            live += 1;
             bytes += owned_bytes(obj);
             match obj {
                 Obj::Text(_) | Obj::InlineText(_) | Obj::Upvalue(UpvalueState::Open(_)) => {}
-                Obj::Grown { buf, .. } => children.push(*buf),
-                Obj::Upvalue(UpvalueState::Closed(v)) => {
-                    if let Value::Obj(child) = *v {
-                        children.push(child);
-                    }
-                }
+                Obj::Grown { buf, .. } => marker.id(*buf),
+                Obj::Upvalue(UpvalueState::Closed(v)) => marker.values(&[*v]),
                 Obj::Closure { upvalues, .. } => {
-                    children.extend_from_slice(upvalues);
+                    for &id in upvalues {
+                        marker.id(id);
+                    }
                 }
-                Obj::List(items) => {
+                Obj::List(items) | Obj::Map(MapRepr::Shaped { slots: items, .. }) => {
                     scanned += items.len();
-                    for &item in items {
-                        if let Value::Obj(child) = item {
-                            children.push(child);
-                        }
-                    }
-                }
-                Obj::Map(MapRepr::Shaped { slots, .. }) => {
-                    scanned += slots.len();
-                    for &v in slots {
-                        if let Value::Obj(child) = v {
-                            children.push(child);
-                        }
-                    }
+                    marker.values(items);
                 }
                 Obj::Map(MapRepr::Dict(dict)) => {
                     scanned += dict.slots();
                     for (_, v) in dict.entries() {
-                        if let Value::Obj(child) = v {
-                            children.push(child);
-                        }
+                        marker.values(&[v]);
                     }
                 }
                 Obj::Model(def) => {
                     for &(_, def_val) in &def.fields {
-                        if let Some(Value::Obj(child)) = def_val {
-                            children.push(child);
-                        }
+                        marker.values(&[def_val.unwrap_or(Value::None)]);
                     }
                 }
                 Obj::Instance(inst) => {
                     scanned += inst.fields.len();
-                    children.push(inst.model_id);
-                    for &fval in &inst.fields {
-                        if let Value::Obj(child) = fval {
-                            children.push(child);
-                        }
-                    }
+                    marker.id(inst.model_id);
+                    marker.values(&inst.fields);
                 }
-            }
-            for child in children.drain(..) {
-                self.mark_gray(child, &mut mark_stack);
             }
         }
 
-        let mut live = 0usize;
         let mut freed_model = false;
         for (idx, slot) in self.slots.iter_mut().enumerate() {
-            if slot.obj.is_some() {
-                if slot.color == COLOR_WHITE {
-                    if matches!(slot.obj, Some(Obj::Model(_))) {
-                        freed_model = true;
+            if self.marks[idx] == self.epoch {
+                continue;
+            }
+            match slot {
+                None => {}
+                // Nothing to release, so skip the drop code.
+                Some(Obj::InlineText(_) | Obj::Upvalue(_)) => std::mem::forget(slot.take()),
+                Some(
+                    Obj::List(items)
+                    | Obj::Map(MapRepr::Shaped { slots: items, .. })
+                    | Obj::Instance(Instance { fields: items, .. }),
+                ) => {
+                    let mut buffer = std::mem::take(items);
+                    std::mem::forget(slot.take());
+                    if buffer.capacity() != 0
+                        && let Some(spare) = self.spare.get_mut(buffer.capacity())
+                        && spare.len() < SPARE_COUNT
+                    {
+                        buffer.clear();
+                        spare.push(buffer);
                     }
-                    slot.obj = None;
-                    self.free_list.push(idx as u32);
+                }
+                Some(obj) => {
+                    freed_model |= matches!(obj, Obj::Model(_));
+                    *slot = None;
                     // The slot can be reused, so drop any index for the old text.
                     if !self.text_index.is_empty() {
                         self.text_index.remove(&(idx as u64 | (1 << 32)));
                     }
-                } else {
-                    slot.color = COLOR_WHITE;
-                    live += 1;
                 }
             }
         }
-        self.mark_stack = mark_stack;
-        self.children = children;
+        self.cursor = 0;
         self.live_count = live;
         self.collections += 1;
         // Without the `scanned` term, a long list of numbers would be rescanned
@@ -957,22 +1175,24 @@ impl Arena {
             .max(live.saturating_add(scanned / 4))
             .max(INITIAL_GC_THRESHOLD);
         // Slots are reused but never given back, so they all count.
-        self.heap_bytes = bytes + self.slots.capacity() * std::mem::size_of::<Slot>();
+        self.heap_bytes = bytes + self.slots.capacity() * SLOT_BYTES;
+        // Keep buffers for reuse only while memory is plentiful.
+        let kept: usize = self
+            .spare
+            .iter()
+            .enumerate()
+            .map(|(n, s)| n * s.len())
+            .sum();
+        self.heap_bytes += kept * std::mem::size_of::<Value>();
+        if self.heap_bytes > self.memory_limit / 2 {
+            self.heap_bytes -= kept * std::mem::size_of::<Value>();
+            self.spare = Default::default();
+        }
         // Near the limit, still leave some room so that collections do not repeat.
         self.byte_threshold = self.heap_bytes.saturating_mul(2).max(INITIAL_GC_BYTES).min(
             self.memory_limit
                 .max(self.heap_bytes + self.memory_limit / 16),
         );
         freed_model
-    }
-
-    fn mark_gray(&mut self, id: ObjId, mark_stack: &mut Vec<ObjId>) {
-        if let Some(slot) = self.slots.get_mut(id.0 as usize)
-            && slot.obj.is_some()
-            && slot.color == COLOR_WHITE
-        {
-            slot.color = 1;
-            mark_stack.push(id);
-        }
     }
 }

@@ -5,7 +5,7 @@ use crate::error::KError;
 use crate::intern::Interner;
 use crate::json::{parse_json, stringify_json};
 use crate::shape::ShapeTable;
-use crate::value::{INLINE_TEXT_MAX, Obj, ObjId, Value, builtin_name};
+use crate::value::{Obj, ObjId, Value, builtin_name};
 use crate::{Host, MAX_FS_BYTES};
 
 const I64_UPPER_EXCL: f64 = 9_223_372_036_854_775_808.0;
@@ -209,48 +209,14 @@ pub fn call_list_method(
         }
         "join" => {
             expect_argc(method, 1, args.len(), line)?;
+            if let Some(short) = ctx.arena.short_join(list_id, args[0], ctx.intern, line)? {
+                return Ok(short);
+            }
             let out = {
-                let sep_b = ctx.arena.bytes_of(args[0], ctx.intern).ok_or_else(|| {
-                    KError::runtime(
-                        format!("'join' expected text, got {}", ctx.arena.type_name(args[0])),
-                        line,
-                    )
-                })?;
+                let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?;
                 let Some(Obj::List(items)) = ctx.arena.get(list_id) else {
                     return Err(KError::runtime("Internal error: expected list", line));
                 };
-                if items.is_empty() {
-                    return Ok(Value::Sym(crate::intern::SymId(0)));
-                }
-                if sep_b.len() <= INLINE_TEXT_MAX {
-                    let mut buf = [0u8; INLINE_TEXT_MAX];
-                    let mut pos = 0usize;
-                    let mut fits = true;
-                    for (idx, &item) in items.iter().enumerate() {
-                        if idx > 0 {
-                            if pos + sep_b.len() > INLINE_TEXT_MAX {
-                                fits = false;
-                                break;
-                            }
-                            buf[pos..pos + sep_b.len()].copy_from_slice(sep_b);
-                            pos += sep_b.len();
-                        }
-                        let Some(pb) = ctx.arena.bytes_of(item, ctx.intern) else {
-                            fits = false;
-                            break;
-                        };
-                        if pos + pb.len() > INLINE_TEXT_MAX {
-                            fits = false;
-                            break;
-                        }
-                        buf[pos..pos + pb.len()].copy_from_slice(pb);
-                        pos += pb.len();
-                    }
-                    if fits {
-                        return ctx.arena.alloc_inline_bytes(&buf[..pos], line);
-                    }
-                }
-                let sep = as_text(args[0], ctx.arena, ctx.intern, "join", line)?;
                 let mut cap = 0usize;
                 let mut all_text = true;
                 for (idx, &item) in items.iter().enumerate() {
@@ -340,13 +306,6 @@ pub fn call_text_method(
         "upper" => {
             expect_argc(method, 0, args.len(), line)?;
             if s.is_ascii() {
-                if s.len() <= INLINE_TEXT_MAX {
-                    let mut buf = [0u8; INLINE_TEXT_MAX];
-                    for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
-                        *dst = b.to_ascii_uppercase();
-                    }
-                    return ctx.arena.alloc_inline_bytes(&buf[..s.len()], line);
-                }
                 return ctx.arena.alloc_text(s.to_ascii_uppercase(), line);
             }
             ctx.arena.alloc_text(s.to_uppercase(), line)
@@ -354,13 +313,6 @@ pub fn call_text_method(
         "lower" => {
             expect_argc(method, 0, args.len(), line)?;
             if s.is_ascii() {
-                if s.len() <= INLINE_TEXT_MAX {
-                    let mut buf = [0u8; INLINE_TEXT_MAX];
-                    for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
-                        *dst = b.to_ascii_lowercase();
-                    }
-                    return ctx.arena.alloc_inline_bytes(&buf[..s.len()], line);
-                }
                 return ctx.arena.alloc_text(s.to_ascii_lowercase(), line);
             }
             ctx.arena.alloc_text(s.to_lowercase(), line)
@@ -386,52 +338,20 @@ pub fn call_text_method(
         }
         "split" => {
             expect_argc(method, 1, args.len(), line)?;
-            if let Value::Sym(sym) = args[0] {
-                let sep = ctx.intern.get(sym);
-                let mut parts = Vec::with_capacity(4);
-                if sep.is_empty() {
-                    for (i, c) in s.char_indices() {
-                        parts.push(ctx.arena.alloc_text_str(&s[i..i + c.len_utf8()], line)?);
-                    }
-                } else {
-                    for piece in s.split(sep) {
-                        parts.push(ctx.arena.alloc_text_str(piece, line)?);
-                    }
-                }
-                return ctx.arena.alloc_list(parts, line);
+            let sep = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
+            if let &[byte] = sep.as_bytes() {
+                return ctx.arena.split_byte(s.as_bytes(), byte, line);
             }
-            let sep_ascii = as_text(args[0], ctx.arena, ctx.intern, method, line).map(|sep| {
-                let b = sep.as_bytes();
-                (b.len() == 1 && b[0].is_ascii()).then_some(b[0])
-            })?;
-            if let Some(byte) = sep_ascii {
-                let mut parts = Vec::with_capacity(4);
-                for piece in s.split(char::from(byte)) {
+            let sep = sep.to_string();
+            let mut parts = Vec::with_capacity(4);
+            if sep.is_empty() {
+                for (i, c) in s.char_indices() {
+                    parts.push(ctx.arena.alloc_text_str(&s[i..i + c.len_utf8()], line)?);
+                }
+            } else {
+                for piece in s.split(sep.as_str()) {
                     parts.push(ctx.arena.alloc_text_str(piece, line)?);
                 }
-                return ctx.arena.alloc_list(parts, line);
-            }
-            let ranges: Vec<(usize, usize)> = {
-                let sep = as_text(args[0], ctx.arena, ctx.intern, method, line)?;
-                if sep.is_empty() {
-                    s.char_indices()
-                        .map(|(i, c)| (i, i + c.len_utf8()))
-                        .collect()
-                } else {
-                    let sep_len = sep.len();
-                    let mut out = Vec::new();
-                    let mut start = 0usize;
-                    for (idx, _) in s.match_indices(sep) {
-                        out.push((start, idx));
-                        start = idx + sep_len;
-                    }
-                    out.push((start, s.len()));
-                    out
-                }
-            };
-            let mut parts = Vec::with_capacity(ranges.len());
-            for (a, b) in ranges {
-                parts.push(ctx.arena.alloc_text(s[a..b].to_string(), line)?);
             }
             ctx.arena.alloc_list(parts, line)
         }
@@ -442,27 +362,8 @@ pub fn call_text_method(
             if from.is_empty() {
                 return Err(KError::runtime("replace() pattern cannot be empty", line));
             }
-            if from.len() == 1 && to.len() == 1 && from.is_ascii() && to.is_ascii() {
-                let fb = from.as_bytes()[0];
-                let tb = to.as_bytes()[0];
-                if s.len() <= INLINE_TEXT_MAX {
-                    let mut buf = [0u8; INLINE_TEXT_MAX];
-                    for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
-                        *dst = if b == fb { tb } else { b };
-                    }
-                    return ctx.arena.alloc_inline_bytes(&buf[..s.len()], line);
-                }
-                let tch = char::from(tb);
-                let mut out = String::with_capacity(s.len());
-                let mut start = 0usize;
-                for (idx, &b) in s.as_bytes().iter().enumerate() {
-                    if b == fb {
-                        out.push_str(&s[start..idx]);
-                        out.push(tch);
-                        start = idx + 1;
-                    }
-                }
-                out.push_str(&s[start..]);
+            if let (&[byte], &[_]) = (from.as_bytes(), to.as_bytes()) {
+                let out = s.replace(char::from(byte), to);
                 return ctx.arena.alloc_text(out, line);
             }
             let grows = to.len() > from.len();
@@ -1441,31 +1342,38 @@ fn sort_values(
     if items.len() <= 1 {
         return Ok(());
     }
-    let all_num = items
-        .iter()
-        .all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
-    let all_text = items.iter().all(|v| arena.str_of(*v, intern).is_some());
+    let ints = items.iter().all(|v| matches!(v, Value::Int(_)));
+    let is_num = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
+    let all_num = ints || items.iter().all(is_num);
+    let all_text = !all_num && items.iter().all(|v| arena.str_of(*v, intern).is_some());
 
     if all_num {
-        if items
-            .iter()
-            .any(|v| matches!(v, Value::Float(f) if f.is_nan()))
-        {
+        let is_nan = |v: &Value| matches!(v, Value::Float(f) if f.is_nan());
+        if !ints && items.iter().any(is_nan) {
             return Err(KError::runtime("Cannot sort list containing NaN", line));
         }
-        // Equal keys mean equal values, so these lists can use the faster
-        // unstable sort. Mixed lists stay stable (`1` and `1.0` differ), and so
-        // do lists with `-0.0`, which equals `0.0` but prints differently.
-        let ints = items.iter().all(|v| matches!(v, Value::Int(_)));
-        let floats = items
-            .iter()
-            .all(|v| matches!(v, Value::Float(f) if f.to_bits() != (-0.0_f64).to_bits()));
+        // Equal keys mean equal values, so these lists can sort bare keys. Mixed
+        // lists cannot (`1` and `1.0` differ), and neither can lists with
+        // `-0.0`, which equals `0.0` but prints differently.
+        let floats = !ints
+            && items
+                .iter()
+                .all(|v| matches!(v, Value::Float(f) if f.to_bits() != SIGN));
         if ints || floats {
-            items.sort_unstable_by_key(|v| match v {
-                Value::Int(i) => *i,
-                Value::Float(f) => float_sort_key(*f),
+            let mut keys: Vec<u64> = Vec::with_capacity(items.len());
+            keys.extend(items.iter().map(|v| match v {
+                Value::Int(i) => *i as u64 ^ SIGN,
+                Value::Float(f) => flip_negative(f.to_bits()) ^ SIGN,
                 _ => 0,
-            });
+            }));
+            sort_keys(&mut keys);
+            for (slot, key) in items.iter_mut().zip(keys) {
+                *slot = if ints {
+                    Value::Int((key ^ SIGN) as i64)
+                } else {
+                    Value::Float(f64::from_bits(flip_negative(key ^ SIGN)))
+                };
+            }
             return Ok(());
         }
     }
@@ -1509,10 +1417,45 @@ fn text_key(s: &str, skip: usize) -> u64 {
     u64::from_be_bytes(head)
 }
 
-/// Orders non-NaN floats like `f64::total_cmp`.
-fn float_sort_key(f: f64) -> i64 {
-    let bits = f.to_bits() as i64;
-    bits ^ (((bits >> 63) as u64) >> 1) as i64
+const SIGN: u64 = 1 << 63;
+
+/// Turns float bits into bits that order like `f64::total_cmp` when read as an
+/// `i64`, and back.
+fn flip_negative(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) >> 1)
+}
+
+/// Sorts numbers byte by byte, skipping the bytes in which all of them agree.
+fn sort_keys(keys: &mut Vec<u64>) {
+    if keys.len() < 256 {
+        return crate::sorting::merge_sort(keys, |a, b| a < b);
+    }
+    if keys.is_sorted() {
+        return;
+    }
+    let first = keys[0];
+    let differ = keys.iter().fold(0, |all, k| all | (k ^ first));
+    let mut out = vec![0u64; keys.len()];
+    for shift in (0..64).step_by(8) {
+        let digit = |k: u64| (k >> shift) as usize & 0xff;
+        if digit(differ) == 0 {
+            continue;
+        }
+        let mut next = [0usize; 256];
+        for &k in keys.iter() {
+            next[digit(k)] += 1;
+        }
+        let mut start = 0;
+        for slot in &mut next {
+            start += std::mem::replace(slot, start);
+        }
+        for &k in keys.iter() {
+            let at = &mut next[digit(k)];
+            out[*at] = k;
+            *at += 1;
+        }
+        std::mem::swap(keys, &mut out);
+    }
 }
 
 fn cmp_numbers_exact(a: Value, b: Value) -> Ordering {

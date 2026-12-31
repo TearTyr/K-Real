@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crate::fasthash::FastMap;
-use crate::intern::SymId;
+use crate::intern::{IdTable, NO_ID, SymId, hash_id};
 use crate::shape::{ShapeId, ShapeTable};
 
 pub const BUILTIN_NAMES: [&str; 6] = ["len", "type_of", "text", "num", "range", "input"];
@@ -43,71 +43,101 @@ pub enum Value {
 const _: () = assert!(std::mem::size_of::<Value>() == 16);
 
 /// A map that keeps insertion order. Removing a key leaves `Value::Uninit` in its
-/// place, and `remove` closes the gaps once they outnumber the live entries.
-#[derive(Debug, Clone)]
+/// place. Once such gaps outnumber the live entries, `remove` closes them.
+#[derive(Debug, Clone, Default)]
 pub struct OrderedMap {
     entries: Vec<(SymId, Value)>,
-    index: FastMap<SymId, usize>,
-}
-
-impl Default for OrderedMap {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Finds the newest entry for a key. It may be a gap.
+    index: IdTable,
+    live: usize,
 }
 
 impl OrderedMap {
     pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            index: FastMap::default(),
-        }
+        Self::default()
+    }
+
+    #[inline(always)]
+    fn find(&self, key: SymId) -> (usize, u32) {
+        self.index.probe(hash_id(key.0), |at| {
+            Some(self.entries.get(at as usize)?.0 == key)
+        })
     }
 
     pub fn insert(&mut self, key: SymId, val: Value) {
-        if let Some(&pos) = self.index.get(&key) {
-            self.entries[pos].1 = val;
-        } else {
-            let pos = self.entries.len();
-            self.index.insert(key, pos);
-            self.entries.push((key, val));
+        let (slot, at) = self.find(key);
+        if let Some((_, old)) = self.entries.get_mut(at as usize)
+            && !matches!(old, Value::Uninit)
+        {
+            *old = val;
+            return;
+        }
+        let end = self.entries.len() as u32;
+        self.entries.push((key, val));
+        self.live += 1;
+        if at != NO_ID {
+            // A removed key comes back at the end.
+            self.index.replace(slot, end);
+        } else if !self.index.fill(slot, end) {
+            self.rebuild();
+        }
+    }
+
+    /// Closes the gaps and indexes what is left.
+    #[inline(never)]
+    fn rebuild(&mut self) {
+        self.entries.retain(|(_, v)| !matches!(v, Value::Uninit));
+        self.index.reset(self.entries.len());
+        for (at, (key, _)) in self.entries.iter().enumerate() {
+            self.index.place(hash_id(key.0), at as u32);
         }
     }
 
     pub fn remove(&mut self, key: SymId) -> Option<Value> {
-        let pos = self.index.remove(&key)?;
-        let val = std::mem::replace(&mut self.entries[pos].1, Value::Uninit);
-        if self.entries.len() > 32 && self.entries.len() > self.index.len() * 2 {
-            self.entries.retain(|(_, v)| !matches!(v, Value::Uninit));
-            for (at, (k, _)) in self.entries.iter().enumerate() {
-                self.index.insert(*k, at);
-            }
+        let (_, at) = self.find(key);
+        let (_, slot) = self.entries.get_mut(at as usize)?;
+        let val = std::mem::replace(slot, Value::Uninit);
+        if matches!(val, Value::Uninit) {
+            return None;
+        }
+        self.live -= 1;
+        if self.entries.len() > 32 && self.entries.len() > self.live * 2 {
+            self.rebuild();
         }
         Some(val)
     }
 
+    #[inline]
     pub fn get(&self, key: SymId) -> Option<Value> {
-        self.index.get(&key).map(|&pos| self.entries[pos].1)
+        let (_, at) = self.find(key);
+        match self.entries.get(at as usize) {
+            Some(&(_, val)) if !matches!(val, Value::Uninit) => Some(val),
+            _ => None,
+        }
     }
 
     pub fn contains_key(&self, key: SymId) -> bool {
-        self.index.contains_key(&key)
+        self.get(key).is_some()
     }
 
     pub fn len(&self) -> usize {
-        self.index.len()
+        self.live
     }
 
     pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
+        self.live == 0
     }
 
     pub fn keys(&self) -> Vec<Value> {
-        self.entries().map(|(k, _)| Value::Sym(k)).collect()
+        let mut out = Vec::with_capacity(self.live);
+        out.extend(self.entries().map(|(k, _)| Value::Sym(k)));
+        out
     }
 
     pub fn values(&self) -> Vec<Value> {
-        self.entries().map(|(_, v)| v).collect()
+        let mut out = Vec::with_capacity(self.live);
+        out.extend(self.entries().map(|(_, v)| v));
+        out
     }
 
     pub fn entries(&self) -> impl Iterator<Item = (SymId, Value)> + '_ {
@@ -265,46 +295,104 @@ pub enum UpvalueState {
 pub const INLINE_TEXT_MAX: usize = 31;
 
 /// Small UTF-8 string stored inline inside an arena `Obj` slot (zero heap alloc).
-#[derive(Debug, Clone, Copy)]
+/// The text comes first, then zeros, and the last byte is its length. A length
+/// never looks like a letter or part of a longer character, so most operations
+/// can treat all 32 bytes alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InlineText {
-    len: u8,
-    buf: [u8; INLINE_TEXT_MAX],
+    raw: [u8; INLINE_TEXT_MAX + 1],
+}
+
+/// Copies up to `INLINE_TEXT_MAX` bytes without calling `memcpy`. Two copies of
+/// a fixed size that overlap in the middle cover every length in between.
+#[inline(always)]
+fn copy_short(dst: &mut [u8], src: &[u8]) {
+    let n = src.len().min(dst.len());
+    macro_rules! ends {
+        ($size:literal) => {{
+            dst[..$size].copy_from_slice(&src[..$size]);
+            dst[n - $size..n].copy_from_slice(&src[n - $size..n]);
+        }};
+    }
+    match n {
+        0 => {}
+        1..=3 => {
+            dst[0] = src[0];
+            dst[n / 2] = src[n / 2];
+            dst[n - 1] = src[n - 1];
+        }
+        4..=7 => ends!(4),
+        8..=15 => ends!(8),
+        _ => ends!(16),
+    }
 }
 
 impl InlineText {
+    pub const EMPTY: Self = Self {
+        raw: [0; INLINE_TEXT_MAX + 1],
+    };
+
     #[inline]
     pub fn from_str_fit(s: &str) -> Option<Self> {
-        let bytes = s.as_bytes();
-        if bytes.len() > INLINE_TEXT_MAX {
-            return None;
-        }
-        let mut buf = [0u8; INLINE_TEXT_MAX];
-        buf[..bytes.len()].copy_from_slice(bytes);
-        Some(Self {
-            len: bytes.len() as u8,
-            buf,
-        })
+        let mut text = Self::EMPTY;
+        text.push(s.as_bytes()).then_some(text)
     }
 
     #[inline]
     pub fn from_utf8_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut text = Self::EMPTY;
+        let fits = text.push(bytes);
         // Most text is ASCII, which is valid UTF-8 and far cheaper to check.
-        if bytes.len() > INLINE_TEXT_MAX
-            || (!bytes.is_ascii() && std::str::from_utf8(bytes).is_err())
-        {
-            return None;
+        (fits && (text.is_ascii() || std::str::from_utf8(bytes).is_ok())).then_some(text)
+    }
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        usize::from(self.raw[INLINE_TEXT_MAX])
+    }
+
+    /// Appends whole characters. Returns false, changing nothing, without room.
+    #[inline]
+    pub fn push(&mut self, bytes: &[u8]) -> bool {
+        let len = self.len();
+        let end = len + bytes.len();
+        if end > INLINE_TEXT_MAX {
+            return false;
         }
-        let mut buf = [0u8; INLINE_TEXT_MAX];
-        buf[..bytes.len()].copy_from_slice(bytes);
-        Some(Self {
-            len: bytes.len() as u8,
-            buf,
-        })
+        copy_short(&mut self.raw[len..end], bytes);
+        self.raw[INLINE_TEXT_MAX] = end as u8;
+        true
+    }
+
+    /// Appends a number in decimal. Returns false, changing nothing, without room.
+    #[inline]
+    pub fn push_int(&mut self, n: i64) -> bool {
+        let mut rest = n.unsigned_abs();
+        let start = self.len();
+        let mut end = start + 1 + usize::from(n < 0);
+        // The largest magnitude has 19 digits, so `limit` stays in range.
+        let mut limit = 10u64;
+        while rest >= limit {
+            end += 1;
+            limit = limit.wrapping_mul(10);
+        }
+        if end > INLINE_TEXT_MAX {
+            return false;
+        }
+        self.raw[INLINE_TEXT_MAX] = end as u8;
+        for slot in self.raw[start..end].iter_mut().rev() {
+            *slot = b'0' + (rest % 10) as u8;
+            rest /= 10;
+        }
+        if n < 0 {
+            self.raw[start] = b'-';
+        }
+        true
     }
 
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[..usize::from(self.len)]
+        &self.raw[..self.len()]
     }
 
     #[inline]
@@ -314,7 +402,38 @@ impl InlineText {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn is_ascii(&self) -> bool {
+        self.raw.iter().fold(0, |all, b| all | b) < 0x80
+    }
+
+    #[inline]
+    pub fn char_count(&self) -> usize {
+        let later = |n: u8, b: &u8| n + u8::from(b & 0xc0 == 0x80);
+        self.len() - usize::from(self.raw.iter().fold(0, later))
+    }
+
+    /// Changes the case of ASCII letters only.
+    #[inline]
+    pub fn ascii_case(mut self, upper: bool) -> Self {
+        let first = if upper { b'a' } else { b'A' };
+        for b in &mut self.raw {
+            *b ^= u8::from(b.wrapping_sub(first) < 26) << 5;
+        }
+        self
+    }
+
+    /// Replaces one ASCII character by another. `from` must be printable, so
+    /// that it cannot match the length or the zeros after the text.
+    #[inline]
+    pub fn replace_ascii(mut self, from: u8, to: u8) -> Self {
+        for b in &mut self.raw {
+            *b = if *b == from { to } else { *b };
+        }
+        self
     }
 }
 

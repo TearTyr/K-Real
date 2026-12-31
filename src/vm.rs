@@ -20,7 +20,7 @@ use crate::stdlib::{
 use crate::value::{
     BUILTIN_NAMES, FuncId, INLINE_TEXT_MAX, Instance, MOD_BIT, MOD_DOM, MOD_FS, MOD_JSON, MOD_MATH,
     MOD_PATH, MOD_PY, MOD_RANDOM, MOD_SYS, MapRepr, ModelDef, Obj, ObjId, UpvalueState, Value,
-    builtin_name, itoa, itoa_bytes,
+    builtin_name, itoa,
 };
 use crate::verify::verify_funcs_from;
 
@@ -782,8 +782,8 @@ impl Vm {
                     break 'done;
                 }
                 Op::BuildList => {
-                    let items = self.regs[b..b + usize::from(c_of(word))].to_vec();
-                    self.arena.alloc_list(items, line)?
+                    let items = &self.regs[b..b + usize::from(c_of(word))];
+                    self.arena.list_of(items, line)?
                 }
                 Op::BuildMap => {
                     self.exec_build_map(func_id, at, b, usize::from(c_of(word)), line)?
@@ -1148,18 +1148,14 @@ impl Vm {
         let word = self.fast.word_mut(func_id, at).map_or(0, |word| *word);
         let shape = ShapeId((word >> 32) as u32);
         let keys = self.shapes.keys_of(shape);
-        let pairs = self.regs[start..start + count * 2]
-            .as_chunks::<2>()
-            .0
-            .iter();
+        let pairs = &self.regs[start..start + count * 2];
         let known = keys.len() == count
             && keys
                 .iter()
-                .zip(pairs.clone())
+                .zip(pairs.as_chunks::<2>().0)
                 .all(|(key, pair)| matches!(pair[0], Value::Sym(sym) if sym == *key));
         if known {
-            let slots = pairs.map(|pair| pair[1]).collect();
-            return self.arena.alloc_map(MapRepr::Shaped { shape, slots }, line);
+            return self.arena.map_of(shape, pairs, line);
         }
         let mut map = MapRepr::Shaped {
             shape: ShapeId(0),
@@ -1179,47 +1175,8 @@ impl Vm {
 
     #[inline]
     fn exec_concat(&mut self, start: usize, count: usize, line: usize) -> Result<Value, KError> {
-        let mut buf = [0u8; INLINE_TEXT_MAX];
-        let mut pos = 0usize;
-        let mut overflow_at = count;
-        for idx in 0..count {
-            let v = self.regs[start + idx];
-            if let Some(bytes) = self.arena.bytes_of(v, &self.intern) {
-                if pos.saturating_add(bytes.len()) <= INLINE_TEXT_MAX {
-                    buf[pos..pos + bytes.len()].copy_from_slice(bytes);
-                    pos += bytes.len();
-                    continue;
-                }
-            } else if let Value::Int(n) = v {
-                let mut ibuf = [0u8; 20];
-                let bytes = itoa_bytes(n, &mut ibuf);
-                if pos.saturating_add(bytes.len()) <= INLINE_TEXT_MAX {
-                    buf[pos..pos + bytes.len()].copy_from_slice(bytes);
-                    pos += bytes.len();
-                    continue;
-                }
-            }
-            overflow_at = idx;
-            break;
-        }
-        if overflow_at == count {
-            return self.arena.alloc_inline_bytes(&buf[..pos], line);
-        }
-        let mut out = String::with_capacity(pos + (count - overflow_at) * 8);
-        if let Ok(prefix) = std::str::from_utf8(&buf[..pos]) {
-            out.push_str(prefix);
-        }
-        for idx in overflow_at..count {
-            let v = self.regs[start + idx];
-            if let Some(s) = self.arena.str_of(v, &self.intern) {
-                out.push_str(s);
-            } else if let Value::Int(n) = v {
-                out.push_str(itoa(n, &mut [0; 20]));
-            } else {
-                out.push_str(&self.arena.display_raw(v, &self.intern, &self.shapes));
-            }
-        }
-        self.arena.alloc_text(out, line)
+        let parts = &self.regs[start..start + count];
+        self.arena.concat(parts, &self.intern, &self.shapes, line)
     }
 
     #[cold]
@@ -2011,48 +1968,17 @@ impl Vm {
                         || (name_sym == syms.replace && argc == 2) =>
                 {
                     let copy = *it;
-                    let raw = copy.as_bytes();
-                    if argc == 0 && raw.is_ascii() {
-                        let mut buf = [0u8; INLINE_TEXT_MAX];
-                        let is_up = name_sym == syms.upper;
-                        for (dst_b, &src_b) in buf.iter_mut().zip(raw) {
-                            *dst_b = if is_up {
-                                src_b.to_ascii_uppercase()
-                            } else {
-                                src_b.to_ascii_lowercase()
-                            };
-                        }
-                        self.regs[dst] = self.arena.alloc_inline_bytes(&buf[..raw.len()], line)?;
-                        return Ok(true);
-                    }
-                    if name_sym == syms.replace
-                        && argc == 2
-                        && let Some(from) = self.arena.bytes_of(self.regs[first], &self.intern)
-                        && let Some(to) = self.arena.bytes_of(self.regs[first + 1], &self.intern)
-                        && from.len() == 1
-                        && to.len() == 1
-                        && from[0].is_ascii()
-                        && to[0].is_ascii()
-                    {
-                        let (fb, tb) = (from[0], to[0]);
-                        let mut buf = [0u8; INLINE_TEXT_MAX];
-                        for (dst_b, &src_b) in buf.iter_mut().zip(raw) {
-                            *dst_b = if src_b == fb { tb } else { src_b };
-                        }
-                        self.regs[dst] = self.arena.alloc_inline_bytes(&buf[..raw.len()], line)?;
-                        return Ok(true);
-                    }
-                    if name_sym == syms.split
-                        && argc == 1
-                        && let Value::Sym(sep_sym) = self.regs[first]
-                        && let &[sep_b] = self.intern.get(sep_sym).as_bytes()
-                        && sep_b.is_ascii()
-                    {
-                        let mut parts = Vec::with_capacity(4);
-                        for piece in raw.split(|&byte| byte == sep_b) {
-                            parts.push(self.arena.alloc_inline_bytes(piece, line)?);
-                        }
-                        self.regs[dst] = self.arena.alloc_list(parts, line)?;
+                    let arg = self.regs[first];
+                    let quick = if argc == 0 {
+                        self.arena.short_case(copy, name_sym == syms.upper, line)
+                    } else if argc == 1 {
+                        self.arena.short_split(copy, arg, &self.intern, line)
+                    } else {
+                        let to = self.regs[first + 1];
+                        self.arena.short_replace(copy, arg, to, &self.intern, line)
+                    };
+                    if let Some(val) = quick? {
+                        self.regs[dst] = val;
                         return Ok(true);
                     }
                     let mname = if name_sym == syms.upper {

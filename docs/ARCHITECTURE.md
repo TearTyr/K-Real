@@ -79,10 +79,10 @@ Remaining intentional cross-layer edges:
 | `src/verify.rs` | Bounds, jump-boundary, text-const, and arity verifier. | Rejects malformed bytecode before execution. |
 | `src/bundle.rs` | Multi-file import linker (`bundle:N`). | Mirrors `compiler/bundler.kr` byte-for-byte. |
 | `src/fuse.rs` | Load-time VM-private superinstructions (`200..`). | Every fusion falls back to original code on slow paths. |
-| `src/intern.rs` | Global string interner with memoized FNV-1a hashes. | Symbols are never freed; they count toward the memory limit. |
+| `src/intern.rs` | Global string interner with memoized hashes, and `IdTable`, the hash table that symbols, shapes and ordered maps share. | Symbols are never freed; they count toward the memory limit. |
 | `src/shape.rs` | Hidden-class transition tree (up to 16 shaped keys). | Promotes to `OrderedMap` beyond 16 keys or on delete. |
 | `src/value.rs` | 16-byte `Value`, `InlineText` (31 B), `MapRepr`, `itoa`. | Shared leaf used by `json`, `stdlib`, and `vm`. |
-| `src/arena.rs` | Iterative tri-color mark-sweep GC with cycle collection. | Run `--features gc-stress` on root/layout changes. |
+| `src/arena.rs` | Iterative mark-sweep GC with cycle collection; buffers of freed lists and maps are used again. | Run `--features gc-stress` on root/layout changes. |
 | `src/json.rs` | Zero-copy JSON parser and escaped serializer (16 MiB, depth 64). | Uses `value::itoa`; cycle-safe. |
 | `src/stdlib.rs` | Built-ins plus `math`, `bit`, `json`, `sys`, `fs`, `random`, `dom`. | No implicit coercion; `checked_*` integer math. |
 | `src/vm.rs` | Register VM, shape/field/method/map ICs, pure kernels, fuel. | Hot dispatch stays isolated from cold ops. |
