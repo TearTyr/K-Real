@@ -4,14 +4,14 @@
 
 ***"How you say it is how you code it."***
 
-A fast, readable, safe dynamic programming language built in zero-dependency Rust — with a register bytecode VM, a byte-identical self-hosted compiler, and a WebAssembly browser playground.
+A fast, readable, safe dynamic programming language with a register bytecode VM in zero-dependency Rust, its own native compiler written in K-Real, and a WebAssembly browser playground.
 
 [![K-Real CI](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml/badge.svg)](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TearTyr/K-Real)](https://github.com/TearTyr/K-Real/releases)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Quick Example](#quick-example) · [Install](#install--cli-usage) · [Self-Hosted Compiler](#self-hosted-compiler) · [Benchmarks](#benchmarks) · [Docs](#documentation)
+[Quick Example](#quick-example) · [Install](#install--cli-usage) · [Native Compiler](#native-compiler) · [Self-Hosted Compiler](#self-hosted-compiler) · [Benchmarks](#benchmarks) · [Docs](#documentation)
 
 </div>
 
@@ -28,11 +28,13 @@ K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-sty
 - **Safe & sandboxed by default:** `#![forbid(unsafe_code)]` core crate, checked integer math (including `checked_rem`), strict types (`5 + "hi"` errors cleanly), nesting and call caps, a 1 GB memory limit (`--max-memory MB` changes it), bytecode verification, `--fuel` execution caps, and explicit `--allow-fs` / `--allow-env` gates.
 - **Checked clauses:** `needs {fs}` says what a function can reach and `fails {tag}` what it can raise. `kreal check` enforces both.
 - **Cleanup and errors:** `defer`, `raise` and `try`/`catch`; `provide {fs, clock}` gives a test an in-memory filesystem and a stopped clock.
+- **`otherwise`:** `user.address.city otherwise "unknown"` gives a value to use when there is nothing at any step of the path.
+- **Own native compiler:** [`native/`](docs/NATIVE.md) turns programs into small standalone executables for Linux on x86-64 and ARM64 (Android phones in Termux are the main target, not tested yet). It is written in K-Real, compiles itself, and needs no Clang, C, LLVM, assembler or linker.
 - **Fast register VM:** Hidden shapes, field/map/method inline caches, load-time superinstructions (`src/fuse.rs`), 31-byte inline strings (`InlineText`), pure `map`/`filter` kernels, `.gec` v3 bundles (with IEEE CRC32), and an iterative cycle-collecting mark-sweep GC.
 - **Zero-dependency & portable:** No external crates in core `Cargo.toml`. Built around a swappable `Host` trait targeting Linux, macOS, Windows, Android/Termux, iOS, and WebAssembly (`wasm32-unknown-unknown`).
 - **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in K-Real (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
 
-> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack) and its native and WebAssembly back ends cover pure integer code only, and the JIT is a separate `kreal-jit` binary rather than part of `kreal`. It is not meant to replace Rust, Zig, C, or tuned JIT engines for heavy compute.
+> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack). The native compiler is new: it is not a `kreal` command yet, it does not support `use py` and `use web.dom`, and its garbage collector stops the program while it works. The WebAssembly back end covers pure integer code only.
 
 ---
 
@@ -107,7 +109,7 @@ Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`
 cargo build --locked --release
 ```
 
-The 0.4.0 download is older than this page. It has `repl`, `run`, `test`, `build`, `check`, `map`, `dump` and `dis`. Build from source for `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `--allow-py` and `kreal.toml`.
+The 0.4.0 download is older than this page. It has `repl`, `run`, `test`, `build`, `check`, `map`, `dump` and `dis`. Build from source for the native compiler, `otherwise`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `--allow-py` and `kreal.toml`.
 
 | Command | Description |
 |---|---|
@@ -121,7 +123,7 @@ The 0.4.0 download is older than this page. It has `repl`, `run`, `test`, `build
 | `kreal new [--template app\|cli\|lib] dir` / `kreal init` | Start a project, with a `kreal.toml` |
 | `kreal check [--json] app.kr` | Compile, verify, check clauses, and run provable lints |
 | `kreal build [--cache dir] [--changed] app.kr -o app.gec` | Bundle imports and compile to `.gec` v3 (`--changed` caches in `.kreal/` and keeps an identical output) |
-| `kreal build --target wasm\|elf-arm64\|elf-x64 app.kr` | Emit WebAssembly or ELF64 (pure integer code) |
+| `kreal build --target wasm\|elf-arm64\|elf-x64 app.kr` | Emit WebAssembly or ELF64 (pure integer code; for whole programs use the [native compiler](#native-compiler)) |
 | `kreal map --sig\|--own\|--caps app.kr \| --diff old.kr new.kr` | List signatures, ownership, clauses, or capability diffs |
 | `kreal dump --tokens\|--ast\|--ir\|--lir\|--asm\|--x64 app.kr` | Print compiler stages |
 | `kreal doc [app.kr] [-o api.md]` | Markdown from signatures and the comments above them |
@@ -166,6 +168,31 @@ crates/kreal-jit/target/release/kreal-jit benchmarks/suite/fib.kr
 Other code runs in the VM, as do calls that overflow, divide by zero, divide
 inexactly or recurse too deeply. It takes no `kreal run` flags.
 
+## Native Compiler
+
+`native/` compiles whole programs (text, lists, maps, models, closures, errors, files, JSON) straight to machine code. From a copy of this repository, build the compiler once:
+
+```sh
+kreal run --allow-fs native/build.kr -- native/build.kr -o kn --allow-fs
+```
+
+`kn` is one 2.4 MB file that needs neither `kreal` nor the repository:
+
+```sh
+./kn app.kr -o app    # --target arm64 for phones, --allow-fs if the program uses files
+./app
+```
+
+A native program prints what `kreal run` prints, with the same errors and line numbers. Only the last digit of functions such as `math.sin` can differ. What the compiler does not support yet it refuses with a reason. Mean speed on 12 programs, measured on x86-64 on 31 December 2026 ([full table](docs/NATIVE.md#speed)):
+
+| | Speed against the VM | "Hello" program |
+|---|---:|---:|
+| **K-Real native** | **17x** | **6.3 KB** |
+| Blood 0.0.28 | 14x | 82.6 KB |
+| C (Clang -O3) | 13x | 14.5 KB |
+
+Blood is still faster on `quicksort`, `map_ops`, `sieve` and `fib`.
+
 ## Self-Hosted Compiler
 
 `compiler/*.kr` (`lexer.kr`, `parser.kr`, `codegen.kr`, `gec.kr`, `bundler.kr`, `build.kr`) implements the entire front end in K-Real and emits `.gec` v3 bundles byte-identical to Rust. Run the 3-stage bootstrap yourself:
@@ -191,7 +218,7 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 | `use bit` | `bit` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr`, `float_bits`, `float_from_bits` |
 | `use json` | `json` | `parse`, `stringify` (depth-, cycle-, and 16 MiB-capped) |
 | `use sys` | `sys` | `args()`, `read_line()`, `write(text)`, `time_ms()`, gated `env(key)` (`--allow-env`) |
-| `use sys.fs` | `fs` | Gated `--allow-fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes` |
+| `use sys.fs` | `fs` | Gated `--allow-fs`: `read`, `write`, `append`, `exists`, `list_dir`, `make_runnable`, `read_bytes`, `write_bytes` |
 | `use py` | `py` | Calls Python packages with `--allow-py`: `call`, `method`, `get`, `release` |
 | `use random` | `random` | Deterministic seedable PRNG: `seed`, `int`, `float` |
 | `use web.dom` | `dom` | Browser/WASM host: `set_text`, `get_text`, `create`, `set_style`, `clear`, `alert`, `on_click` |
@@ -202,17 +229,16 @@ cmp gec_a.gec gec_b.gec && cmp gec_b.gec gec_c.gec
 
 CI runs the 25 programs in `benchmarks/suite/` on x86-64 and ARM64, fails if any drops below 0.85 times Python's speed, and posts the timings in the job summary.
 
-The goal is every benchmark at or under 15 ms. **It is not met yet.** These 9 are over that line (31 December 2026, a busy 4-core x86-64 machine, so expect some variation). At these sizes none was slower than Python, but native languages are much faster still ([numbers](docs/PLAN.md#goal)):
+The goal is every benchmark at or under 15 ms in the VM. **It is not met yet.** These 7 are over that line (31 December 2026, 4-core x86-64 machine). None of the 25 was slower than Python:
 
 | Benchmark | ms |
 |---|---:|
-| `fib` | 31 |
-| `map_ops`, `text_ops` | 30 |
-| `trees` | 23 |
-| `loop_fn` | 22 |
-| `json_records` | 20 |
-| `list_ops`, `loop_top` | 18 |
-| `nbody` | 16 |
+| `fib` | 25 |
+| `text_ops` | 22 |
+| `loop_fn` | 21 |
+| `map_ops`, `trees` | 18 |
+| `loop_top` | 17 |
+| `json_records` | 15.4 |
 
 Run the suite with `bash benchmarks/run_suite.sh`. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
@@ -228,6 +254,7 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 
 - `src/` — Zero-dependency `#![forbid(unsafe_code)]` Rust compiler, verifier, `.gec` codec, bundler, GC, and register VM.
 - `compiler/` — Self-hosted K-Real front end matching Rust byte-for-byte.
+- `native/` — Native compiler and its runtime, written in K-Real: bytecode → IR → optimizer → x86-64 or ARM64 → ELF file.
 - `crates/kreal-wasm/` — Thin isolated FFI shim keeping core `kreal` safe.
 - `web/index.html` — Browser playground deployed via [`.github/workflows/pages.yml`](.github/workflows/pages.yml) (enable **Settings → Pages → Source: GitHub Actions** once on GitHub).
 - `benchmarks/` — Suite, A/B runner (`ab.sh`), differential tester (`difftest.py`), and seeded mutation fuzzer (`fuzz.py`).
@@ -241,7 +268,8 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`.
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
 - [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
-- [ ] **Next, in K-Real:** every benchmark at or under 15 ms, native code for top-level loops, floats and functions with several arguments, cheaper memory use, a smaller binary, and `use py` tested on a phone in Termux.
+- [x] **Own native compiler:** whole programs to x86-64 and ARM64 without outside tools; it compiles itself.
+- [ ] **Next, in K-Real:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, every VM benchmark at or under 15 ms, and native programs and `use py` tested on a phone in Termux.
 - [ ] **Later, as Varia:** the new name, app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
@@ -252,6 +280,7 @@ Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 
 - [`docs/SPEC.md`](docs/SPEC.md): language specification and limits
 - [`docs/PLAN.md`](docs/PLAN.md): master plan and current status
+- [`docs/NATIVE.md`](docs/NATIVE.md): native compiler, its design, status and speed
 - [`docs/UI.md`](docs/UI.md): early UI experiment, meant for Varia
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): file-by-file contributor guide
 - [`docs/GEC.md`](docs/GEC.md): `.gec` v3 format and opcodes
