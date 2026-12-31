@@ -235,7 +235,7 @@ when decode(vm, fi):
                 else:
                     put(0, d, s, 0, 0, v)
                 end
-            elseif op == "keep":
+            elseif op == "keep" or op == "fresh":
                 continue
             elseif op == "sstore":
                 put(0, slot0 + imm, a, 0, 0, v)

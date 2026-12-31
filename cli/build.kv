@@ -23,6 +23,7 @@ model Want:
     flags = 0           # permissions, added up
     memory = 0          # what the program may use, in bytes; 0 is the usual limit
     tests = none        # "text" or "json": it runs its tests and reports like this
+    small = false       # packed: it unpacks itself when it starts
 end
 
 # The machine that this compiler runs on.
@@ -86,6 +87,8 @@ when command(args):
             want.memory = memory_bytes(args.slice(i, i + 1)[0] otherwise none)
         elseif arg == "--json":
             as_json = true
+        elseif arg == "--small":
+            want.small = true
         elseif arg == "--changed":
             changed = true
         elseif PERMISSIONS.has(arg):
@@ -102,6 +105,7 @@ when command(args):
     if target == "gec" and permission is not none:
         errors.stop(errors.io("'{permission}' is for executables; a .gec file gets its permissions when it runs"))
     end
+    if target == "gec" and want.small: errors.stop(errors.io("'--small' is for executables")) end
     if input is none: input = project.entry() end
     if changed and cache is none: cache = project.CACHE end
     if output is none: output = default_output(input, target) end
@@ -192,7 +196,7 @@ when make(source, input, want):
             full_path: when(p): return fs.full_path(p) end,
             build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
         }
-        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, tests: want.tests, read: read, tools: tools})
+        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, tests: want.tests, small: want.small, read: read, tools: tools})
         catch e:
             why = compile.plain(e)
             if not why.starts_with(compile.REFUSED): raise why end
@@ -228,7 +232,7 @@ end
 # program, so that a program that changes does not leave its old results behind.
 
 when key_of(source, input, want):
-    return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory} {want.tests}\n{input}\n{source}".bytes())
+    return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory} {want.tests} {want.small}\n{input}\n{source}".bytes())
 end
 
 # The kept result, or none when something it was made from has changed.

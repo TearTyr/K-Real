@@ -9,6 +9,7 @@ use "./infer.kv"
 use "./ir.kv"
 use "./lower.kv"
 use "./opt.kv"
+use "./pack.kv"
 use "./rawlower.kv"
 use "./ready.kv"
 use "./rtcode.kv"
@@ -152,7 +153,7 @@ when around(tests, path, as_json):
 end
 
 # The IR of a program with everything it needs from the runtime.
-#   opts: arch, flags, and if wanted read, optimize, check; tests: "text" or "json" makes
+#   opts: arch, flags, and if wanted read, small, optimize, check; tests: "text" or "json" makes
 #   a program that runs the tests and reports in that form. With `check` or without
 #   `optimize` the runtime is compiled from its source.
 when module_of(source, path, opts):
@@ -207,5 +208,17 @@ end
 when executable(source, path, opts):
     m = module_of(source, path, opts)
     rawlower.finish(m)
-    return elf.write(m, opts.arch)
+    if not opts.get("small", false): return elf.write(m, opts.arch) end
+    return smaller(m, opts.arch)
+end
+
+# The packed program, or the usual one where that is smaller.
+when smaller(m, arch):
+    if arch == "x64": code = rtcode.X64 else: code = rtcode.ARM64 end
+    if code == "": raise "{REFUSED}--small needs a compiler that is a program of its own" end
+    image = elf.image(m, arch, true)
+    packed = pack.small(image, arch, ready.read(code))
+    usual = elf.write(m, arch)
+    if len(packed) < len(usual): return packed end
+    return usual
 end

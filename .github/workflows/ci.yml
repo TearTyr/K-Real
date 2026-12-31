@@ -63,6 +63,8 @@ jobs:
           ./programs --build "./k2 --check" --strict
           # Memory is collected at every allocation.
           ./programs --build ./k2 --stress
+          # Packed files that unpack themselves.
+          ./programs --build "./k2 --small" --strict
           # Once from the source, once from what the first time kept.
           ./programs --run "./kravo run" --strict
           ./programs --run "./kravo run" --strict

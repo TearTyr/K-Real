@@ -1,0 +1,414 @@
+# The start of a program built with `--small`: unpacks the program into memory and calls
+# it. native/pack.kv makes what this reads; docs/NATIVE.md, "Small files", has the format.
+use raw
+
+# Places in the info that native/pack.kv writes; the packed bytes follow it.
+const PACKED_WORDS = 0      # words of packed bytes
+const FLAT = 1              # bytes of the unpacked program
+const TOTAL = 2             # bytes it needs in memory
+const CODE_AT = 3           # the machine code: from, to
+const CODE_END = 4
+const RELOCS_AT = 5         # places in the data that hold addresses
+const RELOCS = 6
+const DATA_AT = 7
+const FRAMES_AT = 8         # the frame table: its two parts, and how many places
+const OWNERS_AT = 9
+const FRAMES = 10
+const START = 11            # what to call
+const ROOM = 12             # bytes before the packed ones, for the list of calls
+const LEAD = 13             # bytes before the program: that room and the frame table as bytes
+const INFO_BYTES = 112
+
+# The state of the decoder while a function reads bits: code, range, input; then the
+# distances before the last one.
+const CODER = raw.state("unpack coder", 48)
+
+# Predictions, one word each: two estimates that a bit is 0, of 65536. Bits 16 to 31 have
+# the one that learns fast: it loses a 16th of itself, and gets 4094 when the bit was 0.
+# Bits 0 to 15 learn slowly: a 64th and 1022. So one register holds both, and x86-64 has
+# room for all constants inside its instructions. In words from the start:
+const MODEL = raw.state("unpack model", 210304)
+const KINDS = 384           # after 12 states times 32: literal or not
+const LENGTHS = 480
+const LONG = 608
+const SLOTS = 1120
+const NEAR = 1376           # 32 for each slot from 4
+const LOW = 1696
+const LITERALS = 1712       # 768 for each of 8 groups of previous bytes, on ARM64 times 4
+
+const EVEN = 2147516416        # 32768 twice
+const FAST = 268369920         # 4095 for the fast one
+const SLOW = 1023
+const UP = 268305406           # 4094 and 1022
+const HALF = 65535
+const U32 = 4294967295
+const REFILL = 268435456
+const END_MARK = 27499
+
+# A tree of n decisions; `at` counts words of the model. A 0 leads to the second of two
+# branches, because that takes one instruction less.
+when rt_unpack_bits(at, n):
+    code = CODER[0]
+    range_ = CODER[1]
+    from = CODER[2]
+    t = MODEL + 8 * at
+    top = raw.shl(1, n)
+    m = 1
+    while m < top:
+        if range_ < REFILL:
+            code = raw.bor(raw.shl(code, 32), raw.band(from[0], U32))
+            range_ = raw.shl(range_, 32)
+            from += 4
+        end
+        w = t[m]
+        part = raw.shr(range_, 17) * (raw.shr(w, 16) + raw.band(w, HALF))
+        code -= part
+        zero = raw.sar(code, 63)        # all bits when the bit is 0
+        code += raw.band(part, zero)
+        range_ -= part
+        range_ += raw.band(part - range_, zero)
+        w -= raw.band(raw.shr(w, 4), FAST) + raw.band(raw.shr(w, 6), SLOW)
+        t[m] = w + raw.band(zero, UP)
+        m = m + m - zero
+    end
+    CODER[0] = code
+    CODER[1] = range_
+    CODER[2] = from
+    return 2 * top - 1 - m
+end
+
+# n bits that nothing predicts.
+when rt_unpack_plain(n):
+    code = CODER[0]
+    range_ = CODER[1]
+    if range_ < REFILL:
+        from = CODER[2]
+        code = raw.bor(raw.shl(code, 32), raw.band(from[0], U32))
+        range_ = raw.shl(range_, 32)
+        CODER[2] = from + 4
+    end
+    range_ = raw.shr(range_, n)
+    x = code / range_
+    CODER[0] = code - x * range_
+    CODER[1] = range_
+    return x
+end
+
+# Unpacks `size` bytes. False when the input is damaged.
+when rt_unpack(from, limit, start, size):
+    t = MODEL
+    i = LITERALS + 6144 * (1 + 3 * raw.arch())
+    while i > 0:
+        i -= 1
+        t[i] = EVEN
+    end
+    code = raw.band(from[0], U32)
+    from += 4
+    range_ = 134217728
+    c = CODER
+    c[3] = 1
+    c[4] = 1
+    c[5] = 1
+    last = 1        # the distance of the last match
+    state = 0       # what came before: 0 to 6 a literal, 7 to 11 a match
+    previous = 0
+    to = start
+    stop = start + size
+    while to < stop:
+        if from > limit: return 0 end
+        place = 8 * raw.arch() * raw.band(to, 3)
+        around = raw.shr(previous, 5) + place
+        if range_ < REFILL:
+            code = raw.bor(raw.shl(code, 32), raw.band(from[0], U32))
+            range_ = raw.shl(range_, 32)
+            from += 4
+        end
+        t = MODEL + 8 * around + 256 * state
+        w = t[0]
+        part = raw.shr(range_, 17) * (raw.shr(w, 16) + raw.band(w, HALF))
+        w -= raw.band(raw.shr(w, 4), FAST) + raw.band(raw.shr(w, 6), SLOW)
+        if code < part:
+            range_ = part
+            t[0] = w + UP
+            # A literal: 8 decisions. After a match, the byte that would have gone on with
+            # it helps as long as it is right.
+            t = MODEL + 8 * LITERALS + 6144 * around
+            old = 0
+            off = 0
+            if state >= 7:
+                old = raw.load8(to - last, 0)
+                off = 256
+            end
+            m = 1
+            while m < 256:
+                if range_ < REFILL:
+                    code = raw.bor(raw.shl(code, 32), raw.band(from[0], U32))
+                    range_ = raw.shl(range_, 32)
+                    from += 4
+                end
+                old += old
+                same = raw.band(old, off)
+                i = off + same + m
+                w = t[i]
+                part = raw.shr(range_, 17) * (raw.shr(w, 16) + raw.band(w, HALF))
+                code -= part
+                zero = raw.sar(code, 63)
+                code += raw.band(part, zero)
+                range_ -= part
+                range_ += raw.band(part - range_, zero)
+                w -= raw.band(raw.shr(w, 4), FAST) + raw.band(raw.shr(w, 6), SLOW)
+                t[i] = w + raw.band(zero, UP)
+                off = raw.band(off, raw.bxor(same, zero))
+                m = m + m - zero
+            end
+            previous = 511 - m
+            raw.store8(to, 0, previous)
+            to += 1
+            if state < 4:
+                state = 0
+            elseif state < 10:
+                state -= 3
+            else:
+                state -= 6
+            end
+            continue
+        end
+        c[0] = code - part
+        c[1] = range_ - part
+        c[2] = from
+        t[0] = w
+        kind = rt_unpack_bits(KINDS + 8 * state, 3)
+        if state < 7: state = 0 else: state = 3 end
+        n = 1
+        if kind == 5:
+            state += 9
+            if state > 11: state = 11 end
+        else:
+            again = 0
+            if kind > 0: again = 1 end
+            state += 7 + again
+            n = rt_unpack_bits(LENGTHS + 64 * again + 2 * place, 4)
+            if n == 15: n += rt_unpack_bits(LONG + 256 * again, 8) end
+            n += 2
+            if kind == 0:
+                k = n - 2
+                if k > 3: k = 3 end
+                slot = rt_unpack_bits(SLOTS + 64 * k, 6)
+                x = slot
+                if slot > 3:
+                    k = raw.shr(slot, 1) - 1
+                    x = raw.shl(2 + raw.band(slot, 1), k)
+                    if k > 5:
+                        x += 16 * rt_unpack_plain(k - 4)
+                        x += rt_unpack_bits(LOW, 4)
+                    else:
+                        x += rt_unpack_bits(NEAR - 128 + 32 * slot, k)
+                    end
+                end
+                c[5] = c[4]
+                c[4] = c[3]
+                c[3] = last
+                last = x + 1
+            elseif kind < 4:
+                x = c[2 + kind]
+                if kind == 3: c[5] = c[4] end
+                if kind > 1: c[4] = c[3] end
+                c[3] = last
+                last = x
+            end
+        end
+        if last > to - start or n > stop - to: return 0 end
+        i = 0
+        if last < 8:
+            while i < n:
+                raw.store8(to + i, 0, raw.load8(to + i - last, 0))
+                i += 1
+            end
+        else:
+            while i < n:
+                raw.store(to + i, 0, raw.load(to + i - last, 0))
+                i += 8
+            end
+        end
+        to += n
+        previous = raw.load8(to - 1, 0)
+        code = c[0]
+        range_ = c[1]
+        from = c[2]
+    end
+    # A changed bit anywhere puts the decoder off for all that follows, so the marks at the
+    # end only come out right when everything did.
+    c[0] = code
+    c[1] = range_
+    c[2] = from
+    if rt_unpack_plain(16) != END_MARK: return 0 end
+    return rt_unpack_plain(16) == END_MARK
+end
+
+# In packed code an address counts from the start of the program, not from the place
+# that uses it, so that the same address looks the same everywhere. `calls` gets the places
+# after the calls, 32 bits each.
+when rt_unpack_code(p, at, stop, total, calls):
+    if raw.arch() == 1:
+        while at < stop:
+            x = raw.load(p + at, 0)
+            w = raw.band(x, U32)
+            if raw.shr(w, 26) == 37:
+                w = 2483027968 + raw.band(w - raw.shr(at, 2), 67108863)     # bl
+                calls[0] = at + 4
+                calls += 4
+            elseif raw.band(w, 2667577344) == 2415919104:                    # adrp
+                n = raw.band(raw.shr(w, 29), 3) + 4 * raw.band(raw.shr(w, 5), 524287) - raw.shr(at, 12)
+                w = raw.band(w, 2667577375) + raw.shl(raw.band(n, 3), 29) + 32 * raw.band(raw.shr(n, 2), 524287)
+            end
+            raw.store(p + at, 0, raw.bor(raw.band(x, -4294967296), w))
+            at += 4
+        end
+        return 0
+    end
+    stop -= 6
+    while at < stop:
+        x = raw.load(p + at, 0)
+        # The next byte that is 232 (call) or 141 (lea), if there is one in these 8. Of
+        # the marks in `a`, and of those in `b`, the lowest is always right.
+        a = raw.bxor(x, -1663823975275763480)
+        b = raw.bxor(x, -8246779703540740723)
+        a = raw.band(a - 72340172838076673, raw.bxor(a, -1))
+        b = raw.band(b - 72340172838076673, raw.bxor(b, -1))
+        a = raw.band(raw.bor(a, b), -9187201950435737472)
+        if a == 0:
+            at += 8
+            continue
+        end
+        at += raw.shr(raw.ctz(a), 3)
+        if at >= stop: return 0 end
+        x = raw.load(p + at, 0)
+        n = 1
+        if raw.band(x, 255) != 232:
+            if raw.band(raw.shr(x, 8), 199) != 5:
+                at += 1
+                continue
+            end
+            n = 2
+        end
+        at += n
+        x = raw.load(p + at, 0)
+        at += 4
+        if n == 1:
+            calls[0] = at
+            calls += 4
+        end
+        n = raw.sar(raw.shl(x, 32), 32)
+        if n >= 0 and n < total:
+            n -= at
+        elseif n < 0 and n >= 0 - at:
+            n += total
+        end
+        raw.store(p + at, -4, raw.bor(raw.band(x, -4294967296), raw.band(n, U32)))
+    end
+    return 0
+end
+
+# The frame table (docs/NATIVE.md) from bytes: `table_bytes` in native/pack.kv says how.
+when rt_unpack_table(from, calls, code_at, positions, owners, n):
+    size = 0
+    owner = 0
+    line = 0
+    x = 0
+    y = 0
+    while n > 0:
+        n -= 1
+        k = raw.load8(from, 0)
+        from += 1
+        if k > 0:
+            calls += 4 * k
+            x = raw.band(raw.load(calls, -4), U32)
+        else:
+            x = 0
+            at = 0
+            k = 128
+            while k > 127:
+                k = raw.load8(from, 0)
+                x += raw.shl(raw.band(k, 127), at)
+                at += 7
+                from += 1
+            end
+            while raw.band(raw.load(calls, 0) - 1, U32) < x: calls += 4 end
+        end
+        raw.store(positions, 0, raw.bor(raw.band(raw.load(positions, 0), -4294967296), x - code_at))
+        positions += 4
+        k = raw.load8(from, 0)
+        from += 1
+        if k > 0:
+            line += k - 128
+        else:
+            i = 0
+            while i < 3:
+                y = 0
+                at = 0
+                k = 128
+                while k > 127:
+                    k = raw.load8(from, 0)
+                    y += raw.shl(raw.band(k, 127), at)
+                    at += 7
+                    from += 1
+                end
+                if i == 0:
+                    if raw.band(y, 1) == 0: owner += raw.shr(y, 1) else: owner -= raw.shr(y, 1) end
+                elseif i == 1:
+                    size = 8 * y
+                else:
+                    line = y
+                end
+                i += 1
+            end
+        end
+        owners[0] = size + raw.shl(owner, 20) + raw.shl(line, 40)
+        owners += 8
+    end
+end
+
+when rt_unpack_stop(t):
+    if raw.arch() == 0:
+        raw.syscall(1, 2, t[4], t[1])
+        raw.syscall(231, 1)
+    end
+    raw.syscall(64, 2, t[4], t[1])
+    raw.syscall(94, 1)
+end
+
+when rt_unpack_start(args, info):
+    p = rt_map(info[LEAD] + info[TOTAL] + 64)
+    if p == 0: rt_unpack_stop(raw.text("Cannot reserve memory for the program\n")) end
+    from = info + INFO_BYTES
+    calls = p
+    table = p + info[ROOM]
+    if rt_unpack(from, from + 8 * info[PACKED_WORDS], table, info[FLAT]) == 0:
+        rt_unpack_stop(raw.text("This program file is damaged\n"))
+    end
+    # The last copy can have gone up to 7 bytes too far, and the program's variables, which
+    # must be 0, follow there.
+    raw.store(table + info[FLAT], 0, 0)
+    p += info[LEAD]
+    rt_unpack_code(p, info[CODE_AT], info[CODE_END], info[TOTAL], calls)
+    if info[FRAMES] > 0: rt_unpack_table(table, calls, info[CODE_AT], p + info[FRAMES_AT], p + info[OWNERS_AT], info[FRAMES]) end
+    # The places of addresses in the data are packed as their steps.
+    from = p + info[RELOCS_AT]
+    to = p + info[DATA_AT]
+    n = info[RELOCS]
+    while n > 0:
+        to += raw.band(from[0], U32)
+        to[0] = to[0] + p
+        from += 4
+        n -= 1
+    end
+    n = info[DATA_AT]
+    if raw.arch() == 0:
+        x = raw.syscall(10, p, n, 5)
+    else:
+        x = raw.syscall(226, p, n, 5)
+        raw.fresh(p, p + n)
+    end
+    if x != 0: rt_unpack_stop(raw.text("This system does not start packed programs; build without --small\n")) end
+    raw.calli(p + info[START], args)
+end

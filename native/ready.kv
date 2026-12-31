@@ -12,7 +12,7 @@
 #   0   its result, "i", "f" or "-"
 #   1   numbers: parameters, effects, then 5 for each fixup after their count, and 2 for
 #       each call after theirs
-#   2   its code, 6 bits in a character
+#   2   its code, see `pack`
 #   3.. what the function names, in the order in which lowering meets it: "f" and a
 #       function, "t" and a text, "b" and a table, "n" and a data item with a fixed
 #       meaning, "sBYTES " and a place of the state area
@@ -36,23 +36,17 @@ const STATE = 2
 const POOL = 3
 const SLOT = 4       # a fixed place in the pool
 
-const FIRST = 48     # the character for 0; 63 more follow
+const FIRST = 48     # the character for 0 in numbers
 
+# One character for each byte: itself below 128, and above it the character with that
+# number. So the code stays recognizable for `--small`, which finds the parts of it that
+# are in the compiler twice. Those that would end a part or a line get 256 more, and so
+# does 0.
 when pack(bytes):
-    out = []
-    i = 0
-    n = len(bytes)
-    while i < n:
-        x = bytes[i]
-        if i + 1 < n: x += bytes[i + 1] * 256 end
-        if i + 2 < n: x += bytes[i + 2] * 65536 end
-        out.add(bit.chr(FIRST + bit.band(x, 63)))
-        out.add(bit.chr(FIRST + bit.band(bit.shr(x, 6), 63)))
-        if i + 1 < n: out.add(bit.chr(FIRST + bit.band(bit.shr(x, 12), 63))) end
-        if i + 2 < n: out.add(bit.chr(FIRST + bit.shr(x, 18))) end
-        i += 3
-    end
-    return out.join("")
+    return bytes.map(when(x):
+        if x == 0 or x == 10 or x == 13 or x == 96: return bit.chr(256 + x) end
+        return bit.chr(x)
+    end).join("")
 end
 
 when unpack(s):
@@ -61,13 +55,13 @@ when unpack(s):
     n = len(t)
     i = 0
     while i < n:
-        x = t[i] - FIRST + (t[i + 1] - FIRST) * 64
-        if i + 2 < n: x += (t[i + 2] - FIRST) * 4096 end
-        if i + 3 < n: x += (t[i + 3] - FIRST) * 262144 end
-        out.add(bit.band(x, 255))
-        if i + 2 < n: out.add(bit.band(bit.shr(x, 8), 255)) end
-        if i + 3 < n: out.add(bit.shr(x, 16)) end
-        i += 4
+        x = t[i]
+        i += 1
+        if x > 127:
+            x = bit.band(x * 64 + bit.band(t[i], 63), 255)
+            i += 1
+        end
+        out.add(x)
     end
     return out
 end
@@ -297,9 +291,8 @@ end
 
 test "bytes and numbers to characters and back":
     for each n in range(9):
-        bytes = [255, 0, 7, 128, 64, 63, 200, 1].slice(0, n)
+        bytes = [255, 0, 10, 128, 96, 63, 200, 13].slice(0, n)
         assert unpack(pack(bytes)) == bytes
-        assert len(pack(bytes)) == [0, 2, 3, 4, 6, 7, 8, 10, 11][n]
     end
     list = [0, 31, 32, 1023, 1024, -1, -9223372036854775807 - 1, 9223372036854775807]
     assert unpack_numbers(pack_numbers(list)) == list

@@ -9,6 +9,7 @@
 #   --allow-fs         the program may read and write files
 #   --allow-env        the program may read environment variables
 #   --allow-run        the program may start other programs
+#   --small            the program is packed and unpacks itself when it starts
 #   --no-opt           skip the optimizer
 #   --check            for tests: checks what the optimizer made, and that the ready-made
 #                      runtime gives the same file as one compiled from native/rt
@@ -28,7 +29,7 @@ use "./ir.kv"
 use "./rawlower.kv"
 use "./rtfiles.kv"
 
-const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB]"
+const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--small]"
 
 when fail(message):
     sys.eprint("native: {message}")
@@ -43,6 +44,7 @@ when main():
     memory = 0
     optimize = true
     check = false
+    small = false
     arch = rtfiles.HOST
     if arch == "": arch = "x64" end
     args = sys.args()
@@ -62,6 +64,8 @@ when main():
             end
         elseif a == "--check":
             check = true
+        elseif a == "--small":
+            small = true
         elseif a == "--no-opt":
             optimize = false
         elseif a == "--allow-fs":
@@ -102,9 +106,9 @@ when main():
         sys.write(elf.sizes(m, arch))
         return
     end
-    bytes = elf.write(m, arch)
+    if small: bytes = compile.smaller(m, arch) else: bytes = elf.write(m, arch) end
     if check:
-        same = compile.executable(src.source, path, {arch: arch, flags: flags, memory: memory}) == bytes
+        same = compile.executable(src.source, path, {arch: arch, flags: flags, memory: memory, small: small}) == bytes
         if not same: fail("the ready-made runtime gives another file than its source") end
     end
     fs.write_bytes(out, bytes)

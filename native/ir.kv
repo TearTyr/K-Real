@@ -40,7 +40,7 @@ OPS = {
     call: [-1, "t", "wm"], calli: [-1, "t", "w"], syscall: [-1, "i", "w"],
     trypush: [0, "-", "wm"], trypop: [0, "-", "w"],
     savedsp: [0, "i", "w"], stackcall: [3, "-", "w"], retslot: [0, "i", "w"],
-    keep: [1, "-", "w"]
+    keep: [1, "-", "w"], fresh: [2, "-", "w"]
 }
 
 # Terminators: jmp, br, ret, trap, unwind, dead.
