@@ -4,7 +4,7 @@
 #
 #   prepare(files, arch)            the whole runtime as a module, optimized
 #   write(whole, parts)             what native/rtcode.kv holds for one machine
-#   read(text)                      a table from that
+#   read(text)                      a table from that, none from "" or an older form
 #   add_functions(table, m, names)  as rawlower.add_functions, from such a table
 #
 # The text has one line per function, and before them a line with their names. A line has
@@ -20,6 +20,8 @@
 # the function names (0 is nothing), and for the pool it is the constant itself. A call is
 # the distance from the one before and the distance to the return address.
 # The line of "=NAME" has the words of a table as numbers. A line break is written "`n".
+# Each line is in the short form of native/short.kv. Before them come a line that names
+# the form, which changes when anything about it does, and the key.
 #
 # The result must be the same file, byte for byte, as with a runtime compiled from its
 # source. `--check` (native/build.kv) compares the two.
@@ -28,6 +30,7 @@ use bit
 use "./ir.kv"
 use "./opt.kv"
 use "./rawlower.kv"
+use "./short.kv"
 
 # What a fixup points at.
 const CODE = 0
@@ -41,12 +44,11 @@ const SLOT = 4       # a fixed place in the pool
 const COLD = 20
 const STUB = 21
 
+const FORM = "short 1"
 const FIRST = 48     # the character for 0 in numbers
 
-# One character for each byte: itself below 128, and above it the character with that
-# number. So the code stays recognizable for `--small`, which finds the parts of it that
-# are in the compiler twice. Those that would end a part or a line get 256 more, and so
-# does 0.
+# One character for each byte: the one with that number. Those that would end a part or a
+# line get 256 more, and so does 0.
 when pack(bytes):
     return bytes.map(when(x):
         if x == 0 or x == 10 or x == 13 or x == 96: return bit.chr(256 + x) end
@@ -164,7 +166,9 @@ when write(whole, parts):
         names.add("=" + name)
         out.add(pack_numbers(rawlower.table_words(lib.consts[name])))
     end
-    return names.join(" ") + "\n" + out.join("\n")
+    out.add(names.join(" "))
+    s = short.shorten(out)
+    return FORM + "\n" + s[0] + "\n" + s[1].join("\n")
 end
 
 # A fixup in terms of what the function names.
@@ -193,16 +197,27 @@ end
 
 # --- using it ---
 
+model Table:
+    key
+    lines = {}       # name -> its line, short
+    open = {}        # name -> its parts, for those that were needed
+end
+
 when read(text_):
-    table = {}
-    if text_ == "": return table end
     lines = text_.split("\n")
-    i = 1
-    for each name in lines[0].split(" "):
-        table[name] = lines[i]
+    if lines[0] != FORM: return none end
+    table = Table(short.opened(lines[1]))
+    i = 2
+    for each name in short.expand(table.key, lines[len(lines) - 1]).split(" "):
+        table.lines[name] = lines[i]
         i += 1
     end
     return table
+end
+
+when parts_of(table, name):
+    if not table.open.has(name): table.open[name] = short.expand(table.key, table.lines[name]).split("`~") end
+    return table.open[name]
 end
 
 model Ready:
@@ -214,9 +229,9 @@ end
 
 when declare(table, m, name):
     if m.func_index.has(name): return m.funcs[m.func_index[name]] end
-    if not table.has(name): raise "the runtime has no function '{name}'" end
+    if not table.lines.has(name): raise "the runtime has no function '{name}'" end
     types = []
-    items = table[name].split("`~")
+    items = parts_of(table, name)
     n = unpack_numbers(items[1])[0]
     while len(types) < n: types.add("i") end
     return rawlower.signature(m, name, types, items[0])
@@ -234,7 +249,7 @@ when resolve(table, m, work, need):
         return ir.add_text(m, name.replace("`n", "\n"))
     elseif kind == "b":
         key = "table:{name}"
-        if not m.named.has(key): m.named[key] = ir.add_data(m, unpack_numbers(table["=" + name])) end
+        if not m.named.has(key): m.named[key] = ir.add_data(m, unpack_numbers(parts_of(table, "=" + name)[0])) end
         return m.named[key]
     elseif kind == "n":
         return rawlower.named_data(m, name)
@@ -249,8 +264,8 @@ when add_functions(table, m, names):
         name = work.pop()
         f = declare(table, m, name)
         if len(f.blocks) > 0: continue end
-        if not table.has(name): raise "the runtime does not have '{name}' yet" end
-        items = table[name].split("`~")
+        if not table.lines.has(name): raise "the runtime does not have '{name}' yet" end
+        items = parts_of(table, name)
         numbers = unpack_numbers(items[1])
         if numbers[0] != len(f.ptypes): raise "{name} has {numbers[0]} parameters, native/rtsig.kv says {len(f.ptypes)}" end
         # It has a body, but no pass looks into it.

@@ -1,0 +1,183 @@
+# Texts in a short form, for what a compiler carries: the ready-made runtime and the files
+# for other languages. Each text can be opened alone, so a build opens only what it needs.
+#
+#   shorten(texts)      [key, the short texts in the same order]
+#   opened(key)         the key as a list, for `expand`
+#   expand(list, s)     the text again
+#
+# A short text is a row of characters that each stand for a few characters of the real
+# one; the key says for which. To make it, the pairs of neighbours that occur most get a
+# character of their own, again and again, as in Philip Gage's "A New Algorithm for Data
+# Compression" (1994). The characters used most are the ones that take one byte.
+
+use bit
+
+const FIRST = 14        # the first character that is used: 0, line feed and carriage return are below
+const MOST = 2034       # so many need at most two bytes
+const PAIRS = 16        # that get a character in one round
+const ENOUGH = 4        # a pair that occurs less often stays as it is
+
+when zeros(n):
+    out = []
+    while n > 0:
+        out.add(0)
+        n -= 1
+    end
+    return out
+end
+
+when shorten(texts):
+    ids = {}
+    says = []           # per number what it stands for
+    row = []            # all texts as numbers, each with -1 after it
+    for each t in texts:
+        assert not t.contains("\r"), "short: a text with a carriage return"
+        for each c in t:
+            id = ids.get(c, -1)
+            if id < 0:
+                id = len(says)
+                ids[c] = id
+                says.add(c)
+            end
+            row.add(id)
+        end
+        row.add(-1)
+    end
+    assert len(says) < MOST, "short: {len(says)} different characters"
+    while len(says) < MOST: says.add("") end
+    count = zeros(2048 * 2048)
+    uses = used(row)
+    while true:
+        free = []
+        id = 0
+        while id < MOST:
+            if uses[id] == 0: free.add(id) end
+            id += 1
+        end
+        if len(free) < PAIRS: break end
+        # How often each pair occurs.
+        met = []
+        a = -1
+        for each b in row:
+            if a >= 0 and b >= 0:
+                pair = a * 2048 + b
+                if count[pair] == 0: met.add(pair) end
+                count[pair] += 1
+            end
+            a = b
+        end
+        best = []
+        for each pair in met:
+            if count[pair] >= ENOUGH: best.add(count[pair] * 4194304 + pair) end
+            count[pair] = 0
+        end
+        best.sort()
+        # Those of one round have no number in common, so their order plays no part.
+        busy = {}
+        chosen = []
+        i = len(best) - 1
+        while i >= 0 and len(chosen) < PAIRS:
+            pair = bit.band(best[i], 4194303)
+            a = bit.shr(pair, 11)
+            b = bit.band(pair, 2047)
+            if not busy.has("{a}") and not busy.has("{b}"):
+                busy["{a}"] = true
+                busy["{b}"] = true
+                id = free[len(chosen)]
+                says[id] = says[a] + says[b]
+                count[pair] = -1 - id
+                chosen.add(pair)
+            end
+            i -= 1
+        end
+        if len(chosen) == 0: break end
+        n = len(row)
+        i = 0
+        to = 0
+        while i < n:
+            a = row[i]
+            i += 1
+            if a >= 0 and row[i] >= 0:
+                id = count[a * 2048 + row[i]]
+                if id < 0:
+                    a = -1 - id
+                    i += 1
+                end
+            end
+            row[to] = a
+            to += 1
+        end
+        row = row.slice(0, to)
+        for each pair in chosen: count[pair] = 0 end
+        uses = used(row)
+    end
+    # The number used most gets the first character.
+    order = []
+    id = 0
+    while id < MOST:
+        if uses[id] > 0: order.add(uses[id] * 2048 + 2047 - id) end
+        id += 1
+    end
+    order.sort()
+    order.reverse()
+    char = says.slice(0)
+    key = []
+    for each x in order:
+        id = 2047 - bit.band(x, 2047)
+        char[id] = bit.chr(FIRST + len(key))
+        key.add(says[id])
+    end
+    out = []
+    one = []
+    for each x in row:
+        if x >= 0:
+            one.add(char[x])
+        else:
+            out.add(one.join(""))
+            one = []
+        end
+    end
+    return [key.join("\r"), out]
+end
+
+# How often each number is in the row.
+when used(row):
+    out = zeros(MOST)
+    for each x in row:
+        if x >= 0: out[x] += 1 end
+    end
+    return out
+end
+
+when opened(key): return key.split("\r") end
+
+when expand(list, s):
+    out = []
+    t = s.bytes()
+    n = len(t)
+    i = 0
+    while i < n:
+        x = t[i]
+        i += 1
+        if x > 127:
+            x = x * 64 + t[i] - 12416       # (x - 192) * 64 + t[i] - 128
+            i += 1
+        end
+        out.add(list[x - FIRST])
+    end
+    return out.join("")
+end
+
+test "texts are the same after shortening":
+    line = "mov rax, [rbx + 8]; mov rcx, [rbx + 16]; "
+    texts = ["", "a", "{line}{line}{line}", "ünïcödé — \{x\} \"q\" \\ \t\n", "{line}\n{line}", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    s = shorten(texts)
+    list = opened(s[0])
+    i = 0
+    for each t in texts:
+        assert expand(list, s[1][i]) == t
+        i += 1
+    end
+    assert len(s[1][2]) < 12, "{len(s[1][2])}"
+    assert len(s[1][5]) == 6
+end

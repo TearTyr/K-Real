@@ -1969,6 +1969,7 @@ when emit_function():
             shown.add(b)
         end
     end
+    ending = -1
     n = len(shown)
     i = 0
     while i < n:
@@ -1991,7 +1992,16 @@ when emit_function():
             if k.cond >= 0:
                 if TY[k.cond] == "f": into(32, k.cond) else: into(0, k.cond) end
             end
-            epilogue(leaf)
+            # One place gives the registers back, unless that is as short as a jump there.
+            if ending >= 0:
+                jump(JMP, ending)
+            else:
+                if len(saved_ints) + len(saved_floats) > 1:
+                    ending = label()
+                    bind(ending)
+                end
+                epilogue(leaf)
+            end
         elseif t == "trap":
             trap_if(JMP, k.imm)
         elseif t == "unwind":

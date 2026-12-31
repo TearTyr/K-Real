@@ -232,9 +232,18 @@ end
 
 # `opc /ext l, imm`: 131 with one byte when it fits, else 129.
 when op_imm(ext, l, x):
+    # `inc` and `dec` would be a byte shorter, but calls got slower with them.
     small = x >= -128 and x <= 127
     if small: op_rl(131, ext, l) else: op_rl(129, ext, l) end
     if small: buf.add(bit.band(x, 255)) else: put32(x) end
+end
+
+# `opc /ext l8, x`: the lowest byte of a register or frame word, and a byte.
+when op_byte(opc, ext, l, x):
+    if l > 7 and l < 64: buf.add(65) elseif l > 3 and l < 8: buf.add(64) end
+    buf.add(opc)
+    if l < 64: buf.add(192 + ext * 8 + bit.band(l, 7)) else: frame_operand(ext, l) end
+    buf.add(x)
 end
 
 when mov_ri(r, x):
@@ -523,12 +532,23 @@ when op_rv(opc, r, v):
     l = LOC[v]
     if l >= 0:
         op_rl(opc, r, l)
+    elseif OP[v] == "iconst" and not fits32(IMM[v]):
+        op_pool(opc, r, IMM[v])
     elseif is_const(v):
         constant(v, R11)
         op_rl(opc, r, R11)
     else:
         op_mem(0, false, opc, 1, r, ADDR[v], 0)
     end
+end
+
+# `opc r, x` where x is a whole number of 64 bits, read from the pool.
+when op_pool(opc, r, x):
+    pool_used = true
+    if r > 7: buf.add(76) else: buf.add(72) end
+    buf.add(opc)
+    buf.add(5 + bit.band(r, 7) * 8)
+    fixup(REL_POOL, pool_slot(x), 0)
 end
 
 # The same for float operations.
@@ -751,8 +771,8 @@ when plan_int(v): plan_two(v, true, "load") end
 when plan_sub(v): plan_two(v, false, "load") end
 
 when plan_band(v):
-    if low_half(ARG[v][0]) and not is_const(ARG[v][1]): ARG[v] = [ARG[v][1], ARG[v][0]] end
-    if low_half(ARG[v][1]):
+    if low_part(ARG[v][0]) and not is_const(ARG[v][1]): ARG[v] = [ARG[v][1], ARG[v][0]] end
+    if low_part(ARG[v][1]):
         KIND[ARG[v][1]] = 1
         USES[v] = needs([ARG[v][0]])
         return none
@@ -853,6 +873,15 @@ when plan_compare(c):
         u = [x]
         if not imm32(y): u.add(y) end
         return needs(u)
+    end
+    # A comparison of the lowest byte with a number.
+    if (cc == 4 or cc == 5) and OP[b] == "iconst" and IMM[b] >= 0 and IMM[b] < 256 and OP[a] == "band" and USED[a] == 1 and HOME[a] == here:
+        x = ARG[a][0]
+        if OP[ARG[a][1]] == "iconst" and IMM[ARG[a][1]] == 255 and not is_const(x) and KIND[x] != 1:
+            KIND[a] = 1
+            ADDR[c] = [x, b, cc, 2]
+            return needs([x])
+        end
     end
     ADDR[c] = [a, b, cc, 0]
     if can_fold(a, "load") and (imm32(b) or a != b):
@@ -1243,23 +1272,31 @@ when emit_sub(v):
     return none
 end
 when emit_band(v):
-    if not low_half(ARG[v][1]):
+    if not low_part(ARG[v][1]):
         two(v, 35, 4, true)
         return none
     end
-    # mov d32, s32 clears the upper half
     d = result_reg(v, R10)
     s = in_reg(ARG[v][0], R10)
+    x = IMM[ARG[v][1]]
     rex = bit.shr(d, 3) * 4 + bit.shr(s, 3)
-    if rex > 0: buf.add(64 + rex) end
-    buf.add(139)
+    if rex > 0 or x == 255 and s > 3: buf.add(64 + rex) end
+    if x == 4294967295:
+        # mov d32, s32 clears the upper half
+        buf.add(139)
+    else:
+        # movzx d32, s8 or s16
+        buf.add(15)
+        if x == 255: buf.add(182) else: buf.add(183) end
+    end
     buf.add(192 + bit.band(d, 7) * 8 + bit.band(s, 7))
     finish(v, d)
     return none
 end
 
-when low_half(v):
-    return OP[v] == "iconst" and IMM[v] == 4294967295
+# A mask that one instruction applies: the lowest 8, 16 or 32 bits.
+when low_part(v):
+    return OP[v] == "iconst" and (IMM[v] == 255 or IMM[v] == 65535 or IMM[v] == 4294967295)
 end
 when emit_bor(v): two(v, 11, 1, true) end
 when emit_bxor(v): two(v, 51, 6, true) end
@@ -1321,8 +1358,12 @@ when imul(v):
         if l >= 0:
             op_0f(0, true, 175, d, l)
         elseif is_const(b):
-            constant(b, R11)
-            op_0f(0, true, 175, d, R11)
+            pool_used = true
+            if d > 7: buf.add(76) else: buf.add(72) end
+            buf.add(15)
+            buf.add(175)
+            buf.add(5 + bit.band(d, 7) * 8)
+            fixup(REL_POOL, pool_slot(IMM[b]), 0)
         else:
             op_mem(0, true, 175, 1, d, ADDR[b], 0)
         end
@@ -1442,8 +1483,8 @@ when emit_div(v):
             return none
         end
         k = ra.magic(c)
-        mov_ri(RAX, k[0])
-        op_rl(247, 5, x)
+        move(RAX, x)
+        op_pool(247, 5, k[0])
         if k[0] < 0: op_rl(3, RDX, x) end
         shift_imm(7, RDX, k[1])
         move(RAX, x)
@@ -1462,10 +1503,14 @@ when emit_div(v):
                 mov_ri(RAX, c)
                 op_0f(0, true, 175, RDX, RAX)
             end
-            d = result_reg(v, R10)
-            if d == RDX: d = R10 end
-            move(d, x)
-            op_rl(43, d, RDX)
+            d = result_reg(v, RDX)
+            if d == RDX:
+                op_rl(247, 3, RDX)
+                op_rl(3, RDX, x)
+            else:
+                move(d, x)
+                op_rl(43, d, RDX)
+            end
             finish(v, d)
         else:
             if neg: op_rl(247, 3, RDX) end
@@ -1531,6 +1576,12 @@ when emit_compare(c):
         end
         return FLOAT_CC[OP[c]]
     end
+    if p[3] == 2:
+        l = LOC[a]
+        if l < 0: l = in_reg(a, R10) end
+        op_byte(128, 7, l, IMM[b])         # cmp l8, x
+        return p[2]
+    end
     if p[3] == 1:
         # test a, b
         l = LOC[a]
@@ -1540,10 +1591,8 @@ when emit_compare(c):
         end
         if imm32(b):
             x = IMM[b]
-            if x >= 0 and x <= 127 and l < 4:
-                buf.add(246)
-                buf.add(192 + l)
-                buf.add(x)
+            if x >= 0 and x <= 127:
+                op_byte(246, 0, l, x)      # test l8, x
             else:
                 op_rl(247, 0, l)
                 put32(x)
@@ -2437,6 +2486,7 @@ when emit_function():
             shown.add(b)
         end
     end
+    ending = -1
     n = len(shown)
     i = 0
     while i < n:
@@ -2459,7 +2509,16 @@ when emit_function():
             if k.cond >= 0:
                 if TY[k.cond] == "f": into(32, k.cond) else: into(RAX, k.cond) end
             end
-            epilogue(leaf)
+            # One place gives the registers back, unless that is as short as a jump there.
+            if ending >= 0:
+                jump(JMP, ending)
+            else:
+                if frame_words + len(pushed) > 2:
+                    ending = label()
+                    bind(ending)
+                end
+                epilogue(leaf)
+            end
         elseif t == "trap":
             trap_if(JMP, k.imm)
         elseif t == "unwind":
