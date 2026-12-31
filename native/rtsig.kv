@@ -220,6 +220,9 @@ SIGS = {
     rt_kit_part_file: ["iii", "i"], # (part, ending, line) a path
     rt_kit_wait: ["ii", "i"],       # (list, line) a place in it
     rt_kit_may: ["i", "i"],         # (flag) 1 when the program has that permission
+    rt_kit_become: ["iii", "i"],    # (program, any arguments, line) an error below 0, or it does not return
+    rt_kit_move: ["iii", "i"],      # (path, path, line) 0 or an error below 0
+    rt_kit_private_folder: ["ii", "i"],     # (path, line) 1 when only this user may use it
     rt_exit: ["ii", "-"],           # (int, line) sys.exit
     rt_input: ["ii", "i"],          # (any prompt or T_UNSET, line) any
     rt_read_line: ["i", "i"],       # (line) any

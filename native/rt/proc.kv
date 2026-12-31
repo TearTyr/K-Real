@@ -344,6 +344,17 @@ when rt_sys_run(program, args, line):
     return m
 end
 
+# kit.become: this program ends and the other one goes on in its place, with the same
+# input, output and number. Comes back only if that is not possible: the error.
+when rt_kit_become(program, args, line):
+    rt_prepare(raw.text("kit.become"), program, args, 0, line)
+    rt_flush()
+    argv = NEW[2]
+    r = rt_exec(argv[0], argv, NEW[3])
+    rt_unmap(NEW[0], NEW[1])
+    return r
+end
+
 # --- talking with a program that runs ---
 #
 # A program has 10 words in CHILDREN: its number (0: free), the process, the file that

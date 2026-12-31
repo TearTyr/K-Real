@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** finish the [Bridge](#bridge-every-language-in-one-program), then remove Rust ([Part 1](#part-1-removing-rust)) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
+> **Now:** remove Rust ([Part 1](#part-1-removing-rust)), then finish the [Bridge](#bridge-every-language-in-one-program) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -22,7 +22,8 @@ You do not need Rust or Cargo on your machine. This works on a PC and on a phone
 ```bash
 bash scripts/build.sh                     # gets the released compiler, checks its hash, builds ./k2 and ./kravo
 ./kravo build app.kv && ./app
-python3 native/tests/native.py --compiler ./k2    # programs do what the reference did
+./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
+./programs --run "./kravo run"             # programs do what the reference did
 ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo
 ```
 
@@ -43,7 +44,7 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 | Memory, texts, lists, maps, `math`, `json`, `sys`, `sys.fs` | `src/arena.rs`, `value.rs`, `stdlib.rs`, `json.rs`, ... | `native/rt/*.kv` | **Done** |
 | The command: `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain` | `src/main.rs`, `project.rs`, `tools/fmt.kv` | `cli/*.kv` | **Done** |
 | Start other programs: `sys.run` | | `native/rt/sys.kv` | **Done** |
-| `run` without making a file first | `src/vm.rs`, `vm/fast.rs`, `fuse.rs` | | Missing |
+| `run` without making a file first | `src/vm.rs`, `vm/fast.rs`, `fuse.rs` | `cli/run.kv` | **Done** |
 | `test`, `example`, `provide`, `--mutate` | `src/testkit.rs`, `provide.rs`, `mutate.rs` | the parser and `.gec` know them | Missing |
 | `check`, `map` | `src/lint.rs`, `needs.rs`, `ownership.rs`, `store.rs` | the parser reads the clauses | Missing |
 | `repl`, `--fuel`, running a `.gec` file, `dis` | `src/vm.rs`, `verify.rs`, `lib.rs` | | Missing |
@@ -92,12 +93,14 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 **Done when** the cases of `tests/cli_tests.rs` for these commands pass on the new command.
 
-### 2. `kravo run`
+### 2. `kravo run` *(done 31 December 2026)*
 
-- Compile, store under the user's cache folder, start it, pass on input, arguments, exit code and signals.
-- The cache key is the SHA-256 of every source file, the permissions and the compiler's version. The folder is private to the user. A stored file that does not match is made again. `kravo clean` empties it.
-- `--max-memory`, `--allow-fs`, `--allow-env` work as now. `--fuel` waits for step 5.
-- Close what the compiler still refuses, or list it in `NATIVE.md`: using an imported file as a value, map keys not known to be text, a model with computed defaults inside a function or loop.
+- `cli/run.kv` compiles, keeps the program under `~/.cache/kravo/run`, and *becomes* it (`kit.become`). So input, arguments, the exit code and signals need no passing on.
+- The key is the SHA-256 of every source file, the permissions, the memory limit and the compiler itself. The folder is private to the user. A kept file that does not match is made again. `kravo clean` empties it. One result is kept per program, so editing does not fill the disk.
+- `--max-memory` works here and in `kravo build`. `--fuel` waits for step 5.
+- What the compiler still refuses is listed in [NATIVE.md](NATIVE.md#what-it-refuses).
+- `tests/programs.kv` runs all programs and compares them with the stored files; it takes the place of `native/tests/native.py`.
+- "Hello": 10 ms the first time, 2 ms after that, on x86-64.
 
 **Done when** all `apps/`, `examples/` and `benchmarks/suite` print the same as the stored files, and starting a stored "hello" takes at most 5 ms.
 
@@ -195,7 +198,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | B1 (what is left), then B2 (of step 0, the run on a phone is open) |
+| Current step | 3 (of step 0, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
@@ -269,8 +272,7 @@ pages = links.map(fetch) at the same time
 
 Found while the guides were brought up to date on 31 December 2026:
 
-- `cli/kravo.kv`: `explain` describes `example`, `fuel` and `provide` as if `kravo` had them; the comment in line 3 should say `./k2`, not `./kn`.
-- `native/rt/mem.kv`: the error advises `--max-memory`, which `kravo build` does not accept.
+- `cli/kravo.kv`: `explain` describes `example`, `fuel` and `provide` as if `kravo` had them.
 - `native/infer.kv`: an unknown module gives "not supported by the native compiler" instead of "Unknown module".
 - An error in an imported file shows the right line number, but the text of that line from the main file (in `kreal` too).
 - `native/tests/native.py --save` needs a `kreal` built from this source; the released one saves an import error as the right output of programs with several files.
@@ -455,7 +457,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1 (done), B1 (what is left), B2, G2, [step 2](#2-kravo-run) (`kravo run`), G3, G4, G5, G6, G7, then steps 3 to 9 of Part 1, then B3 and G8 to G10. `kravo run` comes early because everything after it makes it faster, and every day.
+G1 and [step 2](#2-kravo-run) (done), then steps 3 to 9 of Part 1, then B1 (what is left), B2, G2 to G7, B3 and G8 to G10. On 31 December 2026 the owner asked for Rust to go first.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 

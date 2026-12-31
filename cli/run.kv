@@ -1,0 +1,91 @@
+# `kravo run`: compiles a program, keeps the result and becomes it. The second start
+# costs no compile time.
+use sys
+use sys.fs
+use kit
+use "../bridge/build.kv" as workers
+use "../native/sha256.kv"
+use "./build.kv"
+use "./errors.kv"
+use "./project.kv"
+
+# So many programs are kept; one more, and all of them are made again when needed.
+const MOST = 500
+
+# Flags of kreal that need a later step of docs/PLAN.md.
+LATER = {"--allow-py": 7, "--fuel": 5}
+
+# {path, want, words}: what `run` and `test` get. `known` has the other flags of the
+# command, and collects those that are there.
+when options(args, known):
+    path = none
+    want = build.Want(build.this_machine())
+    words = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            words = args.slice(i + 1)
+            break
+        elseif build.PERMISSIONS.has(arg):
+            build.add_permission(want, arg)
+        elseif arg == "--max-memory":
+            i += 1
+            want.memory = build.memory_bytes(args.slice(i, i + 1)[0] otherwise none)
+        elseif LATER.has(arg):
+            errors.stop(errors.io("'{arg}' is not ready yet (step {LATER[arg]} in docs/PLAN.md)"))
+        elseif known.has(arg):
+            known[arg] = true
+        elseif not arg.starts_with("-") and path is none:
+            path = arg
+        else:
+            errors.stop(errors.io("Unexpected argument '{arg}'"))
+        end
+        i += 1
+    end
+    if path is none: path = project.entry() end
+    return {path: path, want: want, words: words}
+end
+
+when command(args):
+    o = options(args, {})
+    source = ""
+    try: source = fs.read(o.path)
+    catch e: errors.stop(errors.io("Could not read '{o.path}': {errors.reason(e)}")) end
+    start(o, source, "run")
+end
+
+# Goes on as the compiled program. `kind` keeps the programs of different commands apart.
+when start(o, source, kind):
+    folder = private_folder()
+    # The same words mean another file elsewhere.
+    name = sha256.hex("{kind} {o.want.flags} {o.want.memory}\n{o.path}\n{fs.full_path(o.path)}".bytes())
+    key = build.key_of(source, o.path, o.want)
+    if build.load(folder, name, key) is none:
+        made = build.make(source, o.path, o.want)
+        if made.error is not none: errors.stop(made.error) end
+        make_room(folder)
+        if not build.keep(folder, name, key, made): errors.stop(errors.io("Could not write to '{folder}'")) end
+    end
+    file = "{folder}/{name}.out"
+    code = kit.become(file, o.words)
+    errors.stop(errors.io("Could not start '{file}' (os error {-code})"))
+end
+
+# A folder that only this user may look into: what lies there gets started.
+when private_folder():
+    folder = project.run_folder()
+    try: fs.mkdir(workers.cache_folder())
+    catch e:
+        # no home, or one that cannot be written to
+        folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-run-{sys.env("USER") otherwise "me"}"
+    end
+    if not kit.private_folder(folder): errors.stop(errors.io("'{folder}' must be a folder that only you can use")) end
+    return folder
+end
+
+when make_room(folder):
+    names = fs.list_dir(folder)
+    if len(names) < 2 * MOST: return end
+    for each name in names: fs.remove("{folder}/{name}") end
+end

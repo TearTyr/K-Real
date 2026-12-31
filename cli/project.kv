@@ -3,11 +3,15 @@ use sys
 use sys.fs
 use json
 use path
+use "../bridge/build.kv" as workers
 use "../native/rtfiles.kv"
 use "./errors.kv"
 
 # Where `build --changed` keeps results and `clean` looks for them.
 const CACHE = ".kravo/cache"
+
+# Where `run` and `test` keep theirs, for all projects.
+when run_folder(): return "{workers.cache_folder()}/run" end
 
 const NEW_MAIN = "to greet(name):
     return \"Hello, \{name\}!\"
@@ -185,7 +189,7 @@ when new(args):
         fs.write("{folder}/kravo.toml", manifest_text(project_name(folder), file))
         fs.write("{folder}/.gitignore", ignore_text(file))
     catch e: errors.stop(errors.io("Could not create '{folder}': {errors.reason(e)}")) end
-    next = "kravo build and ./main"
+    next = "kravo run"
     if template == "lib": next = "kravo doc" end
     print "Created {folder} ({template}). Next: cd {folder}, then {next}"
 end
@@ -239,7 +243,7 @@ when is_link(file):
     return fs.full_path(file) != path.join(fs.full_path(folder), path.basename(file))
 end
 
-# Deletes what `kravo build` made for this project, and nothing else.
+# Deletes what `kravo build` made for this project and what `kravo run` keeps, and nothing else.
 when clean(args):
     dry_run = args == ["--dry-run"]
     if len(args) > 0 and not dry_run: errors.stop("Usage: kravo clean [--dry-run]") end
@@ -264,7 +268,20 @@ when clean(args):
             print "Removed {file}"
         end
     end
-    if len(found) == 0: print "Nothing to clean." end
+    kept = 0
+    if fs.is_dir(run_folder()):
+        for each name in fs.list_dir(run_folder()):
+            if name.ends_with(".out"): kept += 1 end
+            if not dry_run: fs.remove("{run_folder()}/{name}") end
+        end
+        if not dry_run: fs.remove(run_folder()) end
+    end
+    if kept > 0:
+        verb = "Removed"
+        if dry_run: verb = "Would remove" end
+        print "{verb} {kept} kept program(s) from {run_folder()}"
+    end
+    if len(found) + kept == 0: print "Nothing to clean." end
     if not dry_run:
         for each folder in [CACHE, path.dirname(CACHE)]:
             if fs.is_dir(folder):
