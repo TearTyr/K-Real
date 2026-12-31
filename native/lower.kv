@@ -2987,10 +2987,13 @@ when add_start(s, opts):
     ir.emit(f, b, "call", [args, p, ir.emit(f, b, "faddr", [], script)], add_need(m, first), "-")
     f.blocks[b].term = "dead"
     m.entry = m.func_index["start"]
-    add_need(m, "rt_trap")
-    add_need(m, "rt_trap_at")
+    # What reports errors, where something can fail.
+    if len(m.traps) > 0:
+        add_need(m, "rt_trap")
+        add_need(m, "rt_trap_at")
+    end
     add_need(m, "rt_cold")
-    add_need(m, "rt_deep")
+    if len(m.funcs.filter(when(g): return g.counted end)) > 0: add_need(m, "rt_deep") end
     if opts.get("table") is not none: add_table(m, opts.table) end
 end
 

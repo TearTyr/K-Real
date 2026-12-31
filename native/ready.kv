@@ -3,7 +3,7 @@
 # itself is compiled, by the same steps that a program goes through.
 #
 #   prepare(files, arch)            the whole runtime as a module, optimized
-#   write(whole, parts)             what native/rtcode.kv holds for one machine
+#   write(whole, parts, small)      what native/rtcode.kv holds for one machine
 #   read(text)                      a table from that, none from "" or an older form
 #   add_functions(table, m, names)  as rawlower.add_functions, from such a table
 #
@@ -133,7 +133,7 @@ when prepare(files, arch):
     return Whole(m, lib, opt.run(m, 8))
 end
 
-when write(whole, parts):
+when write(whole, parts, small):
     lib = whole.lib
     out = []
     names = []
@@ -167,7 +167,7 @@ when write(whole, parts):
         out.add(pack_numbers(rawlower.table_words(lib.consts[name])))
     end
     out.add(names.join(" "))
-    s = short.shorten(out)
+    if small: s = short.as_they_are(out) else: s = short.shorten(out) end
     return FORM + "\n" + s[0] + "\n" + s[1].join("\n")
 end
 

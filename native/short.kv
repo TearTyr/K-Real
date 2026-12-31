@@ -2,6 +2,7 @@
 # for other languages. Each text can be opened alone, so a build opens only what it needs.
 #
 #   shorten(texts)      [key, the short texts in the same order]
+#   as_they_are(texts)  the same without shortening: `--small` makes more of the real texts
 #   opened(key)         the key as a list, for `expand`
 #   expand(list, s)     the text again
 #
@@ -149,9 +150,15 @@ when used(row):
     return out
 end
 
-when opened(key): return key.split("\r") end
+when as_they_are(texts): return ["", texts] end
+
+when opened(key):
+    if key == "": return none end
+    return key.split("\r")
+end
 
 when expand(list, s):
+    if list is none: return s end
     out = []
     t = s.bytes()
     n = len(t)
@@ -180,4 +187,6 @@ test "texts are the same after shortening":
     end
     assert len(s[1][2]) < 12, "{len(s[1][2])}"
     assert len(s[1][5]) == 6
+    s = as_they_are(texts)
+    assert expand(opened(s[0]), s[1][3]) == texts[3]
 end

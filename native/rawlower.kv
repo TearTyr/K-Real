@@ -836,6 +836,10 @@ end
 # Fills in what is only known once all functions are there. Call it after the
 # optimizer and before the machine code is made.
 when finish(m):
+    # `rt_cold` finds `rt_frame` through this: a program that cannot fail has neither.
+    if m.named.has("reader") and m.func_index.has("rt_frame"):
+        m.data[m.named["reader"]].relocs = [[0, "f", m.func_index["rt_frame"]]]
+    end
     if m.named.has("labels"):
         d = m.data[m.named["labels"]]
         d.words = [0]

@@ -7,7 +7,7 @@ description: Write, build, test and debug programs in Kravo (.kv files), and wor
 
 Kravo is a small dynamic language: *"How you say it is how you code it."* A program is a `.kv` file. `kravo` turns it into one executable for Linux on x86-64 or ARM64 that needs nothing else. The compiler, the runtime and the `kravo` command are written in Kravo and build themselves.
 
-Up to release 0.5.0 the language was called K-Real, its command `kreal` and its files `.kr`. That command was another program, written in Rust; it is gone.
+Up to release 0.5.0 the language was called K-Real, its command `kreal` and its files `.kr`. That command was another program; it is gone.
 
 **Where to look:** writing a program → Part 1. Changing this repository → Part 2. When this page and `docs/SPEC.md` differ, the specification is right.
 
