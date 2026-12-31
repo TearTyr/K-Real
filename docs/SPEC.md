@@ -366,6 +366,14 @@ entry = "src/app.kv"
   `--workers N`. A program that it cannot do (with files of a language that must be compiled, for
   example) gets the usual build, and the answer says why. The quick build also takes a few things that
   the usual one refuses, such as an imported file as a value; `docs/NATIVE.md` lists them.
+  - `--why` tells for each file that it had to look at whether it was compiled, and why: it is new, its
+    text changed, or what was kept of it was gone or damaged.
+  - `--check` makes everything once more from nothing, in an empty folder, and compares: the parts of each
+    file, what is kept of them, and what holds them together. A difference is an error, exit code 1.
+    With `--json` the answer has `why`, a list of texts, and `checked`, the number of files.
+- What `run`, `test` and `--quick` keep has a limit: 2 GB for the programs and 2 GB for the parts, or twice what
+  the program needs, and 500 programs. What was used longest ago goes first. `KRAVO_CACHE_MB` sets
+  another limit in megabytes.
 - `kravo build --small` makes a file of a third to a sixth of the size, which unpacks itself
   into memory at each start. The program does the same. A start takes longer: about 3 ms for
   a small program, 50 ms for one of 5 MB. A file that would not get smaller stays as it is.

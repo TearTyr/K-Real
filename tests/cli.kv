@@ -445,6 +445,51 @@ when test_quick():
     fails("not a .gec file", kravo(d, ["build", "--quick", "--target", "gec", "main.kv"]), "'--quick' is for executables")
     fails("workers", kravo(d, ["build", "--workers", "2", "main.kv"]), "'--workers' is for '--quick'")
 
+    # Why it did what it did.
+    fs.write(d + "/x.kv", "when val():\n    return 3\nend\n")
+    fs.write(d + "/why.kv", "use \"./x.kv\"\nuse \"./helper.kv\"\nprint x.val()\n")
+    why = when(more = "--quick"): return kravo(d, ["build", more, "--quick", "--why", "why.kv", "-o", "why"]).output end
+    settle = when():
+        # so that the next build does not read files again that are only just written
+        sys.run("sleep", ["0.1"])
+        why()
+    end
+    equal("why: the first time", why(), "Built why\n  there is no earlier build of this program: 2 of 3 files compiled, the others were kept from other builds\n")
+    settle()
+    equal("why: nothing", why(), "Up to date: why\n")
+    fs.write(d + "/x.kv", "when val():\n    return 4\nend\n")
+    equal("why: another text", why(), "Built why\n  x.kv: compiled, its text changed\n")
+    fs.write(d + "/x.kv", "when val():\n    return 3\nend\n")
+    equal("why: an earlier text", why(), "Built why\n  x.kv: not compiled, its text changed, and its object was kept from another build\n")
+    settle()
+    objects = base + "/kept/objects"
+    for each name in fs.list_dir(objects):
+        if not name.contains("."): fs.write("{objects}/{name}", "damaged") end
+    end
+    fs.write(d + "/x.kv", "when val():\n    return 3\nend\n")
+    equal("why: damaged", why(), "Up to date: why\n  x.kv: compiled, its kept object was damaged\n")
+    settle()
+    fs.write(d + "/why", "")
+    equal("why: another program there", why("--check"), "Built why\n  why.kv: compiled, its kept object was damaged\n  helper.kv: compiled, its kept object was damaged\n  all of it is written anew: 'why' was changed or removed\n  the same from nothing: 3 files\n")
+    check("why: other flags", why("--allow-fs").contains("another kravo or with other flags: 0 of 3 files"))
+    r = json.parse(kravo(d, ["build", "--quick", "--why", "--check", "--json", "why.kv", "-o", "why"]).output)
+    equal("as JSON", [len(r["why"]), r["checked"]], [1, 3])
+    fails("only for the quick build", kravo(d, ["build", "--why", "why.kv"]), "'--why' is for '--quick'")
+    # What was used longest ago goes first.
+    size = when(): return num(sys.run("sh", ["-c", "cat {objects}/* | wc -c"]).output.trim()) end
+    for each i in range(1, 9):
+        filler = []
+        for each k in range(100): filler.add("when f{k}(x): return x + {k} + {i} end\n") end
+        fs.write("{d}/big{i}.kv", filler.join("") + "print f1(1)\n")
+        works("big", kravo(d, ["build", "--quick", "big{i}.kv", "-o", "big"]))
+    end
+    before = size()
+    fs.write(d + "/x.kv", "when val():\n    return 5\nend\n")
+    r = run_in(d, "sh", ["-c", "KRAVO_CACHE={base}/kept KRAVO_CACHE_MB=0.4 {kravo_path} build --quick --why why.kv -o why"])
+    check("the limit is kept", before > 400000 and size() <= 400000, "{before} {size()} {r.output}{r.error}")
+    check("what is new stays", kravo(d, ["build", "--quick", "--why", "why.kv", "-o", "why2"]).output.contains("0 of 3 files"))
+    check("and what is old goes", kravo(d, ["build", "--quick", "--why", "big1.kv", "-o", "big"]).output.contains("compiled, "))
+
     # `run` makes the quick build of a program that is not small, and the best one once it
     # runs again without a change.
     long = []
@@ -470,11 +515,12 @@ when test_quick():
     equal("and back", kravo(d, ["run", "long.kv"]).output, "9\n")
     equal("--quick for a small one", kravo(d, ["run", "--quick", "main.kv"]).output, "22 []\n")
     equal("makes its quick build", len(names(".quick")), 2)
-    # A folder that is full is emptied before the program is made, not after.
+    # In a folder that is full the oldest go before the program is made, not after.
     sys.run("sh", ["-c", "cd {kept} && i=0; while [ $i -lt 2500 ]; do : > x$i.out; i=$((i+1)); done"])
     fs.write(d + "/long.kv", long.join("") + "print f7(f3(1))\n")
     equal("a full folder", kravo(d, ["run", "long.kv"]).output, "11\n")
-    check("is emptied", len(fs.list_dir(kept)) < 10)
+    left = len(fs.list_dir(kept))
+    check("only the newest stay", left > 300 and left < 500 and not fs.exists(kept + "/x0.out") and fs.exists(kept + "/x2499.out"), "{left}")
     fs.write(d + "/kravo.toml", "name = \"x\"\n")
     works("clean", kravo(d, ["clean"]))
     check("clean removes the objects", not fs.exists(base + "/kept/objects") and not fs.exists(kept))

@@ -218,6 +218,19 @@ when index_room(files):
     return up(n + bit.shr(n, 2), PAGE)
 end
 
+# The words before the area of so many bytes.
+when head_of(b, bytes):
+    head = b.words.slice(0)
+    parts = segments(b, bytes)
+    i = bit.shr(b.headers, 3) + 14
+    for each w in parts[0]:
+        head[i] = w
+        i += 1
+    end
+    head[7] = parts[1]
+    return head
+end
+
 # The whole file anew. `load(f, to, at)` puts a file's object into the
 # file `to` from byte `at` on.
 when write(path, b, files, opts, load):
@@ -227,15 +240,7 @@ when write(path, b, files, opts, load):
         f.place = place_for(at, f.room)
         at = f.place + f.room
     end
-    head = b.words.slice(0)
-    parts = segments(b, at)
-    i = bit.shr(b.headers, 3) + 14
-    for each w in parts[0]:
-        head[i] = w
-        i += 1
-    end
-    head[7] = parts[1]
-    kit.put(path, 0, head)
+    kit.put(path, 0, head_of(b, at))
     # The last page is whole.
     kit.put(path, b.area + at - 8, [0])
     for each f in files: load(f, path, b.area + f.place) end

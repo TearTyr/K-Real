@@ -66,6 +66,7 @@ when command(args):
     fast = false
     count = 0           # of workers
     slow = none         # why there is no quick build
+    more = {"--why": false, "--check": false}   # for the quick build
     cache = none
     permission = none
     i = 0
@@ -99,6 +100,8 @@ when command(args):
             changed = true
         elseif arg == "--quick":
             fast = true
+        elseif more.has(arg):
+            more[arg] = true
         elseif arg == "--workers":
             i += 1
             count = whole_number(arg, args.slice(i, i + 1)[0] otherwise none)
@@ -123,6 +126,9 @@ when command(args):
     if target == "gec" and fast: errors.stop(errors.io("'--quick' is for executables")) end
     if fast and want.small: errors.stop(errors.io("'--quick' and '--small' do not go together")) end
     if count > 0 and not fast: errors.stop(errors.io("'--workers' is for '--quick'")) end
+    for each arg in more.keys():
+        if more[arg] and not fast: errors.stop(errors.io("'{arg}' is for '--quick'")) end
+    end
     if input is none: input = project.entry() end
     if changed and cache is none: cache = project.CACHE end
     if output is none: output = default_output(input, target) end
@@ -141,7 +147,15 @@ when command(args):
     if fast:
         made = quick.build(input, output, want, count)
         if made.error is none:
-            tell(as_json, output, target, fs.size(output), made.changed)
+            checked = none
+            if more["--check"]:
+                r = quick.check(input, output, want, count)
+                if r.problem is not none: fail("'{output}' is not what it would be from nothing: {r.problem}. 'kravo clean' removes what is kept") end
+                checked = r.files
+            end
+            why = none
+            if more["--why"]: why = made.why end
+            tell(as_json, output, target, fs.size(output), made.changed, none, why, checked)
             return
         end
         slow = made.error
@@ -171,18 +185,28 @@ when command(args):
     tell(as_json, output, target, len(result.bytes), not fresh, slow)
 end
 
-when tell(as_json, output, target, bytes, changed, slow = none):
+# `reasons` has a line for each file of a quick build, `checked` tells how many were made again
+# to compare, and `slow` why it is not a quick one.
+when tell(as_json, output, target, bytes, changed, slow = none, reasons = none, checked = none):
     if slow is not none and not as_json:
         why = slow
         if why.starts_with(quicker.UNSUPPORTED): why = why.slice(len(quicker.UNSUPPORTED)) end
         print "Built {output}, not quick: {why}"
     elseif as_json:
-        print json.stringify({bytes: bytes, changed: changed, ok: true, output: output, target: target})
+        all = {bytes: bytes, changed: changed, ok: true, output: output, target: target}
+        if reasons is not none: all.why = reasons end
+        if checked is not none: all.checked = checked end
+        print json.stringify(all)
     elseif changed:
         print "Built {output}"
     else:
         print "Up to date: {output}"
     end
+    if as_json: return end
+    if reasons is not none:
+        for each line in reasons: print "  {line}" end
+    end
+    if checked is not none: print "  the same from nothing: {checked} files" end
 end
 
 when permission_set(flags, one): return flags % (2 * one) >= one end
