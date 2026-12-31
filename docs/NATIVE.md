@@ -11,21 +11,23 @@ kravo build app.kv
 ```
 
 The compiler alone, with switches for tests (`--emit ir`, `--stress`, `--check`), is
-`native/build.kv`. `scripts/build.sh` leaves it as `k2`. The Rust-built `kreal` can run it too:
+`native/build.kv`. `scripts/build.sh` leaves it as `k2`. A `kreal` built from this source can run
+it too (the released one cannot, because it does not know `.kv`):
 
 ```bash
 kreal run --allow-fs native/build.kv -- app.kv -o app
 ```
 
-Status: works, and compiles itself. This page is the design; the table at the end says what works.
+Status: works, and compiles itself. This page is the design. At the end it says [what works](#status),
+[what is refused](#what-it-refuses) and [how fast it is](#speed).
 
 ## Why this shape
 
 - **Written in Kravo.** The plan's goal is a compiler that does not need Rust
   (PLAN.md, Part 1). Writing it in Rust first would mean writing it twice.
-  The self-hosted front end compiles its own 5,080 lines in 0.33 s on the VM, so
-  the speed is good enough, and it gets faster once it compiles itself. It also
-  works on a phone without Cargo.
+  The front end was fast enough for that from the start: it compiles its own 5,500 lines
+  in about a quarter of a second on the VM, and in 0.1 s now that it is a native
+  program. It also needs no Cargo, so it can work on a phone.
 - **Starts from bytecode, not syntax.** The bytecode has 66 instructions with
   exact meanings, and scoping, closures, modules, defaults and `defer` are
   already worked out. The VM is the reference: each instruction must do the same
@@ -170,6 +172,7 @@ flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
 | 9 buffer | 8: bytes used; data from 16; never scanned |
 | 10 words | 8: count; tagged words from 16; scanned |
 | 11 builtin, 12 module | 8: number |
+| 13 the model itself | nothing; its id is in the header |
 
 Element kinds: 0 `any`, 1 int, 2 float, 3 bool, 4 pointer. A list of ints holds
 plain ints, so its elements are not scanned. For models, the runtime table
@@ -236,17 +239,19 @@ Only runtime functions that a program reaches are compiled into it.
 | IR, text form, checker | works (`kreal test native/ir.kv`) |
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
-| `json`, `sys`, `sys.fs`, `random`, `path` | work |
-| `py`, `dom` | refused for now |
+| `json`, `sys`, `sys.fs`, `random`, `path` | work, with starting other programs (`sys.run`) |
+| `py`, `web.dom` and a few rare things | refused with the line, see [below](#what-it-refuses) |
 | Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
-| Compiling itself | works on x86-64 and ARM64 (tested under qemu): the result compiles itself again to the same 2.4 MB file, byte for byte |
+| Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.6 MB file, byte for byte |
+| A real phone | not tried yet |
 
-A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository:
+A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository. This makes the whole command for an ARM64 machine:
 
 ```bash
-kreal run --allow-fs native/build.kv -- native/build.kv -o knative --target arm64 --allow-fs
-./knative app.kv -o app     # on the phone
+kravo build --target arm64 cli/kravo.kv --allow-fs --allow-env -o kravo-arm64
 ```
+
+Tests:
 
 ```bash
 python3 native/tests/native.py --compiler ./k2                           # programs in native/tests/programs
@@ -259,11 +264,26 @@ python3 native/tests/snippets.py --kreal target/release/kreal --random 300  # th
 `native.py` compares with files beside each program: `.out` and `.err` hold what the reference printed (`show`'s
 time as `[time]`), `.in` and `.args` its input and arguments. For a new program, `--save` writes them with the
 reference: `bash scripts/get-seed.sh kreal kreal-linux-x86_64`, then `native.py --kreal ./kreal --save FILE.kv`.
-The other scripts make their programs as they go and run them on the VM too.
+The released `kreal` cannot follow a `use "./other.kv"` and would save that error. For such a program, build
+`kreal` from this source. The other scripts make their programs as they go and run them on the VM too.
 
 All programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` build and match the reference.
 
 `math` functions such as `sin` and `exp` round correctly. The VM uses the system's math library, which is off in the last digit for about 1 in 1,000 inputs, so that digit can differ.
+
+### What it refuses
+
+A program that uses one of these stops with the line and the reason; `kreal` runs it. What is refused must
+never be compiled wrongly instead.
+
+| In the source | Do this until then |
+|---|---|
+| Calls to `py` and `dom` | Stay with `kreal` |
+| An imported file as a value: `print lib`, `lib["name"]`, `lib.keys()`, `for each name in lib` | Name what you need: `lib.name` |
+| Setting a name of an imported file: `lib.count = 5` | Give the file a function that sets it and one that returns it |
+| Calling a name of an imported file that is set more than once | Give the file one function that chooses |
+| A function of an imported file called `len`, `keys`, `values`, `has`, `get` or `remove` | Another name. `kreal` takes these for the methods of a map |
+| A `model` inside a function or loop whose defaults are worked out: `size = 2 * n` | Move the model to the top of the file, or use plain values as defaults |
 
 ### Speed
 
@@ -285,4 +305,39 @@ All programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `app
 | `map_ops` 1,000,000 | 115.0 | 39.3 | 33.8 | 47.1 |
 | **Mean speed against the VM** | 1x | 17x | 14x | 13x |
 
-A "hello" program is 6.3 KB (Blood 82.6 KB, C 14.5 KB). Run on the VM, the compiler builds small programs in about 0.3 s; compiled by itself it builds `fib` in 0.009 s and its own source in 5 s instead of 34 s. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.
+The C programs make the same checks as Kravo: whole numbers that grow too large, and indexes outside a list
+(`benchmarks/versus/c/check.h`). Blood is faster on `quicksort`, `map_ops`, `sieve` and `fib`.
+
+The same programs once more, against other languages: 31 December 2026, Intel Xeon at 2.1 GHz, least CPU time
+in ms. Times on this machine differ by up to a third from one run to the next.
+
+| Program | Native | C (Clang 18 -O3) | LuaJIT 2.1 | Lua 5.4 | Python 3.13 |
+|---|---:|---:|---:|---:|---:|
+| `fib` | 16.3 | 17.4 | 39.3 | 204.8 | 361.4 |
+| `loop_fn` | 4.4 | 6.4 | 26.8 | 96.2 | 467.7 |
+| `loop_top` | 9.0 | 10.2 | 36.6 | 107.2 | 764.7 |
+| `sieve` | 8.1 | 7.0 | 26.7 | 127.3 | 219.5 |
+| `quicksort` | 8.0 | 7.0 | 17.4 | 47.2 | 157.1 |
+| `list_ops` | 28.3 | 135.5 | 393.5 | 472.7 | 532.3 |
+| `nbody` | 3.9 | 3.6 | 4.9 | 70.1 | 158.5 |
+| `objects` | 3.1 | 3.7 | 28.9 | 291.8 | 281.4 |
+| `float_math` | 2.0 | 2.6 | 7.1 | 24.2 | 74.4 |
+| `bit_crc32` | 7.6 | 7.5 | 14.7 | 50.1 | 308.7 |
+| `trees` | 8.1 | 18.2 | 69.3 | 187.3 | 175.7 |
+| `map_ops` | 39.2 | 46.9 | 24.5 | 97.9 | 155.2 |
+| **Mean, Native = 1** | 1x | 1.3x as long | 3.4x as long | 14x as long | 32x as long |
+
+Against C, two programs make most of the difference: `list_ops` sorts, where C's `qsort` calls a function for
+each comparison, and `trees` asks for memory all the time. Without these two, C takes 1.1 times as long.
+
+**Size and compile time**, on the same machine:
+
+| | |
+|---|---|
+| "Hello, world!" | 6.3 KB on x86-64, 6.8 KB on ARM64 (Blood 82.6 KB, C 14.5 KB) |
+| Compile a "hello" or `fib` | 0.008 s |
+| Compile a program of `apps/` | 0.08 to 0.18 s |
+| The compiler compiles itself | 3 s, against 20 s when it runs on the VM |
+
+Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed. How compiling gets faster is in
+the [plan](PLAN.md#gec-from-source-to-program-in-no-time).
