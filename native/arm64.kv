@@ -918,6 +918,11 @@ when plan_copy(v):
     W.lose[v] = [0, 1, 2]
 end
 
+when plan_fresh(v):
+    USES[v] = plan_args(ARG[v], 0)
+    W.lose[v] = [0, 1]
+end
+
 when plan_stackcall(v):
     W.calls[v] = true
     u = []
@@ -954,7 +959,7 @@ PLAN = {
     sload: plan_none, sstore: plan_plain, check: plan_check,
     call: plan_call, calli: plan_call, syscall: plan_syscall,
     trypush: plan_none, trypop: plan_none, savedsp: plan_none, stackcall: plan_stackcall, retslot: plan_none,
-    keep: plan_plain
+    keep: plan_plain, fresh: plan_fresh
 }
 
 when plan():
@@ -1557,6 +1562,21 @@ when emit_copy(v):
     call_code(-1)
 end
 
+# The code between two addresses was just written: out of the data cache and into the
+# instruction cache, in steps of the size that ctr_el0 gives for each.
+#   mrs x16, ctr_el0; ubfx x16, x16, 16, 4; mov x17, 4; lsl x16, x17, x16; mov x17, x0;
+#   dc cvau, x17; add x17, x17, x16; cmp x17, x1; b.lo -3; dsb ish;
+#   mrs x16, ctr_el0; and x16, x16, 15; mov x17, 4; lsl x16, x17, x16;
+#   ic ivau, x0; add x0, x0, x16; cmp x0, x1; b.lo -3; dsb ish; isb
+FRESH = [3577413680, 3545255440, 3531604113, 2597331504, 2852127729, 3574299441, 2333082161, 3942711871,
+    1426063267, 3573758879, 3577413680, 2453671440, 3531604113, 2597331504, 3574297888, 2333081600,
+    3942711327, 1426063267, 3573758879, 3573759967]
+
+when emit_fresh(v):
+    emit_args(ARG[v], 0, [], [])
+    for each x in FRESH: buf.add(x) end
+end
+
 when emit_trypush(v):
     # {previous, sp, handler, depth}, then make it the newest.
     rec = 64 + try_base + 4 * try_used
@@ -1644,7 +1664,7 @@ EMIT = {
     sload: emit_sload, sstore: emit_sstore, check: emit_check,
     call: emit_call, calli: emit_call, syscall: emit_syscall,
     trypush: emit_trypush, trypop: emit_trypop, savedsp: emit_savedsp, stackcall: emit_stackcall, retslot: emit_retslot,
-    keep: emit_nothing
+    keep: emit_nothing, fresh: emit_fresh
 }
 
 # --- blocks ---

@@ -1042,7 +1042,7 @@ PLAN = {
     sload: plan_none, sstore: plan_write, check: plan_check,
     call: plan_call, calli: plan_call, syscall: plan_syscall,
     trypush: plan_write, trypop: plan_write, savedsp: plan_write, stackcall: plan_stackcall, retslot: plan_none,
-    keep: plan_plain
+    keep: plan_plain, fresh: plan_plain
 }
 
 when plan():
@@ -2141,7 +2141,7 @@ EMIT = {
     sload: emit_sload, sstore: emit_sstore, check: emit_check,
     call: emit_call, calli: emit_call, syscall: emit_syscall,
     trypush: emit_trypush, trypop: emit_trypop, savedsp: emit_savedsp, stackcall: emit_stackcall, retslot: emit_retslot,
-    keep: emit_nothing
+    keep: emit_nothing, fresh: emit_nothing
 }
 
 # --- blocks ---

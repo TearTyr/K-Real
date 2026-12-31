@@ -548,6 +548,26 @@ when test_build():
     works("from below", kravo(folder("build/sub"), ["build", "../main.kv"]))
     equal("it runs too", run_in(d, "./main", []).output, "9\n")
 
+    # A packed program does the same, with its arguments, permissions and errors.
+    fs.write(d + "/pack.kv", "use sys\nuse sys.fs\nuse json\nwhen f(n): return 10 / n end\nprint sys.args()\nprint fs.exists(\"pack.kv\")\nprint json.parse(\"[1, 2.5, \\\"x\\\"]\")\nprint f(num(sys.args()[0]))\n")
+    works("the usual size", kravo(d, ["build", "pack.kv", "--allow-fs", "-o", "large"]))
+    works("--small", kravo(d, ["build", "pack.kv", "--allow-fs", "--small", "-o", "small"]))
+    large = fs.size(d + "/large")
+    check("is under two thirds", 3 * fs.size(d + "/small") < 2 * large, "{fs.size(d + "/small")} of {large}")
+    for each word in ["4", "0"]:
+        r = run_in(d, "./small", [word, "b c"])
+        want = run_in(d, "./large", [word, "b c"])
+        equal("packed: {word}", [r.code, r.output, r.error], [want.code, want.output, want.error])
+    end
+    bytes = fs.read_bytes(d + "/small")
+    for each i in range(200): bytes[len(bytes) - 900 + i] = 85 end
+    fs.write_bytes(d + "/damaged", bytes)
+    fs.make_runnable(d + "/damaged")
+    r = run_in(d, "./damaged", ["4"])
+    check("a damaged one says so", r.code == 1 and r.error == "This program file is damaged\n", "{r}")
+    works("--small for the other machine", kravo(d, ["build", "main.kv", "--small", "--target", "arm64", "-o", "arm"]))
+    fails("--small for a .gec file", kravo(d, ["build", "--small", "--target", "gec", "main.kv"]), "'--small' is for executables")
+
     fs.write(d + "/again.kv", "use sys\nsys.read_line()\n")
     works("a program", kravo(d, ["build", "again.kv"]))
     r = run_in(d, "sh", ["-c", "sleep 5 | ./again & sleep 0.2; \"$0\" build again.kv; kill $!", kravo_path])

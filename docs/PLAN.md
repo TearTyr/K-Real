@@ -315,7 +315,7 @@ What stands in the way of large programs, apart from speed:
 | Nothing changed | hashes every file | 10 ms, and 1 s for 1 GB |
 | "Hello", from nothing | 1.8 ms | 5 ms |
 | 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
-| The `kravo` file | 4.6 MB | under 1 MB |
+| The `kravo` file | 4.7 MB, 0.7 MB with `--small` | under 1 MB |
 
 Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
 
@@ -424,7 +424,9 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 - Half of the data in our programs is zero bytes: line tables and text take 8 bytes where 1 or 2 are enough. Fix that first; it needs no unpacking at start.
 - Merge copies of functions that turned out equal.
-- `kravo build --small` packs the file and unpacks it at start. Measured with ordinary compressors: `kravo` goes from 2,545 KB to 783 KB (zlib) or 554 KB (LZMA), `apps/todo.kv` from 156 KB to 54 or 44 KB. Check first whether Android lets a program unpack its own code.
+- `kravo build --small` *(done 31 December 2026)* packs the file and unpacks it into memory at start, with a format of our own ([`NATIVE.md`](NATIVE.md#small-files)). On x86-64 `kravo` goes from 4,713 KB to 723 KB, where LZMA with its x86 filter gives 874 KB and zstd 1,155 KB; `apps/todo.kv` goes from 135 KB to 40 KB. On ARM64 it is 658 KB and 37 KB. A start takes 48 ms instead of 1 ms for `kravo`, 3 ms for `apps/todo.kv`.
+- **Open:** whether Android lets a program run code that it unpacked. Only a phone can tell. Where it is not allowed, the program says so and to build without `--small`.
+- Found on the way: many lists inside the compiler have elements of no known type, which costs time. The packer became several times as fast when its main list got one.
 
 **Done when** `kravo` is under 1 MB and "hello" under 5 KB.
 

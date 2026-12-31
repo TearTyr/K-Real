@@ -58,6 +58,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `native/opt.kv` | The optimizer |
 | `native/regalloc.kv`, `x64.kv`, `arm64.kv` | Registers, and the machine code of the two processors |
 | `native/elf.kv` | Writes the executable |
+| `native/pack.kv` | `--small`: packs the program, for `rt/unpack.kv` to unpack at start |
 | `native/rtsig.kv` | The list of runtime functions that programs may call |
 | `native/rawlower.kv` | Compiles the runtime |
 | `native/interp.kv` | Runs the IR with simulated memory, for tests |
@@ -76,6 +77,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `math.kv`, `mathtab.kv` | Powers, logarithms, sine and the like |
 | `path.kv`, `sys.kv` | `use path`; random numbers, clocks, input, files |
 | `proc.kv` | Other programs, and the internal module `kit` |
+| `unpack.kv` | The start of a program built with `--small` |
 | `tests.kv` | What only a program under test has: catching its exit, and the stand-ins of `provide` |
 
 `vm/`, the small VM, written in Kravo. `repl`, `run --fuel`, `.gec` files and `test --mutate` use it:

@@ -1,0 +1,787 @@
+# Small files (`--small`): the finished program, packed, in a program that unpacks it into
+# memory and calls it (native/rt/unpack.kv). docs/NATIVE.md, "Small files", has the format.
+#
+#   small(image, arch, table)   the bytes of the file; `table` is the ready-made runtime
+#   pack(bytes, arch)           32-bit words that rt_unpack reads
+#
+# Matches with earlier bytes as in LZ77, and a range coder whose every decision learns
+# from the ones before. Which matches to take is found by the shortest path: the price of
+# each way to go on is what the coder would need for it at this moment.
+
+use bit
+use "./elf.kv"
+use "./ir.kv"
+use "./ready.kv"
+
+# Places in the model, as in native/rt/unpack.kv.
+const KINDS = 384
+const LENGTHS = 480
+const LONG = 608
+const SLOTS = 1120
+const NEAR = 1376
+const LOW = 1696
+const LITERALS = 1712
+
+const EVEN = 2147516416
+const FAST = 268369920
+const SLOW = 1023
+const UP = 268305406
+const HALF = 65535
+const U32 = 4294967295
+const REFILL = 268435456
+const END_MARK = 27499
+
+const LONGEST = 272          # of a match
+const WINDOW = 4096          # bytes whose path is looked for at once
+const DEPTH = 48             # steps in the tree of earlier places
+const FAR = 1152921504606846976
+
+when filled(n, x):
+    out = []
+    while len(out) < n: out.add(x) end
+    return out
+end
+
+# What one decision costs in 1/64 bits, for the probability that it goes that way in 4096.
+when prices():
+    out = [768]
+    i = 1
+    while i <= 4096:
+        w = i
+        bits = 0
+        k = 0
+        while k < 6:
+            w = w * w
+            bits *= 2
+            while w >= 65536:
+                w = bit.shr(w, 1)
+                bits += 1
+            end
+            k += 1
+        end
+        out.add(12 * 64 - bits)
+        i += 1
+    end
+    return out
+end
+
+model Packer:
+    model_               # the predictions
+    cost
+    out
+    low = 0
+    range_ = 134217728
+
+    # The top 32 bits of `low` are settled, but for a carry that may still come.
+    when room():
+        low = self.low
+        out = self.out
+        if low >= FAR:
+            low -= FAR
+            k = len(out) - 1
+            while out[k] == U32:
+                out[k] = 0
+                k -= 1
+            end
+            out[k] = out[k] + 1
+        end
+        out.add(bit.shr(low, 28))
+        self.low = bit.shl(bit.band(low, REFILL - 1), 32)
+        self.range_ = bit.shl(self.range_, 32)
+    end
+
+    when put(at, one):
+        if self.range_ < REFILL: self.room() end
+        range_ = self.range_
+        w = self.model_[at]
+        part = bit.shr(range_, 17) * (bit.shr(w, 16) + bit.band(w, HALF))
+        w -= bit.band(bit.shr(w, 4), FAST) + bit.band(bit.shr(w, 6), SLOW)
+        if one:
+            self.low = self.low + part
+            self.range_ = range_ - part
+        else:
+            self.range_ = part
+            w += UP
+        end
+        self.model_[at] = w
+    end
+
+    when put_bits(at, n, x):
+        m = 1
+        while n > 0:
+            n -= 1
+            one = bit.band(bit.shr(x, n), 1)
+            self.put(at + m, one == 1)
+            m = 2 * m + 1 - one
+        end
+    end
+
+    when put_plain(n, x):
+        if self.range_ < REFILL: self.room() end
+        self.range_ = bit.shr(self.range_, n)
+        self.low = self.low + x * self.range_
+    end
+
+    when put_distance(x, n):
+        k = n - 2
+        if k > 3: k = 3 end
+        slot = slot_of(x)
+        self.put_bits(SLOTS + 64 * k, 6, slot)
+        if slot < 4: return none end
+        k = bit.shr(slot, 1) - 1
+        x = bit.band(x, bit.shl(1, k) - 1)
+        if k > 5:
+            self.put_plain(k - 4, bit.shr(x, 4))
+            self.put_bits(LOW, 4, bit.band(x, 15))
+        else:
+            self.put_bits(NEAR - 128 + 32 * slot, k, x)
+        end
+    end
+
+    when finish():
+        # The rest of `low`; what follows in the file does not matter.
+        self.room()
+        self.room()
+        self.room()
+        # `low` has 60 bits, so the decoder holds 28 bits more than it reads at once. Its
+        # first word is these 28, and each word after them stands across two of ours.
+        out = []
+        i = 1
+        while i < len(self.out):
+            out.add(bit.bor(bit.band(bit.shl(self.out[i - 1], 28), U32), bit.shr(self.out[i], 4)))
+            i += 1
+        end
+        return out
+    end
+end
+
+when slot_of(x):
+    if x < 4: return x end
+    h = 63 - clz(x)
+    return 2 * h + bit.band(bit.shr(x, h - 1), 1)
+end
+
+when clz(x):
+    n = 63
+    if x >= 65536:
+        n -= 16
+        x = bit.shr(x, 16)
+    end
+    if x >= 256:
+        n -= 8
+        x = bit.shr(x, 8)
+    end
+    if x >= 16:
+        n -= 4
+        x = bit.shr(x, 4)
+    end
+    if x >= 4:
+        n -= 2
+        x = bit.shr(x, 2)
+    end
+    if x >= 2: n -= 1 end
+    return n
+end
+
+# What a tree of n decisions costs for x.
+when price(cost, model_, at, n, x):
+    sum = 0
+    m = 1
+    while n > 0:
+        n -= 1
+        w = model_[at + m]
+        p = bit.shr(bit.band(w, HALF) + bit.shr(w, 16), 5)
+        one = bit.band(bit.shr(x, n), 1)
+        if one == 1: p = 4096 - p end
+        sum += cost[p]
+        m = 2 * m + 1 - one
+    end
+    return sum
+end
+
+# What each x costs in a tree of n decisions: `out` from `to` on. `sums` is room to work.
+when price_all(cost, model_, at, n, sums, out, to):
+    top = bit.shl(1, n)
+    sums[1] = 0
+    m = 1
+    while m < top:
+        w = model_[at + m]
+        p = bit.shr(bit.band(w, HALF) + bit.shr(w, 16), 5)
+        sums[2 * m + 1] = sums[m] + cost[p]
+        sums[2 * m] = sums[m] + cost[4096 - p]
+        m += 1
+    end
+    m = 0
+    while m < top:
+        out[to + m] = sums[2 * top - 1 - m]
+        m += 1
+    end
+end
+
+when after_literal(state):
+    if state < 4: return 0 end
+    if state < 10: return state - 3 end
+    return state - 6
+end
+
+# The state after a match: kind 0 is a new distance, 5 one byte, the others an old distance.
+when after_match(state, kind):
+    k = 8
+    if kind == 0: k = 7 end
+    if kind == 5: k = 9 end
+    if state < 7: return k end
+    if kind == 0: return 10 end
+    return 11
+end
+
+when pack(s, arch):
+    n = len(s)
+    arm = 0
+    if arch == "arm64": arm = 1 end
+    model_ = filled(LITERALS + 6144 * (1 + 3 * arm), EVEN)
+    cost = prices()
+    w = Packer(model_, cost, [])
+
+    # Earlier places: the last one with these 2 bytes, and for 3 bytes a tree in which the
+    # places are sorted by what follows them, the newest on top.
+    pairs = filled(65536, -1)
+    roots = filled(65536, -1)
+    sons = filled(2 * n, -1)
+
+    # The path. best: the price of getting to a place, the rest: the step that leads there.
+    best = filled(WINDOW + LONGEST + 1, FAR)
+    best[0] = 0
+    from = filled(WINDOW + LONGEST + 1, 0)
+    kinds = filled(WINDOW + LONGEST + 1, 0)       # -1 is a literal
+    far = filled(WINDOW + LONGEST + 1, 0)
+    states = filled(WINDOW + LONGEST + 1, 0)
+    r0 = filled(WINDOW + LONGEST + 1, 1)
+    r1 = filled(WINDOW + LONGEST + 1, 1)
+    r2 = filled(WINDOW + LONGEST + 1, 1)
+    r3 = filled(WINDOW + LONGEST + 1, 1)
+    # Prices that hold for a while: of lengths, for new and old distances in each
+    # of 4 places of an instruction, and of the first part of a distance.
+    long_price = filled(8 * (LONGEST + 1), 0)
+    slot_price = filled(256, 0)
+    near_price = filled(128, 0)
+    low_price = filled(16, 0)
+    kind_price = filled(12 * 8, 0)
+    sums = filled(512, 0)
+    fresh = 0         # where they are made again
+    found_n = filled(LONGEST + 1, 0)
+    found_x = filled(LONGEST + 1, 0)
+
+    start = 0
+    state = 0
+    d0 = 1
+    d1 = 1
+    d2 = 1
+    d3 = 1
+    while start < n:
+        if start >= fresh:
+            fresh = start + 1024
+            i = 0
+            while i < 8:
+                if arm == 1 or bit.band(i, 3) == 0:
+                    x = i * (LONGEST + 1) + 2
+                    price_all(cost, model_, LENGTHS + 16 * i, 4, sums, long_price, x)
+                    more = long_price[x + 15]
+                    price_all(cost, model_, LONG + 256 * bit.shr(i, 2), 8, sums, long_price, x + 15)
+                    k = 15
+                    while k <= LONGEST - 2:
+                        long_price[x + k] = long_price[x + k] + more
+                        k += 1
+                    end
+                end
+                i += 1
+            end
+            i = 0
+            while i < 4:
+                price_all(cost, model_, SLOTS + 64 * i, 6, sums, slot_price, 64 * i)
+                k = 14
+                while k < 64:
+                    slot_price[64 * i + k] = slot_price[64 * i + k] + 64 * (bit.shr(k, 1) - 5)
+                    k += 1
+                end
+                i += 1
+            end
+            i = 4
+            while i < 14:
+                k = bit.shr(i, 1) - 1
+                price_all(cost, model_, NEAR - 128 + 32 * i, k, sums, near_price, bit.shl(2 + bit.band(i, 1), k))
+                i += 1
+            end
+            price_all(cost, model_, LOW, 4, sums, low_price, 0)
+            i = 0
+            while i < 12:
+                price_all(cost, model_, KINDS + 8 * i, 3, sums, kind_price, 8 * i)
+                i += 1
+            end
+        end
+
+        size = n - start
+        if size > WINDOW: size = WINDOW end
+        states[0] = state
+        r0[0] = d0
+        r1[0] = d1
+        r2[0] = d2
+        r3[0] = d3
+        reach = 0
+        stop = size
+        i = 0
+        while i < size:
+            at = start + i
+            if i > 0:
+                k = from[i]
+                kind = kinds[i]
+                state = states[k]
+                d0 = r0[k]
+                d1 = r1[k]
+                d2 = r2[k]
+                d3 = r3[k]
+                if kind < 0:
+                    state = after_literal(state)
+                else:
+                    state = after_match(state, kind)
+                    if kind < 4:
+                        if kind == 0 or kind == 3: d3 = d2 end
+                        if kind != 1: d2 = d1 end
+                        d1 = d0
+                        d0 = far[i]
+                    end
+                end
+                states[i] = state
+                r0[i] = d0
+                r1[i] = d1
+                r2[i] = d2
+                r3[i] = d3
+            end
+            here = s[at]
+            most = n - at
+            if most > LONGEST: most = LONGEST end
+
+            # Longer and longer matches, each at the shortest distance that has it.
+            found = 0
+            longest = 1
+            if most > 2:
+                x = here + 256 * s[at + 1]
+                k = pairs[x]
+                pairs[x] = at
+                if k >= 0:
+                    m = 2
+                    while m < most and s[k + m] == s[at + m]: m += 1 end
+                    longest = m
+                    found_n[0] = m
+                    found_x[0] = at - k
+                    found = 1
+                end
+                x = bit.band(bit.shr((x + 65536 * s[at + 2]) * 2654435761, 12), 65535)
+                k = roots[x]
+                roots[x] = at
+                left = 2 * at
+                right = left + 1
+                same_left = 0
+                same_right = 0
+                tries = DEPTH
+                while k >= 0 and tries > 0:
+                    tries -= 1
+                    m = same_left
+                    if same_right < m: m = same_right end
+                    while m < most and s[k + m] == s[at + m]: m += 1 end
+                    if m > longest:
+                        longest = m
+                        found_n[found] = m
+                        found_x[found] = at - k
+                        found += 1
+                    end
+                    if m == most: break end
+                    if s[k + m] < s[at + m]:
+                        sons[left] = k
+                        left = 2 * k + 1
+                        k = sons[left]
+                        same_left = m
+                    else:
+                        sons[right] = k
+                        right = 2 * k
+                        k = sons[right]
+                        same_right = m
+                    end
+                end
+                if k >= 0 and tries > 0:
+                    sons[left] = sons[2 * k]
+                    sons[right] = sons[2 * k + 1]
+                else:
+                    sons[left] = -1
+                    sons[right] = -1
+                end
+            end
+
+            base = best[i]
+            place = arm * bit.band(at, 3)
+            previous = 0
+            if at > 0: previous = s[at - 1] end
+            around = bit.shr(previous, 5) + 8 * place
+            x = model_[32 * state + around]
+            p = bit.shr(bit.band(x, HALF) + bit.shr(x, 16), 5)
+            # a literal
+            sum = base + cost[p]
+            x = LITERALS + 768 * around
+            if state < 7:
+                sum += price(cost, model_, x, 8, here)
+            else:
+                old = s[at - d0]
+                off = 256
+                m = 1
+                k = 7
+                while k >= 0:
+                    old += old
+                    same = bit.band(old, off)
+                    y = model_[x + off + same + m]
+                    y = bit.shr(bit.band(y, HALF) + bit.shr(y, 16), 5)
+                    m += m
+                    if bit.band(bit.shr(here, k), 1) == 1:
+                        y = 4096 - y
+                        off = same
+                    else:
+                        m += 1
+                        off -= same
+                    end
+                    sum += cost[y]
+                    k -= 1
+                end
+            end
+            if sum < best[i + 1]:
+                best[i + 1] = sum
+                from[i + 1] = i
+                kinds[i + 1] = -1
+            end
+            base += cost[4096 - p]
+            # an old distance
+            k = 1
+            while k < 5:
+                # 1, 2, 3 are the ones before the last, 4 is the last
+                y = d0
+                if k == 1:
+                    y = d1
+                elseif k == 2:
+                    y = d2
+                elseif k == 3:
+                    y = d3
+                end
+                if y <= at:
+                    m = 0
+                    while m < most and s[at - y + m] == s[at + m]: m += 1 end
+                    if k == 4 and m > 0:
+                        sum = base + kind_price[8 * state + 5]
+                        if sum < best[i + 1]:
+                            best[i + 1] = sum
+                            from[i + 1] = i
+                            kinds[i + 1] = 5
+                            far[i + 1] = y
+                        end
+                    end
+                    if m > longest: longest = m end
+                    x = (4 + place) * (LONGEST + 1)
+                    sum = base + kind_price[8 * state + k]
+                    while m > 1:
+                        if sum + long_price[x + m] < best[i + m]:
+                            best[i + m] = sum + long_price[x + m]
+                            from[i + m] = i
+                            kinds[i + m] = k
+                            far[i + m] = y
+                        end
+                        m -= 1
+                    end
+                end
+                k += 1
+            end
+            # a new one
+            base += kind_price[8 * state]
+            m = 2
+            k = 0
+            x = place * (LONGEST + 1)
+            while k < found:
+                y = found_x[k] - 1
+                slot = slot_of(y)
+                more = 0
+                if slot > 13:
+                    more = low_price[bit.band(y, 15)]
+                elseif slot > 3:
+                    more = near_price[y]
+                end
+                more += base
+                while m <= found_n[k]:
+                    z = 192
+                    if m < 5: z = 64 * (m - 2) end
+                    sum = more + slot_price[z + slot] + long_price[x + m]
+                    if sum < best[i + m]:
+                        best[i + m] = sum
+                        from[i + m] = i
+                        kinds[i + m] = 0
+                        far[i + m] = y + 1
+                    end
+                    m += 1
+                end
+                k += 1
+            end
+            if longest < 2: longest = 1 end
+            if i + longest > reach: reach = i + longest end
+            i += 1
+            # Nothing crosses this place, so the path goes through it.
+            if reach <= i and i >= 64:
+                stop = i
+                break
+            end
+        end
+        k = 1
+        while k <= reach:
+            best[k] = FAR
+            k += 1
+        end
+        k = stop
+
+        # The path backward, then forward into the coder.
+        steps_ = []
+        while k > 0:
+            steps_.add(k)
+            k = from[k]
+        end
+        state = states[0]
+        d0 = r0[0]
+        d1 = r1[0]
+        d2 = r2[0]
+        d3 = r3[0]
+        at = start
+        i = len(steps_)
+        while i > 0:
+            i -= 1
+            k = steps_[i]
+            m = start + k - at
+            kind = kinds[k]
+            place = arm * bit.band(at, 3)
+            previous = 0
+            if at > 0: previous = s[at - 1] end
+            around = bit.shr(previous, 5) + 8 * place
+            w.put(32 * state + around, kind >= 0)
+            if kind < 0:
+                here = s[at]
+                x = LITERALS + 768 * around
+                if state < 7:
+                    w.put_bits(x, 8, here)
+                else:
+                    old = s[at - d0]
+                    off = 256
+                    y = 1
+                    k = 7
+                    while k >= 0:
+                        old += old
+                        same = bit.band(old, off)
+                        one = bit.band(bit.shr(here, k), 1)
+                        w.put(x + off + same + y, one == 1)
+                        y += y + 1 - one
+                        if one == 1: off = same else: off -= same end
+                        k -= 1
+                    end
+                end
+                state = after_literal(state)
+            else:
+                w.put_bits(KINDS + 8 * state, 3, kind)
+                if kind < 5:
+                    again = 0
+                    if kind > 0: again = 1 end
+                    if m < 17:
+                        w.put_bits(LENGTHS + 64 * again + 16 * place, 4, m - 2)
+                    else:
+                        w.put_bits(LENGTHS + 64 * again + 16 * place, 4, 15)
+                        w.put_bits(LONG + 256 * again, 8, m - 17)
+                    end
+                    if kind == 0: w.put_distance(far[k] - 1, m) end
+                    if kind < 4:
+                        if kind == 0 or kind == 3: d3 = d2 end
+                        if kind != 1: d2 = d1 end
+                        d1 = d0
+                        d0 = far[k]
+                    end
+                end
+                state = after_match(state, kind)
+            end
+            at += m
+        end
+        start = at
+    end
+    w.put_plain(16, END_MARK)
+    w.put_plain(16, END_MARK)
+    return w.finish()
+end
+
+# --- the program ---
+
+when word_at(s, i):
+    return s[i] + 256 * s[i + 1] + 65536 * s[i + 2] + 16777216 * s[i + 3]
+end
+
+when set_word(s, i, x):
+    k = 0
+    while k < 4:
+        s[i + k] = bit.band(x, 255)
+        x = bit.shr(x, 8)
+        k += 1
+    end
+end
+
+# The other direction of rt_unpack_code: addresses in the code count from the start of the
+# program, whatever place uses them. Gives the places after the calls.
+when settle(s, at, stop, total, arch):
+    calls = []
+    if arch == "arm64":
+        while at < stop:
+            x = word_at(s, at)
+            if bit.shr(x, 26) == 37:
+                set_word(s, at, 2483027968 + bit.band(x + bit.shr(at, 2), 67108863))
+                calls.add(at + 4)
+            elseif bit.band(x, 2667577344) == 2415919104:
+                n = bit.band(bit.shr(x, 29), 3) + 4 * bit.band(bit.shr(x, 5), 524287) + bit.shr(at, 12)
+                set_word(s, at, bit.band(x, 2667577375) + bit.shl(bit.band(n, 3), 29) + 32 * bit.band(bit.shr(n, 2), 524287))
+            end
+            at += 4
+        end
+        return calls
+    end
+    stop -= 6
+    while at < stop:
+        n = 0
+        if s[at] == 232: n = 1 end
+        if s[at] == 141 and bit.band(s[at + 1], 199) == 5: n = 2 end
+        if n == 0:
+            at += 1
+            continue
+        end
+        at += n
+        x = word_at(s, at)
+        if x >= 2147483648: x -= 4294967296 end
+        next = at + 4
+        if x >= 0 - next and x < total - next:
+            set_word(s, at, x + next)
+        elseif x >= total - next and x < total:
+            set_word(s, at, x - total)
+        end
+        if n == 1: calls.add(next) end
+        at = next
+    end
+    return calls
+end
+
+# Whole numbers from 0 on: 7 bits in a byte, the lowest first; 128 more: another follows.
+when add_number(out, x):
+    while x > 127:
+        out.add(128 + bit.band(x, 127))
+        x = bit.shr(x, 7)
+    end
+    out.add(x)
+end
+
+# The frame table as bytes, which rt_unpack_table reads. Its places are after calls, so
+# they are counted: one byte says how many calls further the next one is, or 0 and the
+# place follows. Then the line, as the step from the line before plus 128, or 0 and the
+# step to another function (twice its size, 1 more when it goes back), the words of its
+# frame and the line follow.
+when table_bytes(s, positions, owners, n, code_at, calls):
+    out = []
+    next = 0
+    size = 0
+    owner = 0
+    line = 0
+    i = 0
+    while i < n:
+        x = word_at(s, positions + 4 * i) + code_at
+        k = next
+        while k < len(calls) and calls[k] < x: k += 1 end
+        if k < len(calls) and calls[k] == x and k - next < 255:
+            out.add(k - next + 1)
+            next = k + 1
+        else:
+            out.add(0)
+            add_number(out, x)
+            while next < len(calls) and calls[next] <= x: next += 1 end
+        end
+        low = word_at(s, owners + 8 * i)
+        high = word_at(s, owners + 8 * i + 4)
+        new_size = bit.band(low, 1048575)
+        new_owner = bit.bor(bit.shr(low, 20), bit.shl(bit.band(high, 255), 12))
+        new_line = bit.shr(high, 8)
+        step = new_line - line + 128
+        if new_size == size and new_owner == owner and step > 0 and step < 256:
+            out.add(step)
+        else:
+            assert bit.band(new_size, 7) == 0, "a frame of {new_size} bytes"
+            out.add(0)
+            if new_owner >= owner: add_number(out, 2 * (new_owner - owner)) else: add_number(out, 2 * (owner - new_owner) + 1) end
+            add_number(out, bit.shr(new_size, 3))
+            add_number(out, new_line)
+        end
+        size = new_size
+        owner = new_owner
+        line = new_line
+        i += 1
+    end
+    return out
+end
+
+# n rising numbers become their steps.
+when steps(s, at, n):
+    last = 0
+    while n > 0:
+        x = word_at(s, at)
+        set_word(s, at, x - last)
+        last = x
+        at += 4
+        n -= 1
+    end
+end
+
+when small(image, arch, table):
+    # A list of its own: `bit.band` tells the compiler that everything in it is a whole
+    # number, and `pack` runs many times faster than on a list that may hold anything.
+    s = []
+    for each x in image.bytes: s.add(bit.band(x, 255)) end
+    i = 0
+    while i < image.code_at:
+        s[i] = 0
+        i += 1
+    end
+    calls = settle(s, image.code_at, image.code_end, bit.band(image.total, -1), arch)
+    steps(s, image.relocs_at, bit.band(image.relocs, -1))
+    # In memory: room for the list of calls, the frame table as bytes, up to a multiple of
+    # 64 KB; then the program, with zeros where the table goes.
+    flat = table_bytes(s, image.frames_at, image.owners_at, bit.band(image.frames, -1), image.code_at, calls)
+    room = 4 * (len(calls) + 2)
+    while bit.band(room + len(flat), 65535) != 0: flat.add(0) end
+    lead = room + len(flat)
+    i = image.frames_at
+    while i < image.owners_at + 8 * image.frames:
+        s[i] = 0
+        i += 1
+    end
+    for each x in s: flat.add(x) end
+    packed = pack(flat, arch)
+    words = [0, len(flat), image.total, image.code_at, image.code_end, image.relocs_at, image.relocs,
+        image.data_at, image.frames_at, image.owners_at, image.frames, image.start, room, lead]
+    if len(packed) % 2 == 1: packed.add(0) end
+    i = 0
+    while i < len(packed):
+        words.add(bit.bor(packed[i], bit.shl(packed[i + 1], 32)))
+        i += 2
+    end
+    words[0] = len(words) - 14
+    m = ir.new_module()
+    m.arch = arch
+    f = ir.declare(m, "start", ["i"], "-")
+    b = ir.new_block(f)
+    args = ir.add_param(f, b, "i")
+    p = ir.emit(f, b, "daddr", [], ir.add_data(m, words))
+    m.entry = f.index
+    ready.add_functions(table, m, ["rt_unpack_start"])
+    ir.emit(f, b, "call", [args, p], m.func_index["rt_unpack_start"], "-")
+    f.blocks[b].term = "dead"
+    return elf.write(m, arch)
+end

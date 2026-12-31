@@ -59,6 +59,48 @@ every test program.
 A compiler makes this code with the back end it runs with. So after a change to `native/`
 one round is not enough: `scripts/build.sh` does it right.
 
+### Small files
+
+`--small` packs the finished program (`native/pack.kv`) into a small program of its own that
+holds only the unpacker (`native/rt/unpack.kv`). At start that one asks for memory, unpacks
+the program into it, makes the code runnable and no longer writable, and calls it. There is
+no second file and no second process. When the result would not be smaller, as for "hello",
+the file is the usual one.
+
+Before packing, the program is written so that equal things look equal:
+
+- Calls and the addresses in `lea` (`bl` and `adrp` on ARM64) hold the target, not the
+  distance to it, so a call of the same function has the same bytes everywhere.
+- The list of places that hold addresses becomes the steps between them.
+- The frame table becomes bytes. A place in it follows a call, so one byte says how many
+  calls further it is, and one byte how many lines. `table_bytes` has the details.
+
+The packing itself is our own mixture of known ideas: matches with earlier bytes at any
+distance, up to 272 bytes long; the last four distances, which cost almost nothing to use
+again; and a binary range coder, where each decision has a probability that learns.
+
+- A probability is the mean of two estimates, one that learns fast and one that learns
+  slowly. Both are in one register and change with a few instructions and no jump.
+- What was guessed for a byte depends on the byte before it and on the byte at the last
+  distance; on ARM64 also on its place in the instruction, since those have 4 bytes.
+- The packer looks for the cheapest path over 4,096 bytes at a time, with the prices that
+  the coder has at that moment.
+- 32 bits that must come out right stand at the end. A damaged file ends with "This program
+  file is damaged", or does the same as before if the damage does not matter.
+
+`kravo` itself, 4,713,400 bytes on x86-64, packed by:
+
+| | Bytes |
+|---|---:|
+| LZ4, best level | 1,838,028 |
+| zstd, level 19 | 1,155,171 |
+| LZMA (`xz -9e`) | 1,057,048 |
+| LZMA with its filter for x86 code | 874,304 |
+| `--small`, with the unpacker | 723,240 |
+
+It costs time at each start: about 48 ms for `kravo` and 3 ms for `apps/todo.kv`, instead of
+1 ms or less. That is why it is a choice.
+
 ## IR rules
 
 - Two kinds of values: `i` (64-bit word: int, bool, pointer) and `f` (64-bit float).

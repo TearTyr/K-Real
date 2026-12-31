@@ -59,7 +59,26 @@ when sizes(m, arch):
     return out.join("")
 end
 
-when write(m, arch):
+when write(m, arch): return image(m, arch, false).bytes end
+
+# What `--small` must know of a file (native/pack.kv). Places count from the start of the
+# program in memory.
+model Image:
+    bytes
+    code_at
+    code_end
+    relocs_at        # the list of places in the data that hold addresses
+    relocs
+    data_at
+    frames_at        # the frame table: where its places end, and whose they are
+    owners_at
+    frames
+    total            # bytes in memory
+    start            # the first function
+end
+
+# With `flat`, each byte stands as far from the start as in memory.
+when image(m, arch, flat):
     assert arch == "x64" or arch == "arm64", "elf: unknown machine {arch}"
     arm = arch == "arm64"
     machine = 62
@@ -90,6 +109,7 @@ when write(m, arch):
         size += 8 * len(d.words)
     end
     data_offset = up(text_end, 16)
+    if flat: data_offset = up(text_end, ALIGN) end
     data_at = up(text_end, ALIGN) + bit.band(data_offset, ALIGN - 1)
     state_at = up(data_at + size, 64)
     if frames >= 0: words[1] = code_at - data_at - items[frames] end
@@ -139,5 +159,15 @@ when write(m, arch):
         end
         for each x in words: put(out, x, 8) end
     end
-    return out
+    if arm: start = arm64.start_of(c, m.entry) else: start = x64.start_of(c, m.entry) end
+    table = 0
+    places = 0
+    if frames >= 0:
+        table = data_at + items[frames] + 16
+        places = words_of(m.data[frames])
+    end
+    return Image(out, code_at, code_at + c.size, relocs_at, bit.shr(text_end - relocs_at, 2) - 1, data_at,
+        table, table + 8 * bit.shr(places + 1, 1), places, state_at + state, code_at + start)
 end
+
+when words_of(d): return d.words[0] end

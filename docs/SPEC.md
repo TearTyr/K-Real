@@ -355,6 +355,9 @@ entry = "src/app.kv"
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
 - `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
   another folder), which only you can read, and start that the next time if nothing changed.
+- `kravo build --small` makes a file of a third to a sixth of the size, which unpacks itself
+  into memory at each start. The program does the same. A start takes longer: about 3 ms for
+  a small program, 50 ms for one of 5 MB. A file that would not get smaller stays as it is.
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
   output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec`, its
   executable if `kravo` made it, and what `run` keeps, and nothing else.
