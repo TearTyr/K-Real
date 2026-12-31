@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Next: finish the [Bridge](#bridge-every-language-in-one-program) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
+> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Next: make building instant ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)), then finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0, which was written in Rust. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -123,7 +123,7 @@ bash scripts/build.sh                     # gets the released compiler, checks i
 ### 8. CI and releases without Cargo *(done 31 December 2026)*
 
 - `ci.yml`, `nightly.yml` and `release.yml` build from the seed and use neither Rust nor Python; only the test of `use py` starts a Python. The version comes from `kravo.toml`; one that ends in `-dev` is never released.
-- `kravo` has at most 5,500,000 bytes (5,373,936 now). The planned 3,500,000 was too low: the compiler with the bridge has 3 MB, the other commands brought 1.3 MB and the VM another 1 MB. Smaller machine code is part of [GEC](#the-goal-in-numbers), whose goal is under 1 MB. Lower the limit whenever the file shrinks.
+- `kravo` has at most 4,800,000 bytes (4,611,096 now, 5,373,936 when Rust went). The planned 3,500,000 was too low: the compiler with the bridge has 3 MB, the other commands brought 1.3 MB and the VM another 1 MB. Smaller machine code is part of [GEC](#the-goal-in-numbers), whose goal is under 1 MB. Lower the limit whenever the file shrinks.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
 
 ### 9. Remove Rust *(done 31 December 2026; the release is open)*
@@ -183,7 +183,7 @@ So Kravo is independent of Rust on Linux; the phone is still to be tried. Checke
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | B1 (of steps 0 and 7, the run on a phone is open) |
+| Current step | G3 (of steps 0 and 7, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -258,7 +258,6 @@ Found while the guides were brought up to date on 31 December 2026:
 
 - `native/infer.kv`: an unknown module gives "not supported by the native compiler" instead of "Unknown module".
 - An error in an imported file shows the right line number, but the text of that line from the main file.
-- `main` has no `scripts/build.sh` yet, so the first steps in the README need `dev` until `main` is updated.
 - `kravo check` finds a name that is used before it is set in `native/elf.kv`, `native/rt/mem.kv`, `proc.kv`, `sys.kv` and `native/unicode.kv`, and unused imports in `bridge/build.kv`, `native/rttest.kv`, `native/unicode.kv` and `native/tests/stages.kv`. Look at each, then let CI run `kravo check` on the repository.
 
 ## Spoken syntax
@@ -314,9 +313,9 @@ What stands in the way of large programs, apart from speed:
 |---|---:|---:|
 | Change one file and start again, a program of any size | everything again | **50 ms** on a PC, 150 ms on a phone |
 | Nothing changed | hashes every file | 10 ms, and 1 s for 1 GB |
-| "Hello", from nothing | 28 ms | 5 ms |
+| "Hello", from nothing | 1.8 ms | 5 ms |
 | 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
-| The `kravo` file | 5.4 MB | under 1 MB |
+| The `kravo` file | 4.6 MB | under 1 MB |
 
 Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
 
@@ -358,13 +357,13 @@ The name for how Kravo programs are run: neither JIT nor AOT. A piece is compile
 
 Ideas come from Android's runtime ([ART](https://source.android.com/docs/core/runtime/jit-compiler)), the copy-and-patch JIT of CPython ([PEP 836](https://peps.python.org/pep-0836/)) and Java's kept profiles and code ([JEP 515](https://openjdk.org/jeps/515), [JEP 516](https://openjdk.org/jeps/516)).
 
-Where the time goes now, in ms on x86-64:
+Where the time goes since G2, in ms on x86-64:
 
 | | read and check | types and lowering | runtime | optimize | machine code |
 |---|---:|---:|---:|---:|---:|
-| hello | | | 5.4 | 2.6 | 2.0 |
-| `apps/todo.kv` | 8.4 | 5.6 | 34.4 | 46.6 | 35 |
-| the compiler | 267 | 755 | 37 | 1,527 | 1,422 |
+| hello | | | 0.4 | | 0.2 |
+| `apps/todo.kv` | 9.8 | 5.5 | 1.5 | 17.6 | 11.9 |
+| the compiler | 267 | 755 | 2 | 1,527 | 1,422 |
 
 ## Steps
 
@@ -377,9 +376,12 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 - Of the 98 programs here, 93 come out byte for byte the same. Inference meets functions in another order now, so the other five and the compiler itself differ in size, by -2% to +13% (`apps/uidemo.kv`), and print the same. Merging equal copies is part of G8.
 - Tried and dropped: collecting memory less often. No clear gain, up to 60% more memory.
 
-### G2. The ready-made runtime
+### G2. The ready-made runtime *(done 31 December 2026)*
 
-- Compile the runtime once per compiler version and keep the result. Small functions stay available for inlining.
+- `native/ready.kv` compiles the runtime once, while the compiler itself is built, and a program gets the finished machine code ([NATIVE.md](NATIVE.md#the-ready-made-runtime)). Inside a compiler it takes 0.15 MB per machine, in place of the source.
+- `kravo build` of "hello": 1.8 ms instead of 10.5. `apps/todo.kv`: 57 ms instead of 164.
+- The same file, byte for byte, as with the runtime compiled from its source: checked for 170 programs on both machines when it was made, and by CI for every test program (`k2 --check`).
+- The table of return addresses has one place for neighbouring calls that say the same, not 16 bytes for each call. `kravo` went from 5.4 to 4.6 MB, "hello" from 6.6 to 5.8 KB. This was the largest item of G8.
 
 **Done when** "hello" takes at most 5 ms, and all programs print the same.
 
@@ -417,7 +419,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ### G8. Small files
 
-- Half of the data in our programs is zero bytes: line tables, frame tables and text take 8 bytes where 1 or 2 are enough. Fix that first; it needs no unpacking at start.
+- Half of the data in our programs is zero bytes: line tables and text take 8 bytes where 1 or 2 are enough. Fix that first; it needs no unpacking at start.
 - Merge copies of functions that turned out equal.
 - `kravo build --small` packs the file and unpacks it at start. Measured with ordinary compressors: `kravo` goes from 2,545 KB to 783 KB (zlib) or 554 KB (LZMA), `apps/todo.kv` from 156 KB to 54 or 44 KB. Check first whether Android lets a program unpack its own code.
 
@@ -438,7 +440,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1 and steps 1 to 9 of Part 1 are done. Next: B1 (what is left), B2, G2 to G7, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
+G1, G2 and steps 1 to 9 of Part 1 are done. The owner wants [KIT](#kit-kept-in-time) first. Next: G3, G4, G5 and G7, then G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 

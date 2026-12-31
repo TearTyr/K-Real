@@ -10,7 +10,8 @@
 #   --allow-env        the program may read environment variables
 #   --allow-run        the program may start other programs
 #   --no-opt           skip the optimizer
-#   --check            for tests: checks what the optimizer made
+#   --check            for tests: checks what the optimizer made, and that the ready-made
+#                      runtime gives the same file as one compiled from native/rt
 #   --stress           for tests: the program collects at every allocation
 #
 # The command people use is `kravo build` (cli/). This one is what the released
@@ -101,7 +102,12 @@ when main():
         sys.write(elf.sizes(m, arch))
         return
     end
-    fs.write_bytes(out, elf.write(m, arch))
+    bytes = elf.write(m, arch)
+    if check:
+        same = compile.executable(src.source, path, {arch: arch, flags: flags, memory: memory}) == bytes
+        if not same: fail("the ready-made runtime gives another file than its source") end
+    end
+    fs.write_bytes(out, bytes)
     fs.make_runnable(out)
 end
 

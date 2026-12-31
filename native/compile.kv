@@ -3,14 +3,18 @@ use sys.fs
 use "../bridge/make.kv" as bridge
 use "../compiler/bundler.kv"
 use "../compiler/foreign.kv"
+use "./arm64.kv"
 use "./elf.kv"
 use "./infer.kv"
 use "./ir.kv"
 use "./lower.kv"
 use "./opt.kv"
 use "./rawlower.kv"
+use "./ready.kv"
+use "./rtcode.kv"
 use "./rtfiles.kv"
 use "./sha256.kv"
+use "./x64.kv"
 
 # Starts the errors that say: this program cannot be compiled.
 const REFUSED = "refused: "
@@ -27,9 +31,8 @@ when read_source(path):
     catch e: return {source: none, error: "Cannot read '{path}'"} end
 end
 
-# The runtime's files: the ones inside this program, or those of the folder.
+# The runtime's source.
 when runtime_files():
-    if len(rtfiles.FILES) > 0: return rtfiles.FILES end
     try: return rawlower.read_files("native/rt")
     catch e: raise "{REFUSED}cannot find the runtime; run this from the folder that holds native/rt" end
 end
@@ -65,23 +68,29 @@ when program_reader(read, opts):
     end
 end
 
-# native/rtfiles.kv for a compiler that is a program of its own. The runtime is the
-# one beside the source that is compiled: this program's own may be an older one.
-when packed_files(path, arch, entry, read):
-    folder = path.slice(0, len(path) - len("files.kv"))
-    items = rawlower.RT_FILES.map(when(name):
+# The runtime beside the source that is compiled: this program's own may be an older one.
+when runtime_beside(folder, read):
+    return rawlower.RT_FILES.map(when(name):
         r = read("{folder}/{name}.kv")
         if r.error is not none: raise "{REFUSED}{r.error}" end
-        f = ["native/rt/{name}.kv", r.source]
-        # Comments go, their lines stay: errors name lines.
-        lines = f[1].split("\n").map(when(line):
-            if line.trim().starts_with("#"): return "" end
-            return line
-        end)
-        body = lines.join("\n").replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{").replace("\n", "\\n")
-        return "    [\"{f[0]}\", \"{body}\"]"
+        return ["native/rt/{name}.kv", r.source]
     end)
-    all = items.join(",\n")
+end
+
+# native/rtcode.kv for a compiler that is a program of its own.
+when packed_code(path, read):
+    files = runtime_beside(path.slice(0, len(path) - len("code.kv")), read)
+    w = ready.prepare(files, "x64")
+    x = ready.write(w, x64.parts(x64.compile(w.m), w.m))
+    w = ready.prepare(files, "arm64")
+    a = ready.write(w, arm64.parts(arm64.compile(w.m), w.m))
+    return "const X64 = {bridge.quoted(x)}\nconst ARM64 = {bridge.quoted(a)}\n"
+end
+
+# native/rtfiles.kv for one.
+when packed_files(path, arch, entry, read):
+    folder = path.slice(0, len(path) - len("files.kv"))
+    all = runtime_beside(folder, read).map(when(f): return f[1] end).join("\n")
     base = folder.slice(0, len(folder) - len("native/rt"))
     others = OTHER_FILES.map(when(name):
         r = read("{base}bridge/{name}")
@@ -89,7 +98,7 @@ when packed_files(path, arch, entry, read):
         return "    [\"{name}\", {bridge.quoted(r.source)}]"
     end).join(",\n")
     id = sha256.hex("{all}\n{others}\n{sources(entry, read).join("\n")}".bytes())
-    return "const HOST = \"{arch}\"\nconst ID = \"{id}\"\nFILES = [\n{all}\n]\nOTHERS = [\n{others}\n]\n"
+    return "const HOST = \"{arch}\"\nconst ID = \"{id}\"\nOTHERS = [\n{others}\n]\n"
 end
 
 # The text of a program's files: its own, then every file it uses, each once.
@@ -144,7 +153,8 @@ end
 
 # The IR of a program with everything it needs from the runtime.
 #   opts: arch, flags, and if wanted read, optimize, check; tests: "text" or "json" makes
-#   a program that runs the tests and reports in that form
+#   a program that runs the tests and reports in that form. With `check` or without
+#   `optimize` the runtime is compiled from its source.
 when module_of(source, path, opts):
     read = opts.get("read", read_source)
     read_program = program_reader(read, opts)
@@ -154,6 +164,7 @@ when module_of(source, path, opts):
     end
     r = bundler.compile_bundle(source, path, when(p):
         if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read), error: none} end
+        if p.ends_with("native/rtcode.kv"): return {source: packed_code(p, read), error: none} end
         return read_program(p)
         end, outer, {py: "kravo:py"})
     if r.error is not none: raise "{REFUSED}{r.error}" end
@@ -166,10 +177,17 @@ when module_of(source, path, opts):
         raise "internal error: {e}"
     end
     globals = m.state
-    lib = rawlower.lazy_library(runtime_files())
+    code = ""
+    if opts.get("optimize", true) and not opts.get("check", false):
+        if opts.arch == "x64": code = rtcode.X64 else: code = rtcode.ARM64 end
+    end
+    table = ready.read(code)
+    made = len(table) > 0
+    if not made: lib = rawlower.lazy_library(runtime_files()) end
     needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
     for each name in needed:
-        try: rawlower.add_functions(lib, m, [name])
+        try:
+            if made: ready.add_functions(table, m, [name]) else: rawlower.add_functions(lib, m, [name]) end
         catch e: raise "{REFUSED}{opts.uses.get(name, "start")}: {plain(e)}" end
     end
     if opts.get("optimize", true): opt.run(m, globals) end

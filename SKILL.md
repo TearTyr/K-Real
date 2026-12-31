@@ -316,7 +316,8 @@ Build the test programs first: `for t in programs cli:cli-tests random:random-te
 - Files in `native/rt/` are read as text: each function needs its `end` alone on a line, so no functions on one line. They work with raw memory, and only the types in `rtsig.kv` protect you.
 - An object that is used after an allocation must be known to the collector. `--stress` finds the ones that are not.
 - What the native compiler cannot do, it must refuse with the line and the reason. Wrong output is worse than a refusal.
-- `native/rtfiles.kv` is replaced while compiling; what is in the file is only a stand-in.
+- `native/rtfiles.kv` and `native/rtcode.kv` are replaced while compiling; what is in the files is only a stand-in.
+- A compiler carries the runtime as machine code. After a change to `native/`, run `scripts/build.sh`; building `kravo` once with an older `kravo` is not enough.
 - `compiler/` and `native/` may use only what release 0.5.0 knows; the seed must be able to build them.
 - Give no explicit `none` to a parameter with a default value in `compiler/` and `native/`: release 0.5.0 compiles that wrongly.
 - What a program does must be the same in machine code and in `vm/`. Change both.

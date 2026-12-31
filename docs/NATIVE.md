@@ -32,17 +32,32 @@ Status: works, and compiles itself. This page is the design. At the end it says 
 |---|---|---|
 | Front end | `compiler/bundler.kv` | `.kv` files → bytecode program |
 | Lower | `native/hir.kv`, `native/infer.kv`, `native/lower.kv` | bytecode → typed SSA → IR |
-| Optimize, the runtime's functions too | `native/opt.kv` | IR → IR |
+| Optimize | `native/opt.kv` | IR → IR |
 | Machine code | `native/regalloc.kv`, `native/x64.kv`, `native/arm64.kv` | IR → bytes and fixups |
 | Write | `native/elf.kv` | bytes → executable |
 | Runtime | `native/rt/*.kv`, `native/rawlower.kv` | Kravo with `raw` → IR |
 | Test oracle | `native/interp.kv` | runs IR with simulated memory |
+| Ready-made runtime | `native/ready.kv` | the runtime, compiled once → text inside a compiler → a program |
 | All of it | `native/compile.kv` | source → bytes; packs the runtime into a compiler |
 | Commands | `cli/build.kv`, `native/build.kv` | `kravo build`, and the one for tests |
 
 `native/ir.kv` is the contract. It has the data structures, a text form
 (`show_module`, `parse_module`) and a checker (`verify`). Every step must
 produce IR that passes `verify`. Tests may write IR as text.
+
+### The ready-made runtime
+
+The machine code of a runtime function is the same in every program, because runtime
+functions are never put into the functions of a program. So a compiler does not compile the
+runtime for each program: `native/ready.kv` does that once per machine, while the compiler
+itself is compiled, and the result takes the place of `native/rtcode.kv`. For each function
+it has the code, the places to patch, and what the function names, in the order in which
+lowering would meet it. A program built with it is the same file, byte for byte, as one with
+the runtime compiled from `native/rt`; `k2 --check` compares the two, and CI does that for
+every test program.
+
+A compiler makes this code with the back end it runs with. So after a change to `native/`
+one round is not enough: `scripts/build.sh` does it right.
 
 ## IR rules
 
@@ -104,14 +119,20 @@ A runtime error is catchable, so it unwinds the stack.
 
 ### Frame table
 
-If `m.named` has `"frames"`, the backend replaces the words of that data item with
-`n`, then for each of the `n` return addresses of a `call`, `calli`, `rt_trap` or
-`rt_deep` call, sorted by address, two words:
+If `m.named` has `"frames"`, the backend replaces the words of that data item
+(`ir.frame_words`). They tell, for each return address of a `call`, `calli`, `rt_trap` or
+`rt_deep` call, `size + func * 2^20 + line * 2^40`. `func` is the function's index in
+`m.funcs`, `line` is `pos / 1024` of the call (for a trap, its line). Calls next to each
+other that say the same share one place:
 
-1. the return address minus the address of the table, so the table is the same
+1. `n`, the number of places;
+2. the address of the code minus the address of the table, so the table is the same
    wherever the program is loaded;
-2. `size + func * 2^20 + line * 2^40`. `func` is the function's index in `m.funcs`,
-   `line` is `pos / 1024` of the call (for a trap, its line).
+3. `n` times 32 bits: the last return address of the place, counted from the code, in order;
+4. `n` words as above. A 0 means that a walk up the stack ends there: the entry code's own
+   call, which is the first place, and `stackcall`.
+
+A return address belongs to the first place that ends at or after it.
 
 `size` is the distance from the stack pointer, as it is when the callee has returned,
 to the word that holds the function's own return address. The caller's stack pointer
@@ -234,7 +255,7 @@ Only runtime functions that a program reaches are compiled into it.
 | `json`, `sys`, `sys.fs`, `random`, `path` | work, with starting other programs (`sys.run`) |
 | `web.dom` and a few rare things | refused with the line, see [below](#what-it-refuses) |
 | Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
-| Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.6 MB file, byte for byte |
+| Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.7 MB file, byte for byte |
 | A real phone | not tried yet |
 
 A compiler that was compiled carries the runtime's sources, so it is one file that does not need this repository. This makes the whole command for an ARM64 machine:
@@ -329,7 +350,7 @@ each comparison, and `trees` asks for memory all the time. Without these two, C 
 
 | | |
 |---|---|
-| "Hello, world!" | 6.3 KB on x86-64, 6.8 KB on ARM64 (Blood 82.6 KB, C 14.5 KB) |
+| "Hello, world!" | 5.8 KB on x86-64, 6.4 KB on ARM64 (Blood 82.6 KB, C 14.5 KB) |
 | Compile a "hello" or `fib` | 0.008 s |
 | Compile a program of `apps/` | 0.08 to 0.18 s |
 | The compiler compiles itself | 3 s, against 20 s when it runs on the VM |

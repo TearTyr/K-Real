@@ -1,0 +1,307 @@
+# The ready-made runtime. The machine code of a runtime function does not depend on the
+# program it goes into, so a compiler carries it finished: made once, when the compiler
+# itself is compiled, by the same steps that a program goes through.
+#
+#   prepare(files, arch)            the whole runtime as a module, optimized
+#   write(whole, parts)             what native/rtcode.kv holds for one machine
+#   read(text)                      a table from that
+#   add_functions(table, m, names)  as rawlower.add_functions, from such a table
+#
+# The text has one line per function, and before them a line with their names. A line has
+# parts with "`~" between them:
+#   0   its result, "i", "f" or "-"
+#   1   numbers: parameters, effects, then 5 for each fixup after their count, and 2 for
+#       each call after theirs
+#   2   its code, 6 bits in a character
+#   3.. what the function names, in the order in which lowering meets it: "f" and a
+#       function, "t" and a text, "b" and a table, "n" and a data item with a fixed
+#       meaning, "sBYTES " and a place of the state area
+# A fixup is the distance from the fixup before, kind, space, to, add; `to` counts what
+# the function names (0 is nothing), and for the pool it is the constant itself. A call is
+# the distance from the one before and the distance to the return address.
+# The line of "=NAME" has the words of a table as numbers. A line break is written "`n".
+#
+# The result must be the same file, byte for byte, as with a runtime compiled from its
+# source. `--check` (native/build.kv) compares the two.
+
+use bit
+use "./ir.kv"
+use "./opt.kv"
+use "./rawlower.kv"
+
+# What a fixup points at.
+const CODE = 0
+const DATA = 1
+const STATE = 2
+const POOL = 3
+const SLOT = 4       # a fixed place in the pool
+
+const FIRST = 48     # the character for 0; 63 more follow
+
+when pack(bytes):
+    out = []
+    i = 0
+    n = len(bytes)
+    while i < n:
+        x = bytes[i]
+        if i + 1 < n: x += bytes[i + 1] * 256 end
+        if i + 2 < n: x += bytes[i + 2] * 65536 end
+        out.add(bit.chr(FIRST + bit.band(x, 63)))
+        out.add(bit.chr(FIRST + bit.band(bit.shr(x, 6), 63)))
+        if i + 1 < n: out.add(bit.chr(FIRST + bit.band(bit.shr(x, 12), 63))) end
+        if i + 2 < n: out.add(bit.chr(FIRST + bit.shr(x, 18))) end
+        i += 3
+    end
+    return out.join("")
+end
+
+when unpack(s):
+    out = []
+    t = s.bytes()
+    n = len(t)
+    i = 0
+    while i < n:
+        x = t[i] - FIRST + (t[i + 1] - FIRST) * 64
+        if i + 2 < n: x += (t[i + 2] - FIRST) * 4096 end
+        if i + 3 < n: x += (t[i + 3] - FIRST) * 262144 end
+        out.add(bit.band(x, 255))
+        if i + 2 < n: out.add(bit.band(bit.shr(x, 8), 255)) end
+        if i + 3 < n: out.add(bit.shr(x, 16)) end
+        i += 4
+    end
+    return out
+end
+
+# Whole numbers as text: 5 bits in a character, the lowest first; 32 more: another follows.
+when pack_numbers(list):
+    out = []
+    for each x in list:
+        while bit.shr(x, 5) != 0:
+            out.add(bit.chr(FIRST + 32 + bit.band(x, 31)))
+            x = bit.shr(x, 5)
+        end
+        out.add(bit.chr(FIRST + x))
+    end
+    return out.join("")
+end
+
+when unpack_numbers(s):
+    out = []
+    x = 0
+    at = 0
+    for each c in s.bytes():
+        c -= FIRST
+        x = bit.bor(x, bit.shl(bit.band(c, 31), at))
+        if c < 32:
+            out.add(x)
+            x = 0
+            at = 0
+        else:
+            at += 5
+        end
+    end
+    return out
+end
+
+# --- making it ---
+
+model Whole:
+    m
+    lib
+    effects
+end
+
+# What the back end made of one function. Positions count from its start.
+model Part:
+    func
+    bytes
+    fixups       # [position, kind, space, to, add]
+    calls        # [position after the call, distance to the return address]
+end
+
+when prepare(files, arch):
+    lib = rawlower.lazy_library(files)
+    lib.needs = {}
+    m = ir.new_module()
+    m.arch = arch
+    names = lib.later.keys().filter(when(n): return lib.later[n].text.starts_with("when ") end)
+    rawlower.add_functions(lib, m, names)
+    # Every function stays, used or not.
+    m.entry = 0
+    ir.add_data(m, m.funcs.map(when(f): return 0 end), m.funcs.map(when(f): return [f.index, "f", f.index] end))
+    return Whole(m, lib, opt.run(m, 8))
+end
+
+when write(whole, parts):
+    lib = whole.lib
+    out = []
+    names = []
+    for each part in parts:
+        f = part.func
+        needs = lib.needs[f.name]
+        numbers = [len(f.ptypes), whole.effects[f.index], len(part.fixups)]
+        last = 0
+        for each x in part.fixups:
+            y = relative(f, needs, x)
+            for each n in [y[0] - last, y[1], y[2], y[3], y[4]]: numbers.add(n) end
+            last = y[0]
+        end
+        numbers.add(len(part.calls))
+        last = 0
+        for each x in part.calls:
+            numbers.add(x[0] - last)
+            numbers.add(x[1])
+            last = x[0]
+        end
+        items = [f.ret, pack_numbers(numbers), pack(part.bytes)]
+        for each need in needs:
+            assert not need.what.contains("`"), "ready: a text with a '`' in {f.name}"
+            items.add(need.what.replace("\n", "`n"))
+        end
+        names.add(f.name)
+        out.add(items.join("`~"))
+    end
+    for each name in lib.tables:
+        names.add("=" + name)
+        out.add(pack_numbers(rawlower.table_words(lib.consts[name])))
+    end
+    return names.join(" ") + "\n" + out.join("\n")
+end
+
+# A fixup in terms of what the function names.
+when relative(f, needs, x):
+    space = x[2]
+    if space == POOL or space == SLOT: return x end
+    if space == CODE and x[3] < 0 or space == STATE and x[4] == 0: return [x[0], x[1], space, 0, 0] end
+    i = 0
+    for each need in needs:
+        i += 1
+        kind = need.what[0]
+        good = false
+        add = x[4]
+        if space == STATE:
+            # The places lie far apart here, so it is clear which one is meant.
+            add -= need.at
+            good = kind == "s" and add >= 0 - rawlower.GAP / 2 and add < need.bytes + rawlower.GAP / 2
+        else:
+            good = need.at == x[3] and (kind == "f") == (space == CODE) and kind != "s"
+        end
+        if good: return [x[0], x[1], space, i, add] end
+    end
+    raise "ready: {f.name} refers to something it does not name: {x}"
+end
+
+# --- using it ---
+
+when read(text_):
+    table = {}
+    if text_ == "": return table end
+    lines = text_.split("\n")
+    i = 1
+    for each name in lines[0].split(" "):
+        table[name] = lines[i]
+        i += 1
+    end
+    return table
+end
+
+model Ready:
+    effects          # alias classes that a call may write, see opt.kv
+    fixups           # with the numbers of this module; `to` -1 is the copy routine
+    calls
+    code             # packed
+end
+
+when declare(table, m, name):
+    if m.func_index.has(name): return m.funcs[m.func_index[name]] end
+    if not table.has(name): raise "the runtime has no function '{name}'" end
+    types = []
+    items = table[name].split("`~")
+    n = unpack_numbers(items[1])[0]
+    while len(types) < n: types.add("i") end
+    return rawlower.signature(m, name, types, items[0])
+end
+
+# The number in `m` of something that a function names, and for a place its address.
+when resolve(table, m, work, need):
+    kind = need[0]
+    name = need.slice(1)
+    if kind == "f":
+        g = declare(table, m, name)
+        if len(g.blocks) == 0: work.add(name) end
+        return g.index
+    elseif kind == "t":
+        return ir.add_text(m, name.replace("`n", "\n"))
+    elseif kind == "b":
+        key = "table:{name}"
+        if not m.named.has(key): m.named[key] = ir.add_data(m, unpack_numbers(table["=" + name])) end
+        return m.named[key]
+    elseif kind == "n":
+        return rawlower.named_data(m, name)
+    end
+    bytes = name.split(" ")[0]
+    return ir.state_place(m, name.slice(len(bytes) + 1), num(bytes))
+end
+
+when add_functions(table, m, names):
+    work = names.slice(0)
+    while len(work) > 0:
+        name = work.pop()
+        f = declare(table, m, name)
+        if len(f.blocks) > 0: continue end
+        if not table.has(name): raise "the runtime does not have '{name}' yet" end
+        items = table[name].split("`~")
+        numbers = unpack_numbers(items[1])
+        if numbers[0] != len(f.ptypes): raise "{name} has {numbers[0]} parameters, native/rtsig.kv says {len(f.ptypes)}" end
+        # It has a body, but no pass looks into it.
+        ir.new_block(f)
+        for each ty in f.ptypes: ir.add_param(f, 0, ty) end
+        at = []
+        i = 3
+        while i < len(items):
+            at.add(resolve(table, m, work, items[i]))
+            i += 1
+        end
+        fixups = []
+        n = numbers[2]
+        i = 3
+        place = 0
+        while n > 0:
+            place += numbers[i]
+            space = numbers[i + 2]
+            to = numbers[i + 3]
+            add = numbers[i + 4]
+            if space == STATE:
+                if to > 0: add += at[to - 1] end
+                to = 0
+            elseif space < STATE:
+                if to > 0: to = at[to - 1] else: to = -1 end
+            end
+            fixups.add([place, numbers[i + 1], space, to, add])
+            i += 5
+            n -= 1
+        end
+        calls = []
+        n = numbers[i]
+        i += 1
+        place = 0
+        while n > 0:
+            place += numbers[i]
+            calls.add([place, numbers[i + 1]])
+            i += 2
+            n -= 1
+        end
+        f.ready = Ready(numbers[1], fixups, calls, items[2])
+    end
+end
+
+test "bytes and numbers to characters and back":
+    for each n in range(9):
+        bytes = [255, 0, 7, 128, 64, 63, 200, 1].slice(0, n)
+        assert unpack(pack(bytes)) == bytes
+        assert len(pack(bytes)) == [0, 2, 3, 4, 6, 7, 8, 10, 11][n]
+    end
+    list = [0, 31, 32, 1023, 1024, -1, -9223372036854775807 - 1, 9223372036854775807]
+    assert unpack_numbers(pack_numbers(list)) == list
+    assert pack_numbers([0, 31]) == "0O"
+end

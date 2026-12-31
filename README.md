@@ -60,7 +60,7 @@ You need Linux on an x86-64 or ARM64 machine, with `git`, `bash` and `curl`. You
 1. Get Kravo. This makes the command `kravo` and takes about 15 seconds on a PC:
 
    ```sh
-   git clone -b dev https://github.com/TearTyr/K-Real kravo
+   git clone https://github.com/TearTyr/Kravo kravo
    cd kravo
    bash scripts/build.sh
    export PATH="$PWD:$PATH"    # now this terminal finds kravo

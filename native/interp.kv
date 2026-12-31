@@ -29,7 +29,7 @@ use "./word.kv"
 const MIN = -9223372036854775807 - 1
 const FUNC_BASE = 17592186044416      # 2^44: far outside the page table
 const CODE_BASE = 35184372088832      # 2^45: addresses of handler blocks
-const RETURN_BASE = 70368744177664    # 2^46: return addresses, 2^24 per function
+const RETURN_BASE = 70368744177664    # 2^46: return addresses, 2^18 per function
 const FIRST_PAGE = 4096
 
 # First words of a frame's registers.
@@ -714,12 +714,7 @@ when new_machine(m, opts):
     for each i in items: place_data(vm, vm.data_addr[i], m.data[i].words, m.data[i].relocs) end
     if frames >= 0:
         words = frame_table(vm)
-        # return addresses are stored relative to the table
-        i = 1
-        while i < len(words):
-            words[i] = words[i] - vm.data_addr[frames]
-            i += 2
-        end
+        words[1] = RETURN_BASE - vm.data_addr[frames]
         place_data(vm, vm.data_addr[frames], words, [])
         total += len(words) * 8
     end
@@ -748,21 +743,20 @@ end
 
 # The return address of a call at step `pc`; -5 stands for the entry of the function.
 when return_address(fi, pc):
-    return RETURN_BASE + bit.shl(fi, 24) + pc / 5 + 1
+    return RETURN_BASE + bit.shl(fi, 18) + pc / 5 + 1
 end
 
 # The backend's frame table (docs/NATIVE.md).
 when frame_table(vm):
     m = vm.m
-    out = [0]
+    out = [[0, 0]]
     fi = 0
     for each f in m.funcs:
         if len(f.blocks) > 0:
             c = decode(vm, fi)
             base = c.size - 8
             if f.counted:
-                out.add(return_address(fi, -5))
-                out.add(base + ir.frame_owner(fi, 0))
+                out.add([return_address(fi, -5) - RETURN_BASE, base + ir.frame_owner(fi, 0)])
             end
             k = 0
             for each v in c.owner:
@@ -774,16 +768,17 @@ when frame_table(vm):
                     elseif c.steps[k * 5 + 4] < len(m.traps):
                         line = m.traps[c.steps[k * 5 + 4]].line * 1024 + m.traps[c.steps[k * 5 + 4]].col
                     end
-                    out.add(return_address(fi, k * 5))
-                    out.add(base + ir.frame_owner(fi, line))
+                    out.add([return_address(fi, k * 5) - RETURN_BASE, base + ir.frame_owner(fi, line)])
+                elseif op == 61:
+                    # a stackcall: a walk up the stack ends there
+                    out.add([return_address(fi, k * 5) - RETURN_BASE, 0])
                 end
                 k += 1
             end
         end
         fi += 1
     end
-    out[0] = bit.shr(len(out) - 1, 1)
-    return out
+    return ir.frame_words(out)
 end
 
 when new_frame(vm, fi, args, up, pc, sp):
@@ -1654,16 +1649,27 @@ b0(v0:i)
   jmp b1(v1 v5)
 b1(v10:i v11:i)
   v12:i = load v10 #0
+  v26:i = load v3 #8
+  v27:i = sub v12 v3
+  v28:i = sub v27 v26
   br v12 b2(v5) b4()
 b2(v13:i)
-  v14:i = add v13 v13
-  v15:i = loadx v3 v14 #8
-  v26:i = sub v12 v3
-  v16:i = eq v15 v26
-  v17:i = add v13 v6
-  br v16 b3() b2(v17)
+  v14:i = shr v13 v6
+  v15:i = loadx v3 v14 #16
+  v16:i = band v13 v6
+  v17:i = iconst #32
+  v29:i = mul v16 v17
+  v30:i = shr v15 v29
+  v31:i = iconst #4294967295
+  v32:i = band v30 v31
+  v33:i = ge v32 v28
+  v34:i = add v13 v6
+  br v33 b3() b2(v34)
 b3()
-  v18:i = loadx v3 v14 #16
+  v35:i = add v4 v6
+  v36:i = shr v35 v6
+  v37:i = add v36 v13
+  v18:i = loadx v3 v37 #16
   v19:i = band v18 v7
   v20:i = add v10 v8
   v21:i = add v20 v19
