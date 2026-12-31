@@ -27,6 +27,7 @@ use "./quick.kv"
 # A file that changed less than this many nanoseconds before it was read may have
 # changed again at the same time by the clock of the system.
 const MOMENT = 50000000
+const DAY = 86400000000000
 
 # One worker for so many bytes of source; and what each may need, for so many.
 const SHARE = 100000
@@ -50,6 +51,7 @@ model File:
     size = -1           # bytes of its text, when somebody has to look into it
     problem = none      # why it could not be compiled
     good = false        # its object was made or looked at just now
+    made = 0            # its object: 1 was there already, 2 was made, 3 was damaged and made again
 end
 
 model Plan:
@@ -102,6 +104,12 @@ when write_plan(path, head, plan):
     part = "{path}.{stamp()}"
     fs.write(part, lines.join("\n") + "\n")
     kit.move(part, path)
+end
+
+# What is kept has the time of its last use, for `make_room` in cli/quick.kv: it changes when the same bytes
+# are written once more. Once a day is enough.
+when note_use(path):
+    if now() - kit.changed(path) > DAY: kit.put(path, 0, kit.words(path, 0, 1)) end
 end
 
 when now(): return math.floor(sys.time_ms()) * 1000000 end
@@ -292,6 +300,7 @@ when kept_object(folder, f, whole):
         size = all[n - 4]
         words = all.slice(0, size)
         if whole:
+            note_use(path)
             uses = []
             many = all[n - 5]
             if many > 0:
@@ -362,13 +371,19 @@ when workers_for(bytes, files):
     return math.floor(n)
 end
 
+when make_object(f, main, opts):
+    f.made = 2
+    if fs.exists("{opts.objects}/{f.key}"): f.made = 3 end
+    keep_object(opts.objects, f, compile_file(f, f.path == main, opts))
+end
+
 # Sees to it that there is an object for the text of `f`. What is wrong is noted in it: the file
 # may turn out not to belong to the program.
 when finish(f, main, opts):
     try:
         f.source = text_at(f.path, opts.tools)
         f.key = key_of(f.source, f.path, main, opts)
-        if kept_object(opts.objects, f, true) is none: keep_object(opts.objects, f, compile_file(f, f.path == main, opts)) end
+        if kept_object(opts.objects, f, true) is none: make_object(f, main, opts) else: f.made = 1 end
         f.good = true
     catch e: f.problem = compile.plain(e) end
     f.source = none
@@ -410,7 +425,7 @@ when finish_all(list, main, opts):
     for each id in copies:
         for each line in kit.answer(id, true).split("\n"):
             w = line.split("\t")
-            if len(w) > 7:
+            if len(w) > 8:
                 f = list[num(w[0])]
                 f.bytes = num(w[1])
                 f.state = num(w[2])
@@ -419,7 +434,8 @@ when finish_all(list, main, opts):
                 f.source_at = num(w[5])
                 f.source_bytes = num(w[6])
                 f.key = w[7]
-                f.uses = w.slice(8)
+                f.made = num(w[8])
+                f.uses = w.slice(9)
                 f.good = true
             elseif len(w) == 2:
                 list[num(w[0])].problem = w[1]
@@ -445,7 +461,7 @@ when work(list, order, groups, queue, main, opts):
             if f.problem is not none:
                 out.add("{i}\t{f.problem.replace("\n", " ").replace("\t", " ")}")
             else:
-                line = "{i}\t{f.bytes}\t{f.state}\t{f.functions}\t{f.models}\t{f.source_at}\t{f.source_bytes}\t{f.key}"
+                line = "{i}\t{f.bytes}\t{f.state}\t{f.functions}\t{f.models}\t{f.source_at}\t{f.source_bytes}\t{f.key}\t{f.made}"
                 for each u in f.uses: line += "\t" + u end
                 out.add(line)
             end
@@ -598,7 +614,10 @@ when base_of(folder, arch, tests):
         all = kit.words(path, 0, bit.shr(fs.size(path), 3))
         n = len(all)
         if n > 4:
-            if sum_of(all, n - 1) == all[n - 1]: return link.Base(all.slice(0, n - 4), all[n - 4], all[n - 3], all[n - 2]) end
+            if sum_of(all, n - 1) == all[n - 1]:
+                note_use(path)
+                return link.Base(all.slice(0, n - 4), all[n - 4], all[n - 3], all[n - 2])
+            end
         end
     end
     b = link.base(arch, tests)
@@ -619,14 +638,89 @@ when may_change():
     catch e: return false end
 end
 
-# {error, changed, stamp, files}: `error` is none, or why there is no quick build of this program; then
+# Why the files of `files` were compiled, or not, a line for each that somebody had to look
+# at. `plan` is the old one or none, and `olds` has its files.
+when reasons(files, plan, olds, had_plan):
+    out = []
+    if plan is none:
+        made = files.filter(when(f): return f.made > 1 end).len()
+        why = "there is no earlier build of this program"
+        if had_plan: why = "the earlier build was by another kravo or with other flags" end
+        rest = ""
+        if made < len(files): rest = ", the others were kept from other builds" end
+        out.add("{why}: {made} of {len(files)} files compiled{rest}")
+        return out
+    end
+    for each f in files:
+        if f.made == 0: continue end
+        old = olds.get(f.path)
+        why = "new in this program"
+        if old is not none:
+            why = "its text changed"
+            if old.key == f.key: why = "saved again with the same text" end
+            if old.changed == f.changed: why = "read again, because it was saved just before the last build" end
+        end
+        if f.made == 1:
+            if old is none or old.key != f.key: why += ", and its object was kept from another build" end
+            out.add("{f.path}: not compiled, {why}")
+        elseif f.made == 3:
+            out.add("{f.path}: compiled, its kept object was damaged")
+        elseif old is not none and old.key == f.key:
+            out.add("{f.path}: compiled, its kept object was gone")
+        else:
+            out.add("{f.path}: compiled, {why}")
+        end
+    end
+    return out
+end
+
+# Compares the program `out` with one that is made from nothing in the empty folder `folder`: its
+# files' objects, those that are kept, the base image and the index. Gives {files, problem}: how
+# many files it has, and what is not the same, or none.
+when check(out, plan_path, main, opts, folder):
+    plan = read_plan(plan_path, head_of(main, opts))
+    result = when(problem, n = 0): return {files: n, problem: problem} end
+    if plan is none or kit.changed(out) != plan.out_changed: return result("it changed meanwhile") end
+    olds = {}
+    for each f in plan.files: olds[f.path] = f end
+    m = Maker(main, opts, olds, plan)
+    m.gather()
+    files = m.order()
+    own = {}
+    for each k in opts.keys():
+        if k != "base": own[k] = opts[k] end
+    end
+    own.objects = folder
+    r = bring("{folder}/program", "{folder}/plan", main, own)
+    if r.error is not none: return result(r.error) end
+    again = read_plan("{folder}/plan", head_of(main, opts)).files
+    if not same_files(files, again): return result("it has other files") end
+    b = base_of(folder, opts.arch, opts.tests)
+    opts.stamp = plan.stamp
+    if not same_words(link.head_of(b, plan.bytes), out, 0): return result("the part that is always the same") end
+    words = link.index(files, plan.bytes, opts)
+    words[0] = 1
+    if not same_words(words, out, b.area): return result("the index") end
+    for each f in files:
+        words = kit.words("{folder}/{f.key}", 0, bit.shr(fs.size("{folder}/{f.key}"), 3))
+        kept = "{opts.objects}/{f.key}"
+        if fs.exists(kept) and not same_words(words, kept, 0): return result("the kept object of {f.path}") end
+        if not same_words(words.slice(0, bit.shr(f.bytes, 3)), out, b.area + f.place): return result("the code of {f.path}") end
+    end
+    return result(none, len(files))
+end
+
+when same_words(words, path, at): return kit.words(path, at, len(words)) == words end
+
+# {error, changed, stamp, files, bytes, why}: `error` is none, or why there is no quick build of this program; then
 # the usual build does it, which also tells what is wrong with the program. `changed` is
 # false when it was up to date, `stamp` tells this build from others. `opts` are those of Maker. With `aside` others may start the
 # old program at any time, so a new one takes its place in one step.
 when bring(out, plan_path, main, opts, aside = false):
     head = head_of(main, opts)
     plan = read_plan(plan_path, head)
-    if nothing_changed(out, plan): return done(plan, false) end
+    if nothing_changed(out, plan): return done(plan, false, []) end
+    had_plan = fs.exists(plan_path)
     try:
         fs.mkdir(opts.objects)
         time = now()
@@ -644,7 +738,7 @@ when bring(out, plan_path, main, opts, aside = false):
             plan.files = files
             plan.time = time
             write_plan(plan_path, head, plan)
-            return done(plan, false)
+            return done(plan, false, reasons(files, plan, olds, true))
         end
         b = opts.get("base", none)
         if b is none: b = base_of(opts.objects, opts.arch, opts.tests) end
@@ -655,7 +749,7 @@ when bring(out, plan_path, main, opts, aside = false):
                 if kept_object(opts.objects, f, false) is none:
                     f.source = text_at(f.path, opts.tools)
                     if key_of(f.source, f.path, main, opts) != f.key: quick.stop("a file that changes just now") end
-                    keep_object(opts.objects, f, compile_file(f, f.path == main, opts))
+                    make_object(f, main, opts)
                     f.source = none
                 end
                 f.good = true
@@ -697,11 +791,13 @@ when bring(out, plan_path, main, opts, aside = false):
             if aside: put_there(to, out) else: fs.make_runnable(to) end
             room = link.index_room(files)
         end
+        why = reasons(files, plan, olds, had_plan)
+        if plan is not none and not intact: why.add("all of it is written anew: '{out}' was changed or removed") end
         plan = Plan(files, bytes, opts.stamp, room, kit.changed(out), time)
         # Somebody else may have made the same program just now. The plan is only for this one.
         if link.stamp_of(out, b) == opts.stamp and kit.changed(out) == plan.out_changed: write_plan(plan_path, head, plan) end
-        return done(plan, true)
-    catch e: return {error: compile.plain(e), changed: false, stamp: 0, files: 0} end
+        return done(plan, true, why)
+    catch e: return {error: compile.plain(e), changed: false, stamp: 0, files: 0, bytes: 0, why: []} end
 end
 
 when put_there(part, out):
@@ -719,7 +815,9 @@ when same_files(a, b):
     return true
 end
 
-when done(plan, changed): return {error: none, changed: changed, stamp: plan.stamp, files: len(plan.files)} end
+when done(plan, changed, why):
+    return {error: none, changed: changed, stamp: plan.stamp, files: len(plan.files), bytes: plan.bytes, why: why}
+end
 
 # Whether the files of a program have no more than `most` bytes together, by what looks like
 # an import.

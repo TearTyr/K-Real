@@ -1,6 +1,6 @@
 # Quick builds that keep what they made: a program of 1,000 files is changed in many ways,
 # and after each change the build that keeps must give a program that does the same as one
-# built from nothing.
+# built from nothing, and `--check` must find each file in it as it is from nothing.
 #
 #   ./kravo build tests/keep.kv -o keep-tests --allow-fs --allow-env --allow-run
 #   ./keep-tests ./kravo [--files 1000] [--functions 16] [--target arm64] [--speed] [--large MB]
@@ -91,6 +91,11 @@ model Test:
             b = self.run("{self.folder}/fresh.out")
             got = "exit {a.code} {a.output}{a.error}"
             same = a.code is b.code and a.output is b.output and a.error is b.error
+            again = self.build("kept", "{self.folder}/kept.out", ["--check"])
+            if not again.output.contains("the same from nothing: "):
+                same = false
+                got = "{again.output}{again.error}"
+            end
         end
         line = "{math.round(kept.ms)} ms, from nothing {math.round(fresh.ms)} ms: {what}: {got.split("\n")[0]}"
         if same: print "  same  {line}"
@@ -173,6 +178,31 @@ to all_changes(t):
     change("{t.folder}/main.kv", "print \"done\"", "print \"Done\"")
     fs.remove("{t.folder}/kept.out")
     t.check("40 kept files damaged")
+    damage(t)
+end
+
+# Changes a number in the code of a file in the program, and the plan, so that the program looks as
+# if nobody changed it. `--check` has to find that.
+to damage(t):
+    t.count += 1
+    out = "{t.folder}/kept.out"
+    plans = fs.list_dir("{t.folder}/kept/run").filter(when(n): return n.ends_with(".plan") end)
+    plan = "{t.folder}/kept/run/{plans[0]}"
+    lines = fs.read_lines(plan)
+    head = lines[1].split("\t")
+    file = lines[4].split("\t")
+    at = fs.size(out) - num(head[0]) + num(file[9]) + num(file[3]) - 80
+    kit.put(out, at, [kit.words(out, at, 1)[0] + 1])
+    kit.changes(-1, 100)
+    head[3] = "{kit.changed(out)}"
+    lines[1] = head.join("\t")
+    fs.write(plan, lines.join("\n") + "\n")
+    r = t.build("kept", out, ["--check"])
+    if r.code is 1 and r.error.contains("not what it would be from nothing: the code of {file[0]}"): print "  same  --check finds a changed number in the program"
+    else:
+        t.wrong += 1
+        print "  WRONG --check does not find a changed number in the program: {r.output}{r.error}"
+    end
 end
 
 # What the function work{i}_{n} of the program gives.

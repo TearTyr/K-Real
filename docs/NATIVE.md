@@ -92,6 +92,13 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   rooms, or at the end if they no longer fit. The first word of the index is 0 while that goes on,
   and a stamp makes sure that plan and program belong together. The file is written anew when more
   than half of it is waste, or when it is running just now.
+- **What is kept has a limit** (`make_room` in `cli/quick.kv`). The time of a kept file says when it was used last,
+  give or take a day: using it writes its first bytes once more. Above the limit those that were used
+  longest ago go, until a quarter is free. One build in 64 looks at it, and every build when
+  `KRAVO_CACHE_MB` is set. If an object goes that a program still needs, it is compiled again.
+- **It can prove itself:** `--check` builds the program again in an empty folder and compares every word that counts:
+  the base image, the program headers, the index, and each file's object, kept and in the program.
+  `tests/keep.kv` does that after each of its changes, and changes a number in a program to see that it is found.
 - A file that changed less than 50 ms before it was read is looked at again the next time: it may
   have changed twice at the same time by the system's clock. Linux 6.11 and 6.12 let a program be
   changed while it runs, so there it is always written anew.

@@ -422,6 +422,8 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 - Nearly every program gets the quick build now: modules and imported files as values, `use` in a function, `use py`, files of languages that are not compiled, and models whose defaults are computed in a function. No program in the tests falls back to the usual build.
 - `kravo test` too: after a change in one of 1,000 files with a test each it takes 30 ms, and 1,700 ms with the usual build.
 
+- `kravo build --quick --why` tells the reason for each file, as `ninja -d explain` does. `--check` compares with a build from nothing, as Go does with `gocacheverify`. What is kept has a limit, and what was used longest ago goes first, as with `ccache`.
+
 **Done when** a generated program of 1 GB builds with at most 1 GB per worker. Write the time into the table above, whatever it is.
 
 ### G7. Change it in place *(done 31 December 2026; a phone was not measured)*
