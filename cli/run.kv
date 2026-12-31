@@ -52,18 +52,19 @@ when command(args):
     source = ""
     try: source = fs.read(o.path)
     catch e: errors.stop(errors.io("Could not read '{o.path}': {errors.reason(e)}")) end
-    start(o, source, "run")
+    start(o, source, "run", errors.stop)
 end
 
-# Goes on as the compiled program. `kind` keeps the programs of different commands apart.
-when start(o, source, kind):
+# Goes on as the compiled program. `kind` keeps the programs of different commands apart;
+# `fail` tells what is wrong with the program.
+when start(o, source, kind, fail):
     folder = private_folder()
     # The same words mean another file elsewhere.
-    name = sha256.hex("{kind} {o.want.flags} {o.want.memory}\n{o.path}\n{fs.full_path(o.path)}".bytes())
+    name = sha256.hex("{kind} {o.want.flags} {o.want.memory} {o.want.tests}\n{o.path}\n{fs.full_path(o.path)}".bytes())
     key = build.key_of(source, o.path, o.want)
     if build.load(folder, name, key) is none:
         made = build.make(source, o.path, o.want)
-        if made.error is not none: errors.stop(made.error) end
+        if made.error is not none: fail(made.error) end
         make_room(folder)
         if not build.keep(folder, name, key, made): errors.stop(errors.io("Could not write to '{folder}'")) end
     end

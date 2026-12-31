@@ -257,8 +257,40 @@ model Bundler:
     end
 end
 
-# Returns {program, error}. `error` is none on success.
-when compile_bundle(source, entry_path, read_file):
+# Puts another program around the script, for its tests. `make(tests)` gives the source.
+# It imports the script as "kravo:script" and has a function t0, t1, ... for each test,
+# whose place the test takes. Gives an error or none.
+when surround(b, prog, make):
+    b.done.add("kravo:script")
+    prog.modules.add({entry: prog.entry_func, exports: []})
+    parsed = parser.parse(lexer.tokenize(make(prog.tests)).tokens)
+    start_fn = len(prog.funcs)
+    made = codegen.compile_module_into(parsed.stmts, prog, len(b.done))
+    if made.error is not none: return made.error end
+    end_fn = len(prog.funcs)
+    problem = b.link(prog, start_fn, end_fn, "")
+    if problem is not none: return problem end
+    b.hide(prog, start_fn, end_fn)
+    prog.entry_func = made.func_id
+    i = 0
+    while i < len(prog.tests):
+        # the children of the outer program stand in their order after it
+        fi = start_fn
+        while prog.funcs[fi].name != "t{i}": fi += 1 end
+        of_test = prog.tests[i].func_id
+        old = prog.funcs[fi]
+        prog.funcs[fi] = prog.funcs[of_test]
+        prog.funcs[of_test] = old
+        prog.quiet.remove("{fi}")
+        prog.tests[i].func_id = fi
+        i += 1
+    end
+    return none
+end
+
+# Returns {program, error}. `error` is none on success. Unless `outer` is none, the
+# program runs its tests: see `surround`.
+when compile_bundle(source, entry_path, read_file, outer):
     lexed = lexer.tokenize(source)
     if lexed.error is not none:
         return {program: none, error: lexed.error}
@@ -275,6 +307,9 @@ when compile_bundle(source, entry_path, read_file):
     canon_entry = normalize_path(entry_path)
     b = Bundler(read_file, [], [canon_entry])
     link_err = b.link(prog, 0, len(prog.funcs), canon_entry)
+    if link_err is none and outer is not none:
+        link_err = surround(b, prog, outer)
+    end
     if link_err is not none:
         return {program: none, error: link_err}
     end
@@ -283,7 +318,7 @@ end
 
 # Returns {bytes, error}. `error` is none on success.
 when build_bytes(source, entry_path, read_file):
-    res = compile_bundle(source, entry_path, read_file)
+    res = compile_bundle(source, entry_path, read_file, none)
     if res.error is not none:
         return {bytes: none, error: res.error}
     end

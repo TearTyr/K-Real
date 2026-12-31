@@ -1,0 +1,50 @@
+# Runs the tests of a program and tells how they went. The compiler puts this and a call
+# of `one` for each test around the script (native/compile.kv, `around`).
+use sys
+use json
+use kit
+
+model Report:
+    passed = 0
+    failed = []             # [name of the test, what went wrong]
+end
+
+REPORT = Report()
+
+# The program starts. Its own code runs first, and an error there ends everything; with
+# --json, `path` is the file to name in that error, and otherwise it is empty.
+when begin(path): kit.testing(path) end
+
+# `stand_ins`: 1 for files, 2 for clocks, added up.
+when one(name, stand_ins, test_):
+    kit.provide(stand_ins)
+    problem = none
+    try: test_()
+    catch e: problem = e end
+    kit.provide(-1)
+    if problem is none:
+        REPORT.passed += 1
+    else:
+        REPORT.failed.add([name, reason(problem)])
+    end
+end
+
+# "[line:3] why" as a report of the whole program says it. A line below 0 stands for an
+# exit there.
+when reason(problem):
+    line = problem.slice(6).split("]")[0]
+    why = problem.slice(8 + len(line))
+    if line.starts_with("-"): return "Exit at line {line.slice(1)}:0 — {why}" end
+    return "RuntimeError at line {line}:1 — {why}"
+end
+
+when finish(as_json):
+    failed = REPORT.failed
+    if as_json:
+        print json.stringify({failed: failed, ok: len(failed) == 0, passed: REPORT.passed})
+    else:
+        for each f in failed: sys.eprint("FAIL {f[0]}: {f[1]}") end
+        print "{REPORT.passed} passed, {len(failed)} failed"
+    end
+    if len(failed) > 0: sys.exit(1) end
+end

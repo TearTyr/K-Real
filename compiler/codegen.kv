@@ -1658,7 +1658,8 @@ model FnCompiler:
         self.emit_pair(gec.abx(op, is_global, target.slot), ck, line)
     end
 
-    when compile_test(name, body, line):
+    # `provide`: names of the stand-ins that this test gets.
+    when compile_test(name, body, provide, line):
         if not self.is_top_level:
             self.fail("'test' blocks must be defined at top level", line)
             return
@@ -1671,7 +1672,7 @@ model FnCompiler:
             self.fail("Top-level test cannot capture upvalues", line)
             return
         end
-        self.prog.tests.add({name: name, func_id: cres.func_id})
+        self.prog.tests.add({name: name, func_id: cres.func_id, provide: provide})
     end
 
     when compile_model(name, fields, methods, line):
@@ -1857,7 +1858,7 @@ model FnCompiler:
         elseif k == "Use" or k == "UseFile":
             self.compile_use(stmt, line)
         elseif k == "Test":
-            self.compile_test(stmt.a, stmt.b, line)
+            self.compile_test(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Function":
             self.compile_function(stmt.a, stmt.b, stmt.c, line)
         elseif k == "Model":

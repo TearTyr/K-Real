@@ -313,7 +313,7 @@ when test_words():
     equal("explain", kravo(d, ["explain", "fuel"]).output, "fuel: Execution hit --fuel N. Fix the loop or raise the fuel budget.\n")
     fails("explain nonsense", kravo(d, ["explain", "nonsense"]), "Unknown code 'nonsense'")
     fails("an unknown command", kravo(d, ["dance"]), "Unknown command 'dance'")
-    for each w in ["test", "check", "map", "repl", "dis", "dump"]:
+    for each w in ["check", "map", "repl", "dis", "dump"]:
         fails("what is not ready says so: {w}", kravo(d, [w]), "is not ready yet")
     end
 end
