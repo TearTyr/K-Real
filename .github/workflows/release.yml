@@ -91,6 +91,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run release test gate and build binary
+        shell: bash
         run: |
           set -euo pipefail
           cargo test --locked --release

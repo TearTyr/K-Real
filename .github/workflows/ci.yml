@@ -587,4 +587,4 @@ jobs:
           ./${{ matrix.bin }} run examples/ticket_system.kr > /dev/null
           ./${{ matrix.bin }} build examples/ticket_system.kr -o "$RUNNER_TEMP/tickets.gec"
           ./${{ matrix.bin }} run "$RUNNER_TEMP/tickets.gec" > /dev/null
-          cargo test --locked --release --test cli_tests
+          cargo test --locked --release
