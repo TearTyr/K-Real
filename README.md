@@ -60,7 +60,7 @@ You need Linux on an x86-64 or ARM64 machine, with `git`, `bash` and `curl`. You
 1. Get Kravo. This makes the command `kravo` and takes about 15 seconds on a PC:
 
    ```sh
-   git clone https://github.com/TearTyr/K-Real kravo
+   git clone -b dev https://github.com/TearTyr/K-Real kravo
    cd kravo
    bash scripts/build.sh
    export PATH="$PWD:$PATH"    # now this terminal finds kravo
@@ -84,6 +84,7 @@ Change `main.kv`, build again, and you are programming. `kravo guide` shows the 
 - **A program is one small file.** It needs nothing else on the machine it runs on. "Hello, world!" is 6 KB.
 - **It does not guess.** `5 + "hi"` is an error, and so is a whole number that grows past 64 bits. Every error names its line.
 - **You decide what a program may do.** It can use files, environment variables or other programs only if you build it with `--allow-fs`, `--allow-env` or `--allow-run`.
+- **It speaks with other languages.** `use "./stats.py" as stats` and call its functions. This works with files in Python, JavaScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#, if that language is installed. It is new, and tested on x86-64 only.
 - **It is fast.** In [12 small test programs](docs/NATIVE.md#speed) it is 4 to 100 times as fast as Python, and about as fast as C that makes the same safety checks, compiled with Clang `-O3`.
 - **It builds itself.** The compiler is written in Kravo and compiles itself in about 3 seconds, without LLVM, an assembler or a linker.
 

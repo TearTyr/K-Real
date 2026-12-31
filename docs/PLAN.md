@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** remove Rust ([Part 1](#part-1-removing-rust)) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
+> **Now:** finish the [Bridge](#bridge-every-language-in-one-program), then remove Rust ([Part 1](#part-1-removing-rust)) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -13,7 +13,7 @@ Version 3.0 (31 December 2026) replaces v2.2. Sections about the old Rust layout
 For a new session:
 
 1. Read this page up to Part 2, then [`AGENTS.md`](../AGENTS.md) and [`NATIVE.md`](NATIVE.md).
-2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time). Work on that one only.
+2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time), B-numbers those of the [Bridge](#bridge-every-language-in-one-program). The owner asked on 31 December 2026 for as much as possible at once, on `dev`: finish a step, push it, then go on with the next.
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
@@ -52,7 +52,7 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 | Windows programs | `kreal-windows-x86_64.exe` | | Missing |
 | 184 tests, CI, releases | `tests/*.rs`, Cargo | programs in `native/tests/` | Missing |
 
-There are 25,700 lines of Rust and 5,800 lines of Rust tests, against 31,200 lines of Kravo in `compiler/` and `native/`. Much of the Rust has no successor to write: `ssa.rs`, `lir.rs`, `emit_*.rs`, `wasm_emit.rs`, `kreal-jit`, `fuse.rs` and `vm/fast.rs` are replaced by `native/`.
+There are 25,700 lines of Rust and 5,800 lines of Rust tests, against about 32,000 lines of Kravo in `compiler/` and `native/`. Much of the Rust has no successor to write: `ssa.rs`, `lir.rs`, `emit_*.rs`, `wasm_emit.rs`, `kreal-jit`, `fuse.rs` and `vm/fast.rs` are replaced by `native/`.
 
 Time to compile and start a program with the native compiler, on x86-64: "hello" 9 ms, `examples/` 19 to 34 ms, `apps/` 85 to 156 ms. The Rust VM starts "hello" in 2 ms. Step 2 closes that gap with a cache.
 
@@ -184,7 +184,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 - **Speed must not change output.** Drop an optimization when its gain is within the noise.
 - **No silent conversion:** `5 + "hi"` is an error. `print` stays raw; `show` gives details.
 - **Checked input.** Whole numbers do not wrap silently. `.gec` files are verified before they run. Nesting, memory and file sizes have limits.
-- **Permissions are asked for, never assumed:** files, environment, Python, and later running programs and the network.
+- **Permissions are asked for, never assumed:** files, environment, Python, running programs, and later the network.
 - **Files:** `#` comments, `end` blocks, LF line endings. Old `.gec` and `.krc` files stay readable.
 - **A step is done** when its test passes in CI on x86-64 and ARM64, `SPEC.md` matches, and this page says so.
 - **Report plainly:** what changed, what was run, what failed and what was not checked.
@@ -195,10 +195,88 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G2, then 2 (of step 0, the run on a phone is open) |
+| Current step | B1 (what is left), then B2 (of step 0, the run on a phone is open) |
+| Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
 | Not tested | anything native on a real phone |
+
+## Bridge: every language in one program
+
+The owner's words: Kravo is "a landscape", "a sandbox that can run everything, at the same time". A program names a file of another language and calls its functions:
+
+```kravo
+use "./stats.py" as stats
+use "./fast.c" as fast
+
+print stats.mean([1, 2, 3])
+print fast.add(2, 3)
+```
+
+`kravo build app.kv --allow-run` builds it. The other language's own program (`python3`, `gcc`, `go`, ...) must be installed: for compiled languages when building, for the others when running. Java needs `java` and C# needs `dotnet` for both.
+
+**How it works.** Each file runs in a program of its own, its *worker*. It starts at `use`, stays, and so keeps its state. One line of JSON goes each way. A crash in it is an error that `catch` gets, and the next call starts a new worker.
+
+| Where | What |
+|---|---|
+| `compiler/foreign.kv` | which endings belong to which language |
+| `bridge/read.kv` | finds the functions in a file |
+| `bridge/calls.kv` | writes the calling code for C, C++, Rust, Go, Zig |
+| `bridge/make.kv` | turns the file into a Kravo module |
+| `bridge/build.kv` | runs the compilers, keeps the workers by hash in `~/.cache/kravo/parts`, attaches them to the program |
+| `bridge/bridge.kv` | in the finished program: starts workers, asks, takes answers |
+| `bridge/adapters/` | the part in each other language |
+| `native/rt/proc.kv` | starting, pipes, copies of the program (`kit.*`, `sys.start/send/receive/finish/stop`) |
+
+**Rules.** Same in all compiled languages: a thing whose fields are all public is copied as a map, any other stays in the worker and is passed around as a handle. Functions that cannot be called are left out with a reason. `bridge/read.kv`, `make.kv` and `calls.kv` are inside the compiler, so the released compiler must be able to read them.
+
+### B1. Calls *(works on x86-64; not marked done)*
+
+Python, JavaScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#. `tests/cli.kv` (`test_bridge`) checks 13 of them with `tests/bridge/all.*` and skips what is not installed; shell was tried by hand. Still to do:
+
+- Try `tests/bridge/plain.js`, `common.js`, `typed.ts` and `module.lua`, and the ARM64 workers. None of them has been run through `kravo build`.
+- `--target gec` must refuse such files with a clear message. Today it reads them as Kravo.
+- A function that the file does not have should be an error when building. Names such as `get`, `has` and `keys` clash with the methods of maps; `stats.call("get", [...])` should be the way around it (not tried).
+- Tests for `sys.start`, `send`, `receive`, `finish` and `stop`.
+- `docs/LANGUAGES.md` (one page with an example per language) and a section in `SPEC.md`. Neither exists.
+- Clean up: the map `entered` in `native/lower.kv` is probably no longer needed; `load` in `bridge/adapters/php.php` and the `use "./make.kv"` in `bridge/build.kv` are not used.
+
+### B2. At the same time *(begun: runtime and library written, not in the language, not tested)*
+
+```kravo
+at the same time:
+    a = slow(1)
+    b = stats.mean(numbers)
+end
+pages = links.map(fetch) at the same time
+```
+
+- Work in Kravo runs in copies of the program, one per core; only results come back. A call of a foreign file goes to its worker. The library is `bridge/together.kv`; nothing uses it yet, and `native/compile.kv` (`OTHER_FILES`) does not list it.
+- `compiler/parser.kv`: turn the block into `together.all([...])` and one assignment per line; import the library at the top of the file under a name that nobody can write, such as `" together"`. Work out the arguments of foreign calls first, in the program itself.
+- `bridge/bridge.kv`: replace the parameter `later_` of every wrapper by a switch that the block sets; give `Ticket` a method `wait()`. In a copy, a worker of the original must be started anew (`kit.alive`).
+- Refuse with a clear message: a line that uses a name from another line of the block, and a line such as `list.add(x)`, which would change only the copy.
+- When no copy can be made, do the work one after the other.
+
+### B3. Translate
+
+`kravo translate app.kv --to js` (then Python and others). Every program here must print the same in the target language as its `.out` file.
+
+### B4. Later
+
+`kravo run file.py`; a few lines of another language inside a Kravo file; a sandbox for workers (seccomp, Landlock); a round trip under the 24 µs of today.
+
+## Small things to put right
+
+Found while the guides were brought up to date on 31 December 2026:
+
+- `cli/kravo.kv`: `explain` describes `example`, `fuel` and `provide` as if `kravo` had them; the comment in line 3 should say `./k2`, not `./kn`.
+- `native/rt/mem.kv`: the error advises `--max-memory`, which `kravo build` does not accept.
+- `native/infer.kv`: an unknown module gives "not supported by the native compiler" instead of "Unknown module".
+- An error in an imported file shows the right line number, but the text of that line from the main file (in `kreal` too).
+- `native/tests/native.py --save` needs a `kreal` built from this source; the released one saves an import error as the right output of programs with several files.
+- Usage texts that still say `kreal run`: `tools/ndjson.kv`, `tools/fmt.kv`, `apps/*.kv`, `compiler/build.kv`, `dump_ast.kv`, `dump_tokens.kv`, `native/build.kv`, `native/unicode.kv`, `native/tests/irbuild.kv`, `irrun.kv`.
+- `main` has no `scripts/build.sh` yet, so the first steps in the README need `dev` until `main` is updated.
+- `AGENTS.md`: rule 11 names `benchmarks/ab.sh`, which compares only `kreal` builds; native code needs `benchmarks/versus/run.sh --build`.
 
 ## Spoken syntax
 
@@ -284,6 +362,27 @@ These numbers come from the projects themselves and were not checked here.
 6. **Leave out, then pack.** Only what is used goes into the program. Tables are stored tightly. Compression is a choice (`--small`), because it costs time at each start.
 7. **Never at the cost of a wrong program.** A kept result that cannot be proven right is made again.
 
+### KIT: Kept In Time
+
+The name for how Kravo programs are run: neither JIT nor AOT. A piece is compiled when it is first needed, **kept** by the hash of what went in, compiled again only when that changed, and replaced by the best build when that is ready in the background. No memory is ever writable and executable at once, so it works on Android. It is not a separate project; these steps are it:
+
+| Part of KIT | Step |
+|---|---|
+| Ready-made runtime, all cores (`kit.copy` in `native/rt/proc.kv` exists for that) | G2, G5 |
+| `kravo run` keeps whole programs | step 2 |
+| Keep each file, then each function | G3 |
+| Quick build first, best build in the background, `--watch` | G4, G7 |
+
+Ideas come from Android's runtime ([ART](https://source.android.com/docs/core/runtime/jit-compiler)), the copy-and-patch JIT of CPython ([PEP 836](https://peps.python.org/pep-0836/)) and Java's kept profiles and code ([JEP 515](https://openjdk.org/jeps/515), [JEP 516](https://openjdk.org/jeps/516)).
+
+Where the time goes now, in ms on x86-64:
+
+| | read and check | types and lowering | runtime | optimize | machine code |
+|---|---:|---:|---:|---:|---:|
+| hello | | | 5.4 | 2.6 | 2.0 |
+| `apps/todo.kv` | 8.4 | 5.6 | 34.4 | 46.6 | 35 |
+| the compiler | 267 | 755 | 37 | 1,527 | 1,422 |
+
 ## Steps
 
 Each step works by itself and is done under the [Rules](#rules) of Part 1.
@@ -317,7 +416,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ### G5. All cores
 
-- `sys.start(program, args)` gives a running program that can be written to, read from and waited for. The build uses as many workers as there are cores, and fewer when memory is short.
+- `sys.start(program, args)` gives a running program that can be written to, read from and waited for (done with the Bridge). The build uses as many workers as there are cores, and fewer when memory is short.
 
 **Done when** four cores are at least three times as fast as one on the 3.6 MB program.
 
@@ -344,7 +443,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 ### G9. Projects, as Cargo does
 
 - `kravo.toml` names the packages a project uses, from a folder or a Git address with a fixed version. `kravo.lock` holds their SHA-256. Without a network, everything already fetched works. Several projects in one repository share a cache.
-- Other languages stay outside: GEC does not compile Rust or C. A project may name a step such as `cargo build` or `make`, with its input and output files. GEC runs it with permission, and only when an input changed.
+- GEC does not compile Rust or C itself: the [Bridge](#bridge-every-language-in-one-program) calls their compilers for single files. A project may name a step such as `cargo build` or `make`, with its input and output files. GEC runs it with permission, and only when an input changed.
 
 **Done when** two projects in this repository share a package, and a step in another language is skipped when nothing changed.
 
@@ -356,7 +455,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1 (done), G2, [step 2](#2-kravo-run) (`kravo run`), G3, G4, G5, G6, G7, then steps 3 to 9 of Part 1, then G8 to G10. `kravo run` comes early because everything after it makes it faster, and every day.
+G1 (done), B1 (what is left), B2, G2, [step 2](#2-kravo-run) (`kravo run`), G3, G4, G5, G6, G7, then steps 3 to 9 of Part 1, then B3 and G8 to G10. `kravo run` comes early because everything after it makes it faster, and every day.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 

@@ -3,7 +3,7 @@
 Concise contributor guide for AI coding agents working on **Kravo**. `kravo` is the new command, written in Kravo; `kreal` is the old one, in Rust.
 
 ## Start here
-The current goal is to remove Rust. Read Part 1 and the section GEC of `docs/PLAN.md`, take the first step in "The order" that is not done, and do that one only.
+The current goal is to remove Rust. Read Part 1 and the section GEC of `docs/PLAN.md`, take the first step in "The order" that is not done, and finish it before the next one.
 - The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in Kravo.
 - No new bytecode until Rust is gone. New library functions go into `native/` only. New syntax goes into `compiler/parser.kv` only and must give the bytecode of an older spelling (`docs/PLAN.md`, Spoken syntax).
 - `compiler/`, `native/`, `examples/`, `apps/`, `benchmarks/` and `tools/fmt.kv` must stay readable for the released compiler and for Rust: no spoken forms there yet.
@@ -61,6 +61,7 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kv` — Self-hosted front end.
 - `cli/` — The `kravo` command, in Kravo. Tests: `tests/cli.kv`.
+- `bridge/` — Files of other languages in a Kravo program (`docs/PLAN.md`, Bridge). `read.kv`, `make.kv` and `calls.kv` are inside the compiler. Tests: `tests/bridge/`, `test_bridge` in `tests/cli.kv`.
 - `native/` — Native compiler in Kravo (`docs/NATIVE.md`). It must match the reference or refuse; check with `native/tests/native.py` and `progfuzz.py`.
 - `FILE.kv.out`, `FILE.kv.err` — What the reference prints for `FILE.kv`; `FILE.kv.in` and `FILE.kv.args` are its input and arguments. Only `native.py --save` with the reference writes them. Never save what new code prints.
 - `apps/*.kv`, `apps/lib/ui.kv` — Programs and the UI prototype (`docs/UI.md`), written in Kravo.
