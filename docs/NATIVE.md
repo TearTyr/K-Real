@@ -236,7 +236,7 @@ Only runtime functions that a program reaches are compiled into it.
 
 | Part | State |
 |---|---|
-| IR, text form, checker | works (`kreal test native/ir.kv`) |
+| IR, text form, checker | works (`kravo test native/ir.kv`) |
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
 | `json`, `sys`, `sys.fs`, `random`, `path` | work, with starting other programs (`sys.run`) |

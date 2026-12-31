@@ -1867,6 +1867,10 @@ when write_global(l, v, slot, a):
         t = global_type(l, slot)
         if w.gknown[slot] is not none or is_unit(l, t): return end
         r = infer.rep(t)
+    elseif l.h.op[a] == hir.H_IMPORT_FILE:
+        # Only whether it is set is ever asked.
+        store_at(l, place(l, l.s.globals + 8 * slot), 0, int(l, rtsig.T_TRUE), ANY, AT_GLOBAL)
+        return
     end
     store_at(l, place(l, l.s.globals + 8 * slot), 0, get(l, a, r), r, AT_GLOBAL)
 end
