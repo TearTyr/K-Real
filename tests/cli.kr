@@ -350,6 +350,30 @@ when test_spoken():
     end
 end
 
+# --- the documentation ---
+
+# Every example compiles. In SKILL.md, the box after an example is what it prints.
+when test_docs():
+    d = folder("docs")
+    for each file in ["SKILL.md", "README.md", "docs/SPEC.md"]:
+        parts = fs.read("{top}/{file}").split("```")
+        i = 1
+        while i < len(parts):
+            if parts[i].starts_with("ruby\n"):
+                name = "{file}, example {i}"
+                fs.write(d + "/a.kr", parts[i].slice(5))
+                works(name, kravo(d, ["build", "a.kr"]))
+                if file == "SKILL.md":
+                    want = "no output box"
+                    if i + 2 < len(parts): want = parts[i + 2] end
+                    equal(name + " prints", "text\n" + run_in(d, "./a", []).output, want)
+                end
+            end
+            i += 2
+        end
+    end
+end
+
 # --- the same words as the reference ---
 
 # What kreal prints, with the new names.
@@ -427,6 +451,7 @@ test_project()
 test_build()
 test_library()
 test_spoken()
+test_docs()
 if kreal_path is not none: test_reference() end
 sys.run("rm", ["-r", base])
 print "{passed} passed, {failed} failed"

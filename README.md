@@ -23,7 +23,7 @@ Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-styl
 
 ## Highlights
 
-- **Plain-intent syntax:** Readable keywords (`when`, `for each`, `repeat ... times`, `end`) with explicit block closers and no strict whitespace rules.
+- **Speaks like you do:** `if score is at least 90:`, `for each n from 1 to 10:`, `last of names`. Words for asking, looping and naming, signs for arithmetic, `end` instead of whitespace rules.
 - **Signature `print` vs `show`:** `print` emits raw text with zero diagnostic overhead; `show` prints `[elapsed_ms] [line:N] [depth:D] [type] value` with no debugger setup.
 - **Safe & sandboxed by default:** `#![forbid(unsafe_code)]` core crate, checked integer math (including `checked_rem`), strict types (`5 + "hi"` errors cleanly), nesting and call caps, a 1 GB memory limit (`--max-memory MB` changes it), bytecode verification, `--fuel` execution caps, and explicit `--allow-fs` / `--allow-env` gates.
 - **Checked clauses:** `needs {fs}` says what a function can reach and `fails {tag}` what it can raise. `kreal check` enforces both.
@@ -40,40 +40,52 @@ Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-styl
 
 ## Quick Example
 
-Adapted from [`examples/ticket_system.kr`](examples/ticket_system.kr):
+[`examples/spoken/scores.kr`](examples/spoken/scores.kr):
 
 ```ruby
-customers = []
-next_ticket = 1
-
-when issue_ticket(customer):
-    ticket = {
-        id: next_ticket,
-        owner: customer,
-        status: "open"
-    }
-    customers.add(ticket)
-    next_ticket += 1
-
-    print "Ticket #{ticket.id} issued to {customer}"
-    show ticket
-    return ticket
+to greet(name):
+    if name is empty:
+        return "Hello, stranger!"
+    end
+    return "Hello, {name}!"
 end
 
-issue_ticket("Kai")
-issue_ticket("Mira")
-print "Total issued: {len(customers)}"
+print greet("")
+print greet("Ada")
+
+scores = [72, 88, 95]
+total = 0
+for each score in scores:
+    total += score
+    if score is at least 90:
+        print "Top score!"
+    else if score is less than 75:
+        print "Keep going"
+    end
+end
+print total
+
+for each n from 1 to 3:
+    print n
+end
+print "Last: {last of scores}"
 ```
 
-**Output** *(elapsed time varies per machine)*:
+**Output:**
 
 ```text
-Ticket #1 issued to Kai
-[0.042ms] [line:17] [depth:1] [map] {id: 1, owner: "Kai", status: "open"}
-Ticket #2 issued to Mira
-[0.068ms] [line:17] [depth:1] [map] {id: 2, owner: "Mira", status: "open"}
-Total issued: 2
+Hello, stranger!
+Hello, Ada!
+Keep going
+Top score!
+255
+1
+2
+3
+Last: 95
 ```
+
+These *spoken forms* (`to`, `is at least`, `else if`, `from 1 to 3`, `last of`, ...) are new and need [`kravo`](#native-compiler). Each has an older spelling with the same meaning, which release 0.5.0 reads too: `when greet(name):`, `score >= 90`, `elseif`, `range(1, 4)`, `scores[-1]` ([list](docs/SPEC.md#spoken-forms)).
 
 ## Clauses, cleanup and `comptime`
 
@@ -93,6 +105,8 @@ end
 ---
 
 ## Install & CLI Usage
+
+This section is about `kreal`, the command of release 0.5.0. For the new `kravo`, see [Native Compiler](#native-compiler).
 
 Start a project (`run` and `test` use `main.kr` when no file is given):
 
@@ -268,7 +282,8 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
 - [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
 - [x] **v0.5, own native compiler:** whole programs to x86-64 and ARM64 without outside tools; it compiles itself.
-- [ ] **Next, no more Rust:** the compiler is already written in Kravo and builds itself. The `kreal` command, tests and releases follow ([steps](docs/PLAN.md#steps)).
+- [x] **Spoken forms:** the syntax reads aloud as people speak.
+- [ ] **Next, no more Rust:** the compiler is already written in Kravo and builds itself. The first part of the `kravo` command is there; `run`, `test`, `check`, the tests and the releases follow ([steps](docs/PLAN.md#steps)).
 - [ ] **Then, in Kravo:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, and native programs and `use py` tested on a phone in Termux.
 - [ ] **Later:** app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
 
@@ -285,6 +300,7 @@ Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): file-by-file contributor guide
 - [`docs/GEC.md`](docs/GEC.md): `.gec` v3 format and opcodes
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): suite and measurement rules
+- [`SKILL.md`](SKILL.md): learn the language on one page, and how to work on it (for people and coding agents)
 - [`AGENTS.md`](AGENTS.md): rules for contributors and coding agents
 
 ## License

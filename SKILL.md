@@ -1,30 +1,335 @@
-# Kravo (`kreal`) Agent Skill
+---
+name: kravo
+description: Write, build, test and debug programs in Kravo (.kr files), and work on the Kravo compiler, runtime, standard library and `kravo` command in this repository. Use it for any .kr file, kravo.toml, .gec file, the kravo or kreal command, or a change in compiler/, native/, cli/ or docs/PLAN.md.
+---
 
-Concise operating guide aligned with `AGENTS.md` and the Master Plan (`docs/PLAN.md`). The current goal is to remove Rust: the Rust code is frozen, and new work is written in Kravo (Part 1 of the plan).
+# Kravo
 
-## Non-Negotiable Rules
-1. Core `Cargo.toml` stays zero-dependency with `#![forbid(unsafe_code)]`. `unsafe` lives only in `crates/kreal-wasm` and `crates/kreal-jit`.
-2. No `.unwrap()`, `.expect()`, `panic!`, `todo!`, `unimplemented!`, or `dbg!` in `src/`. Return `KError` with exact `line:col`. Use `checked_*` integer math (including `checked_rem`).
-3. No implicit type coercion (`5 + "hi"` must error). `print` is raw/fast; `show` is diagnostic.
-4. Rust 1.88+, edition 2024, LF line endings, `#` comments, `end` blocks.
-5. Every syntax or bytecode change goes into both `src/` and `compiler/*.kr`; keep the 3-stage bootstrap byte-identical (`A == B == C`).
-6. Release binary budget: **1,320,000 bytes** on x86-64 CI. Keep `Cargo.lock` synced with `Cargo.toml`.
-7. Smallest complete change that works; never pad code. Pushing to `main` with an untagged version triggers a release.
+Kravo is a small dynamic language: *"How you say it is how you code it."* A program is a `.kr` file. `kravo` turns it into one executable for Linux on x86-64 or ARM64 that needs nothing else. The compiler, the runtime and the `kravo` command are written in Kravo and build themselves.
 
-## CI Branch Prefixes
-Test on `dev`, then fast-forward `main`. Topic branches are optional.
-`ci.yml` runs on pushes to `main`, `dev`, `v0.3`, `v0.4`, `perf/**`, `gec/**`, `phase2/**`, `ssa/**`, `wasm/**`, `jit/**`, `ai/**`, `varia/**`, `infra/**`, `ci/**`, `refactor/**`, and PRs to `main`.
+Up to release 0.5.0 the language was called K-Real, and its command `kreal` is written in Rust. The current goal is to remove Rust. Until then there are two commands:
 
-## Termux Verification Commands (GitHub Actions Source of Truth)
-Do not run `cargo` on Termux. Validate locally with git/syntax checks and watch CI:
-```bash
-bash scripts/prepush-check.sh
-bash scripts/ci-watch.sh
+| | `kravo` (new, in Kravo) | `kreal` (release 0.5.0, in Rust) |
+|---|---|---|
+| Has | `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `guide` | also `run`, `test`, `check`, `map`, `repl`, `dis`, `dump` |
+| Reads | every spelling, also the [spoken forms](#asking-and-looping) | only the older spelling |
+| Permissions | given to `build` | given to `run` |
+
+**Where to look:** writing a program → Part 1. Changing this repository → Part 2. When this page and `docs/SPEC.md` differ, the specification is right.
+
+Every example below is compiled and run by `tests/cli.kr`; the box after it is what it prints.
+
+# Part 1: Writing Kravo
+
+## Start
+
+```sh
+bash scripts/build.sh          # makes ./kravo in about 20 seconds; no Rust, no C
+kravo new hello && cd hello    # --template app | cli | lib
+kravo build                    # main.kr becomes ./main
+./main
 ```
 
-## Key Docs
-- `AGENTS.md` — contributor rules and layout
-- `docs/SPEC.md` — language semantics and limits
-- `docs/GEC.md` — `.gec` v3 binary format and opcodes
-- `docs/PLAN.md` — master plan and current status
-- `docs/UI.md` — UI kit draft and prototype
+`kravo build app.kr -o out` builds one file. `--target arm64` builds for phones and `--target gec` gives bytecode. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
+
+## The language in one program
+
+```ruby
+# A comment. Blocks open with ':' and close with 'end'.
+to greet(name, greeting = "Hello"):
+    if name is empty:
+        return "{greeting}, stranger!"
+    end
+    return "{greeting}, {name}!"
+end
+
+print greet("")
+print greet("Ada", greeting: "Hi")
+
+model Player:
+    name
+    points = 0
+
+    to win(amount):
+        self.points += amount
+    end
+end
+
+ada = Player("Ada")
+ada.win(5)
+print "{ada.name} has {ada.points} points"
+```
+
+```text
+Hello, stranger!
+Hi, Ada!
+Ada has 5 points
+```
+
+## Asking and looping
+
+Say the question; keep the signs for arithmetic and assignment.
+
+| Say it | Older spelling, also valid |
+|---|---|
+| `to greet(name): ... end` | `when greet(name): ... end` |
+| `else if late:` | `elseif late:` |
+| `for each n from 1 to 10:` (both ends count) | `for each n in range(1, 11):` |
+| `age is 18`, `age is not 18` | `age == 18`, `age != 18` |
+| `age is at least 18`, `age is at most 18` | `age >= 18`, `age <= 18` |
+| `age is more than 18`, `age is less than 18` | `age > 18`, `age < 18` |
+| `name is in names`, `name is not in names` | `name in names`, `not name in names` |
+| `names is empty`, `names is not empty` | `len(names) == 0`, `len(names) != 0` |
+| `x is a text`, `x is not an int` | `type_of(x) == "text"`, `type_of(x) != "int"` |
+| `first of names`, `last of names`, `length of names` | `names[0]`, `names[-1]`, `len(names)` |
+
+Both give the same bytecode. Use the left column in new programs for `kravo`; [some folders](#which-spelling-where) must keep the right one.
+
+```ruby
+scores = [72, 88, 95]
+total = 0
+for each score in scores:
+    total += score
+    if score is at least 90:
+        print "Top score!"
+    else if score is less than 75:
+        print "Keep going"
+    end
+end
+print "Average: {total / length of scores}"
+
+for each n from 1 to 3: print n end
+
+left = 2
+while left is more than 0:
+    left -= 1
+end
+repeat 2 times: print "again" end
+
+match last of scores:
+    72 -> print "low"
+    95 -> print "high"
+    default -> print "other"
+end
+```
+
+```text
+Keep going
+Top score!
+Average: 85
+1
+2
+3
+again
+again
+high
+```
+
+`break` and `continue` work in every loop. `for each` over a map gives its keys, over a text its characters.
+
+## Values
+
+| Type | Written | Useful methods |
+|---|---|---|
+| `int` | `42` | 64-bit; going over is an error, never a silent wrap |
+| `float` | `3.14` | |
+| `text` | `"hi {name}"` | `.upper()`, `.lower()`, `.trim()`, `.split(sep)`, `.contains(s)`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)` |
+| `bool`, `none` | `true`, `false`, `none` | |
+| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(index)`, `.sort()`, `.reverse()`, `.map(f)`, `.filter(f)`, `.join(sep)`, `.slice(start, end?)`, `.get(i)`, `.clear()` |
+| `map` | `{name: "Ada", "two words": 2}` | `.has(k)`, `.get(k, default?)`, `.keys()`, `.values()`, `.remove(k)` |
+
+```ruby
+user = {name: "Ada", address: {city: none}}
+print user.address.city otherwise "unknown"
+print user.phone otherwise "no phone"
+print user.get("age", 0)
+user.age = 36
+print user.has("age")
+
+numbers = [3, 1, 2]
+numbers.sort()
+print numbers.map(when(n): return n * 10 end)
+print numbers.filter(when(n): return n is not 2 end)
+print "{7 / 2} {6 / 2} {7 % 2} {2 ^ 10}"
+print "Curly brackets in a text: \{like this\}"
+```
+
+```text
+unknown
+no phone
+0
+true
+[10, 20, 30]
+[1, 3]
+3.5 3 1 1024
+Curly brackets in a text: {like this}
+```
+
+## Errors, cleanup and promises
+
+```ruby
+to parse_age(n) needs {} fails {bad_age}:
+    if n is less than 0:
+        raise "bad_age: {n} is negative"
+    end
+    return n
+end
+
+try:
+    parse_age(-1)
+catch err:
+    print err
+end
+
+to work():
+    defer print "cleaned up"
+    print "working"
+end
+work()
+
+example parse_age(5) is 5
+
+test "a negative age is refused":
+    caught = false
+    try: parse_age(-1) catch err: caught = err.contains("bad_age") end
+    assert caught, "should fail"
+end
+```
+
+```text
+[line:3] bad_age: -1 is negative
+working
+cleaned up
+```
+
+- `defer` runs when the function ends, also after an error. For more than one line, write `defer:` with a block and `end`.
+- `raise` takes a text that starts with a tag. `fails {tag}` promises which tags leave the function, `needs {fs}` what it reaches: `clock`, `dom`, `env`, `fs`, `io` (also `print`), `rand`, `run`. Write `needs` before `fails`. `kreal check` proves them; building does not.
+- `test` and `example` run only under `kreal test`, never in a built program.
+- `show x` prints the time, line, depth and type beside the value. Use it for debugging, `print` for output.
+
+## Library
+
+Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use`:
+
+| Import | Has |
+|---|---|
+| `use math` | `PI`, `E`, `abs`, `sqrt`, `floor`, `ceil`, `round`, `min`, `max`, `clamp`, `pow`, `sin`, `cos`, `tan`, `log`, `exp` |
+| `use json` | `parse(text)`, `stringify(value)` |
+| `use random` | `seed(n)`, `int(low, high)`, `float()` |
+| `use bit` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr` |
+| `use sys` | `args()`, `write(text)`, `eprint(text)`, `read_line()`, `time_ms()`, `exit(code)`, `env(name)`, `run(program, args)` |
+| `use sys.fs` | as `fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes`, `make_runnable`, `full_path` |
+| `use "./lib/str.kr" as str` | another file; the path is relative to the file that says `use` |
+
+`sys.run("git", ["status"])` waits and gives `{code, output, error}`. No shell is involved.
+
+## What goes wrong most often
+
+- `"age: " + 5` is an error. Write `"age: {5}"` or `text(5)`. Nothing is converted silently.
+- Only double quotes make a text. `{` in a text starts an expression; write `\{` for the sign itself. A text may span lines.
+- `xs + [4]` does not work on lists. Use `xs.add(4)`.
+- `.sort()` and `.reverse()` change the list and give `none`. `.map()`, `.filter()` and `.slice()` give a new list.
+- `ys = xs` is the same list, not a copy. `xs.slice(0)` copies.
+- A missing map key or an index outside the list is an error. Use `otherwise`, `.get()` or `.has()`.
+- `0`, `""`, `[]`, `{}` and `none` count as false. Ask `is none` or `is empty` when you mean that.
+- `and`, `or` give one of the two values: `none or "x"` is `"x"`.
+- In a function, assigning to a name that exists outside changes the outer one. Pick another name for a local.
+- A line ends at its line break, except inside `( )`, `[ ]` and `{ }`.
+- Words such as `test`, `end`, `match` and `print` are reserved, also as map keys: write `{"end": 1}`.
+- What `catch err` gives is a text beginning with `[line:N] `. Look for the tag with `.contains`.
+- A function without a name is `when(x): return x * 2 end`, with `return`; `to` always needs a name.
+
+# Part 2: Working on this repository
+
+## First
+
+1. Read `AGENTS.md` (rules) and Part 1 of `docs/PLAN.md` (steps). Take the first step that is not done, and only that one.
+2. `bash scripts/build.sh`. It gets the released compiler (`bootstrap/seed.txt`), builds `k1`, then `./k2`, then `./kravo`.
+3. Work on `dev`. Do not touch `main`: a push there with a new version publishes a release.
+
+## Where things are
+
+```text
+app.kr ─► compiler/lexer ─► parser ─► codegen ─► bytecode ─► native/hir ─► infer ─► lower ─► opt ─► regalloc ─► x64 or arm64 ─► elf ─► executable
+                                                                             native/rt/*.kr (runtime) ─► rawlower ─┘
+```
+
+| Folder | What | May use new syntax and library functions? |
+|---|---|---|
+| `compiler/` | Lexer, parser, bytecode (`docs/GEC.md`), imports | No: the released compiler and `kreal` must read it |
+| `native/` | Machine code and the runtime (`docs/NATIVE.md`) | No, the same |
+| `cli/` | The `kravo` command | New library functions yes. Older spelling until release 0.6.0 |
+| `tests/cli.kr` | Tests of the command, the library and the spoken forms | Yes |
+| `apps/`, `examples/`, `benchmarks/`, `tools/fmt.kr` | Programs that `kreal` runs too | No, except `examples/spoken/` |
+| `src/`, `crates/`, `tests/*.rs` | The old Rust implementation | Frozen: only fixes for wrong results |
+
+### Which spelling where
+
+If `kreal` or the released compiler must read a file, use the older spelling. `tools/speak.kr` rewrites a program into the spoken forms; the whole repository gets that when Rust is gone.
+
+## Checks
+
+Pick by what changed. Independent ones can run side by side.
+
+| Changed | Run |
+|---|---|
+| anything | `bash scripts/prepush-check.sh` |
+| `compiler/`, `native/` | `bash scripts/build.sh`, then `python3 native/tests/native.py --compiler ./k2 --strict` and the same with `--stress` (collects memory at every allocation) |
+| the compiler's own output | `./k2 native/build.kr -o k3 --allow-fs && cmp k2 k3` must be silent |
+| `cli/`, the parser, the library, this page | `./kravo build tests/cli.kr -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo [kreal]` |
+| `compiler/`, with Cargo at hand | `cargo test --locked --release --test selfhost_tests` (same bytes as Rust) |
+| speed | `benchmarks/ab.sh`; drop the change if the gain is within the noise |
+| the ARM64 part | CI, or `--target arm64` and `qemu-aarch64-static` |
+
+- `native.py` compares with `FILE.kr.out` and `FILE.kr.err`. Only `native.py --save` with the released `kreal` may write those. If your output differs, your change is wrong, not the file.
+- GitHub Actions decides. `bash scripts/ci-watch.sh` follows a run.
+
+## Recipes
+
+**A spoken form** (no new bytecode until Rust is gone):
+
+1. Read it aloud. If nobody would say it, or a spoken form for it exists, stop.
+2. In `compiler/parser.kr`, build the tree that the older spelling gives. Compare the word with `at_word`; do not reserve it. Every new recursion needs `enter()`, every operator `count_op()`.
+3. Check that the words still work as names, and that no program that was valid changes its meaning.
+4. Add a pair to `PAIRS` in `tests/cli.kr`, a rule to `tools/speak.kr`, a row to `docs/SPEC.md` and to the table above.
+
+**A library function:**
+
+1. The code goes into `native/rt/*.kr`, as `rt_...`. Its last parameter is `line` if it can raise an error.
+2. Its parameter and result letters go into `native/rtsig.kr`.
+3. Its Kravo name goes into the table in `native/lower.kr` (`SYS_RT`, `FS_RT` and so on) and its result type into `MODULE_FNS` in `native/infer.kr`.
+4. A new kind of access to the system needs a permission of its own: `ALLOW_...` in `native/compile.kr` and a flag in `cli/build.kr`.
+5. Add a test to `tests/cli.kr` and a line to `docs/SPEC.md`. Try it on both processors.
+
+**A command or flag:** `cli/kravo.kr` chooses the command and holds the help. Use the words, output and exit codes of `kreal`, and `--json` where it has one. Add a case to `tests/cli.kr`.
+
+**Finishing a step of the plan:** wait for green CI on `dev`, then mark it in `docs/PLAN.md` (heading, Start here, Status) in a commit of its own.
+
+## Traps
+
+- `k1` still has the machine code and runtime of the last release. Test a runtime change with `k2`.
+- Files in `native/rt/` are read as text: each function needs its `end` alone on a line, so no functions on one line. They work with raw memory, and only the types in `rtsig.kr` protect you.
+- An object that is used after an allocation must be known to the collector. `--stress` finds the ones that are not.
+- What the native compiler cannot do, it must refuse with the line and the reason. Wrong output is worse than a refusal.
+- `cli/fmt.kr` and `tools/fmt.kr` hold the same rules. Change both.
+- `native/rtfiles.kr` is replaced while compiling; what is in the file is only a stand-in.
+- `compiler/` and `native/` may use only what release 0.5.0 knows; the seed must be able to build them.
+- Rust side: no `unsafe` in `src/`, no `unwrap`, `expect` or `panic!` on program input, no outside packages, at most 1,320,000 bytes, `Cargo.lock` in step with `Cargo.toml`.
+- On a phone (Termux) do not run `cargo`; push to `dev` and read CI.
+
+## Reporting
+
+Say what changed, what was run, what failed and what was not checked. Do not call Kravo independent of Rust before the proof in `docs/PLAN.md` holds, and do not claim that native programs run on a phone before someone has tried it.
+
+## Documents
+
+| File | Read it for |
+|---|---|
+| `docs/PLAN.md` | the steps, the decisions behind them, the status |
+| `docs/SPEC.md` | the exact meaning of the language, limits, `kravo.toml` |
+| `docs/NATIVE.md` | the native compiler, its runtime, what it refuses, speed |
+| `docs/GEC.md` | bytecode files |
+| `docs/ARCHITECTURE.md` | the Rust code, file by file |
+| `docs/BENCHMARKS.md` | how to measure |
+| `docs/APPS.md`, `docs/PYTHON.md`, `docs/UI.md` | larger programs, `use py`, the UI experiment |
+| `AGENTS.md` | the rules for contributors |
