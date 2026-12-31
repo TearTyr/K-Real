@@ -8,6 +8,7 @@ void *kv_held(const kv_val *, const char *name, const char *type);
 int kv_is_held(const kv_val *);
 const kv_val *kv_field(const kv_val *, const char *key, const char *name);
 void kv_puts(const char *);
+void kv_put_text(const char *);
 void kv_put_held(const void *, const char *type);
 void kv_same(kv_size, kv_size, const char *, const char *);
 char *kv_text(const kv_val *, const char *name);

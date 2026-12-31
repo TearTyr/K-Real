@@ -110,7 +110,7 @@ jobs:
               ./dist/kreal-linux-x86_64 run --allow-fs native/build.kv -- native/build.kv \
                 -o "dist/kn-linux-${t#*:}" --target "${t%:*}" --allow-fs
               ./dist/kn-linux-x86_64 cli/kravo.kv \
-                -o "dist/kravo-linux-${t#*:}" --target "${t%:*}" --allow-fs --allow-env
+                -o "dist/kravo-linux-${t#*:}" --target "${t%:*}" --allow-fs --allow-env --allow-run
             done
             ./dist/kravo-linux-x86_64 version
             ./dist/kn-linux-x86_64 examples/ticket_system.kv -o ticket

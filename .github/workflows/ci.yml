@@ -238,7 +238,7 @@ jobs:
           target/release/kreal run --allow-fs native/build.kv -- native/build.kv -o "$T/k1" --target "$target" --allow-fs
           "$T/k1" native/build.kv -o "$T/k2" --allow-fs
           cmp "$T/k1" "$T/k2"
-          "$T/k2" cli/kravo.kv -o "$T/kravo" --allow-fs --allow-env
+          "$T/k2" cli/kravo.kv -o "$T/kravo" --allow-fs --allow-env --allow-run
           "$T/kravo" build tests/cli.kv -o "$T/cli-tests" --allow-fs --allow-env --allow-run
           "$T/cli-tests" "$T/kravo" target/release/kreal
           "$T/k2" benchmarks/suite/fib.kv -o "$T/fib"
