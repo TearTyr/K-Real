@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** remove Rust. [Part 1](#part-1-removing-rust) is the work to do, in order.
+> **Now:** remove Rust ([Part 1](#part-1-removing-rust)) and make building instant ([GEC](#gec-from-source-to-program-in-no-time)). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and files stay `.kr` and `.gec`. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -13,7 +13,7 @@ Version 3.0 (31 December 2026) replaces v2.2. Sections about the old Rust layout
 For a new session:
 
 1. Read this page up to Part 2, then [`AGENTS.md`](../AGENTS.md) and [`NATIVE.md`](NATIVE.md).
-2. Find the first step under [Steps](#steps) that is not marked done. Work on that one only.
+2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time). Work on that one only.
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
@@ -68,7 +68,7 @@ Time to compile and start a program with the native compiler, on x86-64: "hello"
 
 ## Steps
 
-Each step works by itself, goes to `dev` with green CI, and leaves everything before it working. The names of new files are suggestions.
+[GEC](#the-order) puts some of its own steps between these. Each step works by itself, goes to `dev` with green CI, and leaves everything before it working. The names of new files are suggestions.
 
 ### 0. Freeze and record *(done 31 December 2026; the phone run is still open)*
 
@@ -174,7 +174,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 1. **Speed:** level with [Blood](https://github.com/anomalyco/blood) on each of the 12 programs. On average Kravo is ahead (17x its VM, Blood 14x, C 13x; [table](NATIVE.md#speed)). Gaps: `quicksort` 1.3x, `map_ops` 1.2x, `sieve` 1.1x.
 2. **Memory:** shorter collector pauses. Measure them on a phone, then choose between collecting in small steps and freeing at once what provably has one owner. Hidden pauses are ruled out.
 3. **Language and library:** compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In Kravo only, once.
-4. **Compiler:** faster on its own source (5 s), a smaller file, and a rebuild that only redoes what changed.
+4. **Compiler:** what is left of [GEC](#gec-from-source-to-program-in-no-time).
 5. **Platform:** app screens and Android, in Part 2.
 
 ## Rules
@@ -195,7 +195,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | 2 (of step 0, the run on a phone is open) |
+| Current step | G2, then 2 (of step 0, the run on a phone is open) |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
 | Not tested | anything native on a real phone |
@@ -221,6 +221,144 @@ Ideas for the next round, each to be read aloud first. The first group needs no 
 | `each score times 2 in scores` or another short form | `scores.map(when(s): return s * 2 end)` |
 | `age is between 18 and 30` | `age >= 18 and age <= 30`; needs bytecode, or `age` would be worked out twice |
 | `p is a Player` | nothing yet; needs bytecode |
+
+---
+
+# GEC: from source to program in no time
+
+**GEC** ("Get Compiled") is the whole way from `.kr` files to a finished program: reading, compiling, linking, keeping results, and building projects with everything they need. The owner's wish of 31 December 2026: it should feel instant at any size, do for Kravo what Cargo does for Rust but lighter and faster, and make small files. The file format of the same name is in [GEC.md](GEC.md).
+
+## Where it stands
+
+Measured on 31 December 2026 on a 4-core x86-64 machine whose timings swing by up to a third. One core does all the work.
+
+| | Before | After step G1 |
+|---|---:|---:|
+| Test program, 3.6 MB, 185,000 lines, 16,000 functions | 31.0 s | **2.9 s** |
+| 4,000 tiny functions in one file (`native/tests/scale.kr`) | 19.6 s | **0.53 s** |
+| The compiler itself, 0.7 MB, 23,500 lines | 5.4 s | 3.8 s |
+| `examples/basics.kr`, 43 lines | 0.03 s | 0.03 s |
+
+Where the time goes for the compiler itself: reading and bytecode 0.4 s, inference and lowering 0.9 s, optimizer 1.3 s, machine code 0.9 s (`native/tests/stages.kr` prints this for any program). The parser alone reads 30 MB/s, so reading is not the problem. About 30% of all time is the memory collector.
+
+What stands in the way of large programs, apart from speed:
+
+- **Memory:** 458 MB for 3.6 MB of source. A compiled program may use 1 GB.
+- **Tables:** at most 65,535 constants and 65,535 global names in one program, and 16 MiB in a `.gec` file.
+- **Everything again:** one changed letter compiles the whole program anew.
+
+## The goal, in numbers
+
+| | Today | Goal |
+|---|---:|---:|
+| Change one file and start again, a program of any size | everything again | **50 ms** on a PC, 150 ms on a phone |
+| Nothing changed | hashes every file | 10 ms, and 1 s for 1 GB |
+| "Hello", from nothing | 28 ms | 5 ms |
+| 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
+| The `kravo` file | 2.5 MB | under 1 MB |
+
+Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
+
+## What others do
+
+| From | What to take | Published result |
+|---|---|---|
+| [TCC](https://github.com/nordlow/compiler-benchmark) | one pass from source to machine code, no trees kept | 1.6 µs per C function in that benchmark; Go needs about 400, Rust 140 |
+| [TPDE](https://arxiv.org/abs/2505.22610) | one pass over the IR that picks instructions, places registers and writes code together | 8 to 24 times as fast as LLVM without optimization, equally fast code |
+| [Zig](https://ziglang.org/devlog/2026/) | each function can be replaced inside the finished file | rebuilds in milliseconds |
+| [mold](https://github.com/rui314/mold) | the linker handles all files at once, on all cores | 1 GB linked in 0.4 s, 4.5 GB in 1.7 s |
+| [Carbon](https://github.com/carbon-language/carbon-lang/pull/4124) | a time budget per stage; flat tables instead of objects | goals per second and core: 10 million lines read, 1 million checked, 0.1 million turned into machine code |
+| [esbuild](https://github.com/evanw/esbuild/blob/main/docs/architecture.md) | few passes, no unnecessary work, everything that can run at the same time does | |
+| [Buck2](https://buck2.build/docs/insights_and_knowledge/modern_dice/), [rustc](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html) | results are kept by content; if a changed file gives the same result, nothing after it runs again | |
+| Cargo | one manifest, a lock file, packages, tests and documentation in one command | |
+
+These numbers come from the projects themselves and were not checked here.
+
+## The design
+
+1. **Two builds, one meaning.** The *quick* build is for `kravo run` and daily work; the *best* build is what exists today. Both print the same, and the tests compare them.
+2. **Files are the unit.** Each file becomes an *object*: machine code, the names it offers, the names it needs, and hashes. Objects are kept in `.kravo/cache` by the SHA-256 of what went in. Their format is private and may change with each version, so it does not need the frozen Rust code.
+3. **Stop early.** A file is compiled again only if its text changed, or something that it *uses* from another file did. A changed function body changes nothing for others.
+4. **All cores.** Workers are separate processes that get files and give objects back. The runtime needs no threads for that.
+5. **The runtime is ready-made.** It is compiled once and copied in, not read and optimized for every program.
+6. **Leave out, then pack.** Only what is used goes into the program. Tables are stored tightly. Compression is a choice (`--small`), because it costs time at each start.
+7. **Never at the cost of a wrong program.** A kept result that cannot be proven right is made again.
+
+## Steps
+
+Each step works by itself and is done under the [Rules](#rules) of Part 1.
+
+### G1. No squares
+
+- Constants, exported names, fields and methods are found in a map, not by walking a list. Type inference follows a call at once and goes on, instead of starting the caller again: 0.4 s instead of 1.5 s for the compiler itself.
+- `native/tests/scale.kr` runs in CI: four times the program may take at most eight times as long.
+- Of the 98 programs here, 93 come out byte for byte the same. Inference meets functions in another order now, so the other five and the compiler itself differ in size, by -2% to +13% (`apps/uidemo.kr`), and print the same. Merging equal copies is part of G8.
+- Tried and dropped: collecting memory less often. No clear gain, up to 60% more memory.
+
+### G2. The ready-made runtime
+
+- Compile the runtime once per compiler version and keep the result. Small functions stay available for inlining.
+
+**Done when** "hello" takes at most 5 ms, and all programs print the same.
+
+### G3. Keep each file
+
+- Objects per file with hashes, early stop as described above, `kravo build --quick`. Shares its cache with `kravo run` (step 2).
+- A test changes one file of 1,000 in many ways (a body, a name, a constant, an import, a deleted file) and compares with a build from nothing.
+
+**Done when** a change in one file of a 3.6 MB program is built in at most 100 ms.
+
+### G4. The quick build
+
+- Bytecode to machine code in one pass, function by function, with the types known inside the function and calls to the runtime for the rest. No whole-program inference, no optimizer.
+- No object per token or tree node: flat lists of numbers.
+
+**Done when** it compiles 100,000 lines per second on one core, runs at least three times as fast as the old VM, and prints the same on every test program and 1,000 random ones.
+
+### G5. All cores
+
+- `sys.start(program, args)` gives a running program that can be written to, read from and waited for. The build uses as many workers as there are cores, and fewer when memory is short.
+
+**Done when** four cores are at least three times as fast as one on the 3.6 MB program.
+
+### G6. Large programs
+
+- One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
+
+**Done when** a generated program of 1 GB builds with at most 1 GB per worker. Write the time into the table above, whatever it is.
+
+### G7. Change it in place
+
+- Our linker leaves room behind functions and replaces only the changed ones in the finished file. `kravo run --watch` builds and starts again when a file is saved.
+
+**Done when** the first row of the goals holds.
+
+### G8. Small files
+
+- Half of the data in our programs is zero bytes: line tables, frame tables and text take 8 bytes where 1 or 2 are enough. Fix that first; it needs no unpacking at start.
+- Merge copies of functions that turned out equal.
+- `kravo build --small` packs the file and unpacks it at start. Measured with ordinary compressors: `kravo` goes from 2,545 KB to 783 KB (zlib) or 554 KB (LZMA), `apps/todo.kr` from 156 KB to 54 or 44 KB. Check first whether Android lets a program unpack its own code.
+
+**Done when** `kravo` is under 1 MB and "hello" under 5 KB.
+
+### G9. Projects, as Cargo does
+
+- `kravo.toml` names the packages a project uses, from a folder or a Git address with a fixed version. `kravo.lock` holds their SHA-256. Without a network, everything already fetched works. Several projects in one repository share a cache.
+- Other languages stay outside: GEC does not compile Rust or C. A project may name a step such as `cargo build` or `make`, with its input and output files. GEC runs it with permission, and only when an input changed.
+
+**Done when** two projects in this repository share a package, and a step in another language is skipped when nothing changed.
+
+### G10. `.gec` version 4
+
+- After Rust is gone (step 9): 32-bit tables, one part per file with its own hash, so that a changed file replaces one part and a program loads only what it needs. Version 3 stays readable.
+
+**Done when** `GEC.md` describes it and damaged files are refused.
+
+## The order
+
+G1, G2, [step 2](#2-kravo-run) (`kravo run`), G3, G4, G5, G6, G7, then steps 3 to 9 of Part 1, then G8 to G10. `kravo run` comes early because everything after it makes it faster, and every day.
+
+**A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 
 ---
 

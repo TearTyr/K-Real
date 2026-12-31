@@ -243,7 +243,7 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 
 ## First
 
-1. Read `AGENTS.md` (rules) and Part 1 of `docs/PLAN.md` (steps). Take the first step that is not done, and only that one.
+1. Read `AGENTS.md` (rules) and Part 1 of `docs/PLAN.md` (steps). Take the first step in "The order" (section GEC) that is not done, and only that one.
 2. `bash scripts/build.sh`. It gets the released compiler (`bootstrap/seed.txt`), builds `k1`, then `./k2`, then `./kravo`.
 3. Work on `dev`. Do not touch `main`: a push there with a new version publishes a release.
 
@@ -278,7 +278,8 @@ Pick by what changed. Independent ones can run side by side.
 | the compiler's own output | `./k2 native/build.kr -o k3 --allow-fs && cmp k2 k3` must be silent |
 | `cli/`, the parser, the library, this page | `./kravo build tests/cli.kr -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo [kreal]` |
 | `compiler/`, with Cargo at hand | `cargo test --locked --release --test selfhost_tests` (same bytes as Rust) |
-| speed | `benchmarks/ab.sh`; drop the change if the gain is within the noise |
+| speed of compiling | `./k2 native/tests/scale.kr -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kr` shows the time of each stage |
+| speed of programs | `benchmarks/ab.sh`; drop the change if the gain is within the noise |
 | the ARM64 part | CI, or `--target arm64` and `qemu-aarch64-static` |
 
 - `native.py` compares with `FILE.kr.out` and `FILE.kr.err`. Only `native.py --save` with the released `kreal` may write those. If your output differs, your change is wrong, not the file.
@@ -307,6 +308,7 @@ Pick by what changed. Independent ones can run side by side.
 
 ## Traps
 
+- Looking something up by walking a list costs nothing in a small program and minutes in a large one. Use a map.
 - `k1` still has the machine code and runtime of the last release. Test a runtime change with `k2`.
 - Files in `native/rt/` are read as text: each function needs its `end` alone on a line, so no functions on one line. They work with raw memory, and only the types in `rtsig.kr` protect you.
 - An object that is used after an allocation must be known to the collector. `--stress` finds the ones that are not.

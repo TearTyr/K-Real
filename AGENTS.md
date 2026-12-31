@@ -3,7 +3,7 @@
 Concise contributor guide for AI coding agents working on **Kravo**. `kravo` is the new command, written in Kravo; `kreal` is the old one, in Rust.
 
 ## Start here
-The current goal is to remove Rust. Read Part 1 of `docs/PLAN.md`, take the first step that is not done, and do that one only.
+The current goal is to remove Rust. Read Part 1 and the section GEC of `docs/PLAN.md`, take the first step in "The order" that is not done, and do that one only.
 - The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in Kravo.
 - No new bytecode until Rust is gone. New library functions go into `native/` only. New syntax goes into `compiler/parser.kr` only and must give the bytecode of an older spelling (`docs/PLAN.md`, Spoken syntax).
 - `compiler/`, `native/`, `examples/`, `apps/`, `benchmarks/` and `tools/fmt.kr` must stay readable for the released compiler and for Rust: no spoken forms there yet.

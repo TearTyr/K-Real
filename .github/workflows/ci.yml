@@ -145,6 +145,12 @@ jobs:
           python3 native/tests/native.py --compiler ./k2 --strict
           python3 native/tests/native.py --compiler ./k2 --strict benchmarks/suite/*.kr examples/*.kr apps/*.kr
 
+      - name: Compile time grows with the size of a program, not with its square
+        run: |
+          set -euo pipefail
+          ./k2 native/tests/scale.kr -o scale --allow-fs --allow-run
+          ./scale ./k2 "$RUNNER_TEMP/scale"
+
       - name: The kravo command
         run: |
           set -euo pipefail

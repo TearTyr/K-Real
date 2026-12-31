@@ -8,6 +8,8 @@
 /kreal
 /cli-tests
 /speak
+/scale
+/stages
 .kravo/
 /crates/*/target
 __pycache__/

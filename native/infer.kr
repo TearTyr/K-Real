@@ -69,6 +69,8 @@ TEXT_FNS = {
     split: "Lt", replace: "t", slice: "t", code: "i", bytes: "Li"
 }
 
+const MAX_NESTED = 400      # calls followed from inside each other
+
 model Copy:
     id
     fid
@@ -81,6 +83,7 @@ model Copy:
     svty            # per save place
     reach           # per block
     dirty = false
+    busy = false    # being evaluated now
     readers         # copies that use `ret`
     calls           # copies it calls (after `finish`)
 end
@@ -114,7 +117,11 @@ model World:
     json_map = 0
     at = 0          # source line and function number of the current operation
     at_func = 0
+    nested = 0      # calls being followed now
     live            # ids of the copies that run
+    exports         # imported file -> its names -> global slots
+    field_at        # model -> name of a field -> its index
+    method_at       # model -> name of a method -> its function
 end
 
 # --- types ---
@@ -397,7 +404,7 @@ when new_world(prog, promote = true):
         u: u, copies: [], by_func: [], work: [], cparent: [0], celem: [0], ckeys: [none], cftypes: [[]],
         creaders: [[]], sets: [[]], set_ids: {}, gty: [], greaders: [], gknown: [], gunset: [],
         origin: [], var_ids: {}, varty: [], vreaders: [], varcell: [], fieldty: [], defty: [],
-        freaders: [], live: []
+        freaders: [], live: [], exports: [], field_at: [], method_at: []
     )
     slot = 0
     for each g in prog.global_names:
@@ -416,10 +423,16 @@ when new_world(prog, promote = true):
     for each m in u.models:
         a = []
         b = []
+        places = {}
         for each f in m.fields:
+            if not places.has(f.name): places[f.name] = len(a) end
             a.add(0)
             b.add(0)
         end
+        w.field_at.add(places)
+        places = {}
+        for each x in m.methods: places[x.name] = x.func_id end
+        w.method_at.add(places)
         w.fieldty.add(a)
         w.defty.add(b)
         w.freaders.add([])
@@ -625,6 +638,10 @@ end
 # Which argument goes to which parameter: {slots: argument per parameter or -1, error}.
 when bind(params, what, name, argc, names):
     slots = []
+    if names is none and argc == len(params):
+        while len(slots) < argc: slots.add(len(slots)) end
+        return {slots: slots, error: none}
+    end
     for each p in params: slots.add(-1) end
     is_model = what == "model"
     pos = 0
@@ -675,14 +692,27 @@ when run(w):
     entry = new_copy(w, w.u.prog.entry_func, [])
     steps = 0
     while len(w.work) > 0:
-        # The newest first: a function that was just called finishes before its caller goes on.
         c = w.copies[w.work.pop()]
-        c.dirty = false
-        evaluate(w, c)
-        steps += 1
+        if c.dirty:
+            visit(w, c)
+            steps += 1
+        end
     end
     finish(w, entry)
     return steps
+end
+
+# Evaluates a copy. What it calls for the first time is visited from inside, so the
+# result is there when the caller goes on.
+when visit(w, c):
+    line = w.at
+    fid = w.at_func
+    c.busy = true
+    c.dirty = false
+    evaluate(w, c)
+    c.busy = false
+    w.at = line
+    w.at_func = fid
 end
 
 when evaluate(w, c):
@@ -997,6 +1027,16 @@ when enter(w, c, v, a, fid, ts):
     if c.tgt[v] is none: c.tgt[v] = [] end
     c.tgt[v].add(a)
     c.tgt[v].add(p.id)
+    if p.dirty and not p.busy and w.nested < MAX_NESTED:
+        w.nested += 1
+        tries = 0
+        # A function that calls itself needs a second look.
+        while p.dirty and tries < 3:
+            visit(w, p)
+            tries += 1
+        end
+        w.nested -= 1
+    end
     note(p.readers, c.id)
     return p.ret
 end
@@ -1055,28 +1095,20 @@ when set_key(w, c, cls, name, t):
 end
 
 when export_slot(w, id, name):
-    slot = -1
-    for each e in w.u.prog.modules[id].exports:
-        if e.name == name: slot = e.slot end
+    while len(w.exports) <= id:
+        slots = {}
+        for each e in w.u.prog.modules[len(w.exports)].exports: slots[e.name] = e.slot end
+        w.exports.add(slots)
     end
-    return slot
+    return w.exports[id].get(name, -1)
 end
 
 when field_index(w, m, name):
-    i = 0
-    for each f in w.u.models[m].fields:
-        if f.name == name: return i end
-        i += 1
-    end
-    return -1
+    return w.field_at[m].get(name, -1)
 end
 
 when method_of(w, m, name):
-    found = -1
-    for each x in w.u.models[m].methods:
-        if x.name == name: found = x.func_id end
-    end
-    return found
+    return w.method_at[m].get(name, -1)
 end
 
 when field_type(w, c, t, name):

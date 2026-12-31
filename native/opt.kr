@@ -2360,21 +2360,35 @@ when keep_bases(f):
     end
     if not any or len(inner) == 0: return none end
     pred = ir.preds(f)
+    # value -> its place in `inner`, and per place the blocks where it is used
+    place = f.op.map(when(o): return -1 end)
+    used_in = []
     for each e in inner:
+        place[e[0]] = len(used_in)
+        used_in.add([])
+    end
+    when note(v, block):
+        if place[v] >= 0:
+            blocks = used_in[place[v]]
+            if len(blocks) == 0 or blocks[-1] != block: blocks.add(block) end
+        end
+    end
+    i = 0
+    for each b in f.blocks:
+        for each x in b.insts:
+            for each a in f.args[x]: note(a, i) end
+        end
+        if b.cond >= 0: note(b.cond, i) end
+        i += 1
+    end
+    seen = f.blocks.map(when(b): return -1 end)
+    round = -1
+    for each e in inner:
+        round += 1
         v = e[0]
         base = f.args[v][0]
-        # blocks where it is used
-        users = []
-        i = 0
-        for each b in f.blocks:
-            used = b.cond == v
-            for each x in b.insts:
-                if v in f.args[x]: used = true end
-            end
-            if used: users.add(i) end
-            i += 1
-        end
-        seen = {}
+        users = used_in[round]
+        users.sort()
         work = users.slice(0)
         far = false
         while len(work) > 0:
@@ -2382,8 +2396,8 @@ when keep_bases(f):
             if calls[b]: far = true end
             if b != e[1]:
                 for each p in pred[b]:
-                    if not seen.has("{p}"):
-                        seen["{p}"] = true
+                    if seen[p] != round:
+                        seen[p] = round
                         work.add(p)
                     end
                 end
@@ -2398,6 +2412,8 @@ when keep_bases(f):
                 if v in f.args[x]: out.add(ir.new_value(f, "keep", "-", [base], 0, 0)) end
             end
             blk.insts = out
+            # The new instructions use the base.
+            if place[base] >= 0 and not b in used_in[place[base]]: used_in[place[base]].add(b) end
         end
     end
 end

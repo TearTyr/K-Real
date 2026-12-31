@@ -1,5 +1,8 @@
 # GEC (Get Compiled) `.gec` format, version 3
 
+This page describes the file format. How GEC builds programs, and how it gets faster, is in the
+[plan](PLAN.md#gec-from-source-to-program-in-no-time).
+
 The Kravo compiler must produce these bytes exactly. All integers are little-endian.
 A `str` is a `u32` byte length followed by UTF-8. Legacy `.krc` files use the same bytes and still load. Source of truth: `src/gec.rs`, `src/regcode.rs`, `src/kir.rs`, `src/verify.rs`, and `src/bundle.rs`.
 

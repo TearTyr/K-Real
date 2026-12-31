@@ -104,21 +104,14 @@ when index_of_str(items, target):
 end
 
 when add_text_const(prog, text_val):
-    consts = prog.consts
-    i = 0
-    n = len(consts)
-    while i < n:
-        c = consts[i]
-        if c.kind == "Text" and c.value == text_val:
-            return {idx: i, error: none}
+    i = codegen.find_const(prog, "Text", text_val)
+    if i < 0:
+        if len(prog.consts) >= 65535:
+            return {idx: 0, error: "CompileError — Constant pool limit exceeded"}
         end
-        i += 1
+        i = codegen.new_const(prog, "Text", text_val)
     end
-    if n >= 65535:
-        return {idx: 0, error: "CompileError — Constant pool limit exceeded"}
-    end
-    consts.add({kind: "Text", value: text_val})
-    return {idx: n, error: none}
+    return {idx: i, error: none}
 end
 
 when compile_err(msg, line = 0):

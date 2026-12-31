@@ -146,19 +146,42 @@ when float_bits_eq(a, b):
     return (a == 0 and b == NEG_ZERO_BITS) or (a == NEG_ZERO_BITS and b == 0)
 end
 
-when const_eq(existing, kind, val):
-    if existing.kind != kind:
-        return false
+# The index of a constant in the pool, or -1. A NaN never equals another one.
+when find_const(prog, kind, val):
+    if kind == "Text":
+        return prog.text_ids.get(val, -1)
     end
     if kind == "Float":
-        return float_bits_eq(existing.value, val)
+        if is_nan_bits(val):
+            return -1
+        end
+        if val == NEG_ZERO_BITS:
+            val = 0
+        end
     end
-    return existing.value == val
+    return prog.const_ids.get("{kind} {val}", -1)
+end
+
+# Adds a constant that is not in the pool yet and returns its index.
+when new_const(prog, kind, val):
+    n = len(prog.consts)
+    prog.consts.add({kind: kind, value: val})
+    if kind == "Text":
+        prog.text_ids[val] = n
+    else:
+        if kind == "Float" and val == NEG_ZERO_BITS:
+            val = 0
+        end
+        prog.const_ids["{kind} {val}"] = n
+    end
+    return n
 end
 
 when new_program():
     p = {
         consts: [],
+        text_ids: {},       # text -> its index in consts
+        const_ids: {},      # kind and value of the others -> index
         global_names: [],
         global_index: {},
         funcs: [],
@@ -749,20 +772,14 @@ model FnCompiler:
     end
 
     when add_const(kind, val):
-        consts = self.prog.consts
-        i = 0
-        n = len(consts)
-        while i < n:
-            if const_eq(consts[i], kind, val):
-                return i
-            end
-            i += 1
+        i = find_const(self.prog, kind, val)
+        if i >= 0:
+            return i
         end
-        if n >= MAX_CONSTS:
+        if len(self.prog.consts) >= MAX_CONSTS:
             return self.fail("Constant pool limit exceeded")
         end
-        consts.add({kind: kind, value: val})
-        return n
+        return new_const(self.prog, kind, val)
     end
 
     when resolve_var(name, writing, line):

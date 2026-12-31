@@ -1,0 +1,81 @@
+# Compile time must grow with the size of a program, not with its square.
+#
+#   ./k2 native/tests/scale.kr -o scale --allow-fs --allow-run
+#   ./scale ./k2 [folder]
+#
+# Makes programs of 1,000 and 4,000 functions, in one file and in many, and compiles
+# both. Four times the program may take at most LIMIT times as long.
+use math
+use sys
+use sys.fs
+
+const LIMIT = 8
+
+# Small functions, so that looking things up counts more than optimizing.
+when function(i):
+    if i % 2 == 0: return "when f{i}(n): return n * {i} + 1 end" end
+    return "when f{i}(n): return \"item {i} \{n\}\" end"
+end
+
+when make(folder, files, each_has):
+    fs.mkdir(folder)
+    body = range(each_has).map(when(i): return function(i) end).join("\n")
+    main = ""
+    calls = ""
+    for each m in range(files):
+        fs.write("{folder}/m{m}.kr", body)
+        main += "use \"./m{m}.kr\" as m{m}\n"
+        # A hundred calls in one function: programs are not one long list.
+        calls += "when part{m}():\n"
+        i = 0
+        while i < each_has:
+            if i % 100 == 99: calls += "end\nwhen part{m}_{i}():\n" end
+            calls += "    print m{m}.f{i}({i})\n"
+            i += 1
+        end
+        calls += "end\npart{m}()\n"
+        i = 99
+        while i < each_has:
+            calls += "part{m}_{i}()\n"
+            i += 100
+        end
+    end
+    fs.write(folder + "/main.kr", main + calls)
+end
+
+# The best of three, in milliseconds.
+when time_of(folder):
+    best = none
+    repeat 3 times:
+        t = sys.monotonic_ms()
+        r = sys.run(compiler, [folder + "/main.kr", "-o", folder + "/main"])
+        t = sys.monotonic_ms() - t
+        assert r.code == 0, "{folder}: {r.output}{r.error}"
+        if best is none: best = t end
+        if t < best: best = t end
+    end
+    return best
+end
+
+args = sys.args()
+if len(args) == 0:
+    sys.eprint("usage: scale COMPILER [folder]")
+    sys.exit(1)
+end
+compiler = args[0]
+top = "/tmp/kravo-scale"
+if len(args) > 1: top = args[1] end
+bad = 0
+for each shape in [["one file", 1, 1000, 1, 4000], ["many files", 5, 200, 20, 200]]:
+    make(top + "/small", shape[1], shape[2])
+    make(top + "/large", shape[3], shape[4])
+    small = time_of(top + "/small")
+    large = time_of(top + "/large")
+    ratio = large / small
+    print "{shape[0]}: 1,000 functions {math.round(small)} ms, 4,000 functions {math.round(large)} ms, {math.round(ratio * 10) / 10} times as long"
+    if ratio > LIMIT:
+        print "FAIL: more than {LIMIT} times. Something looks through everything for each function."
+        bad += 1
+    end
+end
+if bad > 0: sys.exit(1) end
