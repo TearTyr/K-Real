@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Random programs with ints, bools, functions, closures, models, loops and
-errors: the native build must do exactly what the VM does.
+"""Random programs with ints, bools, functions, closures, models, lists,
+maps, loops and errors: the native build must do exactly what the VM does.
 
   python3 native/tests/progfuzz.py --kreal target/release/kreal [--count 200] [--seed 1] [--target arm64]
 """
@@ -18,11 +18,13 @@ CONSTANTS = ["0", "1", "2", "3", "7", "10", "-1", "-5", "64", "1000", "461168601
 
 
 class Gen:
-    def __init__(self, seed):
+    def __init__(self, seed, lists=True):
+        self.lists = lists
         self.r = random.Random(seed)
         self.n = 0
         self.lines = []
         self.funcs = []     # [name, arity]
+        self.boxes = []     # variables that hold a list, map or list of lists, with its kind
 
     def name(self, start):
         self.n += 1
@@ -38,6 +40,8 @@ class Gen:
             return r.choice(CONSTANTS[:8] if r.random() < 0.9 else CONSTANTS)
         if k < 0.6:
             return r.choice(names)
+        if k < 0.7 and self.boxes:
+            return self.item(names, d)
         if k < 0.92 or not self.funcs:
             op = r.choice(["+", "-", "*", "+", "-", "%"])
             right = self.num(names, d + 1)
@@ -46,6 +50,59 @@ class Gen:
             return f"({self.num(names, d + 1)} {op} {right})"
         f, n = r.choice(self.funcs)
         return f"{f}({', '.join(self.num(names, d + 1) for _ in range(n))})"
+
+    def item(self, names, d):
+        """A number out of a list or map; sometimes one that is not there."""
+        r = self.r
+        b, kind = r.choice(self.boxes)
+        if kind == "map":
+            return r.choice([f"{b}.get({self.key()}, {self.num(names, d + 1)})", f"len({b})", f"{b}[{self.key()}]"])
+        if kind == "grid":
+            return r.choice([f"{b}[{r.randint(-2, 2)}][{r.randint(-2, 2)}]", f"len({b}[0])"])
+        at = r.choice(["0", "-1", "1", f"({self.num(names, d + 1)}) % 3"])
+        return r.choice([f"{b}[{at}]", f"{b}[{at}]", f"len({b})", f"{b}.get({at})"])
+
+    def key(self):
+        r = self.r
+        return r.choice(['"a"', '"b"', '"c"', '"a" + "b"', '"k{%d}"' % r.randint(0, 12)])
+
+    def box(self, pad, names):
+        r = self.r
+        kind = r.choice(["list", "list", "map", "grid"])
+        b = self.name("b")
+        nums = lambda n: ", ".join(self.num(names, 1) for _ in range(n))
+        if kind == "list":
+            self.put(pad, f"{b} = [{nums(r.randint(0, 5))}]")
+        elif kind == "grid":
+            self.put(pad, f"{b} = [[{nums(3)}], [{nums(2)}]]")
+        else:
+            self.put(pad, f"{b} = " + r.choice(["{}", "{a: %s, b: %s}" % (self.num(names, 1), self.num(names, 1))]))
+        self.boxes.append((b, kind))
+
+    def change(self, pad, names):
+        """A statement that uses a list or map as a whole."""
+        r = self.r
+        b, kind = r.choice(self.boxes)
+        n = lambda: self.num(names, 1)
+        if kind == "map":
+            self.put(pad, r.choice([
+                f"{b}[{self.key()}] = {n()}", f"{b}[{self.key()}] = {n()}", f"{b}.remove({self.key()})",
+                f"print {self.key()} in {b}", f"print {b}", f"for each q in {b}.keys(): print q end",
+                f"for each q in {b}: print {b}[q] end", f"for each q in range(20): {b}[\"k{{q}}\"] = q end",
+                f"print {b}.values()"]))
+        elif kind == "grid":
+            self.put(pad, r.choice([
+                f"{b}.add([{n()}])", f"{b}[0].add({n()})", f"{b}[-1][0] = {n()}", f"print {b}",
+                f"for each q in {b}: print len(q) end", f"{b}.reverse()"]))
+        else:
+            self.put(pad, r.choice([
+                f"{b}.add({n()})", f"{b}.add({n()})", f"{b}[{r.randint(-3, 3)}] = {n()}", f"{b}.pop()",
+                f"{b}.remove({r.randint(-2, 2)})", f"{b}.reverse()", f"{b}.sort()", f"print {b}", f"print {b}.slice({n()}, {n()})",
+                f"print {n()} in {b}", f"{b}.clear()", f"for each q in {b}: print q end",
+                f"for each q in {b}: if len({b}) < 20: {b}.add(q) end end",
+                f"for each q in range(60): {b}.add(q * 37 % 61) end",
+                f"print {b}.map(when(q): return q * 2 end)", f"print {b}.filter(when(q): return q > {n()} end).len()",
+                f"{b} = {b}.map(when(q): return {n()} end)", f'print {b}.join("-")']))
 
     def cond(self, names, d=0):
         r = self.r
@@ -62,6 +119,20 @@ class Gen:
 
     def stmt(self, pad, names, d, loop, in_func, fixed):
         r = self.r
+        if self.lists and r.random() < 0.22:
+            if not self.boxes or r.random() < 0.15:
+                if d == 0 and not in_func:
+                    self.box(pad, names)
+                    return
+            elif r.random() < 0.6:
+                e = self.name("e")
+                self.put(pad, "try:")
+                self.change(pad + 1, names)
+                self.put(pad, f"catch {e}: print {e} end")
+                return
+            else:
+                self.change(pad, names)
+                return
         k = r.random()
         free = [n for n in names if n not in fixed]
         if k < 0.2 or d > 3:
@@ -121,6 +192,9 @@ class Gen:
             g = self.name("g")
             self.put(0, f"{g} = {self.num([])}")
             globals_.append(g)
+        if self.lists:
+            for _ in range(r.randint(1, 2)):
+                self.box(0, [])
         for _ in range(r.randint(1, 4)):
             f = self.name("f")
             n = r.randint(1, 3)
@@ -178,6 +252,8 @@ def main():
     ap.add_argument("--target", default="x64")
     ap.add_argument("--count", type=int, default=200)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--numbers", action="store_true", help="no lists and maps")
+    ap.add_argument("--stress", action="store_true", help="collect at every allocation")
     ap.add_argument("--keep", default=".", help="folder for programs that fail")
     a = ap.parse_args()
     kreal = os.path.abspath(a.kreal)
@@ -185,10 +261,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "p.kr")
         for seed in range(a.seed, a.seed + a.count):
-            src = Gen(seed).program()
+            src = Gen(seed, not a.numbers).program()
             with open(path, "w") as f:
                 f.write(src)
-            r = native.check(kreal, a.target, path, os.path.join(tmp, "p"))
+            r = native.check(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
             word = r.split(":")[0].split(" ")[0]
             counts[word] = counts.get(word, 0) + 1
             if word != "same":

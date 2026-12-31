@@ -177,6 +177,7 @@ jobs:
           BIN="$GITHUB_WORKSPACE/target/release/kreal"
           case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
           python3 native/tests/native.py --kreal "$BIN" --target "$target"
+          python3 native/tests/native.py --kreal "$BIN" --target "$target" benchmarks/suite/*.kr
           python3 native/tests/progfuzz.py --kreal "$BIN" --target "$target" --count 200
 
       - name: Verify token and AST parity

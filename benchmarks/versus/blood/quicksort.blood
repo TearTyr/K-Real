@@ -1,0 +1,37 @@
+namespace versus.quicksort
+
+fn qsort(mut items: Vec<i64>, lo: i64, hi: i64) {
+    if lo >= hi { return }
+    let pivot = items[hi.to_u64()]
+    let i = lo
+    let j = lo
+    while j < hi {
+        if items[j.to_u64()] <= pivot {
+            let tmp = items[i.to_u64()]
+            items[i.to_u64()] = items[j.to_u64()]
+            items[j.to_u64()] = tmp
+            i += 1
+        }
+        j += 1
+    }
+    let tmp = items[i.to_u64()]
+    items[i.to_u64()] = items[hi.to_u64()]
+    items[hi.to_u64()] = tmp
+    qsort(mut items, lo, i - 1)
+    qsort(mut items, i + 1, hi)
+}
+
+fn solve(n: u64) -> i64 {
+    let items: Vec<i64> = []
+    let seed: i64 = 42
+    for _ in 0..n {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        items.push(seed % 100000)
+    }
+    qsort(mut items, 0, n.to_i64() - 1)
+    items[0] + items[n / 2] + items[n - 1]
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(8000)?))? }
+}

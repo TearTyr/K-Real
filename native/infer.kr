@@ -111,6 +111,8 @@ model World:
     freaders
     json_list = 0   # classes of what json.parse returns
     json_map = 0
+    at = 0          # source line and function number of the current operation
+    at_func = 0
     live            # ids of the copies that run
 end
 
@@ -872,10 +874,10 @@ when known_type(w, k):
     if o == hir.H_FN: return atom_type(w, A_FN, k.x) end
     if o == hir.H_DEFINE_MODEL: return atom_type(w, A_MODEL, k.x) end
     if o == hir.H_IMPORT_FILE: return atom_type(w, A_FILE, k.x) end
-    return atom_type(w, A_MODULE, module_number(k.x))
+    return atom_type(w, A_MODULE, module_number(w, k.x))
 end
 
-when module_number(name):
+when module_number(w, name):
     if name == "fs" or name == "dom": name = "?" end
     if name == "sys.fs" or name == "web.dom": name = name.slice(4) end
     i = 0
@@ -883,7 +885,7 @@ when module_number(name):
         if m == name: return i end
         i += 1
     end
-    raise "'use {name}' is not supported by the native compiler"
+    refuse(w, "'use {name}'")
 end
 
 when global_type(w, c, slot):
@@ -1171,7 +1173,7 @@ when method_type(w, c, v, t, name, vs):
             end
         elseif kind == A_FILE:
             if name == "len" or name == "keys" or name == "values" or name == "has" or name == "get" or name == "remove":
-                raise "'{name}' on an imported file is not supported by the native compiler"
+                refuse(w, "'{name}' on an imported file")
             end
             slot = export_slot(w, id, name)
             if slot >= 0:
@@ -1187,7 +1189,7 @@ when method_type(w, c, v, t, name, vs):
                     r = letters(w, c, v, code)
                 end
             elseif MODULES[id] == "path" or MODULES[id] == "dom" or MODULES[id] == "py":
-                raise "'{full}' is not supported by the native compiler"
+                refuse(w, "'{full}'")
             end
         end
         out = join(w, out, r)
@@ -1214,6 +1216,8 @@ end
 
 # Type of one value; 0 when the code cannot get past it (so far).
 when step(w, c, h, v):
+    w.at = h.pos[v]
+    w.at_func = c.fid
     o = h.op[v]
     ty = c.ty
     vs = h.args[v]
@@ -1324,7 +1328,7 @@ when step(w, c, h, v):
                     out = NONE
                 end
             elseif bit.shr(a, 20) == A_FILE:
-                raise "setting a name of an imported file is not supported by the native compiler"
+                refuse(w, "setting a name of an imported file")
             end
         end
         return out
@@ -1434,7 +1438,7 @@ when step(w, c, h, v):
         end
         return atom_type(w, A_MODEL, m)
     end
-    if o == hir.H_IMPORT: return atom_type(w, A_MODULE, module_number(h.x[v])) end
+    if o == hir.H_IMPORT: return atom_type(w, A_MODULE, module_number(w, h.x[v])) end
     if o == hir.H_IMPORT_FILE:
         c.tgt[v] = none
         if enter(w, c, v, 0, w.u.prog.modules[h.x[v]].entry, []) == 0: return 0 end
@@ -1443,9 +1447,23 @@ when step(w, c, h, v):
     assert false, "infer: no rule for operation {o}"
 end
 
+const NO_SUPPORT = " is not supported by the native compiler"
+
+# Ends the compilation: the program is right, but this compiler cannot do it yet.
+when refuse(w, what):
+    raise "{place(w)}: {what}{NO_SUPPORT}"
+end
+
+# "line 12" or "line 12, in f"
+when place(w):
+    name = w.u.prog.funcs[w.at_func].name
+    if name == "<script>": return "line {w.at}" end
+    return "line {w.at}, in {name}"
+end
+
 when refuse_files(w, t, what):
     for each a in atoms(w, t):
-        if bit.shr(a, 20) == A_FILE: raise "{what} an imported file is not supported by the native compiler" end
+        if bit.shr(a, 20) == A_FILE: refuse(w, "{what} an imported file") end
     end
 end
 

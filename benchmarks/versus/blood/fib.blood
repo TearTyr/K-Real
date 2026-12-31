@@ -1,0 +1,11 @@
+namespace versus.fib
+
+fn fib(n: i64) -> i64 {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn solve(n: u64) -> i64 { fib(n.to_i64()) }
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(28)?))? }
+}

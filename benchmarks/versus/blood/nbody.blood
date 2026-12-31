@@ -1,0 +1,42 @@
+namespace versus.nbody
+
+@derive(Copy)
+struct Body { x: f64, y: f64, vx: f64, vy: f64, mass: f64 }
+
+fn solve(steps: u64) -> i64 {
+    let bodies: Vec<Body> = [
+        Body { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, mass: 100.0 },
+        Body { x: 1.0, y: 0.5, vx: -0.2, vy: 0.4, mass: 1.5 },
+        Body { x: -1.2, y: 0.3, vx: 0.1, vy: -0.3, mass: 2.0 },
+    ]
+    let dt: f64 = 0.01
+    let n = bodies.len()
+    for _ in 0..steps {
+        for i in 0..n {
+            for j in i + 1..n {
+                let dx = bodies[i].x - bodies[j].x
+                let dy = bodies[i].y - bodies[j].y
+                let dsq = dx * dx + dy * dy + 0.01
+                let dist = std.f64.sqrt(dsq)
+                let mag = dt / (dsq * dist)
+                let mi = bodies[i].mass
+                let mj = bodies[j].mass
+                bodies[i].vx -= dx * mj * mag
+                bodies[i].vy -= dy * mj * mag
+                bodies[j].vx += dx * mi * mag
+                bodies[j].vy += dy * mi * mag
+            }
+        }
+        for b in mut bodies {
+            b.x += dt * b.vx
+            b.y += dt * b.vy
+        }
+    }
+    let energy: f64 = 0.0
+    for b in bodies { energy += b.x + b.y + b.vx + b.vy }
+    std.f64.floor(energy * 1000000.0).to_i64()
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(15_000)?))? }
+}

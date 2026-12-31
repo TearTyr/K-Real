@@ -1,0 +1,14 @@
+namespace versus.float_math
+
+fn solve(n: u64) -> i64 {
+    let total: f64 = 0.0
+    for i in 1..n {
+        let x = i.to_f64() * 0.001
+        total += std.f64.sqrt(x * x + 1.0) - x
+    }
+    std.f64.floor(total * 1000.0).to_i64()
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(300_000)?))? }
+}

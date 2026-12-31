@@ -128,6 +128,7 @@ SIGS = {
     rt_sb_begin: ["", "-"],
     rt_sb_text: ["i", "-"],
     rt_sb_int: ["i", "-"],
+    rt_sb_float: ["f", "-"],
     rt_sb_any: ["i", "-"],          # any other part, as `print` shows it
     rt_sb_end: ["", "i"],           # text
     rt_text_add: ["iii", "i"],      # (text, text, line) a + b; cheap when a was made by this and is still its buffer's end
@@ -155,12 +156,17 @@ SIGS = {
     rt_list_new: ["ii", "i"],       # (element kind, capacity) length 0
     rt_list_grow: ["i", "-"],       # make room for at least one more element (called when length = capacity)
     rt_list_copy: ["i", "i"],       # same length and kind
+    rt_list_as: ["ii", "i"],        # (list, element kind) the elements held as that kind; the list itself if they are
     rt_list_remove: ["ii", "-"],    # (list, position inside it)
     rt_list_reverse: ["i", "-"],
     rt_list_sort: ["ii", "-"],      # (list, line)
+    rt_list_sort_ints: ["i", "-"],  # the same for a list of INT, which cannot fail
     rt_list_slice: ["iii", "i"],    # (list, start, end) as for text
     rt_list_join: ["iii", "i"],     # (list, text, line) text
+    rt_list_join_texts: ["iii", "i"], # the same when every element is a text
     rt_list_has: ["ii", "i"],       # (list, any) bool
+    rt_list_has_word: ["ii", "i"],  # (list of INT or BOOL, plain value) bool
+    rt_list_has_text: ["ii", "i"],  # (list of texts, text) bool
     rt_range: ["iii", "i"],         # (start, end, line) list of INT
 
     # --- maps: text keys, any values ---

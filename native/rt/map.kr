@@ -1,0 +1,315 @@
+# Maps from text to any value, in the order the keys came in.
+#
+# A map is [header, live entries, entries used, room for entries, address of the
+# entries, address of the index or 0, slots in the index]. An entry is [key, value];
+# a removed one is [0, 0]. Up to 8 entries are searched one by one. A larger map has
+# an index: slot = hash bits 32-63, then the entry's number + 1. 0 is a free slot,
+# GONE one whose entry was removed.
+use raw
+
+const MAP_SMALL = 8
+const HASH_BITS = -4294967296
+const GONE = 4294967295
+
+# --- hash of a text, kept in the text ---
+
+when rt_text_hash(t):
+    h = t[3]
+    if h != 0: return h end
+    p = t[4]
+    n = t[1]
+    h = n * -7046029254386353131 + 1
+    while n >= 8:
+        h = raw.bxor(h, p[0]) * -4417276706812531889
+        h = raw.bxor(h, raw.shr(h, 32))
+        p += 8
+        n -= 8
+    end
+    if n > 0:
+        # the bytes after the text are not part of it
+        h = raw.bxor(h, raw.shl(p[0], 64 - 8 * n)) * -4417276706812531889
+        h = raw.bxor(h, raw.shr(h, 32))
+    end
+    h = h * 1609587929392839161
+    h = raw.bxor(h, raw.shr(h, 32))
+    if h == 0: h = 1 end
+    t[3] = h
+    return h
+end
+
+# --- finding ---
+
+# The address of the entry with this key, or 0.
+when rt_map_entry(m, key):
+    e = m[4]
+    if m[5] == 0:
+        stop = e + 16 * m[2]
+        p = e
+        while p < stop:
+            if p[0] == key: return p end
+            p += 16
+        end
+        h = rt_text_hash(key)
+        p = e
+        while p < stop:
+            k = p[0]
+            if k != 0:
+                if rt_text_hash(k) == h:
+                    if rt_text_eq(k, key): return p end
+                end
+            end
+            p += 16
+        end
+        return 0
+    end
+    h = rt_text_hash(key)
+    top = raw.band(h, HASH_BITS)
+    mask = m[6] - 1
+    index = m[5]
+    i = raw.band(h, mask)
+    while true:
+        s = index[i]
+        if s == 0: return 0 end
+        if raw.band(s, HASH_BITS) == top:
+            s = raw.band(s, GONE)
+            if s != GONE:
+                p = e + 16 * s - 16
+                if p[0] == key: return p end
+                if rt_text_eq(p[0], key): return p end
+            end
+        end
+        i = raw.band(i + 1, mask)
+    end
+end
+
+when rt_map_get(m, key):
+    p = rt_map_entry(m, key)
+    if p == 0: return T_UNSET end
+    return p[1]
+end
+
+when rt_map_has(m, key):
+    return rt_map_entry(m, key) != 0
+end
+
+# --- changing ---
+
+# Allocates a block for n words of data; the address of the data.
+when rt_block(n):
+    b = rt_alloc(16 + 8 * n, K_BUF)
+    b[1] = 8 * n
+    return b + 16
+end
+
+when rt_map_new(want):
+    m = rt_alloc(56, K_MAP)
+    m[1] = 0
+    m[2] = 0
+    m[3] = 0
+    m[4] = 0
+    m[5] = 0
+    m[6] = 0
+    if want > 0: rt_map_resize(m, rt_map_cap(want)) end
+    return m
+end
+
+# Room to give a map that needs `want` entries: 4, 8, then 3/4 of a power of two.
+when rt_map_cap(want):
+    if want <= 4: return 4 end
+    if want <= MAP_SMALL: return MAP_SMALL end
+    cap = 12
+    while cap < want: cap = cap * 2 end
+    return cap
+end
+
+# Moves the entries to a block with this much room, without the removed ones, and
+# makes a new index.
+when rt_map_resize(m, cap):
+    e = rt_block(cap * 2)
+    p = m[4]
+    stop = p + 16 * m[2]
+    q = e
+    while p < stop:
+        if p[0] != 0:
+            q[0] = p[0]
+            q[1] = p[1]
+            q += 16
+        end
+        p += 16
+    end
+    m[4] = e
+    m[3] = cap
+    m[2] = m[1]
+    if cap <= MAP_SMALL:
+        m[5] = 0
+        m[6] = 0
+        return
+    end
+    n = cap / 3 * 4
+    if m[6] != n:
+        index = rt_block(n)
+        m[5] = index
+        m[6] = n
+    end
+    index = m[5]
+    i = 0
+    while i < n:
+        index[i] = 0
+        i += 1
+    end
+    p = m[4]
+    n = m[2]
+    i = 0
+    while i < n:
+        rt_map_index(m, rt_text_hash(p[0]), i)
+        p += 16
+        i += 1
+    end
+end
+
+# Puts entry number i into the index.
+when rt_map_index(m, h, i):
+    mask = m[6] - 1
+    index = m[5]
+    at = raw.band(h, mask)
+    while index[at] != 0: at = raw.band(at + 1, mask) end
+    index[at] = raw.band(h, HASH_BITS) + i + 1
+end
+
+when rt_map_set(m, key, v):
+    p = rt_map_entry(m, key)
+    if p != 0:
+        p[1] = v
+        return
+    end
+    n = m[2]
+    if n == m[3]:
+        # many removed entries: the same room is enough
+        cap = m[3]
+        if m[1] * 4 >= cap * 3: cap = rt_map_cap(cap + 1) end
+        rt_map_resize(m, cap)
+        n = m[2]
+    end
+    p = m[4] + 16 * n
+    p[0] = key
+    p[1] = v
+    m[1] += 1
+    m[2] = n + 1
+    if m[5] != 0: rt_map_index(m, rt_text_hash(key), n) end
+end
+
+when rt_map_remove(m, key):
+    p = rt_map_entry(m, key)
+    if p == 0: return T_UNSET end
+    v = p[1]
+    index = m[5]
+    if index != 0:
+        i = raw.shr(p - m[4], 4) + 1
+        mask = m[6] - 1
+        at = raw.band(rt_text_hash(key), mask)
+        while raw.band(index[at], GONE) != i: at = raw.band(at + 1, mask) end
+        index[at] = GONE
+    end
+    p[0] = 0
+    p[1] = 0
+    m[1] -= 1
+    # the last entry's place can be used again at once
+    if index == 0:
+        n = m[2]
+        while n > 0 and raw.load(m[4] + 16 * n - 16, 0) == 0: n -= 1 end
+        m[2] = n
+    end
+    return v
+end
+
+when rt_map_keys(m):
+    n = m[1]
+    r = rt_list_new(PTR, n)
+    p = m[4]
+    to = r[3]
+    i = 0
+    while i < n:
+        if p[0] != 0:
+            to[i] = p[0]
+            i += 1
+        end
+        p += 16
+    end
+    r[1] = n
+    return r
+end
+
+when rt_map_values(m):
+    n = m[1]
+    r = rt_list_new(ANY, n)
+    p = m[4]
+    to = r[3]
+    i = 0
+    while i < n:
+        if p[0] != 0:
+            to[i] = p[1]
+            i += 1
+        end
+        p += 16
+    end
+    r[1] = n
+    return r
+end
+
+# --- maps and maps with fixed keys alike ---
+
+when rt_map_len(x):
+    if raw.band(x[0], 255) == K_MAP: return x[1] end
+    return raw.load(rt_model_info(x), 8)
+end
+
+# How many places there are to look at, and the key and value in one of them;
+# the key is 0 where an entry was removed.
+when rt_map_slots(x):
+    if raw.band(x[0], 255) == K_MAP: return x[2] end
+    return raw.load(rt_model_info(x), 8)
+end
+
+when rt_map_key(x, i):
+    if raw.band(x[0], 255) == K_MAP: return raw.load(x[4] + 16 * i, 0) end
+    return raw.loadx(rt_model_info(x), 2 * i, 24)
+end
+
+when rt_map_value(x, i):
+    if raw.band(x[0], 255) == K_MAP: return raw.load(x[4] + 16 * i, 8) end
+    return rt_to_any(x[1 + i], raw.loadx(rt_model_info(x), 2 * i, 32))
+end
+
+# Position of the field with this name in a model, or -1.
+when rt_field_at(x, name):
+    info = rt_model_info(x)
+    n = info[MODEL_NFIELDS]
+    i = 0
+    while i < n:
+        if rt_text_eq(info[MODEL_FIELDS + 2 * i], name): return i end
+        i += 1
+    end
+    return -1
+end
+
+when rt_map_find(x, key):
+    if raw.band(x[0], 255) == K_MAP: return rt_map_get(x, key) end
+    i = rt_field_at(x, key)
+    if i < 0: return T_UNSET end
+    return rt_map_value(x, i)
+end
+
+when rt_keys(x):
+    if raw.band(x[0], 255) == K_MAP: return rt_map_keys(x) end
+    info = rt_model_info(x)
+    n = info[MODEL_NFIELDS]
+    r = rt_list_new(PTR, n)
+    to = r[3]
+    i = 0
+    while i < n:
+        to[i] = info[MODEL_FIELDS + 2 * i]
+        i += 1
+    end
+    r[1] = n
+    return r
+end

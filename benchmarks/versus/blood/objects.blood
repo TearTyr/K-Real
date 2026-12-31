@@ -1,0 +1,27 @@
+namespace versus.objects
+
+@derive(Copy)
+struct Particle { x: i64, speed: i64, hits: i64 = 0 }
+
+fn Particle.step(mut p: Particle, limit: i64) {
+    p.x += p.speed
+    if p.x > limit {
+        p.x -= limit
+        p.hits += 1
+    }
+}
+
+fn solve(rounds: u64) -> i64 {
+    let group: Vec<Particle> = []
+    for i in 0..500i64 { group.push(Particle { x: i, speed: i % 13 + 1 }) }
+    for _ in 0..rounds {
+        for p in mut group { p.step(1000) }
+    }
+    let total: i64 = 0
+    for p in group { total += p.x + p.hits }
+    total
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(400)?))? }
+}

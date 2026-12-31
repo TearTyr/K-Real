@@ -1,0 +1,646 @@
+# Powers, logarithms, sine and the like, rounded correctly.
+#
+# A number is held as a mantissa of 64 bits, 2^63 to 2^64 - 1, with an exponent:
+# mantissa / 2^64 * 2^exponent. Each function first works with about 62 good bits. If
+# the bits after the 53rd are too near to one half to round safely, it works again
+# with 128 bits (`exact`).
+use raw
+
+const LO = raw.state("math lo", 8)          # second word of a result of two words
+const LOG = raw.state("math log", 32)       # sign, mantissa (two words), exponent
+const ANGLE = raw.state("math angle", 40)   # quarter turns, 1 if negative, mantissa, exponent
+const UNSURE = raw.state("math unsure", 8)
+const INF = 9218868437227405312
+const NAN = 9221120237041090560
+const F_ONE = 4607182418800017408
+const F_BITS = 4503599627370495
+
+# The upper two words of a product of two words with two words; the lower in LO.
+when rt_mul2(ah, al, bh, bl):
+    h = raw.mulhu(ah, bh)
+    l = ah * bh
+    c = raw.mulhu(ah, bl)
+    l += c
+    h += raw.ult(l, c)
+    c = raw.mulhu(al, bh)
+    l += c
+    h += raw.ult(l, c)
+    LO[0] = l
+    return h
+end
+
+# c0 - x * (c1 - x * (c2 - ...)) with n + 1 constants from the table that stand
+# `step` bytes apart; `minus` 0: with + for -.
+when rt_series(t, step, n, x, minus):
+    t += n * step
+    h = t[0]
+    while n > 0:
+        t -= step
+        h = raw.mulhu(h, x)
+        if minus: h = 0 - h end
+        h += t[0]
+        n -= 1
+    end
+    return h
+end
+
+when rt_series2(t, step, n, xh, xl, minus):
+    t += n * step
+    h = t[0]
+    l = t[1]
+    while n > 0:
+        t -= step
+        h = rt_mul2(h, l, xh, xl)
+        l = LO[0]
+        if minus:
+            h = -1 - h + (l == 0)
+            l = 0 - l
+        end
+        l += t[1]
+        h += t[0] + raw.ult(l, t[1])
+        n -= 1
+    end
+    LO[0] = l
+    return h
+end
+
+# The float h:l / 2^128 * 2^e, times -1 if `minus`. `off` is how far h may be off;
+# if that matters, UNSURE is set. For the last try `off` is 0.
+when rt_round(h, l, e, minus, off):
+    if h >= 0:
+        # one more bit
+        h = h * 2 + raw.shr(l, 63)
+        l = l * 2
+        off = off * 2
+        e -= 1
+    end
+    e -= 1
+    if e > 1023: return raw.shl(minus, 63) + INF end
+    cut = 11
+    if e < -1022: cut = -1011 - e end
+    if cut > 64: return raw.shl(minus, 63) end
+    if cut == 64:
+        q = 0
+        rest = h
+    else:
+        q = raw.shr(h, cut)
+        rest = raw.shl(h, 64 - cut) + raw.shr(l, cut)
+    end
+    from_half = rest - MIN_INT
+    if off != 0:
+        if raw.shr(off, cut - 1) != 0: UNSURE[0] = 1 end
+        off = raw.shl(off, 64 - cut)
+        if from_half <= off and from_half >= 0 - off: UNSURE[0] = 1 end
+    elseif raw.shr(from_half + raw.shr(16777216, cut - 11) + 1, 1) <= raw.shr(16777216, cut - 11):
+        # exactly between two floats: the even one
+        from_half = raw.band(q, 1) - 1
+    end
+    if from_half >= 0: q += 1 end
+    if cut == 11: q += raw.shl(e + 1022, 52) end
+    return raw.shl(minus, 63) + q
+end
+
+# 2^(n + f / 2^128), f in two words.
+when rt_exp2(n, fh, fl, minus, off, exact):
+    t = EXP_STEP + raw.shr(fh, 58) * 16
+    fh = raw.shl(fh, 6) + raw.shr(fl, 58)
+    fl = raw.shl(fl, 6)
+    if exact == 0:
+        # x = the rest times ln 2; e^x - 1 = x + x^2 * (1/2 + x * (1/6 + ...
+        x = raw.shr(raw.mulhu(fh, LN2_HI), 6)
+        x += raw.mulhu(raw.mulhu(x, x), rt_series(INV_FACT, 16, 6, x, 0))
+        return rt_round(t[0] + raw.mulhu(t[0], x), 0, n + 1, minus, off + 6)
+    end
+    h = rt_mul2(fh, fl, LN2_HI, LN2_LO)
+    l = raw.shr(LO[0], 6) + raw.shl(h, 58)
+    h = raw.shr(h, 6)
+    ph = rt_series2(INV_FACT, 16, 16, h, l, 0)
+    pl = LO[0]
+    qh = rt_mul2(h, l, h, l)
+    ph = rt_mul2(qh, LO[0], ph, pl)
+    l += LO[0]
+    h += ph + raw.ult(l, LO[0])
+    h = rt_mul2(h, l, t[0], t[1])
+    l = LO[0] + t[1]
+    h += t[0] + raw.ult(l, t[1])
+    return rt_round(h, l, n + 1, minus, 0)
+end
+
+# 2^z for z = h:l / 2^128 * 2^e, times -1 if `down`.
+when rt_exp2_of(h, l, e, down, minus, off, exact):
+    if h >= 0:
+        h = h * 2 + raw.shr(l, 63)
+        l = l * 2
+        e -= 1
+        off = off * 2
+    end
+    if e > 11: return raw.select(down, raw.shl(minus, 63), raw.shl(minus, 63) + INF) end
+    n = 0
+    if e > 0:
+        n = raw.shr(h, 64 - e)
+        h = raw.shl(h, e) + raw.shr(l, 64 - e)
+        l = raw.shl(l, e)
+    elseif e < 0:
+        e = 0 - e
+        if e >= 128: e = 127 end
+        if e >= 64:
+            l = h
+            h = 0
+            e -= 64
+        end
+        if e > 0:
+            l = raw.shr(l, e) + raw.shl(h, 64 - e)
+            h = raw.shr(h, e)
+        end
+    end
+    off = off * (n + 1)
+    if down:
+        n = -1 - n
+        h = raw.bxor(h, -1)
+        l = raw.bxor(l, -1)
+    end
+    return rt_exp2(n, h, l, minus, off, exact)
+end
+
+# log2 of a float above 0, into LOG.
+when rt_log2(x, exact):
+    k = raw.shr(x, 52) - 1023
+    m = raw.band(x, F_BITS)
+    if k == -1023:
+        # below the smallest normal float
+        s = raw.clz(m) - 11
+        m = raw.band(raw.shl(m, s), F_BITS)
+        k = -1022 - s
+    end
+    i = raw.shr(m, 46)
+    t = LOG_STEP + i * 16
+    c = raw.band(t[1], 1023)
+    if i == 63: k += 1 end
+    # x = 2^k * 512 / c * (1 + r / 2^61)
+    r = (m + F_BITS + 1) * c - 2305843009213693952
+    minus = r < 0
+    if minus: r = 0 - r end
+    bh = 0
+    bl = 0
+    be = -4
+    if r != 0:
+        # ln(1 + r) = r - r * (r * (1/2 - r * (1/3 - ...
+        s = raw.clz(r)
+        rn = raw.shl(r, s)
+        r = r * 8
+        if exact == 0:
+            w = raw.mulhu(rn, raw.mulhu(r, rt_series(INV_INT, 16, 10, r, 1 - minus)))
+            z = 0
+        else:
+            w = rt_series2(INV_INT, 16, 20, r, 0, 1 - minus)
+            w = rt_mul2(w, LO[0], r, 0)
+            w = rt_mul2(w, LO[0], rn, 0)
+            z = LO[0]
+        end
+        # half of it, since it may pass 1
+        bh = raw.shr(rn, 1)
+        bl = raw.shl(rn, 63)
+        z = raw.shr(z, 1) + raw.shl(w, 63)
+        w = raw.shr(w, 1)
+        if minus:
+            bl += z
+            bh += w + raw.ult(bl, z)
+        else:
+            bh -= w + raw.ult(bl, z)
+            bl -= z
+        end
+        bh = rt_mul2(bh, bl, LOG2E_HI, LOG2E_LO)
+        bl = LO[0]
+        be = 5 - s
+    end
+    th = t[0]
+    tl = raw.band(t[1], -1024)
+    if k != 0 or th != 0:
+        # 12 bits before the point, 116 after it
+        s = 12 - be
+        if s >= 64:
+            bl = bh
+            bh = 0
+            s -= 64
+        end
+        if s >= 64:
+            bl = 0
+        elseif s > 0:
+            bl = raw.shr(bl, s) + raw.shl(bh, 64 - s)
+            bh = raw.shr(bh, s)
+        end
+        tl = raw.shr(tl, 12) + raw.shl(th, 52)
+        th = raw.shr(th, 12) + raw.shl(k, 52)
+        if minus:
+            th -= bh + raw.ult(tl, bl)
+            tl -= bl
+        else:
+            tl += bl
+            th += bh + raw.ult(tl, bl)
+        end
+        minus = th < 0
+        if minus:
+            tl = 0 - tl
+            th = raw.bxor(th, -1) + (tl == 0)
+        end
+        bh = th
+        bl = tl
+        be = 12
+    end
+    if bh == 0:
+        bh = bl
+        bl = 0
+        be -= 64
+    end
+    if bh != 0:
+        s = raw.clz(bh)
+        if s > 0:
+            bh = raw.shl(bh, s) + raw.shr(bl, 64 - s)
+            bl = raw.shl(bl, s)
+            be -= s
+        end
+    end
+    LOG[0] = minus
+    LOG[1] = bh
+    LOG[2] = bl
+    LOG[3] = be
+end
+
+# --- exp, log, pow ---
+
+when rt_is_nan(x):
+    return raw.band(x, LOW63) > INF
+end
+
+when rt_exp(x):
+    a = raw.band(x, LOW63)
+    if a >= INF:
+        if a > INF: return x end
+        return raw.select(x < 0, 0, INF)
+    end
+    e = raw.shr(a, 52) - 1022
+    if e < -60: return F_ONE end
+    m = raw.shl(raw.bor(a, F_BITS + 1), 11)
+    h = rt_mul2(m, 0, LOG2E_HI, LOG2E_LO)
+    l = LO[0]
+    UNSURE[0] = 0
+    r = rt_exp2_of(h, l, e + 1, x < 0, 0, 0, 0)
+    if UNSURE[0]: r = rt_exp2_of(h, l, e + 1, x < 0, 0, 0, 1) end
+    return r
+end
+
+# For x > 0; the caller checks that.
+when rt_log(x):
+    if raw.band(x, LOW63) >= INF: return x end
+    UNSURE[0] = 0
+    r = rt_log_try(x, 0)
+    if UNSURE[0]: r = rt_log_try(x, 1) end
+    return r
+end
+
+when rt_log_try(x, exact):
+    rt_log2(x, exact)
+    if LOG[1] == 0: return 0 end
+    h = rt_mul2(LOG[1], LOG[2], LN2_HI, LN2_LO)
+    return rt_round(h, LO[0], LOG[3], LOG[0], 6 * (1 - exact))
+end
+
+# 0 not a whole number, 1 odd, 2 even.
+when rt_parity(x):
+    e = raw.shr(raw.band(x, LOW63), 52)
+    if e < 1023: return 0 end
+    if e > 1075: return 2 end
+    m = raw.shl(raw.bor(x, F_BITS + 1), e - 1012)     # the bits after the point, and one before it
+    if m == 0: return 2 end
+    if m == MIN_INT: return 1 end
+    return 0
+end
+
+when rt_fpow(x, y):
+    a = raw.band(x, LOW63)
+    b = raw.band(y, LOW63)
+    if b == 0 or x == F_ONE: return F_ONE end
+    if a > INF or b > INF: return raw.fadd(x, y) end
+    if b == INF:
+        if a == F_ONE: return F_ONE end
+        return raw.select((a > F_ONE) == (y > 0), INF, 0)
+    end
+    minus = 0
+    if x < 0:
+        p = rt_parity(y)
+        minus = p == 1
+        if p == 0 and a != 0 and a != INF: return NAN end
+    end
+    if a == 0 or a == INF: return raw.select((a == 0) == (y > 0), 0, INF) + raw.shl(minus, 63) end
+    if b == F_ONE:
+        if y > 0: return x end
+        return raw.fdiv(F_ONE, x)
+    end
+    if y == 4611686018427387904: return raw.fmul(x, x) end
+    if b == 4602678819172646912 and y > 0: return raw.fsqrt(x) end
+    UNSURE[0] = 0
+    r = rt_pow_try(a, y, b, minus, 0)
+    if UNSURE[0]: r = rt_pow_try(a, y, b, minus, 1) end
+    return r
+end
+
+when rt_pow_try(a, y, b, minus, exact):
+    rt_log2(a, exact)
+    if LOG[1] == 0: return raw.shl(minus, 63) + F_ONE end
+    e = raw.shr(b, 52) - 1022
+    m = raw.band(b, F_BITS)
+    if e == -1022:
+        s = raw.clz(m) - 11
+        m = raw.shl(m, s)
+        e -= s - 1
+    end
+    m = raw.shl(raw.bor(m, F_BITS + 1), 11)
+    h = rt_mul2(LOG[1], LOG[2], m, 0)
+    return rt_exp2_of(h, LO[0], e + LOG[3], raw.bxor(LOG[0], y < 0), minus, 3 * (1 - exact), exact)
+end
+
+# int ^ int. A negative or very large exponent gives a float.
+when rt_ipow(x, y, line):
+    if raw.shr(y, 32) != 0: return rt_box_float(raw.fbits(rt_fpow(raw.itof(x), raw.itof(y)))) end
+    if y == 0: return rt_box_int(1) end
+    r = 1
+    while true:
+        if raw.band(y, 1):
+            if rt_mul_over(r, x): break end
+            r = r * x
+            if y == 1: return rt_box_int(r) end
+        end
+        y = raw.shr(y, 1)
+        if rt_mul_over(x, x): break end
+        x = x * x
+    end
+    rt_raise(raw.text("Integer overflow in power"), line)
+    return 0
+end
+
+# The rest of a division, with the sign of x.
+when rt_fmod(x, y):
+    a = raw.band(x, LOW63)
+    b = raw.band(y, LOW63)
+    if a >= INF or b > INF or b == 0: return NAN end
+    if a < b: return x end
+    ea = raw.shr(a, 52)
+    eb = raw.shr(b, 52)
+    a = raw.band(a, F_BITS)
+    b = raw.band(b, F_BITS)
+    if ea == 0:
+        ea = 1
+    else:
+        a += F_BITS + 1
+    end
+    if eb == 0:
+        eb = 1
+    else:
+        b += F_BITS + 1
+    end
+    n = ea - eb
+    a = a % b
+    while n > 0 and a != 0:
+        s = raw.select(n > 10, 10, n)
+        a = raw.shl(a, s) % b
+        n -= s
+    end
+    if a != 0:
+        s = raw.clz(a) - 11
+        if s >= eb:
+            a = raw.shl(a, eb - 1)
+        else:
+            a = raw.shl(a, s) + raw.shl(eb - s - 1, 52)
+        end
+    end
+    return raw.bor(a, raw.band(x, MIN_INT))
+end
+
+# --- angles ---
+
+# |x| in quarter turns: the nearest whole number of them and the rest, as an angle.
+when rt_angle(a, exact):
+    e = raw.shr(a, 52) - 949          # first bit of 2/pi that counts, after 128 zeros
+    t = TWO_OVER_PI + raw.shr(e, 6) * 8
+    s = raw.band(e, 63)
+    m = raw.band(a, F_BITS) + F_BITS + 1
+    w0 = t[0]
+    w1 = t[1]
+    w2 = t[2]
+    w3 = t[3]
+    if s != 0:
+        w0 = raw.shl(w0, s) + raw.shr(w1, 64 - s)
+        w1 = raw.shl(w1, s) + raw.shr(w2, 64 - s)
+        w2 = raw.shl(w2, s) + raw.shr(w3, 64 - s)
+        w3 = raw.shl(w3, s) + raw.shr(t[4], 64 - s)
+    end
+    # the part after the point of m * w, in full turns
+    r2 = 0
+    c = raw.mulhu(m, w2)
+    if exact:
+        r2 = m * w2 + raw.mulhu(m, w3)
+        c += raw.ult(r2, m * w2)
+    end
+    r1 = m * w1 + c
+    r0 = m * w0 + raw.mulhu(m, w1) + raw.ult(r1, c)
+    n = raw.shr(r0, 62)
+    r0 = raw.shl(r0, 2) + raw.shr(r1, 62)
+    r1 = raw.shl(r1, 2) + raw.shr(r2, 62)
+    r2 = raw.shl(r2, 2)
+    minus = r0 < 0
+    if minus:
+        n += 1
+        r0 = raw.bxor(r0, -1)
+        r1 = raw.bxor(r1, -1)
+        r2 = raw.bxor(r2, -1)
+    end
+    e = 0
+    if r0 == 0:
+        r0 = r1
+        r1 = r2
+        r2 = 0
+        e = -64
+    end
+    s = raw.clz(r0)
+    if s > 0:
+        r0 = raw.shl(r0, s) + raw.shr(r1, 64 - s)
+        r1 = raw.shl(r1, s) + raw.shr(r2, 64 - s)
+        e -= s
+    end
+    h = rt_mul2(r0, r1, PI4_HI, PI4_LO)
+    l = LO[0]
+    e += 1
+    if h >= 0:
+        h = h * 2 + raw.shr(l, 63)
+        l = l * 2
+        e -= 1
+    end
+    ANGLE[0] = n
+    ANGLE[1] = minus
+    ANGLE[2] = h
+    ANGLE[3] = l
+    ANGLE[4] = e
+end
+
+# Sine (0) or cosine (1) of the angle, which is at most an eighth of a turn: the
+# upper word; the lower in LO. The sine is over 2^ANGLE[4].
+when rt_wave(cosine, exact):
+    h = ANGLE[2]
+    l = ANGLE[3]
+    e = 0 - ANGLE[4]
+    # the angle as a fraction, then its square
+    if e >= 64:
+        xh = 0
+        xl = raw.shr(h, e - 64)
+    elseif e > 0:
+        xh = raw.shr(h, e)
+        xl = raw.shr(l, e) + raw.shl(h, 64 - e)
+    else:
+        xh = h
+        xl = l
+    end
+    if exact == 0:
+        xh = raw.mulhu(xh, xh)
+        LO[0] = 0
+        if cosine:
+            h = 0 - raw.mulhu(xh, rt_series(INV_FACT, 32, 9, xh, 1))
+            if h == 0: return -1 end
+            return h
+        end
+        return h - raw.mulhu(h, raw.mulhu(xh, rt_series(INV_FACT + 16, 32, 8, xh, 1)))
+    end
+    xh = rt_mul2(xh, xl, xh, xl)
+    xl = LO[0]
+    if cosine:
+        ph = rt_series2(INV_FACT, 32, 13, xh, xl, 1)
+        ph = rt_mul2(ph, LO[0], xh, xl)
+        pl = 0 - LO[0]
+        if ph == 0 and pl == 0:
+            LO[0] = -1
+            return -1
+        end
+        LO[0] = pl
+        return raw.bxor(ph, -1) + (pl == 0)
+    end
+    ph = rt_series2(INV_FACT + 16, 32, 13, xh, xl, 1)
+    ph = rt_mul2(ph, LO[0], xh, xl)
+    ph = rt_mul2(ph, LO[0], h, l)
+    pl = LO[0]
+    LO[0] = l - pl
+    return h - ph - raw.ult(l, pl)
+end
+
+const SMALL_ANGLE = 4485585228861014016      # 2^-27
+
+when rt_sin(x):
+    a = raw.band(x, LOW63)
+    if a >= INF: return NAN end
+    if a < SMALL_ANGLE: return x end
+    return rt_sine(a, x < 0, 0)
+end
+
+when rt_cos(x):
+    a = raw.band(x, LOW63)
+    if a >= INF: return NAN end
+    if a < SMALL_ANGLE: return F_ONE end
+    return rt_sine(a, 0, 1)
+end
+
+# The sine of a angle `ahead` quarter turns further.
+when rt_sine(a, minus, ahead):
+    UNSURE[0] = 0
+    r = rt_sine_try(a, minus, ahead, 0)
+    if UNSURE[0]: r = rt_sine_try(a, minus, ahead, 1) end
+    return r
+end
+
+when rt_sine_try(a, minus, ahead, exact):
+    rt_angle(a, exact)
+    n = ANGLE[0] + ahead
+    odd = raw.band(n, 1)
+    minus = raw.bxor(minus, raw.band(raw.shr(n, 1), 1))
+    e = 0
+    if odd == 0:
+        minus = raw.bxor(minus, ANGLE[1])
+        e = ANGLE[4]
+    end
+    h = rt_wave(odd, exact)
+    return rt_round(h, LO[0], e, minus, 12 * (1 - exact))
+end
+
+when rt_tan(x):
+    a = raw.band(x, LOW63)
+    if a >= INF: return NAN end
+    if a < SMALL_ANGLE: return x end
+    UNSURE[0] = 0
+    r = rt_tan_try(a, x < 0, 0)
+    if UNSURE[0]: r = rt_tan_try(a, x < 0, 1) end
+    return r
+end
+
+when rt_tan_try(a, minus, exact):
+    rt_angle(a, exact)
+    minus = raw.bxor(minus, ANGLE[1])
+    sh = rt_wave(0, exact)
+    sl = LO[0]
+    ch = rt_wave(1, exact)
+    cl = LO[0]
+    e = ANGLE[4]
+    if sh >= 0:
+        sh = sh * 2 + raw.shr(sl, 63)
+        sl = sl * 2
+        e -= 1
+    end
+    if raw.band(ANGLE[0], 1):
+        # turned by a quarter: -1 / tan
+        minus = 1 - minus
+        w = sh
+        sh = ch
+        ch = w
+        w = sl
+        sl = cl
+        cl = w
+        e = 0 - e
+    end
+    h = rt_divide(sh, sl, ch, cl, exact)
+    return rt_round(h, LO[0], e + 1, minus, 14 * (1 - exact))
+end
+
+# Half of s / c, for mantissas s and c.
+when rt_divide(sh, sl, ch, cl, exact):
+    if exact == 0:
+        # 53 bits from a division of floats, the rest from what is left over
+        c = raw.itof(raw.shr(ch, 1))
+        q = raw.ftoi(raw.fmul(raw.fdiv(raw.itof(raw.shr(sh, 1)), c), 4611686018427387904.0))
+        l = raw.shl(sh, 62)
+        h = raw.shr(sh, 2) - raw.mulhu(q, ch) - raw.ult(l, q * ch)
+        l -= q * ch
+        rest = raw.itof(raw.shl(h, 47) + raw.shr(l, 17))
+        LO[0] = 0
+        return 2 * (q + raw.ftoi(raw.fdiv(raw.fmul(rest, 65536.0), c)))
+    end
+    qh = 0
+    ql = 0
+    over = 0
+    n = 128
+    while n > 0:
+        bit = over
+        if sh == ch:
+            if not raw.ult(sl, cl): bit = 1 end
+        elseif not raw.ult(sh, ch):
+            bit = 1
+        end
+        if bit:
+            sh -= ch + raw.ult(sl, cl)
+            sl -= cl
+        end
+        qh = qh * 2 + raw.shr(ql, 63)
+        ql = ql * 2 + bit
+        over = raw.shr(sh, 63)
+        sh = sh * 2 + raw.shr(sl, 63)
+        sl = sl * 2
+        n -= 1
+    end
+    LO[0] = ql
+    return qh
+end

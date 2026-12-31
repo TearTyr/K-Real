@@ -1,0 +1,20 @@
+namespace versus.loop_fn
+
+fn run(n: i64) -> i64 {
+    let acc: i64 = 0
+    for i in 0..n {
+        if i % 3 == 0 { acc += i } else { acc -= 1 }
+    }
+    acc
+}
+
+/// The size is how many times to run the million-step loop, as in the scaled K-Real program.
+fn solve(rounds: u64) -> i64 {
+    let total: i64 = 0
+    for _ in 0..rounds { total += run(1_000_000) }
+    total
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(1)?))? }
+}

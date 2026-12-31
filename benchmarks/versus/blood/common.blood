@@ -1,0 +1,11 @@
+/// Shared by every program here: the problem size, and the one line of output.
+namespace versus
+
+/// The first command-line argument, or `small` when there is none.
+pub fn size(small: u64) -> u64 needs { std.sys.Env } fails { std.Malformed, std.Overflow } {
+    if std.sys.Env.arg(0) is .Some(text) { std.num.parse_u64(text)? } else { small }
+}
+
+pub fn answer(value: i64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$value\n")?
+}

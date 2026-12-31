@@ -5,7 +5,7 @@
 # whose type allows only one value (`none`, a plain function, ...) are not held.
 #
 # What the runtime does not have yet, `rawlower` refuses by name. What this file
-# cannot do is refused with `raise "line N: ..."`; nothing is guessed.
+# cannot do is refused with `infer.refuse`; nothing is guessed.
 
 use bit
 use "./hir.kr"
@@ -50,6 +50,7 @@ model Shared:
     flags           # global slot -> offset of "is a constant now", or -1
     snaps           # global slot -> offset of its value when the import ended, or -1
     loaded          # bundled module -> offset of its state (1 running, 2 done)
+    uses            # runtime function -> where the program first needs it
     changes         # "copy:class" -> may the copy change a list of the class?
 end
 
@@ -93,6 +94,7 @@ end
 when keep_line(l, line): l.s.lines["{line}"] = line end
 
 when rt(l, name, args, line = 0):
+    if not l.s.uses.has(name): l.s.uses[name] = infer.place(l.w) end
     fi = add_need(l.m, name)
     pos = 0
     if line > 0:
@@ -146,10 +148,6 @@ when branch(l, cond, yes, no):
     l.cur = -1
 end
 
-when refuse(line, what):
-    raise "line {line}: {what} is not supported by the native compiler"
-end
-
 # --- representations ---
 
 when static(s, name, words):
@@ -173,7 +171,7 @@ when unit_value(l, t):
     if t == infer.UNSET: return int(l, rtsig.T_UNSET) end
     if t == infer.NONE or bit.shr(t, infer.SET_AT) == 0: return int(l, rtsig.T_NONE) end
     a = infer.atoms(l.w, t)[0]
-    if bit.shr(a, 20) == infer.A_FILE: raise "using an imported file as a value is not supported by the native compiler" end
+    if bit.shr(a, 20) == infer.A_FILE: infer.refuse(l.w, "using an imported file as a value") end
     return op(l, "daddr", [], static(l.s, "atom{a}", [atom_header(a), bit.band(a, infer.ATOM_ID), 0]))
 end
 
@@ -295,6 +293,10 @@ when test_int(l, x):
     jump(l, done, [has_kind(l, x, rtsig.K_INT)])
     l.cur = done
     return p
+end
+
+when test_number(l, x):
+    return op(l, "bor", [test_int(l, x), has_kind(l, x, rtsig.K_FLOAT)])
 end
 
 # 1 when `x` is a pointer to an object of this kind.
@@ -1006,14 +1008,20 @@ when list_method(l, v, x, cls, name, args, vs, line):
         return nothing(l)
     end
     if name == "sort":
-        rt(l, "rt_list_sort", [x, int(l, line)], line)
+        if elem_type(l, cls) == infer.INT:
+            rt(l, "rt_list_sort_ints", [x])
+        else:
+            rt(l, "rt_list_sort", [x, int(l, line)], line)
+        end
         return nothing(l)
     end
     if name == "join":
         s = want_text(l, args[0][0], args[0][1], "join", line)
         if l.cur < 0: return -1 end
         l.out = infer.TEXT
-        return rt(l, "rt_list_join", [x, s, int(l, line)], line)
+        fn = "rt_list_join"
+        if elem_type(l, cls) == infer.TEXT: fn = "rt_list_join_texts" end
+        return rt(l, fn, [x, s, int(l, line)], line)
     end
     if name == "slice":
         b = bounds(l, args, line)
@@ -1316,7 +1324,32 @@ when module_call(l, v, full, args, line):
             l.out = t
             return op(l, "fabs", [x])
         end
-        refuse(line, "math.abs of a value that is not known to be int or float")
+        y = as_rep(l, x, t, ANY)
+        if not nums(t):
+            good = block(l)
+            bad = block(l)
+            branch(l, test_number(l, y), good, bad)
+            l.cur = bad
+            rt_fail(l, "rt_err_type", [text_const(l, "math.abs expects number, got "), y, int(l, line)], line)
+            l.cur = good
+            if bit.band(t, infer.NUM) == 0:
+                end_here(l)
+                return -1
+            end
+        end
+        small = block(l)
+        other = block(l)
+        done = block(l)
+        p = ir.add_param(l.f, done, "i")
+        branch(l, test_int(l, y), small, other)
+        l.cur = small
+        jump(l, done, [tag_int(l, abs_int(l, untag(l, y, INT), line))])
+        l.cur = other
+        jump(l, done, [tag(l, op(l, "fabs", [op(l, "loadf", [y], 8, 1)]), FLOAT)])
+        l.cur = done
+        l.out = bit.band(t, infer.NUM)
+        if infer.rep(l.out) != ANY: return untag(l, p, infer.rep(l.out)) end
+        return p
     end
     f = want_float(l, x, t, name, line)
     if l.cur < 0: return -1 end
@@ -1340,7 +1373,7 @@ when module_call(l, v, full, args, line):
         r = ir.emit(l.f, l.cur, "select", [far, op(l, "fadd", [whole, away]), whole], 0, "f")
         return to_int(l, r, "round", line)
     end
-    refuse(line, "'{name}'")
+    infer.refuse(l.w, "'{name}'")
 end
 
 when abs_int(l, x, line):
@@ -1453,7 +1486,7 @@ when file_call(l, v, id, name, args, line):
     items = infer.atoms(l.w, t)
     if len(items) == 0: return fail_text(l, none_such, line) end
     if t != bit.shl(bit.shr(t, infer.SET_AT), infer.SET_AT) or len(items) > 1:
-        refuse(line, "calling '{name}' of an imported file, which can be several things,")
+        infer.refuse(l.w, "calling '{name}' of an imported file, which can be several things,")
     end
     return call_one(l, v, items[0], x, args, none, line)
 end
@@ -1826,7 +1859,7 @@ when build_map(l, v):
     i = 0
     if keys is none:
         while i < len(vs):
-            if l.ty[vs[i]] != infer.TEXT: refuse(l.h.pos[v], "a map key that is not known to be text") end
+            if l.ty[vs[i]] != infer.TEXT: infer.refuse(l.w, "a map key that is not known to be text") end
             xs.add(any(l, vs[i + 1]))
             i += 2
         end
@@ -1984,6 +2017,8 @@ when lower_value(l, v):
     line = h.pos[v]
     ty = l.ty
     val = l.val
+    l.w.at = line
+    l.w.at_func = h.id
     if o >= 18 and o <= 23:
         arith(l, v, o)
     elseif o >= 24 and o <= 29:
@@ -2065,7 +2100,7 @@ when lower_value(l, v):
     elseif o == hir.H_BUILD_MAP:
         val[v] = build_map(l, v)
     elseif o == hir.H_MAP_SET:
-        if ty[vs[1]] != infer.TEXT: refuse(line, "a map key that is not known to be text") end
+        if ty[vs[1]] != infer.TEXT: infer.refuse(l.w, "a map key that is not known to be text") end
         rt(l, "rt_map_set", [val[vs[0]], val[vs[1]], any(l, vs[2])])
     elseif o == hir.H_PRINT:
         name = PRINTERS.get("{ty[vs[0]]}", "")
@@ -2158,6 +2193,15 @@ when contains(l, vs, line):
     if a == infer.TEXT and b == infer.TEXT: return rt(l, "rt_text_has", [l.val[vs[1]], l.val[vs[0]]]) end
     if a == infer.TEXT and mc != 0 and b == infer.map_type(mc):
         return rt(l, "rt_map_has", [l.val[vs[1]], l.val[vs[0]]])
+    end
+    lc = infer.list_of(b)
+    if lc != 0 and b == infer.list_type(lc):
+        e = elem_type(l, lc)
+        if a == e and (a == infer.INT or a == infer.BOOL):
+            return rt(l, "rt_list_has_word", [l.val[vs[1]], l.val[vs[0]]])
+        end
+        if a == e and a == infer.TEXT: return rt(l, "rt_list_has_text", [l.val[vs[1]], l.val[vs[0]]]) end
+        return rt(l, "rt_list_has", [l.val[vs[1]], any(l, vs[0])])
     end
     return rt(l, "rt_in", [any(l, vs[0]), any(l, vs[1]), int(l, line)], line)
 end
@@ -2286,7 +2330,7 @@ when define_model(l, v):
     if not home or l.h.loop_of[l.h.def_block[v]] >= 0:
         for each a in vs:
             o = l.h.op[a]
-            if o < hir.H_KINT or o > hir.H_NONE: refuse(l.h.pos[v], "a model with computed defaults inside a function or loop") end
+            if o < hir.H_KINT or o > hir.H_NONE: infer.refuse(l.w, "a model with computed defaults inside a function or loop") end
         end
     end
     k = 0
@@ -2600,7 +2644,8 @@ when watch_near(w):
 end
 
 # Lowers a program (from compiler/bundler.kr). `opts`: arch, flags (1 allow-fs,
-# 2 allow-env), memory, source (text of the main file, for error reports).
+# 2 allow-env), memory, source (text of the main file, for error reports), uses (a
+# map to fill: runtime function -> the place that first needs it).
 when program(prog, opts = {}):
     w = infer.new_world(prog)
     infer.run(w)
@@ -2613,7 +2658,7 @@ when program(prog, opts = {}):
     m.arch = opts.get("arch", "x64")
     s = Shared(
         w: w, m: m, fn_names: {}, records: {}, record_list: [], objects: {}, lines: {}, globals: 0,
-        defaults: [], flags: [], snaps: [], loaded: [], changes: {}
+        defaults: [], flags: [], snaps: [], loaded: [], uses: opts.get("uses", {}), changes: {}
     )
     lay_out_state(s)
     for each id in w.live:

@@ -730,7 +730,7 @@ end
 
 # The files of the runtime. A constant must stand in an earlier file than a constant
 # made from it; functions may be anywhere.
-RT_FILES = ["core", "err", "mem", "text", "num"]
+RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode"]
 
 when read_library(dir):
     return library(RT_FILES.map(when(n): return ["{dir}/{n}.kr", fs.read("{dir}/{n}.kr")] end))

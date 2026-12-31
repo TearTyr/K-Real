@@ -1,0 +1,81 @@
+# Every operation on values of any type.
+use math
+use json
+model Point:
+    x
+    y = 2
+    when norm(): return self.x end
+end
+when plain(a): return a end
+when inc(a): return a + 1 end
+free = 5
+when keeps(a): return when(b): return a + b end end
+loop = [1]
+loop.add(loop)
+ring = {name: "r"}
+ring.me = ring
+values = [0, 1, -7, 3, 4611686018427387903, 4611686018427387904, -4611686018427387904, -4611686018427387905,
+    9223372036854775807, -9223372036854775807 - 1, 0.0, -0.0, 1.5, -2.25, num("1e300"), 1.0 / 3.0, num("1e16"), 123456789012345680.0, 3.0, num("1e308") * 10.0, num("1e308") * 10.0 - num("1e308") * 10.0,
+    true, false, none, "", "a", "häl", "3", " 42 ", "1.5e3", "abc", [], [1, 2], [1, 2.0], [1, "x", none], [[1], [2, [3]]],
+    {}, {a: 1}, {a: 1.0}, {b: 2, a: 1}, {a: 1, b: 2}, Point(1), Point(1, [1]), Point, plain, inc, keeps(2), math, len, loop, ring]
+i = 0
+for each a in values:
+    print a
+    show a
+    print type_of(a)
+    print "<{a}> {text(a)}"
+    try: print len(a)
+    catch e: print e end
+    try: print num(a)
+    catch e: print e end
+    try: print -a
+    catch e: print e end
+    if a: print "yes"
+    else: print "no" end
+    print not a
+    try:
+        for each p in a: print p end
+    catch e: print e end
+    try: print a.a
+    catch e: print e end
+    try: print a.norm()
+    catch e: print e end
+    try: print a(3)
+    catch e: print e end
+    try: a.x = 5
+    catch e: print e end
+    try: raise a
+    catch e: print e end
+    for each b in values:
+        try: print a + b
+        catch e: print e end
+        try: print a - b
+        catch e: print e end
+        try: print a * b
+        catch e: print e end
+        try: print a / b
+        catch e: print e end
+        try: print a % b
+        catch e: print e end
+        try: print a < b
+        catch e: print e end
+        try: print a <= b
+        catch e: print e end
+        try: print a > b
+        catch e: print e end
+        try: print a >= b
+        catch e: print e end
+        try: print a == b
+        catch e: print e end
+        try: print a != b
+        catch e: print e end
+        try: print a in b
+        catch e: print e end
+        try: print a[b]
+        catch e: print e end
+        try: print a or b
+        catch e: print e end
+        try: print a and b
+        catch e: print e end
+    end
+end

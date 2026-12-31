@@ -1,0 +1,11 @@
+xs = [1.5, 2.5, 0.5]
+xs.sort()
+for each x in xs: print x end
+bs = [true, false]
+bs.add(true)
+for each b in bs: print b end
+print true in bs
+fs = [when(a): return a + 1 end, when(a): return a * 10 end]
+for each f in fs: print f(4) end
+ys = [1, 2, 3]
+print ys[3]

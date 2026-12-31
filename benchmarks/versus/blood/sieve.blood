@@ -1,0 +1,25 @@
+namespace versus.sieve
+
+fn solve(limit: u64) -> i64 {
+    let flags: Vec<bool> = Vec.filled(limit, true)
+    flags[0] = false
+    flags[1] = false
+    let count: i64 = 0
+    let p: u64 = 2
+    while p < limit {
+        if flags[p] {
+            count += 1
+            let m = p * p
+            while m < limit {
+                flags[m] = false
+                m += p
+            }
+        }
+        p += 1
+    }
+    count
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(50_000)?))? }
+}

@@ -1,0 +1,35 @@
+# Values that only live in lists and closures while memory is collected.
+model Node:
+    value
+    next = none
+end
+head = none
+for each i in range(50):
+    head = Node(i, head)
+end
+total = 0
+at = head
+while at is not none:
+    total += at.value
+    at = at.next
+end
+print total
+when make(k): return when(): return k * 2 end end
+fs = []
+for each i in range(40): fs.add(make(i)) end
+total = 0
+for each f in fs: total += f() end
+print total
+deep = []
+for each i in range(30): deep = [deep, [i]] end
+n = 0
+while len(deep) > 0:
+    n += deep[1][0]
+    deep = deep[0]
+end
+print n
+big = []
+for each i in range(300): big.add([i, i * i]) end
+s = 0
+for each p in big.slice(100, 200).map(when(p): return [p[1], p[0]] end): s += p[0] - p[1] end
+print s

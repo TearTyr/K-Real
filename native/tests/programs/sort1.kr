@@ -1,0 +1,46 @@
+use bit
+seed = 12345
+when next():
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed
+end
+when check(xs):
+    i = 1
+    while i < len(xs):
+        if xs[i - 1] > xs[i]: return false end
+        i += 1
+    end
+    return true
+end
+when mix(xs):
+    h = 0
+    for each x in xs: h = (h * 31 + x % 1000003) % 1000000007 end
+    return h
+end
+for each n in [0, 1, 2, 3, 7, 8, 9, 31, 47, 48, 49, 50, 100, 1000, 5000]:
+    xs = []
+    ys = []
+    zs = []
+    fs = []
+    for each i in range(n):
+        r = next()
+        xs.add(r % 100 - 50)
+        ys.add(r * 4000000000 - 4000000000000000000)
+        zs.add(n - i)
+        fs.add((r % 1000 - 500) / 7 + 0.5)
+    end
+    xs.sort()
+    ys.sort()
+    zs.sort()
+    fs.sort()
+    print check(xs)
+    print check(ys)
+    print check(zs)
+    print check(fs)
+    print mix(xs)
+    print mix(ys)
+    print mix(zs)
+end
+fs = [0.0, -0.0, 0.0, -1.5, -0.0]
+fs.sort()
+for each f in fs: print f end

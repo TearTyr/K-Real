@@ -1,0 +1,179 @@
+# Index, key, `len`, `in` and copies for values of any type.
+use raw
+
+when rt_field(x, name, line):
+    k = rt_kind(x)
+    if k == K_MAP or k == K_MODEL:
+        v = rt_map_find(x, name)
+        if v != T_UNSET: return v end
+    end
+    rt_err_field(x, name, 0, line)
+    return 0
+end
+
+when rt_field_set(x, name, v, line):
+    k = rt_kind(x)
+    if k == K_MAP:
+        rt_map_set(x, name, v)
+        return
+    end
+    if k == K_MODEL:
+        i = rt_field_at(x, name)
+        if i >= 0:
+            x[1 + i] = rt_from_any(v, raw.loadx(rt_model_info(x), 2 * i, 32))
+            return
+        end
+        if rt_is_record(x): rt_misfit() end
+    end
+    rt_err_field(x, name, 1, line)
+end
+
+when rt_index(x, i, line):
+    k = rt_kind(x)
+    if k == K_LIST:
+        if rt_kind(i) != K_INT: rt_err_type(raw.text("Cannot index list with "), i, line) end
+        i = rt_position(rt_int(i), x[1], line)
+        return rt_to_any(raw.loadx(x[3], i), raw.band(raw.shr(x[0], 8), 255))
+    end
+    if k == K_TEXT:
+        if rt_kind(i) != K_INT: rt_err_type(raw.text("Cannot index text with "), i, line) end
+        return rt_text_at(x, rt_int(i), line)
+    end
+    if k == K_MODEL:
+        if rt_is_record(x): k = K_MAP end
+    end
+    if k == K_MAP:
+        if rt_kind(i) != K_TEXT: rt_err_type(raw.text("Cannot index map with "), i, line) end
+        v = rt_map_find(x, i)
+        if v == T_UNSET: rt_err_key(i, line) end
+        return v
+    end
+    a = rt_type_of(x)
+    rt_err_type("Cannot index {a} with ", i, line)
+    return 0
+end
+
+when rt_index_set(x, i, v, line):
+    k = rt_kind(x)
+    if k == K_LIST:
+        if rt_kind(i) == K_INT:
+            i = rt_position(rt_int(i), x[1], line)
+            raw.storex(x[3], i, rt_from_any(v, raw.band(raw.shr(x[0], 8), 255)))
+            return
+        end
+    end
+    if k == K_MODEL:
+        if rt_is_record(x): k = K_MAP end
+    end
+    if k == K_MAP:
+        if rt_kind(i) == K_TEXT:
+            rt_field_set(x, i, v, line)
+            return
+        end
+    end
+    a = rt_type_of(i)
+    b = rt_type_of(x)
+    rt_raise("Cannot assign index {a} on {b}", line)
+end
+
+when rt_position(i, n, line):
+    at = i
+    if i < 0: at = i + n end
+    if not raw.ult(at, n): rt_err_index(i, n, line) end
+    return at
+end
+
+when rt_len(x, line):
+    k = rt_kind(x)
+    if k == K_TEXT: return rt_text_len(x) end
+    if k == K_LIST: return x[1] end
+    if k == K_MAP: return x[1] end
+    if k == K_MODEL:
+        if rt_is_record(x): return rt_map_len(x) end
+    end
+    rt_err_type(raw.text("len() unsupported for "), x, line)
+    return 0
+end
+
+when rt_in(v, x, line):
+    k = rt_kind(x)
+    if k == K_LIST: return rt_list_has(x, v) end
+    if k == K_TEXT:
+        if rt_kind(v) != K_TEXT: rt_err_type(raw.text("'in' on text requires text needle, got "), v, line) end
+        return rt_text_has(x, v)
+    end
+    if k == K_MODEL:
+        if rt_is_record(x): k = K_MAP end
+    end
+    if k == K_MAP:
+        if rt_kind(v) != K_TEXT: rt_err_type(raw.text("'in' on map requires text key, got "), v, line) end
+        return rt_map_find(x, v) != T_UNSET
+    end
+    rt_err_type(raw.text("Cannot check membership in "), x, line)
+    return 0
+end
+
+when rt_iter(x, line):
+    k = rt_kind(x)
+    if k == K_LIST: return rt_list_copy(x) end
+    if k == K_TEXT: return rt_text_chars(x) end
+    if k == K_MODEL:
+        if rt_is_record(x): k = K_MAP end
+    end
+    if k == K_MAP: return rt_keys(x) end
+    rt_err_type(raw.text("Cannot iterate over "), x, line)
+    return 0
+end
+
+# A fresh copy of a default value: lists and maps in it are copied too.
+when rt_clone(v, line):
+    return rt_clone_at(v, 0, line)
+end
+
+when rt_clone_at(v, depth, line):
+    if depth > 64: rt_raise(raw.text("Default value nesting exceeds limit (64)"), line) end
+    k = rt_kind(v)
+    if k == K_LIST:
+        r = rt_list_copy(v)
+        kind = raw.band(raw.shr(v[0], 8), 255)
+        if kind == ANY or kind == PTR:
+            i = 0
+            while i < r[1]:
+                w = rt_clone_at(raw.loadx(r[3], i), depth + 1, line)
+                raw.storex(r[3], i, w)
+                i += 1
+            end
+        end
+        return r
+    end
+    if k == K_MAP:
+        r = rt_map_new(v[1])
+        i = 0
+        while i < v[2]:
+            if raw.load(v[4] + 16 * i, 0) != 0:
+                w = rt_clone_at(raw.load(v[4] + 16 * i, 8), depth + 1, line)
+                rt_map_set(r, raw.load(v[4] + 16 * i, 0), w)
+            end
+            i += 1
+        end
+        return r
+    end
+    if k == K_MODEL:
+        if rt_is_record(v) == 0: return v end
+        info = rt_model_info(v)
+        n = info[MODEL_NFIELDS]
+        r = rt_alloc(8 + 8 * n, v[0])
+        raw.copy(r + 8, v + 8, 8 * n)
+        i = 0
+        while i < n:
+            kind = info[MODEL_FIELDS + 1 + 2 * i]
+            if kind == ANY or kind == PTR:
+                w = rt_clone_at(r[1 + i], depth + 1, line)
+                r[1 + i] = w
+            end
+            i += 1
+        end
+        return r
+    end
+    return v
+end

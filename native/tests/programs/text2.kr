@@ -1,0 +1,81 @@
+# Every text function, with ASCII and other letters, short and long.
+words = ["", "a", "Hello, World", "  trim me \t\n", "häl", "日本語テキスト", "ΑΣ ΣΑΣ. σ", "straße ŉ ǰ", "İstanbul", "😀 smile 😀",
+    "abcdefgh", "abcdefghi", "aaaaaaaaaaaaaaaaaaaaaaaaab", "x ", "ﬁne ﬂow", "Ǆ ǅ ǆ", "  　 wide　", "a.b.c.d..e", "ÀÉÎÕÜ àéîõü ÿŸ", "The Quick Brown Fox Jumps Over The Lazy Dog 1234567890"]
+parts = ["", "a", "l", "b", "日", "Σ", "..", ".", " ", "aab", "World", "日本語テキスト", "zz"]
+for each w in words:
+    print w
+    print len(w)
+    print w.upper()
+    print w.lower()
+    print "[" + w.trim() + "]"
+    print w.bytes()
+    show w
+    for each c in w: print c end
+    for each p in parts:
+        print "{w.contains(p)} {w.starts_with(p)} {w.ends_with(p)} {p in w} {w == p} {w < p} {w <= p} {w > p} {w >= p}"
+        print w.split(p)
+        if p != "":
+            print w.replace(p, "<>")
+            print w.replace(p, "")
+            print w.replace(p, "Ü")
+        end
+    end
+    n = len(w)
+    i = 0 - n - 2
+    while i <= n + 2:
+        print w.slice(i)
+        print w.slice(i, 3)
+        print w.slice(1, i)
+        print w.slice(i, i + 9)
+        if i >= 0 - n and i < n:
+            print w[i]
+            print w[i].code()
+        end
+        i += 1
+    end
+    try: print w[n]
+    catch e: print e end
+    try: print w[-n - 1]
+    catch e: print e end
+    try: print w.code()
+    catch e: print e end
+end
+# walking over long texts that are not ASCII, forwards and back
+long = ""
+i = 0
+while i < 300:
+    long = long + "aé日😀"
+    i += 1
+end
+print len(long)
+n = 0
+i = 0
+while i < len(long):
+    n += long[i].code()
+    i += 1
+end
+while i > 0:
+    i -= 7
+    if i >= 0: n += long[i].code() * i end
+end
+print n
+print long.slice(500, 520)
+print long.slice(-9)
+# texts that share a buffer
+a = "x"
+i = 0
+while i < 400:
+    a = a + "y"
+    i += 1
+end
+b = a + "1"
+c = a + "2"
+d = b + "3"
+e = c + "4"
+print a == b
+print len(a)
+print b.slice(395)
+print c.slice(395)
+print d.slice(395)
+print e.slice(395)
+print (d + e).slice(398, 410)

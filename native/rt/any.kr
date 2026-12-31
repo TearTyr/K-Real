@@ -1,0 +1,803 @@
+# Operations on tagged words: names of types, `print`, `==`, arithmetic, errors.
+use raw
+
+const K_BOOL = 14                       # what rt_kind gives for values that are not objects
+const K_NONE = 15
+
+# --- what a value is ---
+
+when rt_kind(v):
+    if raw.band(v, 1): return K_INT end
+    if raw.band(v, 7) == 0: return raw.band(v[0], 255) end
+    if v >= T_FALSE: return K_BOOL end
+    return K_NONE
+end
+
+# The number in an int of either form.
+when rt_int(v):
+    if raw.band(v, 1): return raw.sar(v, 1) end
+    return v[1]
+end
+
+when rt_model_info(v):
+    return raw.loadx(INFO[0][INFO_MODELS], raw.shr(v[0], 32))
+end
+
+# A map with fixed keys is stored like a model.
+when rt_is_record(v):
+    info = rt_model_info(v)
+    return raw.band(info[MODEL_FLAGS], 1)
+end
+
+when rt_type_of(v):
+    k = rt_kind(v)
+    if k == K_INT: return raw.text("int") end
+    if k == K_FLOAT: return raw.text("float") end
+    if k == K_TEXT: return raw.text("text") end
+    if k == K_BOOL: return raw.text("bool") end
+    if k == K_NONE: return raw.text("none") end
+    if k == K_LIST: return raw.text("list") end
+    if k == K_MAP: return raw.text("map") end
+    if k == K_MODEL:
+        if rt_is_record(v): return raw.text("map") end
+        return raw.text("instance")
+    end
+    if k == K_MODEL_DEF: return raw.text("model") end
+    if k == K_MODULE: return raw.text("module") end
+    return raw.text("function")
+end
+
+when rt_truthy(v):
+    k = rt_kind(v)
+    if k == K_BOOL: return v == T_TRUE end
+    if k == K_NONE: return 0 end
+    if k == K_INT: return v != 1 end
+    if k == K_FLOAT: return raw.bor(raw.flt(v[1], 0), raw.flt(0, v[1])) end
+    if k == K_TEXT or k == K_LIST or k == K_MAP: return v[1] != 0 end
+    if k == K_MODEL:
+        if rt_is_record(v): return raw.load(rt_model_info(v), 8) != 0 end
+    end
+    return 1
+end
+
+# A word of the given element or field kind as a tagged word, and back.
+when rt_to_any(w, kind):
+    if kind == INT: return rt_box_int(w) end
+    if kind == FLOAT: return rt_box_float(w) end
+    if kind == BOOL: return T_FALSE + 8 * w end
+    return w
+end
+
+when rt_from_any(v, kind):
+    if kind == INT:
+        if rt_kind(v) != K_INT: rt_misfit() end
+        return rt_int(v)
+    end
+    if kind == FLOAT:
+        if rt_kind(v) != K_FLOAT: rt_misfit() end
+        return v[1]
+    end
+    if kind == BOOL: return v == T_TRUE end
+    return v
+end
+
+when rt_misfit():
+    rt_fatal(raw.text("Internal error: a value does not have the type the compiler worked out"))
+end
+
+# --- errors ---
+
+when rt_err_type(t, v, line):
+    a = rt_type_of(v)
+    rt_raise("{t}{a}", line)
+end
+
+when rt_err_expect(c, w, v, line):
+    a = rt_type_of(v)
+    rt_raise("'{c}' expected {w}, got {a}", line)
+end
+
+when rt_err_bin(o, x, y, line):
+    a = rt_type_of(x)
+    b = rt_type_of(y)
+    rt_raise("Cannot apply {o} to {a} and {b}", line)
+end
+
+when rt_err_cmp(x, y, line):
+    a = rt_type_of(x)
+    b = rt_type_of(y)
+    rt_raise("Cannot compare {a} and {b}", line)
+end
+
+when rt_err_call(v, line):
+    a = rt_type_of(v)
+    rt_raise("Value of type {a} is not callable", line)
+end
+
+when rt_err_index(i, n, line):
+    rt_sb_begin()
+    rt_sb_text(raw.text("Index "))
+    rt_sb_int(i)
+    rt_sb_text(raw.text(" out of bounds for length "))
+    rt_sb_int(n)
+    rt_raise(rt_sb_end(), line)
+end
+
+when rt_err_key(key, line):
+    rt_raise("Map has no key '{key}'", line)
+end
+
+when rt_err_method(v, name, line):
+    if rt_kind(v) == K_MODEL:
+        if rt_is_record(v) == 0:
+            m = raw.load(rt_model_info(v), 0)
+            rt_raise("Model '{m}' has no method '{name}'", line)
+        end
+    end
+    a = rt_type_of(v)
+    rt_raise("{a} has no method '{name}'", line)
+end
+
+when rt_err_field(v, name, setting, line):
+    k = rt_kind(v)
+    if k == K_MODEL:
+        if rt_is_record(v): rt_err_key(name, line) end
+        m = raw.load(rt_model_info(v), 0)
+        rt_raise("Model '{m}' has no field '{name}'", line)
+    end
+    if k == K_MAP: rt_err_key(name, line) end
+    a = rt_type_of(v)
+    if setting: rt_raise("Cannot set field '{name}' on {a}", line) end
+    if k == K_MODULE:
+        if v[1] == 0: rt_raise("math has no member '{name}'", line) end
+    end
+    rt_raise("Cannot read field '{name}' on {a}", line)
+end
+
+# `raise x`: the message is what `print` shows.
+when rt_raise_any(v, line):
+    rt_raise(rt_text_of(v), line)
+end
+
+# The error goes on after a `defer`: "[line:N] message" is taken apart again.
+when rt_reraise(v):
+    t = rt_text_of(v)
+    line = 0
+    p = t[4]
+    stop = p + t[1]
+    head = raw.text("[line:")
+    if t[1] > 7 and rt_same_bytes(p, head[4], 6):
+        p += 6
+        while p < stop and raw.ult(raw.load8(p, 0) - 48, 10):
+            line = line * 10 + raw.load8(p, 0) - 48
+            p += 1
+        end
+        if p + 1 < stop and raw.load8(p, 0) == 93 and raw.load8(p, 1) == 32:
+            p += 2
+            n = rt_text_new(stop - p)
+            raw.copy(n + 48, t[4] + t[1] - n[1], n[1])
+            rt_raise(n, line)
+        end
+    end
+    rt_raise(t, 0)
+end
+
+# --- showing values ---
+
+const FMT_MAX = 1048576                      # longer output is cut off with "..."
+const FMT_FROM = raw.state("fmt from", 8)    # where this value starts in the builder
+const FMT_CUT = raw.state("fmt cut", 8)      # 1: the limit was reached
+const FMT_DEPTH = raw.state("fmt depth", 8)
+const FMT_PATH = raw.state("fmt path", 160)  # the containers around the current value
+
+# As `print` shows it.
+when rt_sb_any(v):
+    if rt_kind(v) == K_TEXT:
+        rt_sb_text(v)
+        return
+    end
+    rt_sb_debug(v)
+end
+
+# As `show` does, and values inside lists: with quotes around text.
+when rt_sb_debug(v):
+    FMT_FROM[0] = raw.load(ROOTS[ROOT_SB], 8)
+    FMT_CUT[0] = 0
+    FMT_DEPTH[0] = 0
+    rt_fmt(v)
+end
+
+# 1 if nothing more may be added.
+when rt_fmt_full():
+    if FMT_CUT[0]: return 1 end
+    if raw.load(ROOTS[ROOT_SB], 8) - FMT_FROM[0] < FMT_MAX: return 0 end
+    rt_sb_text(raw.text("..."))
+    FMT_CUT[0] = 1
+    return 1
+end
+
+when rt_fmt_part(t):
+    if rt_fmt_full() == 0: rt_sb_text(t) end
+end
+
+when rt_fmt(v):
+    if rt_fmt_full(): return end
+    if FMT_DEPTH[0] > 16:
+        rt_sb_text(raw.text("..."))
+        return
+    end
+    k = rt_kind(v)
+    if k == K_INT:
+        rt_sb_int(rt_int(v))
+    elseif k == K_FLOAT:
+        rt_sb_float(v[1])
+    elseif k == K_TEXT:
+        rt_sb_byte(34)
+        rt_sb_text(v)
+        rt_sb_byte(34)
+    elseif k == K_BOOL:
+        rt_sb_text(raw.text("false"))
+        if v == T_TRUE:
+            b = ROOTS[ROOT_SB]
+            b[1] -= 5
+            rt_sb_text(raw.text("true"))
+        end
+    elseif k == K_NONE:
+        rt_sb_text(raw.text("none"))
+    elseif k == K_LIST or k == K_MAP or k == K_MODEL:
+        rt_fmt_parts(v, k)
+    elseif k == K_FN:
+        rt_sb_text(raw.text("<fn#"))
+        rt_sb_int(raw.shr(v[0], 32))
+        rt_sb_byte(62)
+    elseif k == K_MODEL_DEF:
+        rt_sb_text(raw.text("<model "))
+        rt_sb_text(raw.load(rt_model_info(v), 0))
+        rt_sb_byte(62)
+    elseif k == K_BUILTIN:
+        rt_sb_text(raw.text("<builtin "))
+        rt_sb_word(raw.text("len type_of text num range input unknown "), v[1])
+        rt_sb_byte(62)
+    else:
+        rt_sb_text(raw.text("<module "))
+        rt_sb_word(raw.text("math json sys fs random dom bit path py unknown "), v[1])
+        rt_sb_byte(62)
+    end
+end
+
+# Word n of a text of words that each end with a space.
+when rt_sb_word(t, n):
+    p = t[4]
+    while n > 0:
+        while raw.load8(p, 0) != 32: p += 1 end
+        p += 1
+        n -= 1
+    end
+    while raw.load8(p, 0) != 32:
+        rt_sb_byte(raw.load8(p, 0))
+        p += 1
+    end
+end
+
+when rt_fmt_parts(v, k):
+    depth = FMT_DEPTH[0]
+    shape = 0
+    if k == K_MODEL:
+        shape = rt_model_info(v)
+        if raw.band(shape[MODEL_FLAGS], 1): k = K_MAP end
+    end
+    i = 0
+    while i < depth:
+        if FMT_PATH[i] == v:
+            if k == K_LIST:
+                rt_sb_text(raw.text("[...]"))
+            elseif k == K_MAP:
+                rt_sb_text(raw.text("\{...}"))
+            else:
+                rt_sb_text(shape[MODEL_NAME])
+                rt_sb_text(raw.text("(...)"))
+            end
+            return
+        end
+        i += 1
+    end
+    FMT_PATH[depth] = v
+    FMT_DEPTH[0] = depth + 1
+    stop = raw.text("}")
+    if k == K_LIST:
+        rt_sb_byte(91)
+        stop = raw.text("]")
+        kind = raw.band(raw.shr(v[0], 8), 255)
+        n = v[1]
+        i = 0
+        while i < n and FMT_CUT[0] == 0:
+            if i > 0: rt_fmt_part(raw.text(", ")) end
+            rt_fmt_word(raw.loadx(v[3], i), kind)
+            i += 1
+        end
+    elseif shape != 0:
+        if k == K_MAP:
+            rt_sb_byte(123)
+        else:
+            stop = raw.text(")")
+            rt_sb_text(shape[MODEL_NAME])
+            rt_sb_byte(40)
+        end
+        n = shape[MODEL_NFIELDS]
+        i = 0
+        while i < n and FMT_CUT[0] == 0:
+            if i > 0: rt_fmt_part(raw.text(", ")) end
+            rt_fmt_name(shape[MODEL_FIELDS + 2 * i])
+            rt_fmt_word(v[1 + i], shape[MODEL_FIELDS + 1 + 2 * i])
+            i += 1
+        end
+    else:
+        rt_sb_byte(123)
+        n = v[2]
+        first = 1
+        i = 0
+        while i < n and FMT_CUT[0] == 0:
+            e = v[4] + 16 * i
+            if e[0] != 0:
+                if first == 0: rt_fmt_part(raw.text(", ")) end
+                first = 0
+                rt_fmt_name(e[0])
+                rt_fmt(raw.load(v[4] + 16 * i, 8))
+            end
+            i += 1
+        end
+    end
+    rt_fmt_part(stop)
+    rt_fmt_full()
+    FMT_DEPTH[0] = depth
+end
+
+when rt_fmt_name(t):
+    if rt_fmt_full(): return end
+    rt_sb_text(t)
+    rt_sb_text(raw.text(": "))
+end
+
+when rt_fmt_word(w, kind):
+    if kind == INT:
+        if rt_fmt_full(): return end
+        if FMT_DEPTH[0] > 16:
+            rt_sb_text(raw.text("..."))
+        else:
+            rt_sb_int(w)
+        end
+    elseif kind == FLOAT:
+        if rt_fmt_full(): return end
+        if FMT_DEPTH[0] > 16:
+            rt_sb_text(raw.text("..."))
+        else:
+            rt_sb_float(w)
+        end
+    elseif kind == BOOL:
+        rt_fmt(T_FALSE + 8 * w)
+    else:
+        rt_fmt(w)
+    end
+end
+
+# The builder's bytes go to the output.
+when rt_sb_out():
+    b = ROOTS[ROOT_SB]
+    rt_out(b + 16, b[1])
+    if b[1] > 65536: ROOTS[ROOT_SB] = 0 end
+end
+
+when rt_print_any(v):
+    k = rt_kind(v)
+    if k == K_TEXT:
+        rt_print_text(v)
+    elseif k == K_INT:
+        rt_print_int(rt_int(v))
+    else:
+        rt_sb_begin()
+        rt_sb_any(v)
+        rt_sb_byte(10)
+        rt_sb_out()
+        rt_out_end()
+    end
+end
+
+when rt_text_of(v):
+    if rt_kind(v) == K_TEXT: return v end
+    rt_sb_begin()
+    rt_sb_any(v)
+    return rt_sb_end()
+end
+
+when rt_write(v):
+    t = rt_text_of(v)
+    rt_out(t[4], t[1])
+    rt_out_end()
+end
+
+when rt_eprint(v):
+    t = rt_text_of(v)
+    rt_flush()
+    OUT_FD[0] = 2
+    rt_out(t[4], t[1])
+    rt_out_byte(10)
+    rt_flush()
+    OUT_FD[0] = 1
+end
+
+when rt_show(v, line):
+    depth = rt_count_frames(raw.retslot()) - 1
+    ms = rt_clock(1) - T_START[0]
+    rt_sb_begin()
+    rt_sb_byte(91)
+    ms = (ms + 500) / 1000
+    rt_sb_int(ms / 1000)
+    rt_sb_byte(46)
+    ms = ms % 1000
+    rt_sb_byte(48 + ms / 100)
+    rt_sb_byte(48 + ms / 10 % 10)
+    rt_sb_byte(48 + ms % 10)
+    rt_sb_text(raw.text("ms] [line:"))
+    rt_sb_int(line)
+    rt_sb_text(raw.text("] [depth:"))
+    rt_sb_int(depth)
+    rt_sb_text(raw.text("] ["))
+    rt_sb_text(rt_type_of(v))
+    rt_sb_text(raw.text("] "))
+    rt_sb_debug(v)
+    rt_sb_byte(10)
+    rt_sb_out()
+    rt_out_end()
+end
+
+# --- numbers ---
+
+# The float for arithmetic, as bits; `x` is an int or a float.
+when rt_float(x, k):
+    if k == K_FLOAT: return x[1] end
+    return raw.itof(rt_int(x))
+end
+
+when rt_both_numbers(j, k):
+    if j != K_INT and j != K_FLOAT: return 0 end
+    return k == K_INT or k == K_FLOAT
+end
+
+when rt_as_float(c, x, line):
+    k = rt_kind(x)
+    if k != K_INT and k != K_FLOAT: rt_err_expect(c, raw.text("number"), x, line) end
+    return rt_float(x, k)
+end
+
+when rt_add(x, y, line):
+    j = rt_kind(x)
+    k = rt_kind(y)
+    if j == K_INT and k == K_INT:
+        a = rt_int(x)
+        b = rt_int(y)
+        s = a + b
+        if raw.band(raw.bxor(a, s), raw.bxor(b, s)) < 0: rt_raise(raw.text("Integer overflow in addition"), line) end
+        return rt_box_int(s)
+    end
+    if j == K_TEXT and k == K_TEXT: return rt_text_add(x, y, line) end
+    if rt_both_numbers(j, k) == 0: rt_err_bin(raw.text("'+'"), x, y, line) end
+    return rt_box_float(raw.fadd(rt_float(x, j), rt_float(y, k)))
+end
+
+when rt_sub(x, y, line):
+    j = rt_kind(x)
+    k = rt_kind(y)
+    if j == K_INT and k == K_INT:
+        a = rt_int(x)
+        b = rt_int(y)
+        s = a - b
+        if raw.band(raw.bxor(a, b), raw.bxor(a, s)) < 0: rt_raise(raw.text("Integer overflow in subtraction"), line) end
+        return rt_box_int(s)
+    end
+    if rt_both_numbers(j, k) == 0: rt_err_bin(raw.text("subtraction"), x, y, line) end
+    return rt_box_float(raw.fsub(rt_float(x, j), rt_float(y, k)))
+end
+
+# 1 if a * b does not fit.
+when rt_mul_over(a, b):
+    if a == 0: return 0 end
+    if a == -1: return b == MIN_INT end
+    if b == MIN_INT: return a != 1 end
+    return a * b / a != b
+end
+
+when rt_mul(x, y, line):
+    j = rt_kind(x)
+    k = rt_kind(y)
+    if j == K_INT and k == K_INT:
+        a = rt_int(x)
+        b = rt_int(y)
+        if a + 1073741824 >= 0 and a <= 1073741824 and b + 1073741824 >= 0 and b <= 1073741824: return rt_box_int(a * b) end
+        if rt_mul_over(a, b): rt_raise(raw.text("Integer overflow in multiplication"), line) end
+        return rt_box_int(a * b)
+    end
+    if rt_both_numbers(j, k) == 0: rt_err_bin(raw.text("multiplication"), x, y, line) end
+    return rt_box_float(raw.fmul(rt_float(x, j), rt_float(y, k)))
+end
+
+when rt_div(x, y, line):
+    if rt_kind(x) == K_INT and rt_kind(y) == K_INT:
+        a = rt_int(x)
+        b = rt_int(y)
+        if b == 0: rt_raise(raw.text("Division by zero"), line) end
+        if b == -1:
+            if a == MIN_INT: rt_raise(raw.text("Integer overflow in division"), line) end
+            return rt_box_int(0 - a)
+        end
+        q = a / b
+        if q * b == a: return rt_box_int(q) end
+        return rt_box_float(raw.fdiv(raw.itof(a), raw.itof(b)))
+    end
+    f = rt_as_float(raw.text("/"), x, line)
+    g = rt_as_float(raw.text("/"), y, line)
+    if raw.feq(g, 0): rt_raise(raw.text("Division by zero"), line) end
+    return rt_box_float(raw.fdiv(f, g))
+end
+
+when rt_mod(x, y, line):
+    if rt_kind(x) == K_INT and rt_kind(y) == K_INT:
+        a = rt_int(x)
+        b = rt_int(y)
+        if b == 0: rt_raise(raw.text("Modulo by zero"), line) end
+        if b == -1:
+            if a == MIN_INT: rt_raise(raw.text("Integer overflow in modulo"), line) end
+            return rt_box_int(0)
+        end
+        return rt_box_int(a % b)
+    end
+    f = rt_as_float(raw.text("%"), x, line)
+    g = rt_as_float(raw.text("%"), y, line)
+    if raw.feq(g, 0): rt_raise(raw.text("Modulo by zero"), line) end
+    return rt_box_float(raw.fbits(rt_fmod(f, g)))
+end
+
+when rt_pow(x, y, line):
+    if rt_kind(x) == K_INT and rt_kind(y) == K_INT: return rt_ipow(rt_int(x), rt_int(y), line) end
+    f = rt_as_float(raw.text("^"), x, line)
+    g = rt_as_float(raw.text("^"), y, line)
+    return rt_box_float(raw.fbits(rt_fpow(f, g)))
+end
+
+when rt_neg(x, line):
+    k = rt_kind(x)
+    if k == K_INT:
+        a = rt_int(x)
+        if a == MIN_INT: rt_raise(raw.text("Integer overflow in negation"), line) end
+        return rt_box_int(0 - a)
+    end
+    if k != K_FLOAT: rt_err_type(raw.text("Cannot negate "), x, line) end
+    return rt_box_float(raw.fneg(x[1]))
+end
+
+# op 0 <, 1 <=, 2 >, 3 >=
+when rt_cmp(x, y, op, line):
+    j = rt_kind(x)
+    k = rt_kind(y)
+    if j == K_INT and k == K_INT:
+        a = rt_int(x)
+        b = rt_int(y)
+    elseif j == K_TEXT and k == K_TEXT:
+        a = rt_text_cmp(x, y)
+        b = 0
+    else:
+        if rt_both_numbers(j, k) == 0: rt_err_cmp(x, y, line) end
+        f = rt_float(x, j)
+        g = rt_float(y, k)
+        if op == 0: return raw.flt(f, g) end
+        if op == 1: return raw.fle(f, g) end
+        if op == 2: return raw.fgt(f, g) end
+        return raw.fge(f, g)
+    end
+    if op == 0: return a < b end
+    if op == 1: return a <= b end
+    if op == 2: return a > b end
+    return a >= b
+end
+
+# --- equality ---
+# Parts that are lists, maps or models wait on a stack in ROOTS. Containers already
+# compared with each other are joined in a table once there is much to do, so shared
+# or cyclic parts are visited once.
+
+const ROOT_EQ = 2            # K_WORDS: pairs still to compare
+const ROOT_SAME = 3          # K_WORDS: hash table object -> object it was equal to
+const EQ_N = raw.state("eq pairs", 8)
+const EQ_STEPS = raw.state("eq steps", 8)
+const EQ_FREE_STEPS = 256
+const SAME_N = raw.state("eq same", 8)
+
+when rt_eq(x, y):
+    r = rt_eq_flat(x, y)
+    if r < 2: return r end
+    EQ_N[0] = 0
+    EQ_STEPS[0] = 0
+    SAME_N[0] = 0
+    ROOTS[ROOT_SAME] = 0
+    rt_eq_push(x, y)
+    r = 1
+    while r and EQ_N[0] > 0:
+        w = ROOTS[ROOT_EQ]
+        n = EQ_N[0] - 2
+        EQ_N[0] = n
+        r = rt_eq_parts(w[2 + n], w[3 + n])
+    end
+    ROOTS[ROOT_EQ] = 0
+    ROOTS[ROOT_SAME] = 0
+    return r
+end
+
+# 0 different, 1 equal, 2 two containers that need a closer look.
+when rt_eq_flat(x, y):
+    j = rt_kind(x)
+    if x == y:
+        if j == K_FLOAT: return raw.feq(x[1], x[1]) end
+        return 1
+    end
+    k = rt_kind(y)
+    if j == K_TEXT:
+        if k != K_TEXT: return 0 end
+        return rt_text_eq(x, y)
+    end
+    if j == K_INT and k == K_INT: return rt_int(x) == rt_int(y) end
+    if rt_both_numbers(j, k): return raw.feq(rt_float(x, j), rt_float(y, k)) end
+    if j == K_LIST:
+        if k != K_LIST: return 0 end
+        if x[1] != y[1]: return 0 end
+        return 2
+    end
+    if j == K_MODEL:
+        if rt_is_record(x) == 0: return 0 end
+        j = K_MAP
+    end
+    if j == K_MAP:
+        if k == K_MODEL:
+            if rt_is_record(y) == 0: return 0 end
+        elseif k != K_MAP:
+            return 0
+        end
+        if rt_map_len(x) != rt_map_len(y): return 0 end
+        return 2
+    end
+    if j == K_FN and k == K_FN:
+        # without captured values these are the same function
+        return x[2] == 0 and y[2] == 0 and x[1] == y[1]
+    end
+    if j == K_BUILTIN or j == K_MODULE: return j == k and x[1] == y[1] end
+    if j == K_MODEL_DEF: return j == k and x[0] == y[0] end
+    return 0
+end
+
+when rt_eq_push(x, y):
+    w = ROOTS[ROOT_EQ]
+    n = EQ_N[0]
+    if w == 0:
+        w = rt_words(62)
+        ROOTS[ROOT_EQ] = w
+    elseif n + 2 > w[1]:
+        new = rt_words(w[1] * 2)
+        raw.copy(new + 16, w + 16, n * 8)
+        ROOTS[ROOT_EQ] = new
+        w = new
+    end
+    w[2 + n] = x
+    w[3 + n] = y
+    EQ_N[0] = n + 2
+end
+
+# n tagged words, all of them `none`.
+when rt_words(n):
+    w = rt_alloc(16 + n * 8, K_WORDS)
+    w[1] = n
+    i = 0
+    while i < n:
+        w[2 + i] = T_NONE
+        i += 1
+    end
+    return w
+end
+
+# Compares the parts of two containers of one kind and size.
+when rt_eq_parts(x, y):
+    n = EQ_STEPS[0] + 1
+    EQ_STEPS[0] = n
+    if n > EQ_FREE_STEPS:
+        if rt_eq_joined(x, y): return 1 end
+    end
+    if raw.band(x[0], 255) == K_LIST:
+        n = x[1]
+        j = raw.band(raw.shr(x[0], 8), 255)
+        k = raw.band(raw.shr(y[0], 8), 255)
+        i = 0
+        if j == k and (j == INT or j == BOOL):
+            while i < n:
+                if raw.loadx(x[3], i) != raw.loadx(y[3], i): return 0 end
+                i += 1
+            end
+            return 1
+        end
+        while i < n:
+            if rt_eq_part(rt_to_any(raw.loadx(x[3], i), j), rt_to_any(raw.loadx(y[3], i), k)) == 0: return 0 end
+            i += 1
+        end
+        return 1
+    end
+    # every key of x with the value y has for it
+    i = 0
+    n = rt_map_slots(x)
+    while i < n:
+        key = rt_map_key(x, i)
+        if key != 0:
+            other = rt_map_find(y, key)
+            if other == T_UNSET: return 0 end
+            if rt_eq_part(rt_map_value(x, i), other) == 0: return 0 end
+        end
+        i += 1
+    end
+    return 1
+end
+
+when rt_eq_part(x, y):
+    r = rt_eq_flat(x, y)
+    if r == 2:
+        rt_eq_push(x, y)
+        return 1
+    end
+    return r
+end
+
+# Joins the groups of x and y. 1 if they were in one group already.
+when rt_eq_joined(x, y):
+    t = ROOTS[ROOT_SAME]
+    if t == 0 or SAME_N[0] * 4 > t[1]:
+        # twice the room, everything in again
+        n = 1024
+        if t != 0: n = t[1] * 2 end
+        new = rt_words(n)
+        ROOTS[ROOT_SAME] = new
+        if t != 0:
+            i = 0
+            n = t[1]
+            while i < n:
+                if t[2 + i] != T_NONE:
+                    at = rt_same_at(new, t[2 + i])
+                    new[at] = t[2 + i]
+                    new[at + 1] = t[3 + i]
+                end
+                i += 2
+            end
+        end
+        t = new
+    end
+    x = rt_same_root(t, x)
+    y = rt_same_root(t, y)
+    if x == y: return 1 end
+    at = rt_same_at(t, x)
+    t[at] = x
+    t[at + 1] = y
+    SAME_N[0] += 1
+    return 0
+end
+
+# Position of the entry of x in the table, or of a free one.
+when rt_same_at(t, x):
+    mask = t[1] / 2 - 1
+    i = raw.band(raw.shr(x * -7046029254386353131, 32), mask)
+    while t[2 + 2 * i] != x and t[2 + 2 * i] != T_NONE: i = raw.band(i + 1, mask) end
+    return 2 + 2 * i
+end
+
+when rt_same_root(t, x):
+    while true:
+        at = rt_same_at(t, x)
+        if t[at] == T_NONE: return x end
+        up = rt_same_at(t, t[at + 1])
+        if t[up] == T_NONE: return t[at + 1] end
+        t[at + 1] = t[up + 1]       # the way gets shorter with every search
+        x = t[up + 1]
+    end
+end

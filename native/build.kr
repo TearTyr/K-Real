@@ -7,15 +7,19 @@
 #   --emit ir          print the intermediate form instead
 #   --allow-fs         the program may read and write files
 #   --allow-env        the program may read environment variables
+#   --stress           for tests: the program collects at every allocation
 
 use sys
 use sys.fs
 use "../compiler/bundler.kr"
+use "./infer.kr"
 use "./ir.kr"
 use "./lower.kr"
 use "./rawlower.kr"
 use "./elf.kr"
 
+# Starts the errors that say: this program cannot be compiled.
+const REFUSED = "refused: "
 const USAGE = "usage: kreal run --allow-fs native/build.kr -- FILE.kr [-o OUT] [--target x64|arm64] [--emit ir] [--allow-fs] [--allow-env]"
 
 when read_source(path):
@@ -37,9 +41,20 @@ end
 # The module of a program with everything it needs from the runtime.
 when compile(source, path, opts):
     r = bundler.compile_bundle(source, path, read_source)
-    if r.error is not none: raise "{r.error}" end
-    m = lower.program(r.program, opts)
-    rawlower.add_runtime(m)
+    if r.error is not none: raise "{REFUSED}{r.error}" end
+    opts.uses = {}
+    m = none
+    try: m = lower.program(r.program, opts)
+    catch e:
+        if e.ends_with(infer.NO_SUPPORT): raise "{REFUSED}{plain(e)}" end
+        raise "internal error: {e}"
+    end
+    lib = rawlower.read_library("native/rt")
+    needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
+    for each name in needed:
+        try: rawlower.add_functions(lib, m, [name])
+        catch e: raise "{REFUSED}{opts.uses.get(name, "start")}: {plain(e)}" end
+    end
     return m
 end
 
@@ -66,6 +81,8 @@ when main():
             flags += 1
         elseif a == "--allow-env":
             flags += 2
+        elseif a == "--stress":
+            flags += 4
         elseif path is none and not a.starts_with("-"):
             path = a
         else:
@@ -82,7 +99,11 @@ when main():
     if src.error is not none: fail(src.error) end
     m = none
     try: m = compile(src.source, path, {arch: arch, flags: flags, source: src.source})
-    catch e: fail("{path}: {plain(e)}") end
+    catch e:
+        why = plain(e)
+        if why.starts_with(REFUSED): fail("{path}: {why.slice(len(REFUSED))}") end
+        fail(why)
+    end
     if emit == "ir":
         sys.write(ir.show_module(m))
         return

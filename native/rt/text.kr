@@ -48,7 +48,10 @@ when rt_sb_byte(c):
 end
 
 when rt_sb_text(t):
-    rt_sb_bytes(t[4], t[1])
+    # t is used last, so that a collection for a larger buffer finds it in use
+    b = rt_sb_need(t[1])
+    raw.copy(b + 16 + b[1], t[4], t[1])
+    b[1] += t[1]
 end
 
 when rt_sb_int(v):
@@ -74,4 +77,511 @@ when rt_text_new(n):
     t[4] = t + 48
     t[5] = 0
     return t
+end
+
+# --- parts and characters ---
+
+const ONES = 72340172838076673              # 01 in every byte
+const TOPS = -9187201950435737472           # 80 in every byte
+const LOWS = 9187201950435737471            # 7f in every byte
+const ROOT_AT = 4                           # the text of TEXT_AT
+const TEXT_AT = raw.state("text at", 16)    # a character number in it, and its byte
+
+when rt_text_piece(t, from, to):
+    n = to - from
+    if n <= 1:
+        if n <= 0: return raw.text("") end
+        c = raw.loadx8(t[4], from)
+        if c < 128: return rt_char(c) end
+    end
+    r = rt_text_new(n)
+    raw.copy(r + 48, t[4] + from, n)
+    return r
+end
+
+# The text of one ASCII character; there is only one for each.
+when rt_char(c):
+    all = ROOTS[ROOT_CHARS]
+    if all == 0:
+        all = rt_alloc(1040, K_WORDS)
+        all[1] = 128
+        i = 0
+        while i < 128:
+            all[2 + i] = T_NONE
+            i += 1
+        end
+        ROOTS[ROOT_CHARS] = all
+        i = 0
+        while i < 128:
+            r = rt_text_new(1)
+            raw.store8(r, 48, i)
+            r[2] = 1
+            all[2 + i] = r
+            i += 1
+        end
+    end
+    return all[2 + c]
+end
+
+# How many of the 8 bytes in w do not start a character.
+when rt_inner(w):
+    w = raw.band(raw.band(raw.shr(w, 7), raw.bxor(raw.shr(w, 6), -1)), ONES)
+    return raw.shr(w * ONES, 56)
+end
+
+when rt_text_len(t):
+    n = t[2]
+    if n >= 0: return n end
+    n = t[1]
+    left = n
+    p = t[4]
+    while left >= 8:
+        w = p[0]
+        if raw.band(w, TOPS) != 0: n -= rt_inner(w) end
+        p += 8
+        left -= 8
+    end
+    while left > 0:
+        if raw.band(raw.load8(p, 0), 192) == 128: n -= 1 end
+        p += 1
+        left -= 1
+    end
+    t[2] = n
+    return n
+end
+
+# The byte where character i starts, 0 <= i <= length.
+when rt_text_byte(t, i):
+    n = rt_text_len(t)
+    if n == t[1]: return i end
+    if i == n: return t[1] end
+    p = t[4]
+    k = i
+    if ROOTS[ROOT_AT] == t and TEXT_AT[0] <= i:
+        # go on from the last place
+        k -= TEXT_AT[0]
+        p += TEXT_AT[1]
+    end
+    while k >= 8:
+        k = k - 8 + rt_inner(p[0])
+        p += 8
+    end
+    while true:
+        if raw.band(raw.load8(p, 0), 192) != 128:
+            if k == 0: break end
+            k -= 1
+        end
+        p += 1
+    end
+    ROOTS[ROOT_AT] = t
+    TEXT_AT[0] = i
+    TEXT_AT[1] = p - t[4]
+    return p - t[4]
+end
+
+when rt_char_size(c):
+    if c < 128: return 1 end
+    if c < 224: return 2 end
+    if c < 240: return 3 end
+    return 4
+end
+
+when rt_text_at(t, i, line):
+    i = rt_position(i, rt_text_len(t), line)
+    if t[2] == t[1]: return rt_char(raw.loadx8(t[4], i)) end
+    at = rt_text_byte(t, i)
+    return rt_text_piece(t, at, at + rt_char_size(raw.loadx8(t[4], at)))
+end
+
+# Where a slice starts and ends: `end` is kept in SLICE_TO.
+const SLICE_TO = raw.state("slice to", 8)
+when rt_slice_from(from, to, n):
+    if from < 0: from += n end
+    if from < 0: from = 0 end
+    if from > n: from = n end
+    if to < 0: to += n end
+    if to > n: to = n end
+    if to < from: to = from end
+    SLICE_TO[0] = to
+    return from
+end
+
+when rt_text_slice(t, from, to):
+    n = rt_text_len(t)
+    from = rt_slice_from(from, to, n)
+    to = SLICE_TO[0]
+    if to - from == n: return t end
+    from = rt_text_byte(t, from)
+    return rt_text_piece(t, from, rt_text_byte(t, to))
+end
+
+when rt_text_chars(t):
+    n = rt_text_len(t)
+    r = rt_list_new(PTR, n)
+    at = 0
+    i = 0
+    while i < n:
+        size = rt_char_size(raw.loadx8(t[4], at))
+        raw.storex(r[3], i, rt_text_piece(t, at, at + size))
+        at += size
+        i += 1
+        r[1] = i
+    end
+    return r
+end
+
+when rt_text_bytes(t):
+    n = t[1]
+    r = rt_list_new(INT, n)
+    p = t[4]
+    to = r[3]
+    i = 0
+    while i < n:
+        to[i] = raw.loadx8(p, i)
+        i += 1
+    end
+    r[1] = n
+    return r
+end
+
+# --- comparing ---
+
+when rt_same_bytes(p, q, n):
+    if n >= 8:
+        stop = p + n - 8
+        while p < stop:
+            if p[0] != q[0]: return 0 end
+            p += 8
+            q += 8
+        end
+        # the last 8 bytes, which may overlap
+        q -= p - stop
+        return stop[0] == q[0]
+    end
+    while n > 0:
+        n -= 1
+        if raw.loadx8(p, n) != raw.loadx8(q, n): return 0 end
+    end
+    return 1
+end
+
+when rt_text_eq(a, b):
+    if a == b: return 1 end
+    n = a[1]
+    if n != b[1]: return 0 end
+    p = a[4]
+    q = b[4]
+    while n >= 8:
+        if p[0] != q[0]: return 0 end
+        p += 8
+        q += 8
+        n -= 8
+    end
+    if n == 0: return 1 end
+    return raw.shl(raw.bxor(p[0], q[0]), 64 - 8 * n) == 0
+end
+
+when rt_text_cmp(a, b):
+    p = a[4]
+    q = b[4]
+    n = raw.select(a[1] < b[1], a[1], b[1])
+    stop = p + n
+    while p + 8 <= stop and p[0] == q[0]:
+        p += 8
+        q += 8
+    end
+    while p < stop:
+        c = raw.load8(p, 0) - raw.load8(q, 0)
+        if c != 0: return raw.select(c < 0, -1, 1) end
+        p += 1
+        q += 1
+    end
+    if a[1] == b[1]: return 0 end
+    return raw.select(a[1] < b[1], -1, 1)
+end
+
+# --- searching ---
+
+# Where the k bytes at q are in the bytes from p to `stop`, as an address, or 0.
+when rt_find(p, stop, q, k):
+    if k == 0: return p end
+    stop -= k - 1        # a match starts before this
+    first = raw.load8(q, 0) * ONES
+    while p < stop:
+        if p + 8 <= stop:
+            w = raw.bxor(p[0], first)
+            w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
+            if w == 0:
+                p += 8
+                continue
+            end
+            p += raw.shr(raw.ctz(w), 3)
+        elseif raw.load8(p, 0) != raw.band(first, 255):
+            p += 1
+            continue
+        end
+        if k == 1: return p end
+        if raw.loadx8(p, k - 1) == raw.loadx8(q, k - 1):
+            if rt_same_bytes(p, q, k): return p end
+        end
+        p += 1
+    end
+    return 0
+end
+
+when rt_text_has(t, part):
+    return rt_find(t[4], t[4] + t[1], part[4], part[1]) != 0
+end
+
+when rt_text_starts(t, part):
+    if part[1] > t[1]: return 0 end
+    return rt_same_bytes(t[4], part[4], part[1])
+end
+
+when rt_text_ends(t, part):
+    if part[1] > t[1]: return 0 end
+    return rt_same_bytes(t[4] + t[1] - part[1], part[4], part[1])
+end
+
+when rt_text_split(t, by):
+    if by[1] == 0: return rt_text_chars(t) end
+    r = rt_list_new(PTR, 4)
+    at = 0
+    while true:
+        n = t[1]
+        p = rt_find(t[4] + at, t[4] + n, by[4], by[1])
+        if p != 0: n = p - t[4] end
+        rt_list_push(r, rt_text_piece(t, at, n))
+        if p == 0: return r end
+        at = n + by[1]
+    end
+end
+
+# Adds a word of the list's own kind.
+when rt_list_push(r, w):
+    if r[1] == r[2]: rt_list_grow(r) end
+    raw.storex(r[3], r[1], w)
+    r[1] += 1
+end
+
+when rt_text_replace(t, from, to, line):
+    if from[1] == 0: rt_raise(raw.text("replace() pattern cannot be empty"), line) end
+    p = t[4]
+    stop = p + t[1]
+    count = 0
+    while true:
+        p = rt_find(p, stop, from[4], from[1])
+        if p == 0: break end
+        count += 1
+        p += from[1]
+    end
+    if count == 0: return t end
+    n = t[1] + count * (to[1] - from[1])
+    if to[1] > from[1] and n > TEXT_MAX: rt_raise(raw.text("replace() result exceeds 16 MiB limit"), line) end
+    r = rt_text_new(n)
+    out = r + 48
+    p = t[4]
+    while count > 0:
+        q = rt_find(p, stop, from[4], from[1])
+        raw.copy(out, p, q - p)
+        out += q - p
+        raw.copy(out, to[4], to[1])
+        out += to[1]
+        p = q + from[1]
+        count -= 1
+    end
+    raw.copy(out, p, stop - p)
+    return r
+end
+
+# --- joining ---
+# A long text that is added to gets a buffer with room to spare. The next text made
+# from it by adding uses the same buffer: only the new bytes are copied. Header bits
+# 32-63 of the buffer hold its room.
+
+const GROW_MIN = 200
+
+when rt_text_add(a, b, line):
+    n = a[1]
+    m = b[1]
+    if m == 0: return a end
+    own = a[5]
+    if own != 0:
+        if a[4] == own + 16 and own[1] == n and n + m <= raw.shr(own[0], 32): return rt_text_append(own, n, b) end
+    end
+    if n < GROW_MIN or m > n:
+        if n == 0: return b end
+        r = rt_text_new(n + m)
+        raw.copy(r + 48, a[4], n)
+        raw.copy(r + 48 + n, b[4], m)
+        return r
+    end
+    room = rt_room((n + m) * 2 + 16)
+    if room > raw.shr(MEMORY[0], 2): room = rt_room(n + m + 16) end
+    own = rt_alloc(room, raw.shl(room - 16, 32) + K_BUF)
+    raw.copy(own + 16, a[4], n)
+    own[1] = n
+    return rt_text_append(own, n, b)
+end
+
+when rt_text_append(own, n, b):
+    r = rt_alloc(48, K_TEXT)
+    raw.copy(own + 16 + n, b[4], b[1])
+    own[1] = n + b[1]
+    r[1] = n + b[1]
+    r[2] = -1
+    r[3] = 0
+    r[4] = own + 16
+    r[5] = own
+    return r
+end
+
+# --- letters ---
+
+# 1 if all bytes are ASCII.
+when rt_is_ascii(t):
+    if t[2] == t[1]: return 1 end
+    n = t[1]
+    p = t[4]
+    all = 0
+    while n >= 8:
+        all = raw.bor(all, p[0])
+        p += 8
+        n -= 8
+    end
+    if n > 0: all = raw.bor(all, raw.shl(p[0], 64 - 8 * n)) end
+    if raw.band(all, TOPS) != 0: return 0 end
+    t[2] = t[1]
+    return 1
+end
+
+# An ASCII text with the letters from `first` on (97 or 65) in the other case.
+when rt_flip_case(t, first):
+    n = t[1]
+    r = rt_text_new(n)
+    r[2] = n
+    p = t[4]
+    q = r + 48
+    stop = p + n
+    from = (128 - first) * ONES
+    past = (128 - first - 26) * ONES
+    while p < stop:
+        w = raw.band(p[0], LOWS)
+        q[0] = raw.bxor(w, raw.shr(raw.band(raw.band(w + from, raw.bxor(w + past, -1)), TOPS), 2))
+        p += 8
+        q += 8
+    end
+    return r
+end
+
+when rt_text_upper(t):
+    if rt_is_ascii(t): return rt_flip_case(t, 97) end
+    return rt_text_case(t, 0)
+end
+
+when rt_text_lower(t):
+    if rt_is_ascii(t): return rt_flip_case(t, 65) end
+    return rt_text_case(t, 1)
+end
+
+# The character at p.
+when rt_decode(p):
+    c = raw.load8(p, 0)
+    if c < 128: return c end
+    b = raw.band(raw.load8(p, 1), 63)
+    if c < 224: return raw.shl(raw.band(c, 31), 6) + b end
+    b = raw.shl(b, 6) + raw.band(raw.load8(p, 2), 63)
+    if c < 240: return raw.shl(raw.band(c, 15), 12) + b end
+    return raw.shl(raw.band(c, 7), 18) + raw.shl(b, 6) + raw.band(raw.load8(p, 3), 63)
+end
+
+when rt_sb_char(c):
+    if c < 128:
+        rt_sb_byte(c)
+        return
+    end
+    if c < 2048:
+        rt_sb_byte(192 + raw.shr(c, 6))
+    else:
+        if c < 65536:
+            rt_sb_byte(224 + raw.shr(c, 12))
+        else:
+            rt_sb_byte(240 + raw.shr(c, 18))
+            rt_sb_byte(128 + raw.band(raw.shr(c, 12), 63))
+        end
+        rt_sb_byte(128 + raw.band(raw.shr(c, 6), 63))
+    end
+    rt_sb_byte(128 + raw.band(c, 63))
+end
+
+when rt_text_chr(c, line):
+    if raw.ult(1114111, c) or raw.ult(c - 55296, 2048):
+        rt_sb_begin()
+        rt_sb_text(raw.text("chr(): "))
+        rt_sb_int(c)
+        rt_sb_text(raw.text(" is not a character"))
+        rt_raise(rt_sb_end(), line)
+    end
+    if c < 128: return rt_char(c) end
+    rt_sb_begin()
+    rt_sb_char(c)
+    return rt_sb_end()
+end
+
+when rt_text_code(t, line):
+    if rt_text_len(t) != 1: rt_raise(raw.text("code() needs exactly one character"), line) end
+    return rt_decode(t[4])
+end
+
+when rt_is_space(c):
+    if c < 128: return c == 32 or raw.ult(c - 9, 5) end
+    if c < 5760: return c == 133 or c == 160 end
+    if raw.ult(c - 8192, 11): return 1 end
+    return c == 5760 or c == 8232 or c == 8233 or c == 8239 or c == 8287 or c == 12288
+end
+
+when rt_text_trim(t):
+    n = t[1]
+    p = t[4]
+    from = 0
+    while from < n:
+        if rt_is_space(rt_decode(p + from)) == 0: break end
+        from += rt_char_size(raw.loadx8(p, from))
+    end
+    while n > from:
+        at = n - 1
+        while raw.band(raw.loadx8(p, at), 192) == 128: at -= 1 end
+        if rt_is_space(rt_decode(p + at)) == 0: break end
+        n = at
+    end
+    if from == 0 and n == t[1]: return t end
+    return rt_text_piece(t, from, n)
+end
+
+when rt_text_int(v):
+    if raw.ult(v, 10): return rt_char(48 + v) end
+    stop = NUMBUF + 32
+    p = rt_itoa(v, stop)
+    r = rt_text_new(stop - p)
+    p = stop - r[1]
+    raw.copy(r + 48, p, r[1])
+    r[2] = r[1]
+    return r
+end
+
+# num(): the number a value stands for.
+when rt_num(v, line):
+    k = rt_kind(v)
+    if k == K_INT or k == K_FLOAT: return v end
+    if k == K_TEXT:
+        t = rt_text_trim(v)
+        n = rt_read_int(t[4], t[4] + t[1])
+        if NUM_OK[0]: return rt_box_int(n) end
+        n = rt_read_float(t[4], t[4] + t[1])
+        if NUM_OK[0]: return rt_box_float(n) end
+        rt_raise("Cannot convert '{v}' to number", line)
+    end
+    a = rt_type_of(v)
+    rt_raise("Cannot convert {a} to number", line)
+    return 0
 end

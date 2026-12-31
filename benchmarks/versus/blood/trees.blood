@@ -1,0 +1,25 @@
+namespace versus.trees
+
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+fn build(depth: i64) -> Box<Node> {
+    if depth == 0 { return Box.new(Node { left: .None, right: .None }) }
+    Box.new(Node { left: .Some(build(depth - 1)), right: .Some(build(depth - 1)) })
+}
+
+fn count(node: Node) -> i64 {
+    match (node.left, node.right) {
+        (.Some(left), .Some(right)) => 1 + count(left.view()) + count(right.view()),
+        _ => 1,
+    }
+}
+
+fn solve(rounds: u64) -> i64 {
+    let total: i64 = 0
+    for _ in 0..rounds { total += count(build(10).view()) }
+    total
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(60)?))? }
+}

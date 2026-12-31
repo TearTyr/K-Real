@@ -1,0 +1,479 @@
+# Lists: [header, length, capacity, address of the elements]. Bits 8-15 of the
+# header are the element kind. The elements stand in a K_BUF block that starts 16
+# bytes before their address; the address is 0 while there is no block.
+use raw
+
+const JOIN_MAX = 16777216
+const COUNTS = raw.state("sort counts", 2048)
+const MIN_WORD = -9223372036854775808
+
+when rt_list_kind(l): return raw.band(raw.shr(l[0], 8), 255) end
+
+when rt_list_new(kind, n):
+    l = rt_alloc(32, K_LIST + raw.shl(kind, 8))
+    l[1] = 0
+    l[2] = 0
+    l[3] = 0
+    if n > 0: rt_list_room(l, n) end
+    return l
+end
+
+# Moves the elements to a block for at least n of them.
+when rt_list_room(l, n):
+    room = rt_room(16 + 8 * n)
+    b = rt_alloc(room, K_BUF)
+    b[1] = room - 16
+    if l[1] > 0: raw.copy(b + 16, l[3], 8 * l[1]) end
+    l[2] = raw.shr(room - 16, 3)
+    l[3] = b + 16
+end
+
+when rt_list_grow(l):
+    n = l[2] * 2
+    if n < 4: n = 4 end
+    rt_list_room(l, n)
+end
+
+when rt_list_copy(l):
+    return rt_list_part(l, 0, l[1])
+end
+
+# A new list with the n elements from position `at` on.
+when rt_list_part(l, at, n):
+    r = rt_list_new(rt_list_kind(l), n)
+    if n > 0: raw.copy(r[3], l[3] + 8 * at, 8 * n) end
+    r[1] = n
+    return r
+end
+
+when rt_list_slice(l, from, to):
+    n = l[1]
+    from = rt_slice_end(from, n)
+    to = rt_slice_end(to, n)
+    if to < from: to = from end
+    return rt_list_part(l, from, to - from)
+end
+
+when rt_slice_end(i, n):
+    if i < 0:
+        i += n
+        if i < 0: i = 0 end
+    end
+    if i > n: i = n end
+    return i
+end
+
+# The elements held as `kind`. Only for lists that nothing else knows yet: the
+# list itself may be changed.
+when rt_list_as(l, kind):
+    old = rt_list_kind(l)
+    if old == kind: return l end
+    p = l[3]
+    n = l[1]
+    i = 0
+    if old == ANY or old == PTR:
+        # nothing is allocated here, so the collector never sees a mixed list
+        while i < n:
+            p[i] = rt_from_any(p[i], kind)
+            i += 1
+        end
+        l[0] = K_LIST + raw.shl(kind, 8)
+        return l
+    end
+    r = rt_list_new(kind, n)
+    while i < n:
+        v = rt_to_any(raw.loadx(l[3], i), old)
+        raw.storex(r[3], i, v)
+        i += 1
+        r[1] = i
+    end
+    return r
+end
+
+when rt_list_remove(l, at):
+    n = l[1] - 1
+    p = l[3]
+    while at < n:
+        p[at] = raw.loadx(p, at, 8)
+        at += 1
+    end
+    l[1] = n
+end
+
+when rt_list_reverse(l):
+    p = l[3]
+    q = p + 8 * l[1] - 8
+    while p < q:
+        x = p[0]
+        p[0] = q[0]
+        q[0] = x
+        p += 8
+        q -= 8
+    end
+end
+
+when rt_range(from, to, line):
+    n = 0
+    if to > from:
+        n = to - from
+        if raw.ult(1000000, n): rt_raise(raw.text("range() size limit (1,000,000) exceeded"), line) end
+    end
+    r = rt_list_new(INT, n)
+    p = r[3]
+    i = 0
+    while i < n:
+        p[i] = from + i
+        i += 1
+    end
+    r[1] = n
+    return r
+end
+
+# --- searching ---
+
+when rt_list_has_word(l, w):
+    p = l[3]
+    stop = p + 8 * l[1]
+    while p < stop:
+        if p[0] == w: return 1 end
+        p += 8
+    end
+    return 0
+end
+
+when rt_list_has_text(l, t):
+    i = 0
+    while i < l[1]:
+        if rt_text_eq(raw.loadx(l[3], i), t): return 1 end
+        i += 1
+    end
+    return 0
+end
+
+when rt_list_has(l, v):
+    kind = rt_list_kind(l)
+    i = 0
+    while i < l[1]:
+        if rt_eq(rt_to_any(raw.loadx(l[3], i), kind), v): return 1 end
+        i += 1
+    end
+    return 0
+end
+
+# --- join ---
+
+when rt_join_check(n, line):
+    if raw.load(ROOTS[ROOT_SB], 8) + n > JOIN_MAX: rt_raise(raw.text("join() result exceeds 16 MiB limit"), line) end
+end
+
+when rt_list_join_texts(l, sep, line):
+    rt_sb_begin()
+    i = 0
+    while i < l[1]:
+        if i > 0:
+            rt_join_check(sep[1], line)
+            rt_sb_text(sep)
+        end
+        t = raw.loadx(l[3], i)
+        rt_join_check(t[1], line)
+        rt_sb_text(t)
+        i += 1
+    end
+    return rt_sb_end()
+end
+
+when rt_list_join(l, sep, line):
+    kind = rt_list_kind(l)
+    rt_sb_begin()
+    i = 0
+    while i < l[1]:
+        if i > 0: rt_sb_text(sep) end
+        rt_sb_any(rt_to_any(raw.loadx(l[3], i), kind))
+        rt_join_check(0, line)
+        i += 1
+    end
+    return rt_sb_end()
+end
+
+# --- sorting ---
+
+# Whole numbers: by insertion when there are few, else byte by byte from the
+# lowest one, leaving out bytes that are the same everywhere.
+when rt_list_sort_ints(l):
+    n = l[1]
+    if n < 2: return end
+    p = l[3]
+    last = p[0]
+    varies = 0
+    ordered = 1
+    i = 1
+    while i < n:
+        x = p[i]
+        varies = raw.bor(varies, raw.bxor(x, last))
+        if x < last: ordered = 0 end
+        last = x
+        i += 1
+    end
+    if ordered: return end
+    if n <= 48:
+        i = 1
+        while i < n:
+            x = p[i]
+            q = p + 8 * i
+            while q > p and raw.load(q, -8) > x:
+                q[0] = raw.load(q, -8)
+                q -= 8
+            end
+            q[0] = x
+            i += 1
+        end
+        return
+    end
+    b = rt_block(n)
+    from = l[3]
+    to = b
+    shift = 0
+    while shift < 64:
+        if raw.band(raw.shr(varies, shift), 255) != 0:
+            rt_sort_byte(from, to, n, shift)
+            x = from
+            from = to
+            to = x
+        end
+        shift += 8
+    end
+    if from == b: raw.copy(to, from, 8 * n) end
+end
+
+when rt_sort_byte(from, to, n, shift):
+    flip = 0
+    if shift == 56: flip = 128 end      # negative numbers first
+    i = 0
+    while i < 256:
+        COUNTS[i] = 0
+        i += 1
+    end
+    stop = from + 8 * n
+    p = from
+    while p < stop:
+        d = raw.bxor(raw.band(raw.shr(p[0], shift), 255), flip)
+        COUNTS[d] += 1
+        p += 8
+    end
+    # counts become addresses
+    i = 0
+    while i < 256:
+        n = COUNTS[i]
+        COUNTS[i] = to
+        to += 8 * n
+        i += 1
+    end
+    p = from
+    while p < stop:
+        x = p[0]
+        d = raw.bxor(raw.band(raw.shr(x, shift), 255), flip)
+        at = COUNTS[d]
+        at[0] = x
+        COUNTS[d] = at + 8
+        p += 8
+    end
+end
+
+# The other kinds: a stable merge sort of [key, element] pairs. Keys are compared
+# unsigned; only equal keys need a look at the elements.
+when rt_list_sort(l, line):
+    n = l[1]
+    if n < 2: return end
+    kind = rt_list_kind(l)
+    if kind == INT:
+        rt_list_sort_ints(l)
+        return
+    end
+    if kind == BOOL: rt_sort_error(line) end
+    texts = 0
+    numbers = 0
+    i = 0
+    if kind == FLOAT:
+        numbers = n
+    else:
+        while i < n:
+            k = rt_kind(raw.loadx(l[3], i))
+            if k == K_TEXT: texts += 1 end
+            if k == K_INT or k == K_FLOAT: numbers += 1 end
+            i += 1
+        end
+    end
+    if texts != n and numbers != n: rt_sort_error(line) end
+    a = rt_block(4 * n)
+    b = a + 16 * n
+    e = l[3]
+    skip = 0
+    if texts != 0: skip = rt_shared_start(e, n) end
+    i = 0
+    p = a
+    while i < n:
+        v = e[i]
+        if texts != 0:
+            p[0] = rt_text_key(v, skip)
+        else:
+            f = v
+            if kind == ANY:
+                if rt_kind(v) == K_INT:
+                    f = raw.fbits(raw.itof(rt_int(v)))
+                else:
+                    f = v[1]
+                end
+            end
+            if raw.fne(f, f): rt_raise(raw.text("Cannot sort list containing NaN"), line) end
+            if f == MIN_WORD: f = 0 end     # -0.0 equals 0.0
+            p[0] = raw.bxor(raw.bxor(f, raw.shr(raw.sar(f, 63), 1)), MIN_WORD)
+        end
+        p[1] = v
+        p += 16
+        i += 1
+    end
+    if kind == FLOAT: texts = -1 end
+    p = rt_sort_pairs(a, b, n, texts)
+    e = l[3]
+    i = 0
+    while i < n:
+        e[i] = p[1]
+        p += 16
+        i += 1
+    end
+end
+
+when rt_sort_error(line):
+    rt_raise(raw.text("sort() requires all numbers or all text"), line)
+end
+
+# How many bytes all n texts have in common at the start.
+when rt_shared_start(e, n):
+    t = e[0]
+    p = t[4]
+    same = t[1]
+    i = 1
+    while i < n and same > 0:
+        t = e[i]
+        if t[1] < same: same = t[1] end
+        q = t[4]
+        k = 0
+        while k < same and raw.loadx8(p, k) == raw.loadx8(q, k): k += 1 end
+        same = k
+        i += 1
+    end
+    return same
+end
+
+# Eight bytes from `skip` on, the first one highest.
+when rt_text_key(t, skip):
+    p = t[4] + skip
+    n = t[1] - skip
+    key = 0
+    i = 0
+    while i < 8:
+        key = raw.shl(key, 8)
+        if i < n: key += raw.loadx8(p, i) end
+        i += 1
+    end
+    return key
+end
+
+# `texts`: more than 0 for texts, 0 for ints and floats, -1 for floats only.
+when rt_pair_less(p, q, texts):
+    if p[0] != q[0]: return raw.ult(p[0], q[0]) end
+    if texts < 0: return 0 end
+    x = p[1]
+    y = q[1]
+    if texts > 0: return rt_text_cmp(x, y) < 0 end
+    # Equal as floats, but a large int can still be less than the float next to it.
+    if rt_kind(x) == K_FLOAT and rt_kind(y) == K_FLOAT: return 0 end
+    if rt_beyond(x) or rt_beyond(y): return rt_beyond(x) < rt_beyond(y) end
+    return rt_whole(x) < rt_whole(y)
+end
+
+# Is this the float 2^63, which no int reaches?
+when rt_beyond(v):
+    if rt_kind(v) == K_INT: return 0 end
+    return v[1] == 4890909195324358656
+end
+
+when rt_whole(v):
+    if rt_kind(v) == K_INT: return rt_int(v) end
+    return raw.ftoi(v[1])
+end
+
+# Sorts n pairs at a, with as much room at b. Returns where the result is.
+when rt_sort_pairs(a, b, n, texts):
+    stop = a + 16 * n
+    # runs of 8 by insertion
+    run = a
+    while run < stop:
+        edge = run + 128
+        if edge > stop: edge = stop end
+        p = run + 16
+        while p < edge:
+            key = p[0]
+            v = p[1]
+            b[0] = key
+            b[1] = v
+            q = p
+            while q > run and rt_pair_less(b, q - 16, texts):
+                q[0] = raw.load(q, -16)
+                q[1] = raw.load(q, -8)
+                q -= 16
+            end
+            q[0] = key
+            q[1] = v
+            p += 16
+        end
+        run = edge
+    end
+    width = 128
+    size = 16 * n
+    while width < size:
+        at = 0
+        while at < size:
+            middle = at + width
+            if middle > size: middle = size end
+            high = middle + width
+            if high > size: high = size end
+            rt_merge(a + at, a + middle, a + high, b + at, texts)
+            at = high
+        end
+        p = a
+        a = b
+        b = p
+        width = width * 2
+    end
+    return a
+end
+
+when rt_merge(p, middle, stop, to, texts):
+    q = middle
+    if q < stop:
+        if rt_pair_less(q, q - 16, texts):
+            while p < middle and q < stop:
+                # q goes first only when it is really less: equal ones keep their order
+                kp = p[0]
+                kq = q[0]
+                less = raw.ult(kq, kp)
+                if kp == kq: less = rt_pair_less(q, p, texts) end
+                if less:
+                    to[0] = kq
+                    to[1] = q[1]
+                    q += 16
+                else:
+                    to[0] = kp
+                    to[1] = p[1]
+                    p += 16
+                end
+                to += 16
+            end
+            if p < middle: raw.copy(to, p, middle - p) end
+            if q < stop: raw.copy(to, q, stop - q) end
+            return
+        end
+    end
+    if p < stop: raw.copy(to, p, stop - p) end
+end

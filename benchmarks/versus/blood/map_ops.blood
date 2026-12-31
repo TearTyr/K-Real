@@ -1,0 +1,19 @@
+namespace versus.map_ops
+
+fn solve(n: u64) -> i64 {
+    let counts: Map<str, i64> = Map.new()
+    for i in 0..n {
+        let key = "k${i % 500}"
+        let seen = counts.get(key) ?? 0
+        counts.insert(move key, seen + 1)
+    }
+    let total: i64 = 0
+    for k in counts.keys_view() {
+        if counts.contains(k) { total += counts.get(k) ?? 0 }
+    }
+    total + counts.len().to_i64()
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(200_000)?))? }
+}

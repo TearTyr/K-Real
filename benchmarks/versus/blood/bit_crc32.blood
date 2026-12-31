@@ -1,0 +1,28 @@
+namespace versus.bit_crc32
+
+fn build_table() -> Vec<i64> {
+    let table: Vec<i64> = []
+    for n in 0..256i64 {
+        let c = n
+        for _ in 0..8 {
+            c = if c & 1 == 1 { (c >> 1) ^ 3988292384 } else { c >> 1 }
+        }
+        table.push(c)
+    }
+    table
+}
+
+fn solve(n: u64) -> i64 {
+    let table = build_table()
+    let c: i64 = 4294967295
+    for i in 0..n.to_i64() {
+        let b = i % 256
+        let idx = (c ^ b) & 255
+        c = table[idx.to_u64()] ^ (c >> 8)
+    }
+    ~c & 4294967295
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { versus.answer(solve(versus.size(120_000)?))? }
+}

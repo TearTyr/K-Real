@@ -1,0 +1,19 @@
+xs = [3, 1.5, 2, 1, 2.0, -1, 9007199254740993, 9007199254740992.0, 9223372036854775807, 9223372036854775808.0, 1.0, -0.0, 0]
+xs.sort()
+for each x in xs: print x end
+print xs
+ts = ["pear", "apple", "fig", "applesauce", "app", "", "zebra", "apple", "Fig", "éa"]
+ts.sort()
+print ts
+ps = []
+for each i in range(60): ps.add("item number {(i * 37) % 61}") end
+ps.sort()
+print ps.join(",")
+print [1, 2.5, "a", none, [true]].join("-")
+print [].join("x")
+print ["only"].join("x")
+bad = [1, "a"]
+try: bad.sort()
+catch e: print e end
+print bad
+[[1], [2]].sort()

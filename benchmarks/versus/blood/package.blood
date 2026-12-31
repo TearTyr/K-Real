@@ -1,0 +1,1 @@
+Package { name: "versus", caps: [.Env, .Stdio] }

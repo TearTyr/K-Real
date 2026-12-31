@@ -1,0 +1,18 @@
+ys = [1, 2, 3]
+try: print ys[-4]
+catch e: print e end
+try: ys[5] = 1
+catch e: print e end
+try: ys.remove(3)
+catch e: print e end
+try: print ys.get(9)
+catch e: print e end
+ys.clear()
+try: ys.pop()
+catch e: print e end
+try: print len(range(0, 2000000))
+catch e: print e end
+print len(range(5, 2))
+ys.sort()
+print len(ys)
+ys.push(1)
