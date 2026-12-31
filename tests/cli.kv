@@ -680,6 +680,12 @@ when test_build():
     works("from below", kravo(folder("build/sub"), ["build", "../main.kv"]))
     equal("it runs too", run_in(d, "./main", []).output, "9\n")
 
+    # What reports errors is only in a program that has one.
+    fs.write(d + "/hello.kv", "print \"hello\"\n")
+    works("hello", kravo(d, ["build", "hello.kv"]))
+    equal("it says so", run_in(d, "./hello", []).output, "hello\n")
+    check("in less than 4,000 bytes", fs.size(d + "/hello") < 4000, "{fs.size(d + "/hello")}")
+
     # A packed program does the same, with its arguments, permissions and errors.
     fs.write(d + "/pack.kv", "use sys\nuse sys.fs\nuse json\nwhen f(n): return 10 / n end\nprint sys.args()\nprint fs.exists(\"pack.kv\")\nprint json.parse(\"[1, 2.5, \\\"x\\\"]\")\nprint f(num(sys.args()[0]))\n")
     works("the usual size", kravo(d, ["build", "pack.kv", "--allow-fs", "-o", "large"]))

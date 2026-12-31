@@ -56,6 +56,11 @@ lowering would meet it. A program built with it is the same file, byte for byte,
 the runtime compiled from `native/rt`; `k2 --check` compares the two, and CI does that for
 every test program.
 
+This text and the files for other languages would be a fifth of the compiler if they stood there
+as they are. `native/short.kv` gives the pairs of characters that occur most a character of
+their own, again and again, so they take less than half the room, and a build still opens
+only the functions that it needs.
+
 A compiler makes this code with the back end it runs with. So after a change to `native/`
 one round is not enough: `scripts/build.sh` does it right.
 
@@ -131,8 +136,6 @@ Before packing, the program is written so that equal things look equal:
 - Calls and the addresses in `lea` (`bl` and `adrp` on ARM64) hold the target, not the
   distance to it, so a call of the same function has the same bytes everywhere.
 - The list of places that hold addresses becomes the steps between them.
-- The frame table becomes bytes. A place in it follows a call, so one byte says how many
-  calls further it is, and one byte how many lines. `table_bytes` has the details.
 
 The packing itself is our own mixture of known ideas: matches with earlier bytes at any
 distance, up to 272 bytes long; the last four distances, which cost almost nothing to use
@@ -147,17 +150,20 @@ again; and a binary range coder, where each decision has a probability that lear
 - 32 bits that must come out right stand at the end. A damaged file ends with "This program
   file is damaged", or does the same as before if the damage does not matter.
 
-`kravo` itself, 4,713,400 bytes on x86-64, packed by:
+`kravo` itself, 2,761,376 bytes on x86-64, packed by:
 
 | | Bytes |
 |---|---:|
-| LZ4, best level | 1,838,028 |
-| zstd, level 19 | 1,155,171 |
-| LZMA (`xz -9e`) | 1,057,048 |
-| LZMA with its filter for x86 code | 874,304 |
-| `--small`, with the unpacker | 723,240 |
+| gzip, best level | 1,262,229 |
+| zstd, level 19 | 1,027,061 |
+| LZMA (`xz -9e`) | 963,828 |
+| LZMA with its filter for x86 code | 814,572 |
+| `--small`, with the unpacker | 761,872 |
 
-It costs time at each start: about 48 ms for `kravo` and 3 ms for `apps/todo.kv`, instead of
+A compiler packed this way keeps the texts of `native/short.kv` as they are, because the packer
+makes more of those; that is 30,000 bytes of the difference.
+
+It costs time at each start: about 45 ms for `kravo` and 3 ms for `apps/todo.kv`, instead of
 1 ms or less. That is why it is a choice.
 
 ## IR rules
@@ -218,22 +224,60 @@ A runtime error is catchable, so it unwinds the stack.
 - `savedsp` stores every callee-saved register in the frame and gives the stack
   pointer, so the collector can scan from there to the base.
 
+### Calls that do not come back
+
+A program has many calls that only report an error, from checks that never fail when all is
+well: `kravo` has 10,000. Such a call would need about 20 bytes with its arguments. So
+functions that never return (`rtsig.NO_RETURN`) and take only whole numbers are called
+through one **stub**:
+
+- The code is `call stub` and then a description: a byte with the number of the function in
+  this file, and one or more bytes for each argument, which say "register 3", "the constant
+  7", "the word 5 of the frame" or "the data at this distance". Most errors take 7 to 9 bytes.
+- The stub stores all registers and calls `rt_cold` (`native/rt/err.kv`). That one reads the
+  description behind the return address, puts the arguments into their registers and gives
+  back the function, and the stub jumps there. So the function sees the stack as if it had
+  been called the usual way.
+- For the register allocator this is no call. A function whose only calls are errors keeps
+  its values in registers and saves none.
+- The last argument is often the line of the place. The frame table knows that, so it is not
+  in the description.
+
+A program in which nothing can fail, such as "hello", has no `rt_trap`, `rt_deep` or `rt_raise`,
+and so none of the code that shows an error. `rt_cold` finds the reader of the frame table
+through the data item `"reader"`, which is 0 there.
+
+`rt_trap` takes one word: the kind of error and, times 64, the line.
+
 ### Frame table
 
-If `m.named` has `"frames"`, the backend replaces the words of that data item
-(`ir.frame_words`). They tell, for each return address of a `call`, `calli`, `rt_trap` or
-`rt_deep` call, `size + func * 2^20 + line * 2^40`. `func` is the function's index in
-`m.funcs`, `line` is `pos / 1024` of the call (for a trap, its line). Calls next to each
-other that say the same share one place:
+If `m.named` has `"frames"`, the backend puts the frame table there (`ir.frame_words`). It
+tells for each return address of a `call`, `calli` or a call through the stub how large the
+frame is, which function that is, and the line. Calls next to each other that say the same
+share one place. It is read only when an error is shown or caught, so it is made to be
+small. First four words:
 
-1. `n`, the number of places;
+1. the number of groups; a group is 64 places;
 2. the address of the code minus the address of the table, so the table is the same
    wherever the program is loaded;
-3. `n` times 32 bits: the last return address of the place, counted from the code, in order;
-4. `n` words as above. A 0 means that a walk up the stack ends there: the entry code's own
-   call, which is the first place, and `stackcall`.
+3. the size of the largest frame;
+4. the unit in which the code is counted: 1 on x86-64, 4 on ARM64.
 
-A return address belongs to the first place that ends at or after it.
+Then a word for each group: the last return address in it, counted from the code, and
+times 2^32 where its bytes begin. Then the bytes, for each place:
+
+- the distance from the place before, in units: 1 to 255 in one byte, or 0 and a number;
+- how many lines it is further than the place before, plus 128, in one byte. Where something
+  else changed too there is a 0 instead, and then three numbers: how far the function is from
+  the one before, the size of the frame in words, and the line.
+
+A *number* has 7 bits in each byte, the lowest first, and 128 more where another byte
+follows. A group can be read alone: its first place has all three numbers, and its distance
+counts from the last address of the group before.
+
+Size 0 means that a walk up the stack ends there: the entry code's own call, which is the
+first place, and `stackcall`. A return address belongs to the first place that ends at or
+after it.
 
 `size` is the distance from the stack pointer, as it is when the callee has returned,
 to the word that holds the function's own return address. The caller's stack pointer
@@ -246,11 +290,25 @@ the frame, and walking looks the same on both.
   leaves that function out, as the VM does.
 - Inlining a runtime function: calls in it with `pos` 0 get the `pos` of the call that
   is replaced. Inlining a labelled function adds an entry to `m.sites`, and the column in
-  the `pos` of its code becomes 2 + the entry's index. In the table, `func` is then
-  524288 + that index, and the runtime prints the lines of trace that the call would have had.
+  the `pos` of its code becomes 2 + the entry's index. In the table, the function is then
+  that entry, and the runtime prints the lines of trace that the call would have had.
 
-`m.named` also has `"labels"`: per function a pointer to its label as a text object, or 0.
-`rawlower.finish(m)` fills it after the optimizer and before the backend.
+`m.named` also has `"labels"`: per function where its label is, or 0. `rawlower.finish(m)`
+fills it after the optimizer and before the backend.
+
+### Data and addresses
+
+A program is loaded at any address. A word of data that holds an address must be corrected
+at start, which costs time and 2 to 8 bytes in a list. So data that only the runtime reads
+(labels, sites, the lines of the source for error messages) holds **distances**: the entry
+`[half word, "r", item]` of a data item stands for 32 bits with the distance from this item
+to another one, and the runtime reads them with `rt_near`.
+
+The constant texts of a program lie one after the other in the item `"texts"`: a length and
+the bytes. `rt_texts` makes the objects of 48 bytes for them at the start of the program, in
+the state area, at places that the compiler knows.
+
+Data items that no code and no other item names are left out (`elf.reached`).
 
 ## Values
 
@@ -356,7 +414,7 @@ Only runtime functions that a program reaches are compiled into it.
 | `json`, `sys`, `sys.fs`, `random`, `path` | work, with starting other programs (`sys.run`) |
 | `web.dom` and a few rare things | refused with the line, see [below](#what-it-refuses) |
 | Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
-| Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.7 MB file, byte for byte |
+| Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.0 MB file, byte for byte |
 | A real phone | not tried yet |
 
 A compiler that was compiled carries the runtime's sources, so it is one file that does not need this repository. This makes the whole command for an ARM64 machine:
@@ -404,7 +462,7 @@ never be compiled wrongly instead.
 ### Speed
 
 31 December 2026, x86-64, least CPU time in ms. Run it with `bash benchmarks/versus/run.sh`. The VM is that of
-release 0.5.0, written in Rust.
+release 0.5.0, which was another program.
 
 | Program | VM | Native | Blood 0.0.28 | C (Clang -O3) |
 |---|---:|---:|---:|---:|
@@ -451,7 +509,7 @@ each comparison, and `trees` asks for memory all the time. Without these two, C 
 
 | | |
 |---|---|
-| "Hello, world!" | 5.8 KB on x86-64, 6.4 KB on ARM64 (Blood 82.6 KB, C 14.5 KB) |
+| "Hello, world!" | 2.7 KB on x86-64, 3.1 KB on ARM64 (Blood 82.6 KB, C 14.5 KB) |
 | Compile a "hello" or `fib` | 0.008 s |
 | Compile a program of `apps/` | 0.08 to 0.18 s |
 | The compiler compiles itself | 3 s, against 20 s when it runs on the VM |

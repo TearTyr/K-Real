@@ -81,7 +81,7 @@ Change `main.kv`, run it again, and you are programming. `kravo run --watch` doe
 ## What is special
 
 - **It reads aloud.** It has words for asking, looping and naming, and signs for arithmetic.
-- **A program is one small file.** It needs nothing else on the machine it runs on. "Hello, world!" is 6 KB.
+- **A program is one small file.** It needs nothing else on the machine it runs on. "Hello, world!" is less than 3 KB.
 - **It does not guess.** `5 + "hi"` is an error, and so is a whole number that grows past 64 bits. Every error names its line.
 - **You decide what a program may do.** It can use files, environment variables or other programs only if you run or build it with `--allow-fs`, `--allow-env` or `--allow-run`.
 - **It speaks with other languages.** `use "./stats.py" as stats` and call its functions. This works with files in Python, JavaScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#, if that language is installed. It is new, and tested on x86-64 only.

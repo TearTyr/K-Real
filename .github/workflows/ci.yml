@@ -16,7 +16,7 @@ concurrency:
 
 env:
   # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
-  KRAVO_MOST_BYTES: 5250000
+  KRAVO_MOST_BYTES: 2900000
 
 jobs:
   # The released compiler builds this source, and the result builds and tests everything.
@@ -33,19 +33,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Take other compilers off the machine
-        run: |
-          set -euo pipefail
-          rm -rf ~/.cargo ~/.rustup
-          if command -v cargo rustc rustup; then exit 1; fi
-
       - name: Line endings, scripts and workflows
         run: bash scripts/prepush-check.sh
 
       - name: The seed builds the compiler and the command, which build themselves to the same files
         run: |
           set -euo pipefail
-          bash scripts/build.sh
+          # Only these commands are in reach, so nothing else can be needed.
+          mkdir "$RUNNER_TEMP/few"
+          for c in awk bash chmod curl cut dirname grep mkdir mktemp mv rm sed sha256sum uname; do
+            ln -s "$(type -P "$c")" "$RUNNER_TEMP/few/$c"
+          done
+          PATH="$RUNNER_TEMP/few" bash scripts/build.sh
           # k2 still has the seed's runtime in its own machine code; k3 has this one.
           env -i ./k2 native/build.kv -o k3 --allow-fs
           env -i ./k3 native/build.kv -o k4 --allow-fs

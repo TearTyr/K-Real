@@ -27,8 +27,8 @@ when say(name, from, note = ""):
 end
 
 when read(path):
-    if path.ends_with("native/rtcode.kv"): return {source: compile.packed_code(path, compile.read_source), error: none} end
-    if path.ends_with("native/rtfiles.kv"): return {source: compile.packed_files(path, arch, file, compile.read_source), error: none} end
+    if path.ends_with("native/rtcode.kv"): return {source: compile.packed_code(path, compile.read_source, false), error: none} end
+    if path.ends_with("native/rtfiles.kv"): return {source: compile.packed_files(path, arch, file, compile.read_source, false), error: none} end
     return compile.read_source(path)
 end
 

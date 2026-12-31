@@ -65,6 +65,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `native/rawlower.kv` | Compiles the runtime |
 | `native/interp.kv` | Runs the IR with simulated memory, for tests |
 | `native/ready.kv`, `rtcode.kv` | The ready-made runtime inside a compiler: makes it, and puts it into programs |
+| `native/short.kv` | The short form of the texts that a compiler carries |
 | `native/ssabuild.kv`, `word.kv`, `sha256.kv`, `rtfiles.kv`, `unicode.kv`, `rttest.kv` | Helpers, and the tests of the runtime |
 
 `native/rt/`, the runtime that goes into every program: only what the program needs.
@@ -151,10 +152,10 @@ is wrong; [SPEC.md](SPEC.md) decides which.
 
 ## The past
 
-Until release 0.5.0 the command was `kreal`, written in Rust: a virtual machine that also ran on
+Until release 0.5.0 the command was `kreal`, another program: a virtual machine that also ran on
 Windows, macOS and in the browser. Its files are in
 [that release](https://github.com/TearTyr/K-Real/releases/tag/v0.5.0), and its source is
-in the history: `git show v0.5.0:src/vm.rs`. The `.out` and `.err` files beside the programs here
+in the history under the tag `v0.5.0`. The `.out` and `.err` files beside the programs here
 were written by it.
 
 The browser playground, `web/index.html`, still runs the WebAssembly file of release 0.5.0

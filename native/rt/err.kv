@@ -85,7 +85,7 @@ when rt_cold(regs):
         out += 8
     end
     k = raw.load8(at, 0)
-    if k > 127: out[0] = raw.shr(rt_frame(at), 40) end
+    if k > 127: out[0] = raw.shr(raw.calli(raw.data("reader")[0], at), 40) end
     return raw.data("cold")[raw.band(k, 127)]
 end
 

@@ -80,29 +80,30 @@ when runtime_beside(folder, read):
 end
 
 # native/rtcode.kv for a compiler that is a program of its own.
-when packed_code(path, read):
+when packed_code(path, read, small):
     files = runtime_beside(path.slice(0, len(path) - len("code.kv")), read)
     w = ready.prepare(files, "x64")
-    x = ready.write(w, x64.parts(x64.compile(w.m), w.m))
+    x = ready.write(w, x64.parts(x64.compile(w.m), w.m), small)
     w = ready.prepare(files, "arm64")
-    a = ready.write(w, arm64.parts(arm64.compile(w.m), w.m))
+    a = ready.write(w, arm64.parts(arm64.compile(w.m), w.m), small)
     return "const X64 = {bridge.quoted(x)}\nconst ARM64 = {bridge.quoted(a)}\n"
 end
 
 # native/rtfiles.kv for one.
-when packed_files(path, arch, entry, read):
+when packed_files(path, arch, entry, read, small):
     folder = path.slice(0, len(path) - len("files.kv"))
     all = runtime_beside(folder, read).map(when(f): return f[1] end).join("\n")
     base = folder.slice(0, len(folder) - len("native/rt"))
-    s = short.shorten(OTHER_FILES.map(when(name):
+    texts = OTHER_FILES.map(when(name):
         r = read("{base}bridge/{name}")
         if r.error is not none: raise "{REFUSED}{r.error}" end
         return r.source
-    end))
+    end)
+    if small: s = short.as_they_are(texts) else: s = short.shorten(texts) end
     others = []
     for each t in s[1]: others.add("    [\"{OTHER_FILES[len(others)]}\", {bridge.quoted(t)}]") end
     others = others.join(",\n")
-    id = sha256.hex("{all}\n{others}\n{sources(entry, read).join("\n")}".bytes())
+    id = sha256.hex("{all}\n{texts.join("\n")}\n{sources(entry, read).join("\n")}".bytes())
     return "const HOST = \"{arch}\"\nconst ID = \"{id}\"\nconst KEY = {bridge.quoted(s[0])}\nOTHERS = [\n{others}\n]\n"
 end
 
@@ -163,13 +164,14 @@ end
 when module_of(source, path, opts):
     read = opts.get("read", read_source)
     read_program = program_reader(read, opts)
+    small = opts.get("small", false)
     outer = none
     if opts.get("tests") is not none:
         outer = when(tests): return around(tests, path, opts.tests == "json") end
     end
     r = bundler.compile_bundle(source, path, when(p):
-        if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read), error: none} end
-        if p.ends_with("native/rtcode.kv"): return {source: packed_code(p, read), error: none} end
+        if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read, small), error: none} end
+        if p.ends_with("native/rtcode.kv"): return {source: packed_code(p, read, small), error: none} end
         return read_program(p)
         end, outer, {py: "kravo:py"})
     if r.error is not none: raise "{REFUSED}{r.error}" end
