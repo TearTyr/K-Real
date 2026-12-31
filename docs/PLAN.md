@@ -183,7 +183,7 @@ So Kravo is independent of Rust on Linux; the phone is still to be tried. Checke
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G3 (of steps 0 and 7, the run on a phone is open) |
+| Current step | G4 (of steps 0 and 7, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -394,6 +394,9 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ### G4. The quick build
 
+- Measured after G2, for the compiler itself (6.0 s): reading 0.8 s, types and lowering 1.5 s, optimizer 2.1 s, machine code 1.6 s. Leaving out only the optimizer does not do: `apps/todo.kv` would still take two thirds of the time. The quick build needs its own way from bytecode to machine code.
+- It comes before G3. Today the types of a function depend on the whole program, so a file has no object that could be kept. In the quick build each function stands for itself.
+- What G2 made can be used: the ready-made runtime, and its form for a finished function (code, places to patch, names), which is also the form for a kept one.
 - Bytecode to machine code in one pass, function by function, with the types known inside the function and calls to the runtime for the rest. No whole-program inference, no optimizer.
 - No object per token or tree node: flat lists of numbers.
 
@@ -440,7 +443,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1, G2 and steps 1 to 9 of Part 1 are done. The owner wants [KIT](#kit-kept-in-time) first. Next: G3, G4, G5 and G7, then G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
+G1, G2 and steps 1 to 9 of Part 1 are done. The owner wants [KIT](#kit-kept-in-time) first. Next: G4, G3, G5 and G7, then G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 
