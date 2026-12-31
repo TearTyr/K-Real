@@ -12,8 +12,8 @@ const KT_AREA = raw.state("kit area", 8)          # the index, with the objects 
 const KT_LIBRARY = raw.state("kit library", 8)
 const KT_RECORDS = raw.state("kit records", 8)    # per model number: its record, or 0
 const KT_BUILTINS = raw.state("kit builtins", 96)
-const KT_LINE = raw.state("kit line", 48)         # a text object for one line of the source
-const KT_NAME = raw.state("kit file name", 48)    # ... and for the name of a file
+const KT_LINE = raw.state("kit line", 32)         # a text object for one line of the source
+const KT_NAME = raw.state("kit file name", 32)    # ... and for the name of a file
 const KT_FOUND = raw.state("kit found", 1024)     # 64 pairs: a page of code, and its object's entry
 
 const KT_WINDOW = 4096                            # bytes above a base that may be in use
@@ -147,8 +147,8 @@ when rt_k_init(e):
         p = s + rt_k_low(w)
         p[0] = K_TEXT
         p[1] = raw.shr(w, 32)
-        p[2] = -1
-        p[4] = o + t[1]
+        p[2] = UNCOUNTED
+        p[3] = o + t[1]
         t += 16
         n -= 1
     end
@@ -826,13 +826,13 @@ when rt_k_distance(a, b):
     end
     i = 0
     while i < n:
-        c = raw.loadx8(a[4], i)
+        c = raw.loadx8(a[3], i)
         corner = row[0]
         row[0] = i + 1
         j = 0
         while j < m:
             d = corner
-            if c != raw.loadx8(b[4], j): d += 1 end
+            if c != raw.loadx8(b[3], j): d += 1 end
             corner = row[j + 1]
             if row[j] + 1 < d: d = row[j] + 1 end
             if corner + 1 < d: d = corner + 1 end
@@ -935,8 +935,8 @@ when rt_k_name(file):
     e = area + 8 * (KI_FIRST + KI_ENTRY * file)
     KT_NAME[0] = K_TEXT
     KT_NAME[1] = e[KE_NAME + 1]
-    KT_NAME[2] = -1
-    KT_NAME[4] = area + e[KE_NAME]
+    KT_NAME[2] = UNCOUNTED
+    KT_NAME[3] = area + e[KE_NAME]
     return KT_NAME
 end
 
@@ -958,6 +958,6 @@ when rt_k_source(line):
         if raw.load8(q, -1) == 13: q -= 1 end
     end
     KT_LINE[1] = q - p
-    KT_LINE[4] = p
+    KT_LINE[3] = p
     return KT_LINE
 end

@@ -16,7 +16,7 @@ const PASSED = raw.table([9007396825333799, 9007602983764026, 9007920811343968, 
 # A text with other letters than ASCII in upper (0) or lower case (1).
 when rt_text_case(t, lower):
     rt_sb_begin()
-    p = t[4]
+    p = t[3]
     stop = p + t[1]
     while p < stop:
         c = rt_decode(p)
@@ -32,7 +32,7 @@ when rt_text_case(t, lower):
             rt_sb_case(c, UPPER, UPPER_MANY)
         elseif c == 931:
             # a sigma at the end of a word
-            rt_sb_char(963 - rt_ends_word(t[4], p - 2, stop))
+            rt_sb_char(963 - rt_ends_word(t[3], p - 2, stop))
         else:
             rt_sb_case(c, LOWER, LOWER_MANY)
         end

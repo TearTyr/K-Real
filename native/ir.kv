@@ -129,7 +129,7 @@ end
 when add_text(m, s):
     if m.texts.has(s): return m.texts[s] end
     bytes = s.bytes()
-    words = [3, len(bytes), len(s), 0, 48, 0]
+    words = [3, len(bytes), len(s), 32]
     i = 0
     n = len(bytes)
     while i < n:
@@ -142,7 +142,7 @@ when add_text(m, s):
         words.add(w)
         i += 8
     end
-    d = add_data(m, words, [[4, "d", len(m.data)]])
+    d = add_data(m, words, [[3, "d", len(m.data)]])
     m.texts[s] = d
     return d
 end
@@ -882,10 +882,10 @@ test "text constants and places in the state area":
     m = new_module()
     a = add_text(m, "héllo wörld")
     assert add_text(m, "héllo wörld") == a and add_text(m, "") != a
-    assert m.data[a].words.slice(0, 6) == [3, 13, 11, 0, 48, 0]
-    assert m.data[a].words[6] == 8583983401238381416, "{m.data[a].words[6]}"
-    assert m.data[a].relocs == [[4, "d", a]]
-    assert len(m.data[a].words) == 8 and len(m.data[a + 1].words) == 6
+    assert m.data[a].words.slice(0, 4) == [3, 13, 11, 32]
+    assert m.data[a].words[4] == 8583983401238381416, "{m.data[a].words[4]}"
+    assert m.data[a].relocs == [[3, "d", a]]
+    assert len(m.data[a].words) == 6 and len(m.data[a + 1].words) == 4
     assert state_place(m, "x", 12) == 8 and state_place(m, "y", 8) == 24
     assert state_place(m, "x", 12) == 8 and m.state == 32
 end

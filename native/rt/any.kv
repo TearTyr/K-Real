@@ -167,10 +167,10 @@ end
 when rt_reraise(v):
     t = rt_text_of(v)
     line = 0
-    p = t[4]
+    p = t[3]
     stop = p + t[1]
     head = raw.text("[line:")
-    if t[1] > 7 and rt_same_bytes(p, head[4], 6):
+    if t[1] > 7 and rt_same_bytes(p, head[3], 6):
         p += 6
         while p < stop and raw.ult(raw.load8(p, 0) - 48, 10):
             line = line * 10 + raw.load8(p, 0) - 48
@@ -179,7 +179,7 @@ when rt_reraise(v):
         if p + 1 < stop and raw.load8(p, 0) == 93 and raw.load8(p, 1) == 32:
             p += 2
             n = rt_text_new(stop - p)
-            raw.copy(n + 48, t[4] + t[1] - n[1], n[1])
+            raw.copy(n + TEXT_HEAD, t[3] + t[1] - n[1], n[1])
             rt_raise_in(n, line, raw.shr(t[0], 32))
         end
     end
@@ -271,7 +271,7 @@ end
 
 # Word n of a text of words that each end with a space.
 when rt_sb_word(t, n):
-    p = t[4]
+    p = t[3]
     while n > 0:
         while raw.load8(p, 0) != 32: p += 1 end
         p += 1
@@ -415,7 +415,7 @@ end
 
 when rt_write(v):
     t = rt_text_of(v)
-    rt_out(t[4], t[1])
+    rt_out(t[3], t[1])
     rt_out_end()
 end
 
@@ -423,7 +423,7 @@ when rt_eprint(v):
     t = rt_text_of(v)
     rt_flush()
     OUT_FD[0] = 2
-    rt_out(t[4], t[1])
+    rt_out(t[3], t[1])
     rt_out_byte(10)
     rt_flush()
     OUT_FD[0] = 1

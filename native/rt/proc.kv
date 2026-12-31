@@ -92,7 +92,7 @@ end
 when rt_prepare(name, program, args, room, line):
     if program[1] == 0: rt_raise("{name} program cannot be empty", line) end
     # The modules in bridge/, which use kit, have asked for the permission already.
-    if raw.band(INFO[0][INFO_FLAGS], 8) == 0 and raw.load8(name[4], 0) != 107:
+    if raw.band(INFO[0][INFO_FLAGS], 8) == 0 and raw.load8(name[3], 0) != 107:
         rt_raise("Running programs disabled — pass --allow-run to enable {name}", line)
     end
     # Sizes first: nothing may go wrong once there is memory to give back.
@@ -125,7 +125,7 @@ when rt_prepare(name, program, args, room, line):
         if i >= 0: x = rt_list_get(args, i) end
         n = x[1]
         argv[i + 1] = p
-        raw.copy(p, x[4], n)
+        raw.copy(p, x[3], n)
         j = 0
         while j < n:
             if raw.loadx8(p, j) == 0: zero = 1 end
@@ -148,7 +148,7 @@ end
 
 # The value of PATH in the environment.
 when rt_folders(env):
-    dirs = raw.text("/bin:/usr/bin")[4]
+    dirs = raw.text("/bin:/usr/bin")[3]
     while env[0] != 0:
         p = env[0]
         if raw.loadx8(p, 0) == 80 and raw.loadx8(p, 1) == 65 and raw.loadx8(p, 2) == 84 and raw.loadx8(p, 3) == 72:
@@ -403,7 +403,7 @@ when rt_kit_apart():
     if pid != 0: rt_end_now(0) end
     if raw.arch() == 0: raw.syscall(141, 0, 0, 19) else: raw.syscall(140, 0, 0, 19) end
     rt_no_input()
-    raw.copy(PATH, raw.text("/dev/null")[4], 10)
+    raw.copy(PATH, raw.text("/dev/null")[3], 10)
     fd = rt_open(1)
     if fd >= 0:
         rt_dup(fd, 1)
@@ -638,7 +638,7 @@ const PARTS_MARK = 6076010426186126923
 
 # Copies part i to the file `to`: 0 or an error.
 when rt_part_copy(i, to):
-    raw.copy(PATH, raw.text("/proc/self/exe")[4], 14)
+    raw.copy(PATH, raw.text("/proc/self/exe")[3], 14)
     raw.storex8(PATH, 14, 0)
     fd = rt_open(READ_FLAGS)
     if fd < 0: return fd end
@@ -712,7 +712,7 @@ when rt_env_text(name, other):
     while env[0] != 0:
         p = env[0]
         i = 0
-        while i < n and raw.loadx8(p, i) == raw.loadx8(name[4], i): i += 1 end
+        while i < n and raw.loadx8(p, i) == raw.loadx8(name[3], i): i += 1 end
         if i == n:
             if raw.loadx8(p, n) == 61: return rt_text_c(p + n + 1) end
         end
@@ -828,7 +828,7 @@ when rt_sys_send(id, t, line):
     c = rt_child(raw.text("sys.send"), id, BY_USER, line)
     rt_flush()
     r = -32
-    if c[2] >= 0: r = rt_write_pipe(c[2], t[4], t[1]) end
+    if c[2] >= 0: r = rt_write_pipe(c[2], t[3], t[1]) end
     raw.keep(t)
     if r < 0: rt_raise(rt_os_error(raw.text("Cannot send to the program"), 0, r), line) end
 end
@@ -937,8 +937,8 @@ const COPY_MARK = 5211300893524345675
 const SHARE = raw.state("share", 8)         # in a copy: how many cores it may use
 
 when rt_memory_file(flags):
-    if raw.arch() == 0: return raw.syscall(319, raw.text("kravo")[4], flags) end
-    return raw.syscall(279, raw.text("kravo")[4], flags)
+    if raw.arch() == 0: return raw.syscall(319, raw.text("kravo")[3], flags) end
+    return raw.syscall(279, raw.text("kravo")[3], flags)
 end
 
 when rt_seek(fd, to, from):
@@ -990,7 +990,7 @@ end
 
 when rt_no_input():
     raw.storex8(PATH, 0, 47)
-    raw.copy(PATH + 1, raw.text("dev/null")[4], 8)
+    raw.copy(PATH + 1, raw.text("dev/null")[3], 8)
     raw.storex8(PATH, 9, 0)
     fd = rt_open(CLOSE_ON_EXEC)
     if fd > 0:
@@ -1006,7 +1006,7 @@ when rt_copy_end(t):
     SIGNALS[0] = rt_seek(1, 0, 1)
     SIGNALS[1] = t[1]
     SIGNALS[2] = COPY_MARK
-    r = rt_write_rest(1, t[4], t[1])
+    r = rt_write_rest(1, t[3], t[1])
     raw.keep(t)
     if r == 0: rt_write_rest(1, SIGNALS, 24) end
     rt_end_now(0)

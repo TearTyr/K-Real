@@ -411,13 +411,13 @@ end
 # How many bytes all n texts have in common at the start.
 when rt_shared_start(e, n):
     t = e[0]
-    p = t[4]
+    p = t[3]
     same = t[1]
     i = 1
     while i < n and same > 0:
         t = e[i]
         if t[1] < same: same = t[1] end
-        q = t[4]
+        q = t[3]
         k = 0
         while k < same and raw.loadx8(p, k) == raw.loadx8(q, k): k += 1 end
         same = k
@@ -428,7 +428,7 @@ end
 
 # Eight bytes from `skip` on, the first one highest.
 when rt_text_key(t, skip):
-    p = t[4] + skip
+    p = t[3] + skip
     n = t[1] - skip
     key = 0
     i = 0

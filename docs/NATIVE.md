@@ -383,7 +383,7 @@ flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
 | Kind | Layout after the header |
 |---|---|
 | 1 float box, 2 int box | 8: value |
-| 3 text | 8: bytes, 16: characters (-1 not counted), 24: hash (0 not computed), 32: address of the bytes, 40: owner buffer or 0 |
+| 3 text | 8: bytes, 16: characters in the low half (all ones: not counted) and hash in the high half (0: not computed), 24: address of the bytes, 32: the bytes; or with bit 8 of the header, the buffer they are in |
 | 4 list | 8: length, 16: capacity, 24: address of the elements (8 bytes each, 1 byte for BOOL). A list made with a known length of at most 480 bytes has them behind these words, otherwise they are a block of their own |
 | 5 map | 8: live entries, the rest belongs to the runtime. A map made with 1 to 8 known keys has the entries in itself |
 | 6 model | 8: fields in order |

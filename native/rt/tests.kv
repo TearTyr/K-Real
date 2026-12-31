@@ -81,7 +81,7 @@ end
 # The path as the map has it: without "./" at the start and "/" at the end.
 when rt_mem_key(name, t, line):
     if t[1] == 0: rt_raise("'{name}' path cannot be empty", line) end
-    p = t[4]
+    p = t[3]
     n = t[1]
     from = 0
     if n >= 2:
@@ -135,7 +135,7 @@ end
 
 when rt_mem_text(name, t, line):
     v = rt_mem_read(name, t, line)
-    if rt_is_utf8(v[4], v[4] + v[1]) == 0: rt_raise("File '{t}' is not valid UTF-8 text", line) end
+    if rt_is_utf8(v[3], v[3] + v[1]) == 0: rt_raise("File '{t}' is not valid UTF-8 text", line) end
     return v
 end
 
@@ -276,7 +276,7 @@ when rt_t_fs_list_dir(t, line):
         if k != 0:
             if rt_text_starts(k, start) and k[1] > start[1]:
                 n = start[1]
-                while n < k[1] and raw.loadx8(k[4], n) != 47: n += 1 end
+                while n < k[1] and raw.loadx8(k[3], n) != 47: n += 1 end
                 name = rt_text_piece(k, start[1], n)
                 rt_map_set(names, name, T_TRUE)
             end

@@ -44,8 +44,8 @@ when rt_texts():
         to[0] = K_TEXT
         to[1] = size
         to[2] = chars
-        to[4] = p
-        to += 48
+        to[3] = p
+        to += TEXT_HEAD
         p += size + 1
     end
 end
@@ -90,7 +90,7 @@ end
 when rt_fatal(t):
     rt_flush()
     OUT_FD[0] = 2
-    rt_out(t[4], t[1])
+    rt_out(t[3], t[1])
     rt_out_byte(10)
     rt_quit(1)
 end
@@ -195,7 +195,7 @@ when rt_out_end():
 end
 
 when rt_print_text(t):
-    rt_out(t[4], t[1])
+    rt_out(t[3], t[1])
     rt_out_byte(10)
     rt_out_end()
 end

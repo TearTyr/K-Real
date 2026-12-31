@@ -40,6 +40,9 @@ const ROOT_SB = 0
 const ROOT_CHARS = 1
 
 const LARGE = 4294967296
+const TEXT_HEAD = 32             # bytes of a text object in front of its text
+const UNCOUNTED = 4294967295   # in the low half of a text's third word: characters not counted yet
+const TEXT_OWN = 256           # in a text's header: its bytes are in a buffer, the fifth word
 const SMALL_MAX = 8192
 const MIN_LIMIT = 4194304
 const CLASSES = 47
@@ -422,9 +425,9 @@ when rt_mark(w, top, heap, size, marks, epoch):
     raw.store8(at, 0, epoch)
     k = raw.band(w[0], 255)
     if k == K_TEXT:
-        own = w[5]
-        if own != 0:
-            LIVE[0] += 64
+        if raw.band(w[0], TEXT_OWN):
+            own = w[4]
+            LIVE[0] += 48
             at = marks + raw.shr(own - heap, 4)
             if raw.load8(at, 0) != epoch:
                 raw.store8(at, 0, epoch)
@@ -432,7 +435,7 @@ when rt_mark(w, top, heap, size, marks, epoch):
                 if n <= SMALL_MAX: LIVE[0] += n end
             end
         elseif w[1] <= SMALL_MAX:
-            LIVE[0] += 64 + w[1]
+            LIVE[0] += TEXT_HEAD + w[1]
         end
         return top
     end

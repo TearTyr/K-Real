@@ -2,13 +2,13 @@
 use raw
 
 when rt_path_slashes(t):
-    if rt_find(t[4], t[4] + t[1], raw.text("\\")[4], 1) == 0: return t end
+    if rt_find(t[3], t[3] + t[1], raw.text("\\")[3], 1) == 0: return t end
     return rt_text_replace(t, raw.text("\\"), raw.text("/"), 0)
 end
 
 when rt_path_normalize(t):
     t = rt_path_slashes(t)
-    p = t[4]
+    p = t[3]
     stop = p + t[1]
     absolute = 0
     if p < stop: absolute = raw.load8(p, 0) == 47 end
@@ -44,7 +44,7 @@ end
 
 when rt_path_join(a, b):
     slash = 0
-    if b[1] > 0: slash = raw.load8(b[4], 0) end
+    if b[1] > 0: slash = raw.load8(b[3], 0) end
     if a[1] == 0 or slash == 47 or slash == 92: return rt_path_normalize(b) end
     return rt_path_normalize("{a}/{b}")
 end
@@ -52,19 +52,19 @@ end
 # Bytes of t without the "/" at its end.
 when rt_path_end(t):
     n = t[1]
-    while n > 0 and raw.loadx8(t[4], n, -1) == 47: n -= 1 end
+    while n > 0 and raw.loadx8(t[3], n, -1) == 47: n -= 1 end
     return n
 end
 
 # Where the last name in the first n bytes starts.
 when rt_path_name(t, n):
-    while n > 0 and raw.loadx8(t[4], n, -1) != 47: n -= 1 end
+    while n > 0 and raw.loadx8(t[3], n, -1) != 47: n -= 1 end
     return n
 end
 
 when rt_path_dirname(t):
     t = rt_path_slashes(t)
-    if t[1] == 1 and raw.load8(t[4], 0) == 47: return t end
+    if t[1] == 1 and raw.load8(t[3], 0) == 47: return t end
     at = rt_path_name(t, rt_path_end(t))
     if at == 1: return raw.text("/") end
     return rt_text_piece(t, 0, at - 1)
@@ -79,7 +79,7 @@ end
 when rt_path_ext(t):
     t = rt_path_basename(t)
     n = t[1]
-    while n > 0 and raw.loadx8(t[4], n, -1) != 46: n -= 1 end
+    while n > 0 and raw.loadx8(t[3], n, -1) != 46: n -= 1 end
     if n <= 1: return raw.text("") end
     return rt_text_piece(t, n, t[1])
 end

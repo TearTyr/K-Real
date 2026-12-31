@@ -4,24 +4,23 @@
 # of the index or 0]. An entry is [key, value]; a removed one is [0, 0]. The entries
 # stand right behind these five words, or in a block of their own.
 #
-# Up to 8 entries are searched one by one. A larger map has an index: slot = hash bits
-# 32-63, then the entry's number + 1. 0 is a free slot, GONE one whose entry was removed.
+# Up to 8 entries are searched one by one. A larger map has an index: slot = the hash
+# in bits 32-63, then the entry's number + 1. 0 is a free slot, GONE one whose entry was removed.
 #
 # Bits 0-31 of the third word count the entries used. Bits 32-63 are the room: without
 # an index the number of entries, with one its slots, of which 3/4 have an entry.
 use raw
 
 const MAP_SMALL = 8
-const HASH_BITS = -4294967296
 const GONE = 4294967295
 const ROOM = 4294967296      # one more in bits 32-63 of the third word
 
 # --- hash of a text, kept in the text ---
 
 when rt_text_hash(t):
-    h = t[3]
+    h = raw.shr(t[2], 32)
     if h != 0: return h end
-    p = t[4]
+    p = t[3]
     n = t[1]
     h = n * -7046029254386353131 + 1
     while n >= 8:
@@ -36,9 +35,9 @@ when rt_text_hash(t):
         h = raw.bxor(h, raw.shr(h, 32))
     end
     h = h * 1609587929392839161
-    h = raw.bxor(h, raw.shr(h, 32))
+    h = raw.band(raw.bxor(h, raw.shr(h, 32)), GONE)
     if h == 0: h = 1 end
-    t[3] = h
+    t[2] += raw.shl(h, 32)
     return h
 end
 
@@ -48,23 +47,22 @@ end
 when rt_map_entry(m, key):
     index = m[4]
     if index == 0: return rt_map_scan(m, key) end
-    h = key[3]
+    h = raw.shr(key[2], 32)
     if h == 0: h = rt_text_hash(key) end
     index = m[4]
-    top = raw.shr(h, 32)
     mask = raw.shr(m[2], 32) - 1
     n = key[1]
     i = raw.band(h, mask)
     while true:
         s = index[i]
         if s == 0: return 0 end
-        if raw.shr(s, 32) == top and s != GONE:
+        if raw.shr(s, 32) == h and s != GONE:
             p = m[3] - 16 + raw.shl(raw.band(s, GONE), 4)
             k = p[0]
             if k == key: return p end
-            if k[3] == h and k[1] == n:
-                a = k[4]
-                b = key[4]
+            if raw.shr(k[2], 32) == h and k[1] == n:
+                a = k[3]
+                b = key[3]
                 left = n
                 while left >= 8:
                     if a[0] != b[0]: break end
@@ -83,7 +81,7 @@ when rt_map_entry(m, key):
 end
 
 when rt_map_scan(m, key):
-    h = key[3]
+    h = raw.shr(key[2], 32)
     if h == 0: h = rt_text_hash(key) end
     p = m[3]
     stop = p + 16 * raw.band(m[2], GONE)
@@ -91,7 +89,7 @@ when rt_map_scan(m, key):
         k = p[0]
         if k == key: return p end
         if k != 0:
-            c = k[3]
+            c = raw.shr(k[2], 32)
             if c == 0: c = rt_text_hash(k) end
             if c == h:
                 if rt_text_eq(k, key): return p end
@@ -206,7 +204,7 @@ when rt_map_index(m, h, i):
     index = m[4]
     at = raw.band(h, mask)
     while index[at] != 0: at = raw.band(at + 1, mask) end
-    index[at] = raw.band(h, HASH_BITS) + i + 1
+    index[at] = raw.shl(h, 32) + i + 1
 end
 
 when rt_map_set(m, key, v):

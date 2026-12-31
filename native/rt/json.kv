@@ -22,8 +22,8 @@ when rt_json_parse(t, line):
     if t[1] > TEXT_MAX: rt_js_fail(raw.text("JSON input exceeds 16 MiB size limit")) end
     ROOTS[ROOT_JSON] = t
     if ROOTS[ROOT_KEYS] == 0: ROOTS[ROOT_KEYS] = rt_words(256) end
-    JS[0] = t[4]
-    JS[1] = t[4] + t[1]
+    JS[0] = t[3]
+    JS[1] = t[3] + t[1]
     JS[2] = 0
     v = rt_js_value()
     if rt_js_skip() != -1: rt_js_fail(raw.text("Unexpected trailing data in JSON")) end
@@ -71,7 +71,7 @@ when rt_js_piece(p, n):
         if raw.load8(p, 0) < 128: return rt_char(raw.load8(p, 0)) end
     end
     r = rt_text_new(n)
-    raw.copy(r + 48, p, n)
+    raw.copy(r + TEXT_HEAD, p, n)
     return r
 end
 
@@ -83,7 +83,7 @@ end
 when rt_js_word(t, v):
     p = JS[0]
     if p + t[1] <= JS[1]:
-        if rt_same_bytes(p, t[4], t[1]):
+        if rt_same_bytes(p, t[3], t[1]):
             JS[0] = p + t[1]
             return v
         end
@@ -335,7 +335,7 @@ when rt_js_key(p, n):
     t = raw.loadx(ROOTS[ROOT_KEYS], at)
     if t != T_NONE:
         if t[1] == n:
-            if rt_same_bytes(p, t[4], n): return t end
+            if rt_same_bytes(p, t[3], n): return t end
         end
     end
     t = rt_js_piece(p, n)
@@ -485,7 +485,7 @@ when rt_js_put_map(v):
 end
 
 when rt_js_put_text(t):
-    p = t[4]
+    p = t[3]
     n = t[1]
     stop = p + n
     if rt_js_scan(p, stop) == stop:

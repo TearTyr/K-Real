@@ -299,10 +299,10 @@ end
 
 when rt_unpack_stop(t):
     if raw.arch() == 0:
-        raw.syscall(1, 2, t[4], t[1])
+        raw.syscall(1, 2, t[3], t[1])
         raw.syscall(231, 1)
     end
-    raw.syscall(64, 2, t[4], t[1])
+    raw.syscall(64, 2, t[3], t[1])
     raw.syscall(94, 1)
 end
 

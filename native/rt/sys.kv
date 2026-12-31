@@ -130,7 +130,7 @@ when rt_kit_env(key, line):
     while at[0] != 0:
         p = at[0]
         i = 0
-        while i < n and raw.loadx8(p, i) == raw.loadx8(key[4], i) and raw.loadx8(p, i) != 0: i += 1 end
+        while i < n and raw.loadx8(p, i) == raw.loadx8(key[3], i) and raw.loadx8(p, i) != 0: i += 1 end
         if i == n:
             if raw.loadx8(p, n) == 61:
                 p += n + 1
@@ -147,7 +147,7 @@ end
 
 when rt_bytes_text(p, n):
     r = rt_text_new(n)
-    raw.copy(r + 48, p, n)
+    raw.copy(r + TEXT_HEAD, p, n)
     return r
 end
 
@@ -234,7 +234,7 @@ when rt_os_error(before, path, n):
         rt_sb_text(raw.text("file name contained an unexpected NUL byte"))
         return rt_sb_end()
     end
-    p = raw.text("Operation not permitted|No such file or directory|No such process|Interrupted system call|Input/output error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Resource temporarily unavailable|Cannot allocate memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Invalid cross-device link|No such device|Not a directory|Is a directory|Invalid argument|Too many open files in system|Too many open files|Inappropriate ioctl for device|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Numerical argument out of domain|Numerical result out of range|Resource deadlock avoided|File name too long|No locks available|Function not implemented|Directory not empty|Too many levels of symbolic links|")[4]
+    p = raw.text("Operation not permitted|No such file or directory|No such process|Interrupted system call|Input/output error|No such device or address|Argument list too long|Exec format error|Bad file descriptor|No child processes|Resource temporarily unavailable|Cannot allocate memory|Permission denied|Bad address|Block device required|Device or resource busy|File exists|Invalid cross-device link|No such device|Not a directory|Is a directory|Invalid argument|Too many open files in system|Too many open files|Inappropriate ioctl for device|Text file busy|File too large|No space left on device|Illegal seek|Read-only file system|Too many links|Broken pipe|Numerical argument out of domain|Numerical result out of range|Resource deadlock avoided|File name too long|No locks available|Function not implemented|Directory not empty|Too many levels of symbolic links|")[3]
     if n <= 40:
         i = n
         while i > 1:
@@ -274,11 +274,11 @@ when rt_path_set(t):
     n = t[1]
     i = 0
     while i < n:
-        if raw.loadx8(t[4], i) == 0: return -1000 end
+        if raw.loadx8(t[3], i) == 0: return -1000 end
         i += 1
     end
     if n > 4300: return -36 end
-    raw.copy(PATH, t[4], n)
+    raw.copy(PATH, t[3], n)
     raw.storex8(PATH, n, 0)
     return 0
 end
@@ -384,10 +384,10 @@ end
 
 when rt_text_lines(all):
     r = rt_list_new(PTR, 8)
-    p = all[4]
+    p = all[3]
     stop = p + all[1]
     while p < stop:
-        q = rt_find(p, stop, raw.text("\n")[4], 1)
+        q = rt_find(p, stop, raw.text("\n")[3], 1)
         next = q + 1
         if q == 0:
             q = stop
@@ -395,7 +395,7 @@ when rt_text_lines(all):
         elseif q > p:
             if raw.load8(q - 1, 0) == 13: q -= 1 end
         end
-        rt_list_push(r, rt_text_piece(all, p - all[4], q - all[4]))
+        rt_list_push(r, rt_text_piece(all, p - all[3], q - all[3]))
         p = next
     end
     return r
@@ -431,7 +431,7 @@ end
 
 when rt_fs_write(t, data, line):
     n = rt_path(raw.text("fs.write"), t, line)
-    rt_write_path(n, t, data[4], data[1], line)
+    rt_write_path(n, t, data[3], data[1], line)
     raw.keep(data)
 end
 
@@ -483,7 +483,7 @@ when rt_fs_append(t, data, line):
         e = rt_text_replace(e, raw.text("': "), raw.text("' for append: "), line)
         rt_raise(e, line)
     end
-    r = rt_write_rest(n, data[4], data[1])
+    r = rt_write_rest(n, data[3], data[1])
     raw.keep(data)
     rt_close(n)
     if r < 0: rt_raise(rt_os_error(raw.text("Cannot append to"), t, r), line) end
