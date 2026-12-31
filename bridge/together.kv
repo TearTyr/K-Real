@@ -1,0 +1,156 @@
+# NOT FINISHED, not used and not tested yet: the parser does not know `at the same time`
+# (docs/PLAN.md, Bridge, says what is missing).
+#
+# What `at the same time` will become (compiler/parser.kv). Work in Kravo runs in copies of
+# this program, one for each core, so nothing that one piece of work changes can get in
+# the way of another: only results come back. Work for a file of another language runs in
+# the program of that file.
+use json
+use kit
+use sys
+
+# Does all jobs and gives their results, in order. A job is a function without
+# parameters, or a question that a program of another language already works on
+# (Ticket in bridge/bridge.kv).
+when all(jobs):
+    n = len(jobs)
+    most = kit.cores()
+    share = 1
+    if n < most: share = most / n end
+    ids = []
+    done = []
+    for each j in jobs:
+        ids.add(0)
+        done.add(type_of(j) != "function")
+    end
+    results = []
+    error = none
+    working = []        # places of jobs whose copies are not known to have ended
+    next = 0
+    while len(results) < n:
+        while next < n and len(working) < most:
+            if not done[next]:
+                id = kit.copy(whole(share))
+                if id == 0: alone(jobs[next]) end
+                ids[next] = id
+                working.add(next)
+            end
+            next += 1
+        end
+        if len(working) > 0:
+            k = kit.wait(working.map(when(p): return ids[p] end))
+            done[working.remove(k)] = true
+        end
+        # Answers are taken in order, so what the copies printed comes in order too.
+        while len(results) < next and len(results) < n:
+            i = len(results)
+            if not done[i]: break end
+            if ids[i] == 0:
+                try: results.add(jobs[i].wait())
+                catch e:
+                    results.add(none)
+                    if error is none: error = [e, 0] end
+                end
+            else:
+                r = json.parse(kit.answer(ids[i], error is none))
+                results.add(r[0])
+                if r[1] != 0 and error is none: error = r end
+            end
+        end
+    end
+    if error is not none: stop(error) end
+    return results
+end
+
+when whole(x): return num("{x}".split(".")[0]) end
+
+# In a copy: does one job, gives [result, 0] or [what went wrong, line], and ends.
+when alone(job):
+    out = ""
+    try: out = kit.line([job(), 0])
+    catch e: out = kit.line(pieces(e)) end
+    kit.give(out)
+end
+
+# "[line:12] no luck" in its parts.
+when pieces(e):
+    if not e.starts_with("[line:"): return [e, 8388607] end
+    head = e.split("] ")[0]
+    return [e.slice(len(head) + 2), num(head.slice(6))]
+end
+
+when stop(error):
+    if error[1] == 0: error = pieces(error[0]) end
+    kit.fail(error[0], error[1])
+end
+
+# `list.map(f) at the same time`. Each copy takes the next item until none is left.
+when map(list, f):
+    n = len(list)
+    if n == 0: return [] end
+    copies = kit.cores()
+    if n < copies: copies = n end
+    # A queue holds 4096 numbers; each stands for that many items.
+    size = 1 + whole((n - 1) / 4096)
+    queue = kit.queue(1 + whole((n - 1) / size))
+    ids = []
+    while len(ids) < copies:
+        id = kit.copy(1)
+        if id == 0: some(list, f, queue, size) end
+        ids.add(id)
+    end
+    kit.queue_end(queue)
+    results = []
+    printed = []
+    for each x in list:
+        results.add(none)
+        printed.add("")
+    end
+    first = n           # the first item that failed
+    error = none
+    for each id in ids:
+        r = json.parse(kit.answer(id, false))
+        for each part in r.done:
+            at = part[0]
+            for each x in part[1]:
+                results[at] = x
+                at += 1
+            end
+        end
+        for each part in r.printed: printed[part[0]] = part[1] end
+        if r.failed < first:
+            first = r.failed
+            error = r.error
+        end
+    end
+    for each t in printed:
+        if t != "": sys.write(t) end
+    end
+    if error is not none: stop(error) end
+    return results
+end
+
+# In a copy: works on items until none is left, gives the results, and ends.
+when some(list, f, queue, size):
+    out = {done: [], printed: [], failed: len(list), error: none}
+    k = kit.next(queue)
+    while k >= 0 and out.error is none:
+        at = k * size
+        values = []
+        i = at
+        while i < at + size and i < len(list):
+            try: values.add(f(list[i]))
+            catch e:
+                out.failed = i
+                out.error = pieces(e)
+                break
+            end
+            i += 1
+        end
+        out.done.add([at, values])
+        shown = kit.printed()
+        if shown != "": out.printed.add([at, shown]) end
+        k = kit.next(queue)
+    end
+    kit.give(kit.line(out))
+end

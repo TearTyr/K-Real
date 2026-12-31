@@ -5,7 +5,11 @@ const ERR = raw.state("error", 16)          # text and line of the error on its 
 const SKIP = raw.state("skip frame", 8)     # 1: the innermost function is not in the trace
 const CALLBACKS = raw.state("callbacks", 328)  # how many are active, then where each keeps its return address
 
+const HIDDEN_LINE = 8388607
+
+# The hidden line stands for the innermost one that is not in a part the compiler added.
 when rt_raise(t, line):
+    if line == HIDDEN_LINE: line = rt_line(raw.retslot()) end
     rec = HANDLER[0]
     if rec == 0: rt_die(t, line) end
     HANDLER[0] = rec[0]
@@ -84,7 +88,11 @@ when rt_line(a):
     while true:
         e = rt_frame(a[0])
         if e == 0: return 0 end
-        if rt_label(e) != 0: return raw.shr(e, 40) end
+        x = e
+        while x != 0:
+            if rt_label(x) != 0: return raw.shr(x, 40) end
+            x = rt_outer(x)
+        end
         a += 8 + raw.band(e, 1048575)
     end
 end

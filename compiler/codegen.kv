@@ -25,6 +25,7 @@
 #   - compile_module_into (with full rollback on compile error)
 
 use bit
+use "./foreign.kv"
 use "./gec.kv"
 
 const MAX_REGS = 250
@@ -187,7 +188,8 @@ when new_program():
         funcs: [],
         tests: [],
         entry_func: 0,
-        modules: []
+        modules: [],
+        quiet: {}           # functions that call traces leave out, by number
     }
     i = 0
     n = len(BUILTIN_NAMES)
@@ -293,6 +295,8 @@ when use_binding_name(stmt):
     stem = fname
     if fname.ends_with(".kv") or fname.ends_with(".kr"):
         stem = fname.slice(0, len(fname) - 3)
+    elseif foreign.is_foreign(fname):
+        stem = fname.slice(0, len(fname) - len(foreign.ending(fname)) - 1)
     end
     valid = len(stem) > 0 and is_ascii_ident_start(stem[0])
     i = 1

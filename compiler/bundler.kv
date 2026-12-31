@@ -6,8 +6,10 @@ use "./lexer.kv"
 use "./parser.kv"
 use "./codegen.kv"
 use "./gec.kv"
+use "./foreign.kv"
 
 const MAX_MODULES = 256
+const HIDDEN_LINE = 8388607
 
 when split_path_segments(path):
     segs = []
@@ -85,7 +87,7 @@ when resolve_module_path(from_path, spec):
         end
     end
     norm = normalize_path(combined)
-    if not has_source_ending(norm):
+    if not has_source_ending(norm) and not foreign.is_foreign(norm):
         norm = norm + ".kv"
     end
     return norm
@@ -181,10 +183,22 @@ model Bundler:
         return none
     end
 
+    # What the compiler adds is not the user's: an error in it belongs to the line that
+    # called it, which this number stands for (native/rt/err.kv).
+    when hide(prog, start_fn, end_fn):
+        fi = start_fn
+        while fi < end_fn:
+            prog.quiet["{fi}"] = true
+            for each s in prog.funcs[fi].spans: s.line = HIDDEN_LINE end
+            fi += 1
+        end
+    end
+
     # Without an ending the name means x.kv, or x.kr when only that exists.
     when find_module(from_path, spec):
+        if foreign.is_library(spec): return spec end
         canonical = resolve_module_path(from_path, spec)
-        if has_source_ending(spec):
+        if has_source_ending(spec) or foreign.is_foreign(spec):
             return canonical
         end
         if index_of_str(self.open, canonical) >= 0 or index_of_str(self.done, canonical) >= 0:
@@ -238,6 +252,7 @@ model Bundler:
         if link_err is not none:
             return {index: 0, error: link_err}
         end
+        if foreign.is_library(canonical) or foreign.is_foreign(canonical): self.hide(prog, start_fn, end_fn) end
         return {index: index, error: none}
     end
 end

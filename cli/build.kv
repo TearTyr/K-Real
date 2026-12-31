@@ -2,6 +2,7 @@
 use sys
 use sys.fs
 use json
+use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
 use "../native/compile.kv"
 use "../native/rtfiles.kv"
@@ -134,12 +135,23 @@ when make(source, input, target, flags, cache):
         if r.error is not none: return {bytes: none, error: r.error} end
         bytes = r.bytes
     else:
-        try: bytes = compile.executable(source, path, {arch: target, flags: flags, read: read})
+        host = rtfiles.HOST
+        if host == "": host = target end
+        others = workers.Builder(target, host, when(name): return compile.other_file("adapters/{name}") end)
+        tools = {
+            full_path: when(p): return fs.full_path(p) end,
+            build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
+        }
+        try: bytes = compile.executable(source, path, {arch: target, flags: flags, read: read, tools: tools})
         catch e:
             why = compile.plain(e)
             if not why.starts_with(compile.REFUSED): raise why end
             return {bytes: none, error: with_kind(why.slice(len(compile.REFUSED)))}
         end
+        r = workers.finish(others)
+        if r.error is not none: return {bytes: none, error: with_kind(r.error)} end
+        bytes = workers.attach(bytes, r.parts)
+        for each p in others.files: used[p] = none end
     end
     if cache is not none: keep(cache, key, bytes, used) end
     return {bytes: bytes, error: none}
@@ -183,7 +195,11 @@ when keep(folder, key, bytes, used):
     lines = [sha256.hex(bytes)]
     paths = used.keys()
     paths.sort()
-    for each p in paths: lines.add("{sha256.hex(used[p].bytes())}\t{p}") end
+    for each p in paths:
+        # A file that only a compiler of another language read has no text here.
+        if used[p] is none: used[p] = fs.read(p) end
+        lines.add("{sha256.hex(used[p].bytes())}\t{p}")
+    end
     # A cache that cannot be written is no reason to fail.
     try:
         fs.mkdir(folder)

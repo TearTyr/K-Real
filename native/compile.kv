@@ -1,6 +1,8 @@
 # From source to an executable: what `kravo build` and native/build.kv share.
 use sys.fs
+use "../bridge/make.kv" as bridge
 use "../compiler/bundler.kv"
+use "../compiler/foreign.kv"
 use "./elf.kv"
 use "./infer.kv"
 use "./ir.kv"
@@ -31,6 +33,34 @@ when runtime_files():
     catch e: raise "{REFUSED}cannot find the runtime; run this from the folder that holds native/rt" end
 end
 
+# What programs with files of other languages carry, from the folder bridge/.
+OTHER_FILES = ["bridge.kv", "adapters/python.py", "adapters/javascript.js", "adapters/lua.lua", "adapters/ruby.rb",
+    "adapters/php.php", "adapters/perl.pl", "adapters/shell.sh", "adapters/c.c", "adapters/c.h", "adapters/cpp.cpp",
+    "adapters/rust.rs", "adapters/go.go", "adapters/zig.zig", "adapters/java.java", "adapters/csharp.cs"]
+
+when other_file(name):
+    for each f in rtfiles.OTHERS:
+        if f[0] == name: return f[1] end
+    end
+    try: return fs.read("bridge/{name}")
+    catch e: raise "{REFUSED}cannot find bridge/{name}; run this from the folder that holds it" end
+end
+
+# Reads the files of a program. One in another language becomes a module that calls it.
+when program_reader(read, opts):
+    return when(p):
+        if foreign.is_library(p):
+            return {source: other_file("{p.split(":")[1]}.kv"), error: none}
+        end
+        r = read(p)
+        if r.error is not none or not foreign.is_foreign(p): return r end
+        tools = opts.get("tools")
+        if tools is none: return {source: none, error: "'{p}': only 'kravo build' can use files of other languages"} end
+        tools.adapter = when(name): return other_file("adapters/{name}") end
+        return bridge.module(p, r.source, tools)
+    end
+end
+
 # native/rtfiles.kv for a compiler that is a program of its own. The runtime is the
 # one beside the source that is compiled: this program's own may be an older one.
 when packed_files(path, arch, entry, read):
@@ -48,8 +78,14 @@ when packed_files(path, arch, entry, read):
         return "    [\"{f[0]}\", \"{body}\"]"
     end)
     all = items.join(",\n")
-    id = sha256.hex("{all}\n{sources(entry, read).join("\n")}".bytes())
-    return "const HOST = \"{arch}\"\nconst ID = \"{id}\"\nFILES = [\n{all}\n]\n"
+    base = folder.slice(0, len(folder) - len("native/rt"))
+    others = OTHER_FILES.map(when(name):
+        r = read("{base}bridge/{name}")
+        if r.error is not none: raise "{REFUSED}{r.error}" end
+        return "    [\"{name}\", {bridge.quoted(r.source)}]"
+    end).join(",\n")
+    id = sha256.hex("{all}\n{others}\n{sources(entry, read).join("\n")}".bytes())
+    return "const HOST = \"{arch}\"\nconst ID = \"{id}\"\nFILES = [\n{all}\n]\nOTHERS = [\n{others}\n]\n"
 end
 
 # The text of a program's files: its own, then every file it uses, each once.
@@ -82,9 +118,10 @@ end
 #   opts: arch, flags, and if wanted read, optimize, check
 when module_of(source, path, opts):
     read = opts.get("read", read_source)
+    read_program = program_reader(read, opts)
     r = bundler.compile_bundle(source, path, when(p):
         if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read), error: none} end
-        return read(p)
+        return read_program(p)
     end)
     if r.error is not none: raise "{REFUSED}{r.error}" end
     opts.source = source

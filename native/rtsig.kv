@@ -198,7 +198,28 @@ SIGS = {
     rt_time_ms: ["", "f"],
     rt_mono_ms: ["", "f"],
     rt_env: ["ii", "i"],            # (text, line) any
-    rt_sys_run: ["iii", "i"],      # (program, any arguments, line) map with int and text values
+    rt_sys_run: ["iii", "i"],       # (program, any arguments, line) map with int and text values
+    rt_sys_start: ["iii", "i"],     # the same, but it goes on running; its number
+    rt_sys_send: ["iii", "-"],      # (number, text, line)
+    rt_sys_receive: ["ii", "i"],    # (number, line) text or T_NONE
+    rt_sys_finish: ["ii", "i"],     # exit code
+    rt_sys_stop: ["ii", "-"],
+    rt_copy_start: ["ii", "i"],     # (cores, line) 0 in the copy, its number in the original
+    rt_copy_end: ["i", "-"],        # (text) in the copy: the answer
+    rt_copy_answer: ["iii", "i"],   # (number, print what it printed, line) that answer
+    rt_kit_printed: ["i", "i"],     # (line) in a copy: takes back what it printed
+    rt_kit_queue: ["ii", "i"],      # (n, line) a queue of 0 to n - 1
+    rt_kit_next: ["i", "i"],        # (queue) the next of them, or -1
+    rt_kit_queue_end: ["i", "-"],
+    rt_kit_alive: ["i", "i"],       # (number) 1 when that program is this one's
+    rt_kit_fail: ["ii", "-"],       # (text, line) raises
+    rt_cores: ["", "i"],
+    rt_kit_line: ["ii", "i"],       # (any, line) text
+    rt_kit_open: ["iii", "i"],      # (program, any arguments, line) its number, or an error below 0
+    rt_kit_open_part: ["iii", "i"], # (part, any arguments, line) the same
+    rt_kit_part_file: ["iii", "i"], # (part, ending, line) a path
+    rt_kit_wait: ["ii", "i"],       # (list, line) a place in it
+    rt_kit_may: ["i", "i"],         # (flag) 1 when the program has that permission
     rt_exit: ["ii", "-"],           # (int, line) sys.exit
     rt_input: ["ii", "i"],          # (any prompt or T_UNSET, line) any
     rt_read_line: ["i", "i"],       # (line) any
@@ -227,7 +248,7 @@ SIGS = {
 NO_RETURN = {
     rt_trap: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1,
     rt_err_expect: 1, rt_err_bin: 1, rt_err_cmp: 1, rt_err_call: 1, rt_err_method: 1,
-    rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1
+    rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1, rt_copy_end: 1, rt_kit_fail: 1
 }
 
 # Program info: a data item whose address `rt_start` gets. Word positions:

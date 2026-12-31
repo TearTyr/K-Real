@@ -20,7 +20,7 @@ echo "kn is the compiler of release $version"
 # This goes away with the next release.
 copy="$(mktemp -d)"
 trap 'rm -rf "$copy"' EXIT
-for f in compiler/*.kv native/*.kv native/rt/*.kv; do
+for f in compiler/*.kv native/*.kv native/rt/*.kv bridge/*.kv; do
   mkdir -p "$copy/$(dirname "$f")"
   sed '/^use /s/\.kv"/.kr"/' "$f" > "$copy/${f%.kv}.kr"
 done
@@ -30,5 +30,5 @@ mv "$copy/k1" k1
 
 ./k1 native/build.kv -o k2 --allow-fs
 echo "k2 is the compiler of this source"
-./k2 cli/kravo.kv -o kravo --allow-fs --allow-env
+./k2 cli/kravo.kv -o kravo --allow-fs --allow-env --allow-run
 echo "$(./kravo version) is ready: ./kravo"

@@ -342,7 +342,7 @@ when test_spoken():
     works("build speak", kravo(top, ["build", "tools/speak.kv", "-o", d + "/speak", "--allow-fs"]))
     words = ["--write"]
     files = []
-    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "cli", "tests"]:
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "tests"]:
         fs.mkdir("{d}/new/{at}")
         for each n in fs.list_dir("{top}/{at}"):
             if n.ends_with(".kv"):
@@ -366,6 +366,42 @@ when test_spoken():
             check("spoken {f}", good, new.error)
         end
     end
+end
+
+# --- files of other languages ---
+
+# The file, what must be installed, and how that language writes the names.
+FOREIGN = [["all.py", "python3", "plain"], ["all.mjs", "node", "plain"], ["all.lua", "lua", "plain"], ["all.rb", "ruby", "plain"], ["all.php", "php", "plain"], ["all.pl", "perl", "plain"], ["all.c", "gcc", "plain"], ["all.cpp", "g++", "plain"], ["all.rs", "rustc", "plain"], ["all.go", "go", "Big"], ["all.zig", "zig", "plain"], ["All.java", "javac", "small"], ["all.cs", "dotnet", "Big"]]
+
+when installed(program):
+    try: return sys.run("sh", ["-c", "command -v " + program]).code == 0 catch e: return false end
+end
+
+# double_all, or DoubleAll, or doubleAll
+when spelled(name, style):
+    if style == "plain": return name end
+    parts = name.split("_").map(when(w): return w[0].upper() + w.slice(1) end)
+    if style == "small": parts[0] = parts[0].lower() end
+    return parts.join("")
+end
+
+when test_bridge():
+    d = folder("bridge")
+    for each l in FOREIGN:
+        if not installed(l[1]):
+            print "not checked, {l[1]} is not installed: {l[0]}"
+            continue
+        end
+        it = when(name): return "it." + spelled(name, l[2]) end
+        code = ["use \"{top}/tests/bridge/{l[0]}\" as it", "print {it("add")}(2, 3)", "print {it("half")}(3)", "print {it("greet")}(\"Ann\")", "print {it("total")}([1, 2.5, 3])", "print {it("double_all")}([1, 2, 3])", "print it.call(\"{spelled("add", l[2])}\", [40, 2])", "try: it.call(\"nope\") catch e: print e.contains(\"{l[0]}: \") and e.contains(\"there is no function 'nope'\") end"]
+        fs.write(d + "/p.kv", code.join("\n") + "\n")
+        works("build with {l[0]}", kravo(d, ["build", "p.kv", "--allow-run"]))
+        r = run_in(d, "./p", [])
+        equal(l[0], [r.code, r.output], [0, "5\n1.5\nHello, Ann!\n6.5\n[2, 4, 6]\n42\ntrue\n"])
+    end
+    fs.write(d + "/p.kv", "use \"{top}/tests/bridge/all.py\" as it\nprint it.add(2, 3)\n")
+    works("build without permission", kravo(d, ["build", "p.kv"]))
+    fails("run without permission", run_in(d, "./p", []), "pass --allow-run")
 end
 
 # --- the documentation ---
@@ -441,7 +477,7 @@ when test_reference():
     end
     # The formatter, on every program here with its indentation taken away.
     files = []
-    for each at in ["apps", "apps/lib", "examples", "compiler", "native", "native/rt", "tools", "cli", "native/tests/programs"]:
+    for each at in ["apps", "apps/lib", "examples", "compiler", "native", "native/rt", "tools", "bridge", "cli", "native/tests/programs"]:
         for each n in fs.list_dir("{top}/{at}"):
             if n.ends_with(".kv"): files.add("{top}/{at}/{n}") end
         end
@@ -470,6 +506,7 @@ test_build()
 test_endings()
 test_library()
 test_spoken()
+test_bridge()
 test_docs()
 if kreal_path is not none: test_reference() end
 sys.run("rm", ["-r", base])

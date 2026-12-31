@@ -1,0 +1,211 @@
+# What a program carries with it when it uses files of other languages.
+#
+# Such a file runs in a program of its own, its worker: python3 for a .py file, the
+# compiled file itself for a .c file. The worker is started once and stays, so the file
+# keeps its state from call to call. One line of JSON goes each way:
+#
+#   to the worker     ["name", argument, ...]
+#   back              [value], or {"err": what went wrong, "at": "file:line"}
+#
+# The first line tells the worker what to load. It loads it with the first question, so
+# what the file prints comes at the same place in every run. Everything the file and
+# the program print goes to the same output, in the order it happens.
+#
+# Written by the compiler (bridge/make.kv), for each file:
+#   W = open(...), and per function: when f(a): return call(W, "f", [a], later_) end
+use sys
+use json
+use kit
+
+# Stands for an argument that is not given.
+OMIT = when(): return none end
+
+const MAY_RUN = 8           # as compile.ALLOW_RUN
+
+model Worker:
+    file                    # as the program names it
+    programs                # what may run it, best first: lists of words
+    rest                    # what comes after those words; [2, ".jar"] is attached file 2
+    first                   # the line that tells what to load
+    part = -1               # or: the attached program
+    id = 0                  # 0: not started
+    ticket = none           # the question that has no answer yet
+    queue = []              # questions that wait for that one
+end
+
+# A question that is answered later.
+model Ticket:
+    worker
+    line
+    done = false
+    value = none
+    error = none
+end
+
+# Starts the worker already, so that it is ready when the first call comes. What goes
+# wrong here is told then.
+when open(file, programs, rest, first, part):
+    w = Worker(file, programs, rest, first, part)
+    if kit.may(MAY_RUN): launch(w) end
+    return w
+end
+
+# 0, or the error of the system as a number below 0.
+when launch(w):
+    why = -2
+    i = 0
+    while i < len(w.rest):
+        if type_of(w.rest[i]) == "list": w.rest[i] = kit.part_file(w.rest[i][0], w.rest[i][1]) end
+        i += 1
+    end
+    if w.part >= 0:
+        why = kit.open_part(w.part, w.rest)
+    else:
+        for each words in w.programs:
+            r = kit.open(words[0], both(words.slice(1), w.rest))
+            if r > 0 or r != -2: why = r end
+            if r > 0: break end
+        end
+    end
+    if why < 0: return why end
+    w.id = why
+    if w.first != "": sys.send(w.id, w.first + "\n") end
+    return 0
+end
+
+when start(w):
+    if not kit.may(MAY_RUN):
+        raise "{w.file} runs in a program of its own: pass --allow-run to allow that"
+    end
+    why = launch(w)
+    if why == 0: return end
+    names = w.programs.map(when(words): return words[0] end)
+    if why == -2 and len(names) > 0:
+        raise "{w.file} needs {either(names)}, which is not installed here"
+    end
+    raise "Cannot start {w.file} (os error {0 - why})"
+end
+
+when both(a, b):
+    out = a.slice(0)
+    for each x in b: out.add(x) end
+    return out
+end
+
+when either(names):
+    if len(names) == 1: return names[0] end
+    return "{names.slice(0, -1).join(", ")} or {names[-1]}"
+end
+
+# --- calls ---
+
+# `keys` has the arguments that go by their name.
+when call(w, name, args, later_, keys = none):
+    t = Ticket(w, question(w, name, args, keys))
+    ask(t)
+    if later_: return t end
+    return answer(t)
+end
+
+when question(w, name, args, keys):
+    while len(args) > 0:
+        if args[-1] != OMIT: break end
+        args.pop()
+    end
+    if OMIT in args: raise "{w.file}: {name} needs its arguments in order, without a gap" end
+    if w.file.ends_with("sh"): return shell_line(w, name, args) end
+    if keys is not none:
+        given = {}
+        for each k in keys:
+            if keys[k] != OMIT: given[k] = keys[k] end
+        end
+        if len(given) > 0: args.add({__keys__: given}) end
+    end
+    try: return kit.line(both([name], args))
+    catch e: raise "{plain(e)}, so {name} of {w.file} cannot get it" end
+end
+
+# For a shell file: a line that the shell understands. A list becomes several arguments.
+when shell_line(w, name, args):
+    out = [name]
+    for each a in args:
+        items = [a]
+        if type_of(a) == "list": items = a end
+        for each x in items:
+            if x is none: x = "" end
+            if not type_of(x) in ["text", "int", "float", "bool"]:
+                raise "{w.file}: {name} can only get texts, numbers and lists of them, not {type_of(x)}"
+            end
+            x = text(x).replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
+            out.add("$'{x}'")
+        end
+    end
+    return out.join(" ")
+end
+
+# Sends the question, or lets it wait until the one before it has its answer: a worker
+# does one thing after the other.
+when ask(t):
+    w = t.worker
+    if w.ticket is not none:
+        w.queue.add(t)
+        return
+    end
+    if w.id == 0: start(w) end
+    w.ticket = t
+    # A worker that ended is noticed when the answer does not come.
+    try: sys.send(w.id, t.line + "\n") catch e: return end
+end
+
+# Waits for the answer to `t`, and those before it.
+when answer(t):
+    while not t.done: take(t.worker) end
+    if t.error is not none: raise t.error end
+    return t.value
+end
+
+# Takes the answer that the worker owes, and asks the next question.
+when take(w):
+    t = w.ticket
+    line = sys.receive(w.id)
+    t.done = true
+    w.ticket = none
+    if line is none:
+        code = sys.finish(w.id)
+        w.id = 0
+        t.error = "{w.file} {ending(code)}"
+    else:
+        r = json.parse(line)
+        if type_of(r) == "list":
+            t.value = r[0]
+        elseif r.get("at", "") != "":
+            t.error = "{r.at}: {r.err}"
+        else:
+            t.error = r.err
+        end
+        # It said why it cannot go on; the next question gets a new one.
+        if type_of(r) == "map":
+            if r.has("end"):
+                sys.finish(w.id)
+                w.id = 0
+            end
+        end
+    end
+    if len(w.queue) > 0: ask(w.queue.remove(0)) end
+end
+
+when ending(code):
+    if code == 139 or code == 135: return "crashed: it used memory that is not its own" end
+    if code == 134: return "crashed: it gave up (abort)" end
+    if code == 136: return "crashed: a calculation that cannot be done, such as 1 / 0" end
+    if code == 132: return "crashed: it reached code that must not be reached" end
+    if code == 137: return "was stopped from outside" end
+    if code == 159: return "tried something this program may not do" end
+    return "ended before it answered (exit code {code})"
+end
+
+# An error text without the "[line:N] " that `catch` puts in front.
+when plain(e):
+    if e.starts_with("[line:"): return e.slice(len(e.split("] ")[0]) + 2) end
+    return e
+end

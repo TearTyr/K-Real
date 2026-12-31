@@ -1,0 +1,1269 @@
+# Finds the functions in a file of another language, without running it.
+#
+#   functions(source, language) = {found: [...], left_out: {name: why}}
+#
+# `found` holds {name, line, params, rest, result, owner}:
+#   params    [{name, optional, key, type}]    key: can only be given by its name
+#   rest      true when it takes any number of further arguments
+#   result    the type it gives back, for languages that say it
+#   owner     what it belongs to ("Stats" for Stats.mean in Ruby), or ""
+#
+# Comments and the inside of texts are blanked out first (`code_only`). What is left
+# can be searched without the risk of finding a function in a text.
+
+model Function:
+    name
+    line
+    params
+    rest = false
+    result = ""
+    owner = ""
+end
+
+const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+const DIGITS = "0123456789"
+
+# How each language writes comments and texts.
+#   line      what starts a comment up to the end of the line
+#   block     start and end of a comment, in pairs
+#   quotes    signs that start and end a text on one line, with \ before a sign
+#   long      start and end of texts over several lines, longest first
+STYLES = {
+    "python": {line: ["#"], block: [], quotes: "\"'", long: ["\"\"\"", "\"\"\"", "'''", "'''"]},
+    "javascript": {line: ["//", "#!"], block: ["/*", "*/"], quotes: "\"'", long: ["`", "`"]},
+    "lua": {line: ["--", "#!"], block: ["--[[", "]]", "--[=[", "]=]", "--[==[", "]==]"], quotes: "\"'", long: ["[==[", "]==]", "[=[", "]=]", "[[", "]]"]},
+    "ruby": {line: ["#"], block: ["\n=begin", "\n=end"], quotes: "\"'`", long: []},
+    "php": {line: ["//", "#"], block: ["/*", "*/"], quotes: "\"'", long: []},
+    "perl": {line: ["#"], block: ["\n=", "\n=cut"], quotes: "\"'", long: []},
+    "shell": {line: ["#"], block: [], quotes: "\"'", long: []},
+    "c": {line: ["//"], block: ["/*", "*/"], quotes: "\"'", long: []},
+    "cpp": {line: ["//"], block: ["/*", "*/"], quotes: "\"'", long: ["R\"(", ")\""]},
+    "rust": {line: ["//"], block: ["/*", "*/"], quotes: "\"", long: ["r##\"", "\"##", "r#\"", "\"#", "r\"", "\""]},
+    "go": {line: ["//"], block: ["/*", "*/"], quotes: "\"'", long: ["`", "`"]},
+    "zig": {line: ["//", "\\\\"], block: [], quotes: "\"'", long: []},
+    "java": {line: ["//"], block: ["/*", "*/"], quotes: "\"'", long: ["\"\"\"", "\"\"\""]},
+    "csharp": {line: ["//"], block: ["/*", "*/"], quotes: "\"'", long: ["\"\"\"", "\"\"\"", "@\"", "\""]}
+}
+
+# The source with comments gone and texts empty. Lines stay where they are.
+when code_only(source, language):
+    style = STYLES[language]
+    starts = {}
+    for each group in [style.line, style.block, style.long]:
+        for each s in group: starts[s[0]] = true end
+    end
+    i = 0
+    while i < len(style.quotes):
+        starts[style.quotes[i]] = true
+        i += 1
+    end
+    if language == "javascript": starts["/"] = true end
+    if language == "rust": starts["'"] = true end
+    if language == "perl" or language == "ruby": starts["\n"] = true end
+    # A line end in front, so that what must start a line can be found by it.
+    src = "\n" + source.replace("\r\n", "\n")
+    out = []
+    n = len(src)
+    from = 0
+    i = 0
+    before = "\n"       # the last sign that is not a space
+    while i < n:
+        c = src[i]
+        if not starts.has(c):
+            if c != " ": before = c end
+            i += 1
+            continue
+        end
+        stop = 0
+        fill = ""
+        window = src.slice(i, i + 8)
+        # a comment over several lines
+        k = 0
+        while k < len(style.block) and stop == 0:
+            if window.starts_with(style.block[k]) and (language != "perl" or perl_doc(window)):
+                stop = after(src, style.block[k + 1], i + len(style.block[k]))
+            end
+            k += 2
+        end
+        if stop == 0:
+            for each mark in style.line:
+                if stop == 0 and window.starts_with(mark) and comment_here(language, mark, before, src, i):
+                    stop = line_stop(src, i)
+                end
+            end
+        end
+        k = 0
+        while k < len(style.long) and stop == 0:
+            if window.starts_with(style.long[k]) and (c != "r" or not is_name_sign(before)):
+                stop = after(src, style.long[k + 1], i + len(style.long[k]))
+                fill = "\"\""
+                if style.long[k] == "`" and language == "javascript": stop = template_stop(src, i + 1) end
+            end
+            k += 2
+        end
+        if stop == 0 and style.quotes.contains(c):
+            stop = quote_stop(src, i, c, language)
+            fill = "\"\""
+        end
+        if stop == 0 and language == "javascript" and c == "/" and "(,=:[!&|?\{};\n+-*%~^<>n".contains(before):
+            stop = pattern_stop(src, i)
+            fill = "\"\""
+        end
+        if stop == 0 and language == "rust" and c == "'":
+            # a character, not the name of a lifetime
+            if src.slice(i + 1, i + 2) == "\\" or src.slice(i + 2, i + 3) == "'":
+                stop = quote_stop(src, i, c, language)
+                fill = "\"\""
+            end
+        end
+        if stop == 0:
+            if c != " ": before = c end
+            i += 1
+            continue
+        end
+        out.add(src.slice(from, i))
+        out.add(fill)
+        cut = src.slice(i, stop)
+        lines = len(cut.split("\n")) - 1
+        repeat lines times: out.add("\n") end
+        if fill != "": before = "\"" end
+        i = stop
+        from = i
+    end
+    out.add(src.slice(from, n))
+    return out.join("").slice(1)
+end
+
+# `=word` at the start of a line starts documentation, `= 5` does not.
+when perl_doc(window): return len(window) > 2 and is_name_sign(window.slice(2, 3)) end
+
+when comment_here(language, mark, before, src, i):
+    if mark == "#!": return before == "\n" and i <= 1 end
+    if mark == "#" and (language == "shell" or language == "perl" or language == "ruby"):
+        if i == 0: return true end
+        # $#list and $\{x#y} are no comments
+        return " \n\t;(\{})&|".contains(src[i - 1])
+    end
+    if mark == "#" and language == "php": return src.slice(i + 1, i + 2) != "[" end
+    return true
+end
+
+# The place after the next `mark`, or the end.
+when after(src, mark, at):
+    parts = src.slice(at).split(mark)
+    if len(parts) == 1: return len(src) end
+    return at + len(parts[0]) + len(mark)
+end
+
+when line_stop(src, at):
+    n = len(src)
+    while at < n and src[at] != "\n": at += 1 end
+    return at
+end
+
+when quote_stop(src, at, quote, language):
+    n = len(src)
+    many = language in ["ruby", "php", "perl", "shell"]
+    raw = quote == "'" and language in ["shell"]
+    i = at + 1
+    while i < n:
+        c = src[i]
+        if c == "\\" and not raw:
+            i += 1
+        elseif c == quote:
+            return i + 1
+        elseif c == "\n" and not many:
+            return i
+        end
+        i += 1
+    end
+    return n
+end
+
+# After the ` that ends a JavaScript text, which may hold $\{code with other texts}.
+when template_stop(src, i):
+    n = len(src)
+    depth = 0
+    while i < n:
+        c = src[i]
+        if c == "\\":
+            i += 1
+        elseif c == "`":
+            if depth == 0: return i + 1 end
+            i = template_stop(src, i + 1) - 1
+        elseif depth > 0 and (c == "\"" or c == "'"):
+            i = quote_stop(src, i, c, "javascript") - 1
+        elseif c == "$" and src.slice(i + 1, i + 2) == "\{":
+            depth += 1
+            i += 1
+        elseif c == "\{" and depth > 0:
+            depth += 1
+        elseif c == "}" and depth > 0:
+            depth -= 1
+        end
+        i += 1
+    end
+    return n
+end
+
+# After a JavaScript /pattern/, or 0 when it is a division.
+when pattern_stop(src, at):
+    n = len(src)
+    i = at + 1
+    set = false
+    while i < n:
+        c = src[i]
+        if c == "\n": return 0 end
+        if c == "\\":
+            i += 1
+        elseif c == "[":
+            set = true
+        elseif c == "]":
+            set = false
+        elseif c == "/" and not set:
+            return i + 1
+        end
+        i += 1
+    end
+    return 0
+end
+
+# --- small tools ---
+
+when is_name_sign(c): return LETTERS.contains(c) or DIGITS.contains(c) end
+
+# The name that starts at i, or "".
+when name_at(code, i):
+    n = len(code)
+    from = i
+    while i < n and is_name_sign(code[i]): i += 1 end
+    if i == from or DIGITS.contains(code[from]): return "" end
+    return code.slice(from, i)
+end
+
+when skip_space(code, i):
+    n = len(code)
+    while i < n and " \t\n".contains(code[i]): i += 1 end
+    return i
+end
+
+# The place of the bracket that closes the one at i, or -1.
+when closing(code, i):
+    n = len(code)
+    depth = 0
+    while i < n:
+        c = code[i]
+        if c == "(" or c == "[" or c == "\{":
+            depth += 1
+        elseif c == ")" or c == "]" or c == "}":
+            depth -= 1
+            if depth == 0: return i end
+        end
+        i += 1
+    end
+    return -1
+end
+
+# Splits at `sign` where it is not inside brackets. With `angles`, <> are brackets too.
+when split_top(code, sign, angles):
+    out = []
+    n = len(code)
+    from = 0
+    depth = 0
+    i = 0
+    while i < n:
+        c = code[i]
+        if "([\{".contains(c) or angles and c == "<":
+            depth += 1
+        elseif ")]}".contains(c):
+            depth -= 1
+        elseif angles and c == ">":
+            # not the arrow in `(x) => y`
+            if i == 0 or not "=-".contains(code[i - 1]): depth -= 1 end
+        elseif c == sign and depth == 0:
+            out.add(code.slice(from, i).trim())
+            from = i + 1
+        end
+        i += 1
+    end
+    last = code.slice(from).trim()
+    if last != "" or len(out) > 0: out.add(last) end
+    if len(out) > 0:
+        if out[-1] == "": out.pop() end
+    end
+    return out
+end
+
+when words(text): return text.replace("\n", " ").replace("\t", " ").split(" ").filter(when(w): return w != "" end) end
+
+when param(name, optional = false, key = false, type = ""):
+    return {name: name, optional: optional, key: key, type: type}
+end
+
+# The names in a piece of code that ends with one: "const double *values" -> "values".
+when last_name(text):
+    i = len(text)
+    while i > 0 and is_name_sign(text[i - 1]): i -= 1 end
+    return text.slice(i)
+end
+
+# Each place where `word` stands in the code as a word of its own.
+when places(code, word, fields = false):
+    out = []
+    at = 0
+    parts = code.split(word)
+    i = 0
+    while i < len(parts) - 1:
+        at += len(parts[i])
+        good = at + len(word) < len(code)
+        if good: good = not is_name_sign(code[at + len(word)]) end
+        if good and at > 0:
+            good = not is_name_sign(code[at - 1]) and (fields or not ".$@".contains(code[at - 1]))
+        end
+        if good: out.add(at) end
+        at += len(word)
+        i += 1
+    end
+    return out
+end
+
+# Line numbers for places that only grow.
+model Lines:
+    code
+    at = 0
+    line = 1
+    when of(place):
+        self.line += len(self.code.slice(self.at, place).split("\n")) - 1
+        self.at = place
+        return self.line
+    end
+end
+
+# How many \{ are open at each of the places, which only grow.
+when depths(code, places_):
+    out = []
+    depth = 0
+    i = 0
+    for each p in places_:
+        while i < p:
+            c = code[i]
+            if c == "\{":
+                depth += 1
+            elseif c == "}":
+                depth -= 1
+            end
+            i += 1
+        end
+        out.add(depth)
+    end
+    return out
+end
+
+# True when nothing but spaces stands between the start of the line and i.
+when starts_line(code, i):
+    while i > 0:
+        c = code[i - 1]
+        if c == "\n": return true end
+        if c != " " and c != "\t": return false end
+        i -= 1
+    end
+    return true
+end
+
+# The code on the same line in front of i.
+when line_before(code, i):
+    from = i
+    while from > 0:
+        if code[from - 1] == "\n": break end
+        from -= 1
+    end
+    return code.slice(from, i)
+end
+
+# --- the languages ---
+
+when functions(source, language):
+    code = code_only(source, language)
+    out = {found: [], left_out: {}}
+    if language == "python":
+        python(code, out)
+    elseif language == "javascript":
+        javascript(code, out)
+    elseif language == "lua":
+        lua(code, out)
+    elseif language == "ruby":
+        ruby(code, out)
+    elseif language == "php":
+        php(code, out)
+    elseif language == "perl":
+        perl(code, out)
+    elseif language == "shell":
+        shell(code, out)
+    elseif language == "c" or language == "cpp":
+        c_like(code, out, language)
+    elseif language == "rust":
+        rust(code, out)
+    elseif language == "go":
+        go(code, out)
+    elseif language == "zig":
+        zig(code, out)
+    else:
+        java_like(code, out, language)
+    end
+    if language == "cpp": return out end
+    # A function that is written twice counts as its last version.
+    names = {}
+    for each f in out.found: names[f.name] = f end
+    out.found = names.values()
+    return out
+end
+
+when python(code, out):
+    lines = Lines(code)
+    for each at in places(code, "def"):
+        before = line_before(code, at)
+        if before != "" and before.trim() != "async" or before.starts_with(" "): continue end
+        i = skip_space(code, at + 3)
+        name = name_at(code, i)
+        open = code.slice(i + len(name))
+        if name == "" or name.starts_with("_"): continue end
+        i = skip_space(code, i + len(name))
+        if i >= len(code) or code[i] != "(": continue end
+        stop = closing(code, i)
+        if stop < 0: continue end
+        f = Function(name, lines.of(at), [])
+        only_names = false
+        for each p in split_top(code.slice(i + 1, stop), ",", false):
+            if p == "/": continue end
+            if p == "*":
+                only_names = true
+            elseif p.starts_with("**"):
+                continue
+            elseif p.starts_with("*"):
+                f.rest = true
+                only_names = true
+            else:
+                f.params.add(param(name_at(p, 0), len(split_top(p, "=", false)) > 1, only_names))
+            end
+        end
+        out.found.add(f)
+    end
+end
+
+when js_params(f, text):
+    for each p in split_top(text, ",", true):
+        if p.starts_with("..."):
+            f.rest = true
+            continue
+        end
+        for each w in ["public ", "private ", "readonly "]:
+            if p.starts_with(w): p = p.slice(len(w)) end
+        end
+        name = name_at(p, 0)
+        if name == "this" and p.slice(4).trim().starts_with(":"): continue end
+        optional = len(split_top(p, "=", true)) > 1 or p.slice(len(name)).trim().starts_with("?")
+        if name == "": name = "options" end
+        f.params.add(param(name, optional))
+    end
+end
+
+# A function that is written as a value at i: `function (a) \{`, `(a, b) => ...`, `a => ...`.
+when js_value(code, i, name, line):
+    i = skip_space(code, i)
+    if name_at(code, i) == "async": i = skip_space(code, i + 5) end
+    word = name_at(code, i)
+    f = Function(name, line, [])
+    if word == "function":
+        i = skip_space(code, i + 8)
+        if code.slice(i, i + 1) == "*": i = skip_space(code, i + 1) end
+        i = skip_space(code, i + len(name_at(code, i)))
+        if code.slice(i, i + 1) == "<": i = skip_angles(code, i) end
+        stop = closing(code, i)
+        if code.slice(i, i + 1) != "(" or stop < 0: return none end
+        js_params(f, code.slice(i + 1, stop))
+        return f
+    end
+    if word != "":
+        i = skip_space(code, i + len(word))
+        if code.slice(i, i + 2) != "=>": return none end
+        f.params.add(param(word))
+        return f
+    end
+    if code.slice(i, i + 1) == "<": i = skip_angles(code, i) end
+    if code.slice(i, i + 1) != "(": return none end
+    stop = closing(code, i)
+    if stop < 0: return none end
+    k = skip_space(code, stop + 1)
+    if code.slice(k, k + 1) == ":":
+        # the type of the result, up to the arrow
+        while k < len(code) and code.slice(k, k + 2) != "=>" and code[k] != ";": k += 1 end
+    end
+    if code.slice(k, k + 2) != "=>": return none end
+    js_params(f, code.slice(i + 1, stop))
+    return f
+end
+
+when skip_angles(code, i):
+    depth = 0
+    n = len(code)
+    while i < n:
+        if code[i] == "<": depth += 1 end
+        if code[i] == ">": depth -= 1 end
+        i += 1
+        if depth == 0: return skip_space(code, i) end
+    end
+    return n
+end
+
+when javascript(code, out):
+    all = {}            # every function at the top, by name
+    exported = {}       # name outside -> name inside
+    any_export = false
+    found = places(code, "function")
+    deep = depths(code, found)
+    lines = Lines(code)
+    k = 0
+    for each at in found:
+        k += 1
+        if deep[k - 1] != 0: continue end
+        i = skip_space(code, at + 8)
+        if code.slice(i, i + 1) == "*": i = skip_space(code, i + 1) end
+        name = name_at(code, i)
+        if name == "": continue end
+        f = js_value(code, at, name, lines.of(at))
+        if f is none: continue end
+        all[name] = f
+        before = words(line_before(code, at))
+        if "export" in before:
+            any_export = true
+            exported[name] = name
+            if "default" in before: exported["default"] = name end
+        end
+    end
+    lines = Lines(code)
+    for each word in ["const", "let", "var"]:
+        found = places(code, word)
+        deep = depths(code, found)
+        lines = Lines(code)
+        k = 0
+        for each at in found:
+            k += 1
+            if deep[k - 1] != 0: continue end
+            i = skip_space(code, at + len(word))
+            name = name_at(code, i)
+            if name == "": continue end
+            i = skip_space(code, i + len(name))
+            if code.slice(i, i + 1) == ":":
+                while i < len(code) and code[i] != "=" and code[i] != ";": i += 1 end
+                # `=>` in a type of a function
+                while code.slice(i, i + 2) == "=>":
+                    i += 2
+                    while i < len(code) and code[i] != "=" and code[i] != ";": i += 1 end
+                end
+            end
+            if code.slice(i, i + 1) != "=": continue end
+            f = js_value(code, i + 1, name, lines.of(at))
+            if f is none: continue end
+            all[name] = f
+            if "export" in words(line_before(code, at)):
+                any_export = true
+                exported[name] = name
+            end
+        end
+    end
+    found = places(code, "export")
+    for each at in found:
+        i = skip_space(code, at + 6)
+        if code.slice(i, i + 1) == "\{":
+            any_export = true
+            stop = closing(code, i)
+            if stop > 0:
+                for each p in split_top(code.slice(i + 1, stop), ",", false):
+                    w = words(p)
+                    if len(w) == 3 and w[1] == "as":
+                        exported[w[2]] = w[0]
+                    elseif len(w) == 1:
+                        exported[w[0]] = w[0]
+                    end
+                end
+            end
+        elseif name_at(code, i) == "default":
+            any_export = true
+            i = skip_space(code, i + 7)
+            name = name_at(code, i)
+            if name != "function" and name != "async" and name != "class":
+                if all.has(name): exported["default"] = name end
+            elseif js_value(code, i, "default", 1) is not none and not exported.has("default"):
+                all["default"] = js_value(code, i, "default", 1)
+                exported["default"] = "default"
+            end
+        else:
+            any_export = true
+        end
+    end
+    out.kind = "module"
+    if not any_export: common_js(code, all, exported, out) end
+    names = exported.keys()
+    if out.kind == "plain":
+        names = all.keys()
+        for each name in names: exported[name] = name end
+    end
+    for each name in names:
+        f = all.get(exported[name])
+        if f is none:
+            out.left_out[name] = "is not a function that can be found by reading"
+        elseif name == "default" or not name.starts_with("_"):
+            f = Function(f.name, f.line, f.params, f.rest)
+            f.name = name
+            # `use "./x.js" as x` and then x.x() or x.main(): a nameless one needs a name
+            if name == "default":
+                if exported[name] != "default": continue end
+                f.name = "main"
+            end
+            out.found.add(f)
+        end
+    end
+end
+
+# `module.exports = ...` and `exports.name = ...`; without them it is a plain script.
+when common_js(code, all, exported, out):
+    out.kind = "plain"
+    lines = Lines(code)
+    for each at in places(code, "exports", true):
+        i = at + 7
+        if code.slice(i, i + 1) == ".":
+            name = name_at(code, i + 1)
+            i = skip_space(code, i + 1 + len(name))
+            if name == "" or code.slice(i, i + 1) != "=" or code.slice(i, i + 2) == "==": continue end
+            out.kind = "common"
+            f = js_value(code, i + 1, name, lines.of(at))
+            if f is not none:
+                all["exports.{name}"] = f
+                exported[name] = "exports.{name}"
+            else:
+                exported[name] = name_at(code, skip_space(code, i + 1))
+            end
+            continue
+        end
+        i = skip_space(code, i)
+        if code.slice(i, i + 1) != "=" or code.slice(i, i + 2) == "==": continue end
+        out.kind = "common"
+        i = skip_space(code, i + 1)
+        if code.slice(i, i + 1) != "\{":
+            name = name_at(code, i)
+            if all.has(name): exported[name] = name end
+            continue
+        end
+        stop = closing(code, i)
+        if stop < 0: continue end
+        for each p in split_top(code.slice(i + 1, stop), ",", false):
+            if p.starts_with("async "): p = p.slice(6).trim() end
+            name = name_at(p, 0)
+            left = p.slice(len(name)).trim()
+            if name == "": continue end
+            if left == "":
+                exported[name] = name
+            elseif left.starts_with(":"):
+                f = js_value(left, 1, name, lines.line)
+                if f is not none:
+                    all["exports.{name}"] = f
+                    exported[name] = "exports.{name}"
+                else:
+                    exported[name] = left.slice(1).trim()
+                end
+            elseif left.starts_with("("):
+                f = Function(name, lines.line, [])
+                end_ = closing(left, 0)
+                if end_ > 0: js_params(f, left.slice(1, end_)) end
+                all["exports.{name}"] = f
+                exported[name] = "exports.{name}"
+            end
+        end
+    end
+end
+
+when lua(code, out):
+    lines = Lines(code)
+    # what the file gives back: `return M`, or a table with names
+    giving = ""
+    renamed = {}
+    ends = places(code, "return")
+    if len(ends) > 0:
+        i = skip_space(code, ends[-1] + 6)
+        giving = name_at(code, i)
+        if code.slice(i, i + 1) == "\{":
+            stop = closing(code, i)
+            if stop > 0:
+                for each p in split_top(code.slice(i + 1, stop).replace(";", ","), ",", false):
+                    pair = split_top(p, "=", false)
+                    if len(pair) == 2: renamed[pair[1]] = pair[0] end
+                end
+            end
+        end
+    end
+    inside = {}
+    for each at in places(code, "function"):
+        i = skip_space(code, at + 8)
+        name = name_at(code, i)
+        i += len(name)
+        owner = ""
+        if name != "" and code.slice(i, i + 1) == ".":
+            owner = name
+            name = name_at(code, i + 1)
+            i += 1 + len(name)
+        end
+        before = line_before(code, at)
+        if name == "" and before.contains("="):
+            # M.name = function(a)
+            left = split_top(before, "=", false)[0]
+            if left.starts_with("local "): left = left.slice(6).trim() end
+            name = last_name(left)
+            if left != name: owner = left.slice(0, len(left) - len(name) - 1) end
+        elseif not starts_line(code, at) and before.trim() != "local":
+            continue
+        end
+        i = skip_space(code, i)
+        if name == "" or code.slice(i, i + 1) != "(": continue end
+        stop = closing(code, i)
+        if stop < 0: continue end
+        f = Function(name, lines.of(at), [])
+        for each p in split_top(code.slice(i + 1, stop), ",", false):
+            if p == "...":
+                f.rest = true
+            else:
+                # Every argument may be left out in Lua: it is nil then.
+                f.params.add(param(p, true))
+            end
+        end
+        if renamed.has(name) and owner == "":
+            f.name = renamed[name]
+            out.found.add(f)
+        elseif owner != "":
+            if owner == giving or owner == "_G" or owner == "_ENV": out.found.add(f) end
+        elseif not before.contains("local") and line_before(code, at).trim() == "" and not line_before(code, at).starts_with(" "):
+            out.found.add(f)
+        elseif name == giving:
+            f.name = "main"
+            out.found.add(f)
+        end
+    end
+    out.found = out.found.filter(when(f): return not f.name.starts_with("_") end)
+end
+
+when ruby(code, out):
+    lines = Lines(code)
+    # The modules and classes around a line are told by their indentation.
+    around = []
+    number = 0
+    for each line in code.split("\n"):
+        number += 1
+        body = line.trim()
+        if body == "": continue end
+        level = len(line.split(body)[0])
+        while len(around) > 0:
+            if around[-1][0] < level: break end
+            if around[-1][0] == level and not (body.starts_with("end") or body.starts_with("def ") or body.starts_with("module ") or body.starts_with("class ")): break end
+            around.pop()
+        end
+        w = words(body)
+        if w[0] == "module" or w[0] == "class":
+            if len(w) > 1:
+                name = w[1]
+                self_ = name == "<<"
+                if self_: name = "" end
+                around.add([level, name, self_])
+            end
+            continue
+        end
+        if body == "module_function" or body == "extend self":
+            if len(around) > 0: around[-1][2] = true end
+            continue
+        end
+        if w[0] == "private" and len(w) == 1 and len(around) == 0: break end
+        if w[0] != "def": continue end
+        head = body.slice(4).trim()
+        of_self = head.starts_with("self.")
+        if of_self: head = head.slice(5) end
+        name = name_at(head, 0)
+        if name == "" or name.starts_with("_"): continue end
+        left = head.slice(len(name))
+        if left.starts_with("?") or left.starts_with("!") or left.starts_with("="): continue end
+        owner = around.map(when(a): return a[1] end).filter(when(a): return a != "" end).join("::")
+        if len(around) > 0:
+            if not of_self and not around[-1][2]: continue end
+        end
+        f = Function(name, number, [])
+        f.owner = owner
+        inside = left.trim()
+        if inside.starts_with("("):
+            stop = closing(inside, 0)
+            if stop < 0:
+                # over several lines
+                rest = code.split("\n").slice(number - 1).join("\n")
+                inside = rest.slice(len(rest.split("(")[0]))
+                stop = closing(inside, 0)
+                if stop < 0: continue end
+            end
+            inside = inside.slice(1, stop)
+        elseif inside.starts_with("="):
+            inside = ""
+        else:
+            inside = inside.split(";")[0]
+        end
+        for each p in split_top(inside, ",", false):
+            if p.starts_with("&") or p.starts_with("**"): continue end
+            if p.starts_with("*"):
+                f.rest = true
+                continue
+            end
+            name = name_at(p, 0)
+            left = p.slice(len(name)).trim()
+            if left.starts_with(":"):
+                f.params.add(param(name, left != ":", true))
+            else:
+                f.params.add(param(name, left.starts_with("=")))
+            end
+        end
+        out.found.add(f)
+    end
+end
+
+when php(code, out):
+    lines = Lines(code)
+    found = places(code, "function")
+    deep = depths(code, found)
+    k = 0
+    for each at in found:
+        k += 1
+        if deep[k - 1] != 0: continue end
+        i = skip_space(code, at + 8)
+        if code.slice(i, i + 1) == "&": i = skip_space(code, i + 1) end
+        name = name_at(code, i)
+        if name == "" or name.starts_with("_"): continue end
+        i = skip_space(code, i + len(name))
+        stop = closing(code, i)
+        if code.slice(i, i + 1) != "(" or stop < 0: continue end
+        f = Function(name, lines.of(at), [])
+        for each p in split_top(code.slice(i + 1, stop), ",", false):
+            parts = p.split("$")
+            if len(parts) < 2: continue end
+            if parts[0].contains("..."):
+                f.rest = true
+            else:
+                f.params.add(param(name_at(parts[1], 0), len(split_top(p, "=", false)) > 1))
+            end
+        end
+        out.found.add(f)
+    end
+end
+
+when perl(code, out):
+    lines = Lines(code)
+    found = places(code, "sub")
+    for each at in found:
+        if not starts_line(code, at): continue end
+        i = skip_space(code, at + 3)
+        name = name_at(code, i)
+        if name == "" or name.starts_with("_"): continue end
+        i = skip_space(code, i + len(name))
+        f = Function(name, lines.of(at), [])
+        if code.slice(i, i + 1) == "(":
+            stop = closing(code, i)
+            if stop < 0: continue end
+            sign = code.slice(i + 1, stop)
+            i = skip_space(code, stop + 1)
+            if sign.contains("$") and name_at(sign.split("$")[1], 0) != "" or sign.contains("@"):
+                perl_params(f, sign)
+                out.found.add(f)
+                continue
+            end
+        end
+        if code.slice(i, i + 1) != "\{": continue end
+        stop = closing(code, i)
+        body = code.slice(i + 1, stop)
+        seen = false
+        for each s in split_top(body, ";", false):
+            if s.starts_with("my") and s.ends_with("@_"):
+                left = split_top(s.slice(2).trim(), "=", false)[0]
+                if left.starts_with("("): left = left.slice(1, len(left) - 1) end
+                perl_params(f, left)
+                seen = true
+                break
+            elseif s.starts_with("my") and s.contains("=") and split_top(s, "=", false)[1].starts_with("shift"):
+                left = split_top(s.slice(2).trim(), "=", false)[0]
+                f.params.add(param(left.replace("$", "").trim(), true))
+                seen = true
+            else:
+                break
+            end
+        end
+        if not seen and (body.contains("@_") or body.contains("$_[") or body.contains("shift")): f.rest = true end
+        out.found.add(f)
+    end
+end
+
+when perl_params(f, text):
+    for each p in split_top(text, ",", false):
+        if p.starts_with("@") or p.starts_with("%"):
+            f.rest = true
+        elseif p.starts_with("$"):
+            f.params.add(param(name_at(p, 1), true))
+        end
+    end
+end
+
+when shell(code, out):
+    number = 0
+    for each line in code.split("\n"):
+        number += 1
+        w = line
+        named = w.starts_with("function ")
+        if named: w = w.slice(9).trim() end
+        name = name_at(w, 0)
+        if name == "" or name.starts_with("_"): continue end
+        left = w.slice(len(name)).trim()
+        if named or left.starts_with("()") or left.starts_with("( )"):
+            f = Function(name, number, [])
+            f.rest = true
+            out.found.add(f)
+        end
+    end
+end
+
+# Each \{ of a body with the code in front of it, back to the last ; or }: what C and
+# its relatives write before the body of a function. [head, line, namespace, place]
+when heads(code, out_of):
+    out = []
+    lines = Lines(code)
+    n = len(code)
+    from = 0
+    around = []
+    i = 0
+    while i < n:
+        c = code[i]
+        if c == "(" or c == "[":
+            stop = closing(code, i)
+            if stop < 0: break end
+            i = stop
+        elseif c == "\{":
+            head = code.slice(from, i)
+            space = around.filter(when(x): return x != "" end).join("::")
+            out.add([head.trim(), lines.of(from + len(head) - len(head_start(head))), space, i])
+            w = words(head)
+            if head_is_open(head, out_of) or "namespace" in w and out_of == "cpp" and w[-1] != "namespace":
+                if w[-1] == "\"\"" or w[-1] == "extern\"\"": around.add("") else: around.add(w[-1]) end
+                from = i + 1
+            else:
+                stop = closing(code, i)
+                if stop < 0: break end
+                i = stop
+                from = i + 1
+            end
+        elseif c == "}":
+            if len(around) > 0: around.pop() end
+            from = i + 1
+        elseif c == ";":
+            from = i + 1
+        elseif c == "#":
+            # a line for the preprocessor
+            while i < n and code[i] != "\n":
+                if code[i] == "\\": i += 1 end
+                i += 1
+            end
+            from = i + 1
+        end
+        i += 1
+    end
+    return out
+end
+
+when head_start(head):
+    i = skip_space(head, 0)
+    return head.slice(i)
+end
+
+# Whether functions inside these braces count as well.
+when head_is_open(head, out_of): return head.trim().replace("\"\"", "").trim() == "extern" end
+
+when c_like(code, out, language):
+    out.structs = []
+    typedefs(code, out)
+    for each h in heads(code, language):
+        head = h[0]
+        w = words(head)
+        if len(w) == 0: continue end
+        named = w[0] == "typedef" and len(w) > 1
+        if named: named = w[1] in ["struct", "enum", "union"] end
+        if named or w[0] in ["struct", "enum", "union"] and not head.contains("("):
+            stop = closing(code, h[3])
+            if stop < 0: continue end
+            kind = w[0]
+            if named: kind = w[1] end
+            name = ""
+            tag = ""
+            if head.replace("::", "").contains(":"): w = words(head.split(":")[0]) end
+            if not w[-1] in ["struct", "enum", "union", "class", "final"]: tag = w[-1] end
+            if named:
+                after_ = code.slice(stop + 1).split(";")[0].trim()
+                if is_plain_name(after_): name = after_ end
+            elseif language == "cpp":
+                name = tag
+            end
+            if name == "" and tag != "": name = "{kind} {tag}" end
+            if name == "": continue end
+            if kind == "enum":
+                out.numbers[name] = true
+            elseif kind == "struct" and not head.replace("::", "").contains(":"):
+                out.structs.add({name: name, tag: tag, owner: h[2], body: code.slice(h[3] + 1, stop)})
+            end
+            continue
+        end
+        i = len(head.split("(")[0])
+        stop = closing(head, i)
+        if i >= len(head) or stop < 0: continue end
+        before = head.slice(0, i).trim()
+        name = last_name(before)
+        result = before.slice(0, len(before) - len(name)).trim()
+        if name == "" or name == "main" or name.starts_with("_") or result == "": continue end
+        kinds = words(result)
+        if "static" in kinds or result.contains("template") or result.ends_with("::") or result.contains("="): continue end
+        kinds = kinds.filter(when(x): return not x in ["extern", "inline", "\"\"", "constexpr", "[[nodiscard]]"] end)
+        f = Function(name, h[1], [])
+        f.owner = h[2]
+        f.result = pointers(kinds.join(" ").replace("extern\"\"", "").trim(), out)
+        for each p in split_top(head.slice(i + 1, stop), ",", true):
+            if p == "void" or p == "": continue end
+            if p == "...":
+                f.rest = true
+                continue
+            end
+            c_param(f, split_top(p, "=", false)[0].trim(), len(split_top(p, "=", false)) > 1)
+            f.params[-1].type = pointers(f.params[-1].type, out)
+        end
+        out.found.add(f)
+    end
+end
+
+# `typedef unsigned char byte;` makes another name for a number, and
+# `typedef struct Table *Handle;` one for a pointer.
+when typedefs(code, out):
+    out.numbers = {}
+    out.pointers = {}
+    for each at in places(code, "typedef"):
+        text = code.slice(at + 7).split(";")[0]
+        if text.contains("(") or text.contains("\{") or text.contains("["): continue end
+        name = last_name(text.trim())
+        type = text.trim().slice(0, len(text.trim()) - len(name)).trim()
+        if type.ends_with("*"):
+            out.pointers[name] = type
+        else:
+            good = true
+            for each w in words(type):
+                if not w in ["char", "short", "int", "long", "unsigned", "signed", "float", "double", "bool", "size_t", "const"] and not w.ends_with("_t") and not out.numbers.has(w): good = false end
+            end
+            if good and type != "": out.numbers[name] = true end
+        end
+    end
+end
+
+when pointers(type, out):
+    for each w in words(type.replace("*", " ")):
+        if out.pointers.has(w): return type.replace(w, out.pointers[w]) end
+    end
+    return type
+end
+
+when is_plain_name(text): return text != "" and name_at(text, 0) == text end
+
+# "const double *values", "int n", "double grid[]", "int"
+when c_param(f, text, optional):
+    text = words(text).join(" ")
+    array = ""
+    if text.ends_with("]"):
+        at = len(text.split("[")[0])
+        array = "*"
+        text = text.slice(0, at).trim()
+    end
+    name = last_name(text)
+    type = text.slice(0, len(text) - len(name)).trim()
+    if type == "" or name in ["int", "long", "char", "double", "float", "short", "unsigned", "signed"]:
+        type = text
+        name = "value{len(f.params) + 1}"
+    end
+    f.params.add(param(name, optional, false, type.replace(" *", "*") + array))
+end
+
+when rust(code, out):
+    lines = Lines(code)
+    out.structs = []
+    for each kind in ["struct", "enum", "type"]:
+        at_ = places(code, kind)
+        deep = depths(code, at_)
+        k = 0
+        for each at in at_:
+            k += 1
+            if deep[k - 1] != 0: continue end
+            i = skip_space(code, at + len(kind))
+            name = name_at(code, i)
+            i = skip_space(code, i + len(name))
+            s = {name: name, kind: kind, open: line_before(code, at).trim().starts_with("pub"), generic: code.slice(i, i + 1) == "<", body: ""}
+            if code.slice(i, i + 1) == "\{":
+                s.body = code.slice(i + 1, closing(code, i)).trim()
+            elseif kind == "type" and code.slice(i, i + 1) == "=":
+                s.body = code.slice(i + 1).split(";")[0].trim()
+            end
+            if name != "": out.structs.add(s) end
+        end
+    end
+    found = places(code, "fn")
+    deep = depths(code, found)
+    k = 0
+    for each at in found:
+        k += 1
+        if deep[k - 1] != 0: continue end
+        before = words(line_before(code, at))
+        i = skip_space(code, at + 2)
+        name = name_at(code, i)
+        if not "pub" in before or name == "": continue end
+        i = skip_space(code, i + len(name))
+        if "async" in before:
+            out.left_out[name] = "is async, which needs a runtime of its own"
+            continue
+        end
+        if code.slice(i, i + 1) == "<":
+            j = skip_angles(code, i)
+            inside = code.slice(i + 1, j).trim()
+            if not inside.starts_with("'"):
+                out.left_out[name] = "is generic: give it one with fixed types"
+                continue
+            end
+            i = j
+        end
+        stop = closing(code, i)
+        if code.slice(i, i + 1) != "(" or stop < 0: continue end
+        f = Function(name, lines.of(at), [])
+        for each p in split_top(code.slice(i + 1, stop), ",", true):
+            pair = p.split(":")
+            type = pair.slice(1).join(":").trim()
+            who = pair[0].trim()
+            if who.starts_with("mut "): who = who.slice(4).trim() end
+            f.params.add(param(who, type.starts_with("Option<"), false, type))
+        end
+        end_ = skip_space(code, stop + 1)
+        if code.slice(end_, end_ + 2) == "->": f.result = code.slice(end_ + 2).split("\{")[0].split(" where ")[0].trim() end
+        out.found.add(f)
+    end
+end
+
+when go(code, out):
+    lines = Lines(code)
+    out.package = "main"
+    for each at in places(code, "package"):
+        if starts_line(code, at) and out.package == "main": out.package = name_at(code, skip_space(code, at + 7)) end
+    end
+    found = places(code, "func")
+    deep = depths(code, found)
+    k = 0
+    for each at in found:
+        k += 1
+        if deep[k - 1] != 0 or line_before(code, at) != "": continue end
+        i = skip_space(code, at + 4)
+        name = name_at(code, i)
+        if name == "" or name.slice(0, 1) != name.slice(0, 1).upper() or name.starts_with("_"): continue end
+        i = skip_space(code, i + len(name))
+        if code.slice(i, i + 1) == "[":
+            out.left_out[name] = "is generic: give it one with fixed types"
+            continue
+        end
+        stop = closing(code, i)
+        if code.slice(i, i + 1) != "(" or stop < 0: continue end
+        f = Function(name, lines.of(at), [])
+        n = 0
+        for each p in split_top(code.slice(i + 1, stop), ",", false):
+            n += 1
+            if p.contains("..."):
+                f.rest = true
+            else:
+                who = name_at(p, 0)
+                if who == "": who = "value{n}" end
+                f.params.add(param(who))
+            end
+        end
+        out.found.add(f)
+    end
+end
+
+when zig(code, out):
+    lines = Lines(code)
+    found = places(code, "fn")
+    deep = depths(code, found)
+    k = 0
+    for each at in found:
+        k += 1
+        if deep[k - 1] != 0 or not "pub" in words(line_before(code, at)): continue end
+        i = skip_space(code, at + 2)
+        name = name_at(code, i)
+        i = skip_space(code, i + len(name))
+        stop = closing(code, i)
+        if name == "" or name == "main" or code.slice(i, i + 1) != "(" or stop < 0: continue end
+        f = Function(name, lines.of(at), [])
+        bad = ""
+        for each p in split_top(code.slice(i + 1, stop), ",", false):
+            pair = p.split(":")
+            type = pair.slice(1).join(":").trim()
+            who = pair[0].trim()
+            if who.starts_with("comptime ") or type == "type" or type == "anytype": bad = "is generic: give it one with fixed types" end
+            # the adapter gives it an allocator
+            if type.ends_with("Allocator"): continue end
+            f.params.add(param(who, type.starts_with("?"), false, type))
+        end
+        if bad != "":
+            out.left_out[name] = bad
+        else:
+            out.found.add(f)
+        end
+    end
+end
+
+# Java and C#: every `public static` function of every class.
+when java_like(code, out, language):
+    lines = Lines(code)
+    for each at in places(code, "static"):
+        # what stands before it since the last ; \{ or }
+        from = at
+        while from > 0 and not ";\{}".contains(code[from - 1]): from -= 1 end
+        head = code.slice(from, at)
+        stop = at
+        while stop < len(code) and not "(;=\{}".contains(code[stop]): stop += 1 end
+        if stop >= len(code) or code[stop] != "(": continue end
+        before = code.slice(at + 6, stop).trim()
+        if not "public" in words(head) and not "public" in words(before): continue end
+        generic = before.ends_with(">")
+        name = last_name(before)
+        if generic: name = last_name(before.split("<")[-2].trim()) end
+        close = closing(code, stop)
+        if name == "" or close < 0: continue end
+        if language == "java" and name == "main" or name == "Main": continue end
+        if generic or before.starts_with("<"):
+            out.left_out[name] = "is generic: give it one with fixed types"
+            continue
+        end
+        f = Function(name, lines.of(at), [])
+        bad = ""
+        for each p in split_top(code.slice(stop + 1, close), ",", true):
+            w = words(split_top(p, "=", false)[0]).filter(when(x): return not x.starts_with("@") and x != "final" end)
+            if len(w) < 2: continue end
+            if w[0] == "ref" or w[0] == "out" or w[0] == "in": bad = "changes its arguments ({w[0]}), which does not reach Kravo" end
+            if w[0] == "params" or p.contains("..."):
+                f.rest = true
+            else:
+                f.params.add(param(w[-1], len(split_top(p, "=", false)) > 1, false, w.slice(0, -1).join(" ")))
+            end
+        end
+        if bad != "":
+            out.left_out[name] = bad
+        else:
+            out.found.add(f)
+        end
+    end
+end

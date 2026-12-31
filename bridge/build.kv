@@ -1,0 +1,376 @@
+# Makes the workers of files that must be compiled: writes the code around the file
+# (bridge/calls.kv), calls the compiler of its language, and keeps the result by the hash
+# of everything that went into it. Compilers run at the same time as each other and as the
+# rest of `kravo build`.
+use sys
+use sys.fs
+use bit
+use "../native/sha256.kv"
+use "./calls.kv"
+use "./make.kv" as bridge
+
+# Starts and ends the list of attached files, see native/rt/proc.kv.
+const PARTS_MARK = 6076010426186126923
+
+model Builder:
+    target                  # "x64" or "arm64"
+    host
+    adapter                 # name -> the text of an adapter
+    jobs = []
+    files = {}              # path -> hash, of what the files use themselves
+end
+
+# One call of a compiler.
+model Job:
+    file                    # as the program names it
+    tool                    # the compiler
+    results                 # paths of what it makes
+    kept                    # path of the list of used files
+    base                    # the folder it works in
+    id = 0                  # 0: nothing to do, the results are there
+    output = none
+end
+
+# `build` in bridge/make.kv.
+when worker(b, language, path, source, found):
+    p = none
+    full = fs.full_path(path)
+    try: p = plan(b, language, full, source, found)
+    catch e: return {error: "'{path}' {bridge_text(e)}"} end
+    file = path.split("/")[-1]
+    all = ["2", language, b.target, p.tool, p.script]
+    for each f in p.files: all.add(f[1]) end
+    all.add(source)
+    key = sha256.hex(all.join("\n--\n").bytes())
+    folder = store()
+    results = []
+    i = 0
+    while i < p.makes:
+        results.add("{folder}/{key}.{i}")
+        i += 1
+    end
+    j = Job(path, p.tool, results, "{folder}/{key}.uses", "{folder}/{key}.{num_text(sys.time_ms())}")
+    first = 0
+    for each other in b.jobs: first += len(other.results) end
+    b.jobs.add(j)
+    if not still_good(b, j):
+        make_folder(j.base)
+        for each f in p.files: fs.write("{j.base}/{f[0]}", f[1]) end
+        # Everything the compiler says goes to one output.
+        moves = []
+        i = 0
+        while i < p.makes:
+            moves.add("mv {shell(j.base)}/out.{i} {shell(results[i])}")
+            i += 1
+        end
+        j.id = sys.start("sh", ["-c", "exec 2>&1; cd {shell(j.base)} || exit 1\n{p.script}\n" + moves.join(" && ")])
+    end
+    out = {error: none, programs: "[]", rest: "[]", first: file, part: first}
+    if language == "java":
+        out.programs = "[[\"java\"]]"
+        out.rest = "[\"-XX:+UseSerialGC\", \"-cp\", [{first}, \".jar\"], \"KravoWorker\"]"
+        out.part = -1
+    elseif language == "csharp":
+        out.programs = "[[\"dotnet\"]]"
+        out.rest = "[\"exec\", \"--runtimeconfig\", [{first + 1}, \".json\"], [{first}, \".dll\"]]"
+        out.part = -1
+    end
+    return out
+end
+
+when num_text(ms): return "{ms}".split(".")[0] end
+
+when bridge_text(e):
+    if e.starts_with("[line:"): return e.slice(len(e.split("] ")[0]) + 2) end
+    return e
+end
+
+# Waits for the compilers. {error, parts}: the attached files, in order.
+when finish(b):
+    error = none
+    parts = []
+    for each j in b.jobs:
+        if j.id != 0:
+            lines = []
+            line = sys.receive(j.id)
+            while line is not none:
+                lines.add(line)
+                line = sys.receive(j.id)
+            end
+            code = sys.finish(j.id)
+            if code != 0:
+                if error is none: error = "{j.tool} cannot compile '{j.file}':\n{few(lines, j.base)}" end
+            else:
+                keep(b, j)
+            end
+            remove_folder(j.base)
+        end
+        if error is none:
+            for each r in j.results: parts.add(fs.read_bytes(r)) end
+        end
+    end
+    b.jobs = []
+    return {error: error, parts: parts}
+end
+
+# The first lines of what a compiler says, without the folder it worked in.
+when few(lines, base):
+    out = lines.slice(0, 40).map(when(l): return l.replace(base + "/", "") end)
+    if len(lines) > 40: out.add("... and {len(lines) - 40} more lines") end
+    return out.join("\n")
+end
+
+# Puts files behind an executable: the files, then for each where it starts and its size,
+# then how many there are and a mark.
+when attach(bytes, parts):
+    if len(parts) == 0: return bytes end
+    table = []
+    for each p in parts:
+        table.add(len(bytes))
+        table.add(len(p))
+        for each x in p: bytes.add(x) end
+    end
+    table.add(len(parts))
+    table.add(PARTS_MARK)
+    for each n in table:
+        i = 0
+        while i < 8:
+            bytes.add(bit.band(n, 255))
+            n = bit.shr(n, 8)
+            i += 1
+        end
+    end
+    return bytes
+end
+
+# --- what is kept ---
+
+# Where the results are: a folder of this user, shared by all projects.
+when store():
+    base = sys.env("KRAVO_CACHE")
+    if base is none:
+        base = sys.env("XDG_CACHE_HOME")
+        if base is none:
+            home = sys.env("HOME")
+            if home is none: home = "/tmp" end
+            base = "{home}/.cache"
+        end
+        base = "{base}/kravo"
+    end
+    make_folder("{base}/parts")
+    return "{base}/parts"
+end
+
+when make_folder(path):
+    at = ""
+    for each name in path.split("/"):
+        at = at + name + "/"
+        if name != "" and not fs.exists(at): fs.mkdir(at) end
+    end
+end
+
+when remove_folder(path):
+    for each name in fs.list_dir(path):
+        at = "{path}/{name}"
+        if fs.is_dir(at): remove_folder(at) else: fs.remove(at) end
+    end
+    fs.remove(path)
+end
+
+# KEY.uses has a line for each file that the compiler read besides those in the key: its
+# hash and its path.
+when still_good(b, j):
+    if not fs.exists(j.kept): return false end
+    for each r in j.results:
+        if not fs.exists(r): return false end
+    end
+    seen = {}
+    try:
+        for each line in fs.read_lines(j.kept):
+            if line == "": continue end
+            pair = line.split("\t")
+            if sha256.hex(fs.read_bytes(pair[1])) != pair[0]: return false end
+            seen[pair[1]] = pair[0]
+        end
+    catch e: return false end
+    for each p in seen: b.files[p] = seen[p] end
+    return true
+end
+
+# Compilers of C, C++ and Rust write a list "out: a.c b.h" with a \ at the end of a line
+# that goes on.
+when keep(b, j):
+    lines = []
+    path = "{j.base}/uses"
+    if fs.exists(path):
+        text = fs.read(path).replace("\\\n", " ").replace("\\ ", "\t")
+        seen = {}
+        for each line in text.split("\n"):
+            pair = line.split(": ")
+            if len(pair) < 2: continue end
+            for each p in pair[1].split(" "):
+                p = p.replace("\t", " ").trim()
+                if p == "" or seen.has(p) or not p.starts_with("/") or p.starts_with(j.base): continue end
+                seen[p] = true
+                hash = sha256.hex(fs.read_bytes(p))
+                lines.add("{hash}\t{p}")
+                b.files[p] = hash
+            end
+        end
+    end
+    fs.write(j.kept, lines.join("\n") + "\n")
+end
+
+# --- the compilers ---
+
+when shell(t): return "'" + t.replace("'", "'\\''") + "'" end
+
+# The first of these programs that is installed, with its path, or "".
+when installed(names):
+    dirs = sys.env("PATH")
+    if dirs is none: return "" end
+    for each name in names:
+        for each d in dirs.split(":"):
+            if d != "" and fs.exists("{d}/{name}"): return "{d}/{name}" end
+        end
+    end
+    return ""
+end
+
+# What a line `// kravo: -lsqlite3 -O3` adds to the call of the compiler.
+when extra(source):
+    out = []
+    for each line in source.split("\n"):
+        line = line.trim()
+        if line.starts_with("// kravo:"):
+            for each w in line.slice(9).split(" "):
+                if w != "": out.add(shell(w)) end
+            end
+        end
+    end
+    return out.join(" ")
+end
+
+when needs(b, what, names):
+    also = ""
+    if b.target != b.host: also = " that makes programs for {b.target}" end
+    raise "needs {what}{also} to build ({names}), and none is installed here"
+end
+
+# How to compile a file: {tool, files, script, makes}. The script runs in a new folder with
+# the files in it. It makes `out.0` and so on, and `uses` where the compiler can tell
+# which files it read.
+when plan(b, language, full, source, found):
+    adapter = b.adapter
+    flags = extra(source)
+    cross = b.target != b.host
+    machine = {"x64": "x86_64", "arm64": "aarch64"}[b.target]
+    if language == "c" or language == "cpp":
+        names = ["cc", "gcc", "clang"]
+        if language == "cpp": names = ["c++", "g++", "clang++"] end
+        if cross:
+            names = names.slice(1, 2).map(when(n): return "{machine}-linux-gnu-{n}" end)
+            names.add("{machine}-linux-musl-{names[0].split("-")[-1]}")
+        end
+        tool = installed(names)
+        call = shell(tool)
+        static_ = "-static"
+        if tool == "":
+            # Zig brings a C compiler for every machine.
+            tool = installed(["zig"])
+            word = "cc"
+            if language == "cpp": word = "c++" end
+            call = "{shell(tool)} {word} -target {machine}-linux-musl"
+        end
+        if tool == "": needs(b, {"c": "a C compiler", "cpp": "a C++ compiler"}[language], (names).join(", ") + " or zig") end
+        # A program for this machine that needs nothing else, where its C library allows
+        # that.
+        link = "\{ {call} -s -static -o out.0 PARTS {flags} -lm 2>/dev/null || {call} -s -o out.0 PARTS {flags} -lm; \}"
+        if language == "cpp":
+            files = [["unit.cpp", calls.cpp(found, full, adapter("cpp.cpp"))]]
+            script = "{call} -std=gnu++20 -O2 -w -MMD -MF uses -c unit.cpp -o unit.o {flags} || exit 1\n{link.replace("PARTS", "unit.o")} || exit 1"
+        else:
+            files = [["unit.c", calls.c(found, full, adapter("c.h"))], ["worker.c", adapter("c.c")]]
+            script = "{call} -O2 -w -c worker.c -o worker.o & p=$!\n{call} -O2 -w -MMD -MF uses -c unit.c -o unit.o {flags} || exit 1\nwait $p || exit 1\n{link.replace("PARTS", "unit.o worker.o")} || exit 1"
+        end
+        return {tool: tool.split("/")[-1], files: files, script: script, makes: 1}
+    end
+    if language == "rust":
+        tool = installed(["rustc"])
+        if tool == "": needs(b, "the Rust compiler", "rustc") end
+        call = "{shell(tool)} -O -C panic=unwind -C strip=symbols --crate-name worker"
+        if not flags.contains("--edition"): call += " --edition 2021" end
+        if cross: call += " --target {machine}-unknown-linux-musl -C linker=rust-lld" end
+        rest = "--emit=link=out.0,dep-info=uses main.rs {flags}"
+        script = "{call} {rest} -C target-feature=+crt-static > said 2>&1 || {call} {rest} || exit 1"
+        return {tool: "rustc", files: [["main.rs", calls.rust(found, full, adapter("rust.rs"))]], script: script, makes: 1}
+    end
+    if language == "go":
+        tool = installed(["go"])
+        if tool == "": needs(b, "Go", "go") end
+        arch = {"x64": "amd64", "arm64": "arm64"}[b.target]
+        # In one package with the worker; lines are told as those of the file itself.
+        own = []
+        for each line in source.split("\n"):
+            if line.starts_with("package "): line = "package main" end
+            own.add(line.replace("func main()", "func kvMainOfTheFile()"))
+        end
+        files = [["file.go", "//line {full}:1\n{own.join("\n")}"], ["worker.go", calls.go(found, adapter("go.go"))]]
+        script = "export CGO_ENABLED=0 GOOS=linux GOARCH={arch} GOFLAGS=-mod=mod GOWORK=off\n{shell(tool)} mod init kravoworker 2>/dev/null\n{shell(tool)} build -ldflags '-s -w' {flags} -o out.0 . || exit 1"
+        return {tool: "go", files: files, script: script, makes: 1}
+    end
+    if language == "zig":
+        tool = installed(["zig"])
+        if tool == "": needs(b, "Zig", "zig") end
+        script = "{shell(tool)} build-exe -OReleaseSafe -fstrip -target {machine}-linux-musl -femit-bin=out.0 {flags} --dep user -Mroot=main.zig -Muser={shell(full)} || exit 1"
+        # Zig has no list of the files it read, so they are found here.
+        files = [["main.zig", calls.zig(found, adapter("zig.zig"))]]
+        return {tool: "zig", files: files, script: "{script}\necho out: {zig_files(full, source).map(shell).join(" ")} > uses", makes: 1}
+    end
+    if language == "java":
+        tool = installed(["javac"])
+        jar = installed(["jar"])
+        if tool == "" or jar == "": needs(b, "a Java compiler", "javac and jar, from a JDK") end
+        script = "mkdir classes && {shell(tool)} -nowarn -d classes {flags} KravoWorker.java {shell(full)} || exit 1\n(cd classes && find . -name '*.class' | sort > ../names && mv ../names .) && {shell(jar)} --create --file out.0 -C classes . || exit 1"
+        return {tool: "javac", files: [["KravoWorker.java", adapter("java.java")]], script: script, makes: 1}
+    end
+    tool = installed(["dotnet"])
+    if tool == "": needs(b, "the .NET SDK", "dotnet") end
+    # The compiler itself: `dotnet build` would first ask the network for packages.
+    script = [
+        "home=$(dirname \"$(readlink -f {shell(tool)})\")",
+        "newest() \{ ls -d \"$@\" 2>/dev/null | sort -V | tail -n 1; \}",
+        "csc=$(newest \"$home\"/sdk/*/Roslyn/bincore/csc.dll)",
+        "[ -n \"$csc\" ] || \{ echo 'there is no C# compiler here: install the .NET SDK, not only its runtime'; exit 1; \}",
+        "refs=$(newest \"$home\"/packs/Microsoft.NETCore.App.Ref/*/ref/net*)",
+        "[ -n \"$refs\" ] || refs=$(newest \"$home\"/shared/Microsoft.NETCore.App/*)",
+        "major=$(echo \"$csc\" | sed 's|.*/sdk/||; s|\\..*||')",
+        "for f in \"$refs\"/*.dll; do echo \"-r:\\\"$f\\\"\"; done > refs",
+        "\"$home/dotnet\" \"$csc\" -noconfig -nologo -optimize+ -nullable:enable -langversion:latest -unsafe+ -debug:embedded -main:KravoWorker -out:kravoworker.dll {flags} @refs KravoWorker.cs {shell(full)} || exit 1",
+        "mv kravoworker.dll out.0",
+        "echo \"\{\\\"runtimeOptions\\\":\{\\\"rollForward\\\":\\\"LatestMajor\\\",\\\"framework\\\":\{\\\"name\\\":\\\"Microsoft.NETCore.App\\\",\\\"version\\\":\\\"$major.0.0\\\"\},\\\"configProperties\\\":\{\\\"System.Globalization.Invariant\\\":true\}\}\}\" > out.1"
+    ].join("\n")
+    return {tool: "csc", files: [["KravoWorker.cs", adapter("csharp.cs")]], script: script, makes: 2}
+end
+
+# The files that a Zig file imports, and those that they import.
+when zig_files(full, source):
+    out = []
+    seen = {}
+    todo = [[full, source]]
+    while len(todo) > 0:
+        one = todo.pop()
+        folder = one[0].split("/").slice(0, -1).join("/")
+        for each mark in ["@import(\"", "@embedFile(\""]:
+            for each part in one[1].split(mark).slice(1):
+                name = part.split("\"")[0]
+                p = "{folder}/{name}"
+                if mark == "@import(\"" and not name.ends_with(".zig") or seen.has(p) or not fs.exists(p): continue end
+                seen[p] = true
+                out.add(p)
+                if name.ends_with(".zig"): todo.add([p, fs.read(p)]) end
+            end
+        end
+    end
+    return out
+end

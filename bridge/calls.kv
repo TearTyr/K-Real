@@ -1,0 +1,672 @@
+# For files that must be compiled: which of their functions Kravo can call, and the code
+# in their own language that takes the arguments from Kravo and gives the result back.
+# The part that is the same for every file is in bridge/adapters/.
+use "./read.kv"
+
+# --- what Kravo can call ---
+
+# Moves functions that cannot be called from `found.found` to `found.left_out`, and marks
+# parameters that Kravo is not asked for: the length of a list, for one.
+when prepare(found, language):
+    if language == "rust": rust_types(found) end
+    seen = {}
+    twice = {}
+    for each f in found.found:
+        if seen.has(key(f)): twice[key(f)] = true end
+        seen[key(f)] = true
+    end
+    good = []
+    done = {}
+    for each f in found.found:
+        why = ""
+        if language == "c" or language == "cpp":
+            why = c_reason(f, found, language)
+            if why == "" and language == "cpp" and twice.has(key(f)):
+                why = "stands there more than once: give the one to call a name of its own"
+            end
+            if why == "": find_counts(f, found) end
+        elseif language == "rust":
+            why = rust_reason(f, found)
+        end
+        if done.has(key(f)) and why == "": continue end
+        if why != "":
+            if not done.has(key(f)): found.left_out[f.name] = why end
+        else:
+            done[key(f)] = true
+            good.add(f)
+        end
+    end
+    found.found = good
+end
+
+when key(f): return "{f.owner}.{f.name}" end
+
+# --- types of C and C++, as texts ---
+
+C_NUMBERS = ["char", "short", "int", "long", "unsigned", "signed", "float", "double", "bool", "_Bool", "size_t", "ssize_t",
+    "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "intptr_t",
+    "uintptr_t", "time_t", "off_t", "clock_t", "pid_t", "uint", "ulong", "ushort", "u_char", "wchar_t"]
+C_WHOLE = ["short", "int", "long", "unsigned", "size_t", "ssize_t", "ptrdiff_t", "int16_t", "int32_t", "int64_t",
+    "uint16_t", "uint32_t", "uint64_t", "uint", "ulong"]
+
+when star_text(n):
+    out = ""
+    repeat n times: out += "*" end
+    return out
+end
+
+# {base, stars, fixed}: "const char*const*" is char, 2, true.
+when c_type(text):
+    # A `const` in front of the last star or without any star is about what is pointed to.
+    stars = len(text.split("*")) - 1
+    first = text.split("*")[0]
+    ws = read.words(first).filter(when(w): return not w in ["volatile", "restrict", "register", "__restrict", "__restrict__"] end)
+    fixed = "const" in ws
+    if stars > 1: fixed = fixed or text.contains("*const") or text.contains("* const") end
+    return {base: ws.filter(when(w): return w != "const" end).join(" "), stars: stars, fixed: fixed}
+end
+
+when is_number(base, found):
+    ws = read.words(base.replace("std::", ""))
+    if len(ws) == 0: return false end
+    for each w in ws:
+        if not w in C_NUMBERS and not found.get("numbers", {}).has(w): return false end
+    end
+    return true
+end
+
+# The struct of the file with this name, or none.
+when struct_of(base, found):
+    for each s in found.get("structs", []):
+        if s.name == base or s.tag != "" and base == "struct {s.tag}": return s end
+    end
+    return none
+end
+
+when c_reason(f, found, language):
+    if f.rest: return "takes any number of arguments (...), which cannot be passed on" end
+    for each p in f.params:
+        if p.type.contains("(") or p.type.contains("function<"): return "takes a function, which cannot go from one program to another" end
+        if p.type.contains("&&"): return "takes a value over (&&): give it one that takes a copy" end
+        if p.type == "va_list": return "takes a va_list" end
+    end
+    return ""
+end
+
+# Whether a parameter tells how many items a list has.
+when is_count(p):
+    t = c_type(p.type)
+    if t.stars > 0: return false end
+    ws = read.words(t.base.replace("std::", ""))
+    if len(ws) == 0: return false end
+    for each w in ws:
+        if not w in C_WHOLE: return false end
+    end
+    n = p.name.lower()
+    if n in ["n", "len", "length", "count", "size", "num", "cnt", "sz", "nitems", "nelem", "nelems", "total", "argc", "n_items"]: return true end
+    for each tail in ["_n", "_len", "_length", "_count", "_size", "_num", "len", "count", "size", "length"]:
+        if n.ends_with(tail): return true end
+    end
+    if n.starts_with("n_") or n.starts_with("num_"): return true end
+    # nvalues, numItems
+    if len(p.name) > 1 and n.starts_with("num") and p.name.slice(3, 4) != p.name.slice(3, 4).lower(): return true end
+    return false
+end
+
+# Marks pairs such as (const double *values, int n): `values` gets `count` = the place of
+# n, which gets `count_of`. Several lists in front of one count all have that length.
+when find_counts(f, found):
+    ps = f.params
+    i = 0
+    while i < len(ps):
+        ps[i].place = i
+        ps[i].hidden = false
+        ps[i].count = -1
+        ps[i].list = is_list(ps[i], found)
+        i += 1
+    end
+    i = 0
+    while i < len(ps):
+        if is_count(ps[i]):
+            j = i - 1
+            while j >= 0:
+                if not ps[j].list or ps[j].count >= 0: break end
+                ps[j].count = i
+                ps[i].hidden = true
+                j -= 1
+            end
+            if not ps[i].hidden and i + 1 < len(ps):
+                # (int n, const double *values), unless the list has a count of its own
+                own = false
+                if i + 2 < len(ps): own = is_count(ps[i + 2]) end
+                if ps[i + 1].list and not own:
+                    ps[i + 1].count = i
+                    ps[i].hidden = true
+                end
+            end
+        end
+        i += 1
+    end
+end
+
+# A pointer to numbers, texts or structs of the file: Kravo gives a list for it.
+when is_list(p, found):
+    t = c_type(p.type)
+    if t.stars == 0 or t.stars > 2: return false end
+    if t.stars == 2: return t.base == "char" end
+    if t.base == "char" or t.base == "void": return true end
+    return is_number(t.base, found) or struct_of(t.base, found) is not none
+end
+
+# --- C ---
+
+# The fields of a struct: [{name, type, array}], or none when one of them is such that the
+# struct cannot be written as a map.
+when fields_of(body):
+    out = []
+    for each d in read.split_top(body, ";", false):
+        d = read.words(d).join(" ")
+        if d == "": continue end
+        if d.contains("(") or d.contains("\{") or d.replace("::", "").contains(":") or d.starts_with("union "): return none end
+        if d.starts_with("static "): continue end
+        base = ""
+        for each one in read.split_top(d, ",", true):
+            one = read.split_top(one, "=", false)[0].trim()
+            array = 0
+            while one.ends_with("]"):
+                array += 1
+                one = one.slice(0, len(one) - len(one.split("[")[-1]) - 1).trim()
+            end
+            if array > 1: return none end
+            name = read.last_name(one)
+            if name == "": return none end
+            left = one.slice(0, len(one) - len(name)).trim()
+            if base == "":
+                base = left
+                while base.ends_with("*"): base = base.slice(0, len(base) - 1).trim() end
+                if base == "": return none end
+            else:
+                left = "{base} {left}"
+            end
+            out.add({name: name, type: left.replace(" *", "*"), array: array})
+        end
+    end
+    if len(out) == 0: return none end
+    return out
+end
+
+when c_fields(found):
+    k = 0
+    for each s in found.structs:
+        s.fields = fields_of(s.body)
+        s.id = "s{k}"
+        k += 1
+    end
+end
+
+# The unit with the file in it. `path` is where the file is.
+when c(found, path, header):
+    c_fields(found)
+    flat = found.structs.filter(when(s): return s.fields is not none end)
+    out = ["#define main kv_main_of_the_file", "#include \"{path}\"", "#undef main", header]
+    for each what in ["load", "store", "items", "store_items"]:
+        entries = flat.map(when(s): return "{s.name}: kv_{what}_{s.id}, " end).join("")
+        out.add("#define KV_MORE_{what.upper()} {entries}")
+    end
+    for each s in flat: out.add("KV_TELL({s.id})") end
+    for each s in flat: c_struct(s, out) end
+    table = []
+    k = 0
+    for each f in found.found:
+        c_call(f, k, found, out)
+        n = len(f.params.filter(when(p): return not p.hidden end))
+        table.add("    \{\"{f.name}\", kv_call_{k}, {n}, {n}\},")
+        k += 1
+    end
+    out.add("static const kv_function kv_functions[] = \{\n{table.join("\n")}\n    \{0, 0, 0, 0\}\n\};")
+    out.add("int main(void) \{ return kv_serve(kv_functions); \}")
+    return out.join("\n") + "\n"
+end
+
+when c_struct(s, out):
+    load = []
+    store = []
+    first = true
+    for each f in s.fields:
+        t = c_type(f.type)
+        from = "kv_field(v, \"{f.name}\", name)"
+        mark = "\{"
+        if not first: mark = "," end
+        first = false
+        store.add("kv_puts(\"{mark}\\\"{f.name}\\\":\");")
+        if f.array > 0 and t.stars == 0 and t.base == "char":
+            load.add("kv_load_letters(x->{f.name}, sizeof x->{f.name}, {from}, \"{f.name}\");")
+            store.add("kv_store_letters(x->{f.name}, sizeof x->{f.name});")
+        elseif f.array > 0:
+            load.add("\{ kv_size n; void *p = KV_ITEMS(x->{f.name}, {from}, \"{f.name}\", &n); kv_load_array(x->{f.name}, p, n, sizeof x->{f.name} / sizeof *x->{f.name}, sizeof *x->{f.name}, \"{f.name}\"); \}")
+            store.add("KV_STORE_ITEMS(x->{f.name}, sizeof x->{f.name} / sizeof *x->{f.name});")
+        elseif t.stars > 0 and (t.stars > 1 or t.base != "char"):
+            load.add("x->{f.name} = kv_held({from}, \"{f.name}\", \"{t.base}{star_text(t.stars)}\");")
+            store.add("kv_put_held(x->{f.name}, \"{t.base}{star_text(t.stars)}\");")
+        else:
+            load.add("KV_LOAD(x->{f.name}, {from}, \"{f.name}\");")
+            store.add("KV_STORE(x->{f.name});")
+        end
+    end
+    out.add("void kv_load_{s.id}(void *to, const kv_val *v, const char *name) \{ {s.name} *x = to; {load.join(" ")} \}")
+    out.add("void kv_store_{s.id}(const void *from) \{ const {s.name} *x = from; {store.join(" ")} kv_puts(\"}\"); \}")
+    out.add("void *kv_items_{s.id}(const kv_val *v, const char *name, kv_size *n) \{ return kv_items(v, name, n, sizeof({s.name}), kv_load_{s.id}); \}")
+    out.add("void kv_store_items_{s.id}(const void *from, kv_size n) \{ kv_store_items(from, n, sizeof({s.name}), kv_store_{s.id}); \}")
+end
+
+when c_call(f, k, found, out):
+    out.add("static void kv_call_{k}(const kv_val *a) \{")
+    if len(f.params) == 0: out.add("    (void)a;") end
+    changed = []
+    at = 0
+    counted = {}
+    for each p in f.params:
+        if p.hidden: continue end
+        i = p.place
+        t = c_type(p.type)
+        pointer = "{t.base}{star_text(t.stars)}"
+        from = "&a[{at}], \"{p.name}\""
+        at += 1
+        if t.stars == 0:
+            out.add("    {t.base} x{i}; KV_LOAD(x{i}, {from});")
+            continue
+        end
+        out.add("    kv_size n{i} = 0;")
+        if t.stars == 1 and t.base == "char":
+            out.add("    char *x{i} = kv_text({from}); if (!kv_is_held(&a[{at - 1}])) n{i} = a[{at - 1}].n;")
+        elseif not p.list or t.base == "void":
+            out.add("    void *x{i} = kv_held({from}, \"{pointer}\");")
+        elseif struct_of(t.base, found) is not none and p.count < 0:
+            s = struct_of(t.base, found)
+            if s.fields is none:
+                out.add("    {t.base} *x{i} = kv_held({from}, \"{pointer}\");")
+            else:
+                out.add("    {t.base} s{i}, *x{i} = &s{i}; if (kv_is_held(&a[{at - 1}])) x{i} = kv_held({from}, \"{pointer}\"); else kv_load_{s.id}(&s{i}, {from});")
+                if not t.fixed: changed.add("if (x{i} == &s{i}) KV_STORE(s{i}); else kv_puts(\"null\");") end
+            end
+        else:
+            out.add("    {t.base}{star_text(t.stars)} x{i} = KV_ITEMS(x{i}, {from}, &n{i});")
+            if not t.fixed: changed.add("if (kv_is_held(&a[{at - 1}])) kv_puts(\"null\"); else KV_STORE_ITEMS(x{i}, n{i});") end
+        end
+        if p.count >= 0:
+            n = "{p.count}"
+            if counted.has(n):
+                j = counted[n]
+                out.add("    kv_same(n{j}, n{i}, \"{f.params[j].name}\", \"{p.name}\");")
+            else:
+                counted[n] = i
+            end
+        end
+    end
+    args = f.params.map(when(p):
+        if p.hidden: return "n{counted["{p.place}"]}" end
+        if c_type(p.type).stars > 0: return "(void *)x{p.place}" end
+        return "x{p.place}"
+    end).join(", ")
+    r = c_type(f.result)
+    if r.base == "void" and r.stars == 0:
+        out.add("    {f.name}({args});")
+        if len(changed) == 0:
+            out.add("    kv_puts(\"null\");")
+        elseif len(changed) == 1:
+            out.add("    {changed[0]}")
+        else:
+            out.add("    kv_puts(\"[\"); {changed.join(" kv_puts(\",\"); ")} kv_puts(\"]\");")
+        end
+    elseif r.stars == 1 and r.base == "char":
+        out.add("    kv_put_text({f.name}({args}));")
+    elseif r.stars > 0:
+        out.add("    kv_put_held({f.name}({args}), \"{r.base}{star_text(r.stars)}\");")
+    else:
+        out.add("    {r.base} r = {f.name}({args}); KV_STORE(r);")
+    end
+    out.add("\}")
+end
+
+# --- C++ ---
+
+when cpp(found, path, adapter):
+    out = ["#define main kv_main_of_the_file", "#include \"{path}\"", "#undef main", adapter]
+    for each s in found.structs:
+        fields = fields_of(s.body)
+        if fields is none: continue end
+        # A field that is a reference or const cannot be filled in.
+        bad = fields.filter(when(f): return f.type.contains("&") or f.type.starts_with("const ") and not f.type.contains("*") end)
+        if len(bad) > 0: continue end
+        name = "::" + s.name
+        if s.owner != "": name = "::{s.owner}::{s.name}" end
+        out.add("template <> struct kravo::Fields<{name}> \{ static constexpr bool known = true;")
+        out.add("    template <class F, class T> static void each(F &&f, T &x) \{ {fields.map(when(f): return "f(\"{f.name}\", x.{f.name});" end).join(" ")} \} \};")
+    end
+    table = []
+    k = 0
+    for each f in found.found:
+        body = cpp_call(f)
+        open = f.owner.split("::").filter(when(n): return n != "" end).map(when(n): return "namespace {n} \{ " end).join("")
+        close = f.owner.split("::").filter(when(n): return n != "" end).map(when(n): return " \}" end).join("")
+        out.add("{open}static void kv_call_{k}(std::string &o, const std::vector<kravo::Value> &a) \{ {body} \}{close}")
+        whole = "::kv_call_{k}"
+        asked = f.name
+        if f.owner != "":
+            whole = "::{f.owner}::kv_call_{k}"
+            asked = "{f.owner}.{f.name}"
+        end
+        table.add("        \{\"{asked}\", {whole}\},")
+        k += 1
+    end
+    out.add("int main() \{\n    return kravo::serve(\{\n{table.join("\n")}\n    \});\n\}")
+    return out.join("\n") + "\n"
+end
+
+when cpp_call(f):
+    name = "::{f.name}"
+    if f.owner != "": name = "::{f.owner}::{f.name}" end
+    plain = true
+    for each p in f.params:
+        if p.optional or p.list: plain = false end
+    end
+    if plain: return "::kravo::call(o, &{name}, a);" end
+    # A function around it, for each number of arguments it can get.
+    shown = f.params.filter(when(p): return not p.hidden end)
+    least = len(shown.filter(when(p): return not p.optional end))
+    ways = []
+    n = len(shown)
+    while n >= least:
+        given = shown.slice(0, n)
+        ways.add("if (a.size() == {n + 1}) ::kravo::call(o, +[]({given.map(cpp_param).join(", ")}) \{ {cpp_inside(f, name, given)} \}, a);")
+        n -= 1
+    end
+    return "{ways.join(" else ")} else ::kravo::wrong_count({least}, {len(shown)}, a.size() - 1);"
+end
+
+when cpp_param(p):
+    if not p.list: return "{p.type} x{p.place}" end
+    t = c_type(p.type)
+    if t.base == "void" or t.stars == 1 and t.base == "char": return "{p.type} x{p.place}" end
+    item = t.base
+    if t.stars == 2: item = "const char *" end
+    mark = "&"
+    if t.fixed: mark = "" end
+    return "std::vector<{item}> {mark}x{p.place}"
+end
+
+when cpp_inside(f, name, given):
+    before = []
+    counted = {}
+    args = []
+    for each p in f.params:
+        there = p.hidden or len(given.filter(when(q): return q.place == p.place end)) > 0
+        if not there: break end
+        t = c_type(p.type)
+        if p.hidden:
+            args.add("({p.type})n{p.place}")
+        elseif p.list and t.base != "void":
+            size = "x{p.place}.size()"
+            if t.stars == 1 and t.base == "char":
+                size = "std::strlen(x{p.place})"
+                args.add("x{p.place}")
+            elseif t.stars == 2:
+                args.add("const_cast<{p.type}>(x{p.place}.data())")
+            else:
+                args.add("x{p.place}.data()")
+            end
+            if p.count >= 0:
+                n = "{p.count}"
+                if counted.has(n):
+                    before.add("if ({size} != n{n}) throw kravo::Error(\"{counted[n]} and {p.name} must have the same number of items\");")
+                else:
+                    counted[n] = p.name
+                    before.add("size_t n{n} = {size};")
+                end
+            end
+        else:
+            mark = "x{p.place}"
+            if not p.type.contains("&") and not p.type.contains("*"): mark = "std::move(x{p.place})" end
+            args.add(mark)
+        end
+    end
+    return "{before.join(" ")} return {name}({args.join(", ")});"
+end
+
+# --- Rust ---
+
+RUST_KNOWN = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool",
+    "char", "String", "str", "Vec", "Option", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "VecDeque", "Box", "std",
+    "collections", "string", "vec", "option", "static", "mut", "_"]
+
+# The names in a type, without lifetimes.
+when rust_names(type):
+    out = []
+    i = 0
+    while i < len(type):
+        name = read.name_at(type, i)
+        if name == "":
+            if type[i] == "'": i += len(read.name_at(type, i + 1)) end
+            i += 1
+        else:
+            if i == 0: out.add(name) elseif type[i - 1] != "'": out.add(name) end
+            i += len(name)
+        end
+    end
+    return out
+end
+
+when rust_unknown(type, found):
+    if type.contains("impl ") or type.contains("dyn "): return type end
+    for each n in rust_names(type):
+        if "0123456789".contains(n[0]): continue end
+        if not n in RUST_KNOWN and not found.types.has(n): return n end
+    end
+    return ""
+end
+
+when is_result(type): return type.starts_with("Result<") or type.contains("::Result<") end
+
+when rust_reason(f, found):
+    for each p in f.params:
+        if p.type == "": return "belongs to a type (self)" end
+        shape = rust_shape(p.type, found)
+        if shape is none:
+            why = rust_unknown(p.type, found)
+            if why == "": why = p.type end
+            return "takes '{why}', which Kravo has nothing for"
+        end
+    end
+    type = f.result
+    if is_result(type):
+        inside = read.split_top(type.slice(len(type.split("Result<")[0]) + 7, len(type) - 1), ",", true)
+        type = inside[0]
+    elseif found.results.has(type.split("<")[0]):
+        type = ""
+    end
+    why = rust_unknown(type, found)
+    if why != "" and type != "" and type != "!": return "gives back '{why}', which Kravo has nothing for" end
+    return ""
+end
+
+# What the types of the file are to Kravo: "copied" for a struct whose fields are all pub
+# and are copied themselves, "word" for an enum of plain names, "held" for any other,
+# "alias" for another name of a type.
+when rust_types(found):
+    types = {}
+    found.types = types
+    found.results = {}
+    for each s in found.structs:
+        if not s.open or s.generic: continue end
+        if s.kind == "type":
+            if is_result(s.body): found.results[s.name] = s.body else: types[s.name] = "alias" end
+        elseif s.kind == "enum":
+            types[s.name] = "word"
+            s.fields = []
+            for each v in read.split_top(s.body, ",", false):
+                while v.starts_with("#["): v = v.slice(read.closing(v, 1) + 1).trim() end
+                name = read.name_at(v, 0)
+                left = v.slice(len(name)).trim()
+                if left != "" and not left.starts_with("="): types[s.name] = "held" end
+                s.fields.add(name)
+            end
+        else:
+            types[s.name] = "copied"
+            s.fields = []
+            s.types = []
+            if s.body == "": types[s.name] = "held" end
+            for each v in read.split_top(s.body, ",", true):
+                while v.starts_with("#["): v = v.slice(read.closing(v, 1) + 1).trim() end
+                if not v.starts_with("pub"):
+                    types[s.name] = "held"
+                    break
+                end
+                pair = v.split(":")
+                s.fields.add(read.words(pair[0])[-1])
+                s.types.add(v.slice(len(pair[0]) + 1).trim())
+            end
+        end
+    end
+    again = true
+    while again:
+        again = false
+        for each s in found.structs:
+            if types.get(s.name) == "copied":
+                for each t in s.types:
+                    bad = rust_unknown(t, found) != "" or t.contains("&")
+                    for each n in rust_names(t):
+                        if types.get(n) == "held": bad = true end
+                    end
+                    if bad and types[s.name] == "copied":
+                        types[s.name] = "held"
+                        again = true
+                    end
+                end
+            elseif types.get(s.name) == "alias":
+                if rust_unknown(s.body, found) != "":
+                    types.remove(s.name)
+                    again = true
+                end
+            end
+        end
+    end
+end
+
+# How an argument is taken and passed on: {type, pass}, with x for the argument, or
+# {held, pass} for a thing that stays here, or none when there is no way.
+when rust_shape(type, found):
+    t = type
+    if t in ["impl Into<String>", "impl ToString", "impl AsRef<str>", "impl std::fmt::Display", "impl Display"]:
+        return {type: "String", pass: "x"}
+    end
+    ref = ""
+    if t.starts_with("&"):
+        t = t.slice(1).trim()
+        if t.starts_with("'"): t = t.slice(1 + len(read.name_at(t, 1))).trim() end
+        ref = "&"
+        if t.starts_with("mut "):
+            t = t.slice(4).trim()
+            ref = "&mut "
+        end
+    end
+    if t in ["&str", "&'static str"] and ref != "": return none end
+    if ref != "" and t == "str": return {type: "String", pass: "{ref}x"} end
+    texts = t
+    for each life in ["&'a str", "&'static str", "&'_ str"]: texts = texts.replace(life, "&str") end
+    if texts == "Option<&str>" and ref == "": return {type: "Option<String>", pass: "x.as_deref()"} end
+    if texts == "Vec<&str>" or texts == "[&str]":
+        return {type: "Vec<String>", pass: "{ref}x.iter().map(|s| s.as_str()).collect::<Vec<&str>>()"}
+    end
+    if texts.contains("&"): return none end
+    if rust_unknown(t, found) != "": return none end
+    if ref != "" and t.starts_with("[") and len(read.split_top(t.slice(1, len(t) - 1), ";", true)) == 1:
+        return {type: "Vec<_>", pass: "{ref}x"}
+    end
+    if found.types.has(t):
+        if found.types[t] == "held" and ref != "": return {held: t, type: "", pass: "{ref}*x"} end
+    end
+    return {type: "_", pass: "{ref}x"}
+end
+
+when rust(found, path, adapter):
+    out = ["#![allow(warnings)]", "#[path = \"{path}\"]", "mod user;", adapter]
+    for each s in found.structs:
+        if found.types[s.name] == "copied":
+            names = s.fields.map(when(f): return "{f}: kv::field(v, \"{f}\", name)?" end).join(", ")
+            puts = []
+            for each f in s.fields:
+                mark = ","
+                if len(puts) == 0: mark = "\{" end
+                puts.add("o.push_str(\"{mark}\\\"{f}\\\":\"); kv::Give::give(&self.{f}, o)?;")
+            end
+            out.add("impl kv::Take for user::{s.name} \{ fn take(v: &kv::Value, name: &str) -> kv::Result<Self> \{ Ok(user::{s.name} \{ {names} \}) \} \}")
+            out.add("impl kv::Give for user::{s.name} \{ fn give(&self, o: &mut String) -> kv::Result<()> \{ {puts.join(" ")} o.push('}'); Ok(()) \} \}")
+        elseif found.types[s.name] == "word":
+            back = s.fields.map(when(f): return "\"{f}\" => Ok(user::{s.name}::{f})," end).join(" ")
+            forth = s.fields.map(when(f): return "user::{s.name}::{f} => \"{f}\"," end).join(" ")
+            out.add("impl kv::Take for user::{s.name} \{ fn take(v: &kv::Value, name: &str) -> kv::Result<Self> \{ match kv::text(v, name)?.as_str() \{ {back} other => Err(kv::Error(format!(\"\{name\} cannot be '\{other\}'; it is one of {s.fields.join(", ")}\"))) \} \} \}")
+            out.add("impl kv::Give for user::{s.name} \{ fn give(&self, o: &mut String) -> kv::Result<()> \{ kv::quote(match self \{ {forth} \}, o); Ok(()) \} \}")
+        elseif found.types[s.name] == "held":
+            out.add("impl kv::Take for user::{s.name} \{ fn take(v: &kv::Value, name: &str) -> kv::Result<Self> \{ kv::take_held::<Self>(v, name, \"{s.name}\") \} \}")
+            out.add("impl kv::Keep for user::{s.name} \{ const NAME: &'static str = \"{s.name}\"; \}")
+        end
+    end
+    table = []
+    k = 0
+    for each f in found.found:
+        lines = ["fn call_{k}(a: &[kv::Value], o: &mut String) -> kv::Result<()> \{"]
+        i = 0
+        args = []
+        for each p in f.params:
+            shape = rust_shape(p.type, found)
+            if shape.has("held"):
+                lines.add("    let mut x{i} = kv::borrow::<user::{shape.held}>(&a[{i}], \"{p.name}\", \"{shape.held}\")?;")
+            else:
+                lines.add("    let mut x{i}: {shape.type} = kv::Take::take(&a[{i}], \"{p.name}\")?;")
+            end
+            # `x` in the shape stands for this argument.
+            pass = shape.pass
+            if pass.ends_with("*x") or pass == "x" or pass.ends_with("&x") or pass.ends_with("mut x"): pass = pass + "{i}"
+            else: pass = pass.replace("x.", "x{i}.") end
+            args.add(pass)
+            i += 1
+        end
+        lines.add("    let r = user::{f.name}({args.join(", ")});")
+        if is_result(f.result) or found.results.has(f.result.split("<")[0]):
+            lines.add("    use kv::\{ByDebug, ByDisplay\};")
+            lines.add("    let r = match r \{ Ok(r) => r, Err(e) => return Err(kv::Error((&&kv::Why(e)).why())) \};")
+        end
+        # A function without a result gives back the one thing it changes.
+        changed = []
+        i = 0
+        for each p in f.params:
+            shape = rust_shape(p.type, found)
+            if p.type.starts_with("&") and shape.pass.contains("mut ") and not shape.has("held"): changed.add(i) end
+            i += 1
+        end
+        if f.result == "" and len(changed) == 1:
+            lines.add("    kv::Give::give(&x{changed[0]}, o)")
+        else:
+            lines.add("    use kv::\{ByKeep, ByMany, ByValue\};")
+            lines.add("    (&&&kv::Out(std::cell::Cell::new(Some(r)))).out(o)")
+        end
+        lines.add("\}")
+        out.add(lines.join("\n"))
+        table.add("        (\"{f.name}\", call_{k}, {len(f.params)}),")
+        k += 1
+    end
+    out.add("fn main() \{\n    kv::serve(&[\n{table.join("\n")}\n    ]);\n\}")
+    return out.join("\n") + "\n"
+end
+
+# --- Go and Zig, which can look at their own functions ---
+
+when go(found, adapter):
+    names = found.found.map(when(f): return "\t\t\"{f.name}\": {f.name}," end).join("\n")
+    return adapter + "\nfunc main() \{\n\tkvServe(map[string]any\{\n{names}\n\t\})\n\}\n"
+end
+
+when zig(found, adapter):
+    names = found.found.map(when(f): return "    .\{ .name = \"{f.name}\", .call = one(user.{f.name}, \"{f.name}\") \}," end).join("\n")
+    return adapter + "\nconst functions = [_]Function\{\n{names}\n\};\n"
+end

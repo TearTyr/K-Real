@@ -1,0 +1,180 @@
+# Turns a file of another language into a module that a Kravo program can use: an
+# ordinary Kravo source with one function for each function of that file. What the
+# functions do is in bridge/bridge.kv; how the file is read, in bridge/read.kv.
+use json
+use "../compiler/foreign.kv"
+use "./calls.kv"
+use "./read.kv"
+
+# What may run a file of each language: lists of words, best first. The adapter comes
+# after them as a text.
+RUN = {
+    "python": [["python3", "-c"], ["python", "-c"]],
+    "javascript": [["node", "--no-warnings", "-e"], ["bun", "-e"], ["deno", "eval"]],
+    "typescript": [["bun", "-e"], ["node", "--no-warnings", "--experimental-strip-types", "-e"], ["deno", "eval"]],
+    "lua": [["lua", "-e"], ["lua5.4", "-e"], ["lua5.3", "-e"], ["luajit", "-e"], ["lua5.1", "-e"]],
+    "ruby": [["ruby", "-e"]],
+    "php": [["php", "-r"]],
+    "perl": [["perl", "-e"]],
+    "shell": [["bash", "-c"]]
+}
+
+ADAPTERS = {
+    "python": "python.py", "javascript": "javascript.js", "lua": "lua.lua", "ruby": "ruby.rb",
+    "php": "php.php", "perl": "perl.pl", "shell": "shell.sh"
+}
+
+# How many arguments a function that takes any number of them can get.
+const MORE = 8
+
+# A text as Kravo writes it.
+when quoted(t):
+    t = t.replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{")
+    return "\"" + t.replace("\n", "\\n").replace("\r", "\\r") + "\""
+end
+
+when quoted_list(texts): return "[" + texts.map(when(t): return quoted(t) end).join(", ") + "]" end
+
+# Words that cannot name something in Kravo, and names the wrapper needs itself.
+RESERVED = ["and", "or", "not", "if", "elseif", "else", "end", "match", "default", "for", "each", "in", "while", "repeat",
+    "times", "break", "continue", "when", "return", "model", "use", "const", "true", "false", "none", "try", "catch", "raise",
+    "assert", "print", "show", "defer", "test", "is", "self", "type_of", "len", "text", "num", "range", "input", "comptime",
+    "example", "provide"]
+
+when safe_name(name):
+    if name in RESERVED: return name + "_" end
+    return name
+end
+
+# {source, error} for the file at `path`. `tools` has functions, because the released
+# compiler, which builds this one, lacks what they need:
+#   adapter(name)         the text of an adapter
+#   full_path(path)       the path from /
+#   build(language, path, source, found)
+#                         makes the worker of a language that must be compiled:
+#                         {error, programs, rest, first, part} for the call of `open`
+when module(path, source, tools):
+    language = foreign.language(path)
+    file = path.split("/")[-1]
+    found = read.functions(source, language)
+    compiled = not RUN.has(language)
+    if compiled: calls.prepare(found, language) end
+    if len(found.found) == 0:
+        why = "has no functions that Kravo can call"
+        if len(found.left_out) > 0:
+            name = found.left_out.keys()[0]
+            why = "has no functions that Kravo can call: {name} {found.left_out[name]}"
+        end
+        return {source: none, error: "'{path}' {why}"}
+    end
+    full_path = tools.full_path
+    adapter = tools.adapter
+    build = tools.build
+    full = full_path(path)
+    out = ["use \"kravo:bridge\" as bridge_"]
+    if not compiled:
+        first = json.stringify(first_line(language, file, full, source, found))
+        if language == "shell":
+            first = file + "\n" + source.replace("\\", "\\\\").replace("\n", "\\n")
+        end
+        programs = programs_for(language, file, source)
+        list = "[" + programs.map(quoted_list).join(", ") + "]"
+        out.add("W_ = bridge_.open({quoted(file)}, {list}, [{quoted("\n" + adapter(ADAPTERS[language]))}], {quoted(first)}, -1)")
+    else:
+        r = build(language, path, source, found)
+        if r.error is not none: return {source: none, error: r.error} end
+        out.add("W_ = bridge_.open({quoted(file)}, {r.programs}, {r.rest}, {quoted(r.first)}, {r.part})")
+    end
+    taken = {}
+    for each f in found.found:
+        name = safe_name(f.name)
+        taken[name] = true
+        out.add(wrapper(f, name))
+    end
+    if not taken.has("call"):
+        # for what cannot be found by reading
+        out.add("when call(name_, args_ = []): return bridge_.call(W_, name_, args_.slice(0), false) end")
+    end
+    return {source: out.join("\n") + "\n", error: none}
+end
+
+when wrapper(f, name):
+    params = []
+    args = []
+    keys = []
+    last = []           # those that go by their name
+    seen = {}
+    n = 0
+    for each p in f.params:
+        if p.get("hidden", false): continue end
+        n += 1
+        shown = safe_name(p.name)
+        if shown == "" or shown.starts_with("_") or not plain_name(shown) or seen.has(shown): shown = "value{n}" end
+        seen[shown] = true
+        if p.key:
+            keys.add("{quoted(p.name)}: {shown}")
+            last.add([shown, true])
+        else:
+            args.add(shown)
+            params.add([shown, p.optional])
+        end
+    end
+    if f.rest:
+        k = 1
+        while k <= MORE:
+            args.add("more{k}_")
+            params.add(["more{k}_", true])
+            k += 1
+        end
+    end
+    for each p in last: params.add(p) end
+    # Those that may be left out come last, as Kravo wants it.
+    listed = params.filter(when(p): return not p[1] end).map(when(p): return p[0] end)
+    for each p in params:
+        if p[1]: listed.add("{p[0]} = bridge_.OMIT") end
+    end
+    listed.add("later_ = false")
+    asked = f.name
+    if f.owner != "": asked = "{f.owner}.{f.name}" end
+    named = ""
+    if len(keys) > 0: named = ", \{{keys.join(", ")}}" end
+    return "when {name}({listed.join(", ")}): return bridge_.call(W_, {quoted(asked)}, [{args.join(", ")}], later_{named}) end"
+end
+
+when plain_name(name):
+    i = 0
+    while i < len(name):
+        if not read.is_name_sign(name[i]): return false end
+        i += 1
+    end
+    return true
+end
+
+when first_line(language, file, full, source, found):
+    out = {file: file, path: full, text: source}
+    if language == "javascript":
+        out.kind = found.kind
+        out.names = found.found.map(when(f): return f.name end)
+    end
+    return out
+end
+
+# A first line such as `#!/usr/bin/env luajit` or `#!./venv/bin/python3` picks the
+# program that runs the file.
+when programs_for(language, file, source):
+    list = RUN[language]
+    if language == "javascript" and (file.ends_with("ts") or file.ends_with("x")): list = RUN["typescript"] end
+    if not source.starts_with("#!") or language == "shell": return list end
+    words = read.words(source.slice(2).split("\n")[0])
+    if len(words) == 0: return list end
+    if words[0].ends_with("/env") and len(words) > 1: words = words.slice(1) end
+    if words[0] == "-S" and len(words) > 1: words = words.slice(1) end
+    name = words[0].split("/")[-1]
+    like = list[0]
+    for each p in list:
+        if name.starts_with(p[0]): like = p end
+    end
+    picked = like.slice(0)
+    picked[0] = words[0]
+    return [picked]
+end

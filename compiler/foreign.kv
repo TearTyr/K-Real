@@ -1,0 +1,24 @@
+# Files of other languages that `use` can name, by their ending.
+
+LANGUAGES = {
+    "py": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript",
+    "ts": "javascript", "mts": "javascript", "cts": "javascript", "tsx": "javascript", "jsx": "javascript",
+    "lua": "lua", "rb": "ruby", "php": "php", "pl": "perl", "sh": "shell", "bash": "shell",
+    "c": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "rs": "rust", "go": "go", "zig": "zig",
+    "java": "java", "cs": "csharp"
+}
+
+# "py" for "a/stats.py", "" for a name without an ending.
+when ending(path):
+    name = path.split("/")[-1]
+    if not name.contains("."): return "" end
+    return name.split(".")[-1]
+end
+
+when is_foreign(path): return LANGUAGES.has(ending(path)) end
+
+# "" when it is not one of them.
+when language(path): return LANGUAGES.get(ending(path), "") end
+
+# Modules that come with the compiler, such as "kravo:bridge".
+when is_library(path): return path.starts_with("kravo:") end

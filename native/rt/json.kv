@@ -11,6 +11,7 @@ const SLASHES = 6655295901103053916          # '\' in every byte
 const SPACES = 2314885530818453536           # ' ' in every byte
 
 when rt_js_fail(t):
+    JS_EXACT[0] = 0
     rt_raise(t, JS[3])
 end
 
@@ -344,6 +345,16 @@ end
 
 # --- writing ---
 
+const JS_EXACT = raw.state("json exact", 8)     # 1: whole floats are told from ints, by ".0"
+
+# kit.line: the same for a worker in another language.
+when rt_kit_line(v, line):
+    JS_EXACT[0] = 1
+    t = rt_json_text(v, line)
+    JS_EXACT[0] = 0
+    return t
+end
+
 when rt_json_text(v, line):
     JS[2] = 0
     JS[3] = line
@@ -399,6 +410,9 @@ when rt_js_put(w, kind):
     elseif k == FLOAT:
         if raw.band(w, LOW63) >= 9218868437227405312: rt_js_fail(raw.text("Cannot serialize NaN or Infinity to JSON")) end
         rt_sb_float_plain(w)
+        if JS_EXACT[0]:
+            if raw.feq(raw.ftrunc(w), w): rt_sb_text(raw.text(".0")) end
+        end
     elseif k == BOOL:
         if w:
             rt_sb_text(raw.text("true"))

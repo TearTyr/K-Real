@@ -776,7 +776,7 @@ when add_functions(lib, m, names):
 end
 
 # The files of the runtime. They share one name space; the order does not matter.
-RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode", "json", "sys", "path"]
+RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode", "json", "sys", "proc", "path"]
 
 # The runtime's files in this folder, by the names that error messages give them.
 when read_files(dir):
@@ -819,7 +819,7 @@ when finish(m):
         d.words = []
         d.relocs = []
         for each x in m.sites:
-            d.relocs.add([len(d.words), "d", ir.add_text(m, m.funcs[x.func].label)])
+            if m.funcs[x.func].label != "": d.relocs.add([len(d.words), "d", ir.add_text(m, m.funcs[x.func].label)]) end
             d.words.add(0)
             d.words.add(x.line)
             d.words.add(bit.shr(bit.band(ir.frame_owner(x.home, x.outer), 1099511627775), 20))

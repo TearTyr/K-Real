@@ -1,0 +1,1030 @@
+# Other programs: run one to its end, or start it and talk with it. And copies of
+# this program, which work at the same time.
+use raw
+
+const CLOSE_ON_EXEC = 524288
+const RUN_ROOM = 16785408                   # for each output of sys.run: FILE_MAX and a page
+
+const FDS = raw.state("fds", 64)            # three pipes, then the two that are read
+const NEW = raw.state("new program", 64)    # what `rt_prepare` made, see there
+
+# --- system calls ---
+
+when rt_pipe(at):
+    if raw.arch() == 0: return raw.syscall(293, at, CLOSE_ON_EXEC) end
+    return raw.syscall(59, at, CLOSE_ON_EXEC)
+end
+
+when rt_read_end(pipe):
+    return raw.band(pipe[0], 4294967295)
+end
+
+when rt_write_end(pipe):
+    return raw.shr(pipe[0], 32)
+end
+
+when rt_dup(from, to):
+    if raw.arch() == 0: return raw.syscall(292, from, to, 0) end
+    return raw.syscall(24, from, to, 0)
+end
+
+# The same file under a number from 10 on.
+when rt_dup_away(fd):
+    if raw.arch() == 0: return raw.syscall(72, fd, 1030, 10) end
+    return raw.syscall(25, fd, 1030, 10)
+end
+
+when rt_exec(path, argv, env):
+    if raw.arch() == 0: return raw.syscall(59, path, argv, env) end
+    return raw.syscall(221, path, argv, env)
+end
+
+# A copy of this process: 0 in the copy, its number here, or an error.
+when rt_fork():
+    if raw.arch() == 0: return raw.syscall(56, 17, 0, 0, 0, 0) end
+    return raw.syscall(220, 17, 0, 0, 0, 0)
+end
+
+# The kernel ends this process when the one that made it ends.
+when rt_die_with_parent():
+    if raw.arch() == 0: return raw.syscall(157, 1, 9, 0, 0, 0) end
+    return raw.syscall(167, 1, 9, 0, 0, 0)
+end
+
+when rt_kill(pid):
+    if raw.arch() == 0: return raw.syscall(62, pid, 9) end
+    return raw.syscall(129, pid, 9)
+end
+
+# Ends this process at once, without writing out what was printed.
+when rt_end_now(code):
+    if raw.arch() == 0: raw.syscall(231, code) end
+    raw.syscall(94, code)
+    raw.dead()
+end
+
+# Waits for the process to end; what the kernel says about the end.
+when rt_wait(pid):
+    r = -4
+    while r == -4:
+        FDS[6] = 0
+        if raw.arch() == 0:
+            r = raw.syscall(61, pid, FDS + 48, 0, 0)
+        else:
+            r = raw.syscall(260, pid, FDS + 48, 0, 0)
+        end
+    end
+    return raw.band(FDS[6], 65535)
+end
+
+# That as an exit code. Ended by signal n: 128 + n, as a shell says it.
+when rt_end_code(status):
+    if raw.band(status, 127) != 0: return 128 + raw.band(status, 127) end
+    return raw.shr(status, 8)
+end
+
+# --- starting a program ---
+
+# Checks the arguments of sys.run or sys.start (`name`) and puts them where the
+# kernel wants them. Leaves in NEW: 0 memory to give back, 1 its size, 2 the
+# argument list, 3 the environment, 4 the folders to look in, 5 a buffer for a path,
+# 6 the length of the program's name. `room` more bytes are free at the start.
+when rt_prepare(name, program, args, room, line):
+    if program[1] == 0: rt_raise("{name} program cannot be empty", line) end
+    if raw.band(INFO[0][INFO_FLAGS], 8) == 0:
+        rt_raise("Running programs disabled — pass --allow-run to enable {name}", line)
+    end
+    # Sizes first: nothing may go wrong once there is memory to give back.
+    good = rt_kind(args) == K_LIST
+    count = 0
+    texts = 0
+    if good:
+        count = args[1]
+        kind = rt_list_kind(args)
+        i = 0
+        while i < count and good:
+            x = rt_to_any(rt_list_get(args, i), kind)
+            good = rt_kind(x) == K_TEXT
+            if good: texts += x[1] + 1 end
+            i += 1
+        end
+    end
+    if good == 0: rt_raise("{name} needs a list of texts as its second argument", line) end
+    names = raw.band(8 * (count + 2) + texts + program[1] + 1 + 4352 + 4095, -4096)
+    at = rt_map(room + names)
+    if at == 0: rt_raise("Not enough memory for {name}", line) end
+    NEW[0] = at
+    NEW[1] = room + names
+    argv = at + room
+    p = argv + 8 * (count + 2)
+    zero = 0
+    i = -1
+    while i < count:
+        x = program
+        if i >= 0: x = rt_list_get(args, i) end
+        n = x[1]
+        argv[i + 1] = p
+        raw.copy(p, x[4], n)
+        j = 0
+        while j < n:
+            if raw.loadx8(p, j) == 0: zero = 1 end
+            j += 1
+        end
+        p += n + 1
+        i += 1
+    end
+    if zero:
+        rt_unmap(NEW[0], NEW[1])
+        rt_raise("{name} cannot pass on a text with a 0 character in it", line)
+    end
+    NEW[2] = argv
+    NEW[5] = p
+    NEW[6] = program[1]
+    env = ARGS[0] + 8 * raw.load(ARGS[0], 0) + 16
+    NEW[3] = env
+    NEW[4] = rt_folders(env)
+end
+
+# The value of PATH in the environment.
+when rt_folders(env):
+    dirs = raw.text("/bin:/usr/bin") + 48       # zeros fill its last word
+    while env[0] != 0:
+        p = env[0]
+        if raw.loadx8(p, 0) == 80 and raw.loadx8(p, 1) == 65 and raw.loadx8(p, 2) == 84 and raw.loadx8(p, 3) == 72:
+            if raw.loadx8(p, 4) == 61: dirs = p + 5 end
+        end
+        env += 8
+    end
+    return dirs
+end
+
+# In the new process: becomes the program, or tells the reason and ends. FDS holds
+# the pipe for that reason, then two more.
+#   how 0  input is empty, output and errors go to the two pipes (sys.run)
+#   how 1  input comes from the first, output goes to the second (sys.start)
+#   how 2  they are the files 3 and 4; input and output stay (kit.open)
+when rt_become(how):
+    argv = NEW[2]
+    env = NEW[3]
+    name = argv[0]
+    size = NEW[6]
+    buf = NEW[5]
+    # The numbers 0 to 2 are free to be given once the pipes have others.
+    tell = rt_dup_away(rt_write_end(FDS))
+    if how == 0:
+        one = rt_dup_away(rt_write_end(FDS + 8))
+        two = rt_dup_away(rt_write_end(FDS + 16))
+        rt_no_input()
+        rt_dup(one, 1)
+        rt_dup(two, 2)
+    else:
+        one = rt_dup_away(rt_read_end(FDS + 8))
+        two = rt_dup_away(rt_write_end(FDS + 16))
+        if how == 1:
+            rt_dup(one, 0)
+            rt_dup(two, 1)
+        else:
+            rt_die_with_parent()
+            rt_dup(one, 3)
+            rt_dup(two, 4)
+        end
+    end
+    slash = 0
+    i = 0
+    while i < size:
+        if raw.loadx8(name, i) == 47: slash = 1 end
+        i += 1
+    end
+    if slash:
+        why = rt_exec(name, argv, env)
+    else:
+        # Each folder of PATH in turn. "Not allowed" is told only if it is in no other.
+        why = -2
+        p = NEW[4]
+        more = 1
+        while more:
+            n = 0
+            while raw.loadx8(p, n) != 0 and raw.loadx8(p, n) != 58: n += 1 end
+            more = raw.loadx8(p, n)
+            if n + size < 4300:
+                at = buf
+                if n > 0:
+                    raw.copy(buf, p, n)
+                    raw.storex8(buf, n, 47)
+                    at = buf + n + 1
+                end
+                raw.copy(at, name, size + 1)
+                r = rt_exec(buf, argv, env)
+                if r != -2 and r != -20: why = r end
+            end
+            p += n + 1
+        end
+    end
+    FDS[6] = why
+    rt_write_fd(tell, FDS + 48, 8)
+    rt_end_now(127)
+end
+
+# Starts what `rt_prepare` made ready: the new process, or an error. The ends of
+# the pipes that belong here stay open.
+when rt_launch(how):
+    rt_flush()
+    made = 0
+    r = 0
+    while made < 3 and r == 0:
+        r = rt_pipe(FDS + 8 * made)
+        if r == 0: made += 1 end
+    end
+    pid = r
+    if r == 0:
+        pid = rt_fork()
+        if pid == 0: rt_become(how) end
+    end
+    # the ends that the new process has
+    i = 0
+    while i < made:
+        if i == 1 and how != 0:
+            rt_close(rt_read_end(FDS + 8 * i))
+        else:
+            rt_close(rt_write_end(FDS + 8 * i))
+        end
+        i += 1
+    end
+    why = pid
+    if pid > 0:
+        n = rt_read_fd(rt_read_end(FDS), FDS + 48, 8)
+        why = 0
+        if n == 8: why = FDS[6] end
+    end
+    if made > 0: rt_close(rt_read_end(FDS)) end
+    if why == 0: return pid end
+    i = 1
+    while i < made:
+        if i == 1 and how != 0:
+            rt_close(rt_write_end(FDS + 8 * i))
+        else:
+            rt_close(rt_read_end(FDS + 8 * i))
+        end
+        i += 1
+    end
+    if pid > 0: rt_wait(pid) end
+    return why
+end
+
+# sys.run: starts the program, waits for its end, and gives {code, output, error}.
+when rt_sys_run(program, args, line):
+    rt_prepare(raw.text("sys.run"), program, args, 2 * RUN_ROOM, line)
+    out = NEW[0]
+    all = NEW[1]
+    pid = rt_launch(0)
+    if pid < 0:
+        rt_unmap(out, all)
+        rt_raise(rt_os_error(raw.text("Cannot run"), program, pid), line)
+    end
+
+    # Both at once: a program that fills one pipe must not wait for the other.
+    used = 0
+    used2 = 0
+    a = rt_read_end(FDS + 8)
+    b = rt_read_end(FDS + 16)
+    big = 0
+    while a >= 0 or b >= 0:
+        FDS[4] = raw.band(a, 4294967295) + 4294967296
+        FDS[5] = raw.band(b, 4294967295) + 4294967296
+        if raw.arch() == 0:
+            r = raw.syscall(271, FDS + 32, 2, 0, 0, 0)
+        else:
+            r = raw.syscall(73, FDS + 32, 2, 0, 0, 0)
+        end
+        if r > 0:
+            if raw.shr(FDS[4], 48) != 0:
+                n = rt_read_fd(a, out + used, FILE_MAX + 1 - used)
+                if n > 0: used += n end
+                if n <= 0 or used > FILE_MAX:
+                    rt_close(a)
+                    a = -1
+                end
+            end
+            if raw.shr(FDS[5], 48) != 0:
+                n = rt_read_fd(b, out + RUN_ROOM + used2, FILE_MAX + 1 - used2)
+                if n > 0: used2 += n end
+                if n <= 0 or used2 > FILE_MAX:
+                    rt_close(b)
+                    b = -1
+                end
+            end
+            if (used > FILE_MAX or used2 > FILE_MAX) and big == 0:
+                big = 1
+                rt_kill(pid)
+                if a >= 0: rt_close(a) end
+                if b >= 0: rt_close(b) end
+                a = -1
+                b = -1
+            end
+        end
+    end
+    code = rt_end_code(rt_wait(pid))
+    if big:
+        rt_unmap(out, all)
+        rt_raise("The output of '{program}' exceeds 16 MiB limit", line)
+    end
+    good = 0
+    if rt_is_utf8(out, out + used): good = rt_is_utf8(out + RUN_ROOM, out + RUN_ROOM + used2) end
+    if good == 0:
+        rt_unmap(out, all)
+        rt_raise("The output of '{program}' is not valid UTF-8 text", line)
+    end
+    m = rt_map_new(3)
+    rt_map_set(m, raw.text("code"), 2 * code + 1)
+    t = rt_bytes_text(out, used)
+    rt_map_set(m, raw.text("output"), t)
+    t = rt_bytes_text(out + RUN_ROOM, used2)
+    rt_map_set(m, raw.text("error"), t)
+    rt_unmap(out, all)
+    return m
+end
+
+# --- talking with a program that runs ---
+#
+# A program has 10 words in CHILDREN: its number (0: free), the process, the file that
+# writes to it and the one that reads from it (-1: closed), the buffer for what was
+# read, its size, where in it the rest begins and ends, what kind it is, and for a copy
+# the file with its answer. The pipe of a copy only tells when it ends.
+
+const CHILDREN = raw.state("children", 32768)
+const CHILD_MAX = 256
+const CHILD_BYTES = 128
+const CHILD_COUNT = raw.state("child count", 8)     # numbers given so far
+const LINE_ROOM = 268435456                         # longest line from a program
+const SIGNALS = raw.state("signals", 32)
+const POLL = raw.state("poll", 2064)
+
+const BY_USER = 0       # sys.start
+const WORKER = 1        # kit.open: it answers questions, and ends when this program does
+const COPY = 2          # kit.copy
+
+when rt_child(name, id, kind, line):
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] == id and id != 0:
+            if c[8] == kind or kind != COPY and c[8] != COPY: return c end
+        end
+        i += 1
+    end
+    rt_raise("{name}: no program has this number, or it was finished", line)
+end
+
+# A free place.
+when rt_child_place(line):
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] == 0: return c end
+        i += 1
+    end
+    rt_raise(raw.text("Too many programs at once (limit 256)"), line)
+end
+
+when rt_child_set(c, pid, to, from, kind):
+    CHILD_COUNT[0] += 1
+    c[0] = CHILD_COUNT[0]
+    c[1] = pid
+    c[2] = to
+    c[3] = from
+    c[4] = 0
+    c[5] = 0
+    c[6] = 0
+    c[7] = 0
+    c[8] = kind
+    c[9] = -1
+    return c[0]
+end
+
+when rt_child_free(c):
+    if c[2] >= 0: rt_close(c[2]) end
+    if c[3] >= 0: rt_close(c[3]) end
+    if c[9] >= 0: rt_close(c[9]) end
+    if c[4] != 0: rt_unmap(c[4], c[5]) end
+    c[0] = 0
+    c[4] = 0
+end
+
+# sys.start: what it reads comes from sys.send, what it prints goes to sys.receive.
+when rt_sys_start(program, args, line):
+    c = rt_child_place(line)
+    rt_prepare(raw.text("sys.start"), program, args, 0, line)
+    pid = rt_launch(1)
+    rt_unmap(NEW[0], NEW[1])
+    if pid < 0: rt_raise(rt_os_error(raw.text("Cannot run"), program, pid), line) end
+    return rt_child_set(c, pid, rt_write_end(FDS + 8), rt_read_end(FDS + 16), BY_USER)
+end
+
+# kit.open: a program that shares the input and output of this one and gets questions
+# as file 3, to be answered as file 4. Its number, or the error as a number below 0.
+when rt_kit_open(program, args, line):
+    c = rt_child_place(line)
+    rt_prepare(raw.text("kit.open"), program, args, 0, line)
+    pid = rt_launch(2)
+    rt_unmap(NEW[0], NEW[1])
+    if pid < 0: return pid end
+    AT_END[0] = raw.faddr("rt_workers_end")
+    return rt_child_set(c, pid, rt_write_end(FDS + 8), rt_read_end(FDS + 16), WORKER)
+end
+
+# At the end of this program its workers are told that nothing more comes. They have
+# 2 seconds to write out what they hold.
+when rt_workers_end():
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] != 0 and c[8] == WORKER and c[2] >= 0:
+            rt_close(c[2])
+            c[2] = -1
+        end
+        i += 1
+    end
+    until = rt_clock(1) + 2000000000
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] != 0 and c[8] == WORKER:
+            if rt_ends_before(c, until) == 0: rt_kill(c[1]) end
+            rt_wait(c[1])
+            rt_child_free(c)
+        end
+        i += 1
+    end
+    if TEMP[0] != 0: rt_temp_end() end
+end
+
+# 1 when the program has closed its side by that time.
+when rt_ends_before(c, until):
+    while c[3] >= 0:
+        left = until - rt_clock(1)
+        if left <= 0: return 0 end
+        POLL[0] = c[3] + 4294967296
+        r = rt_poll(1, left)
+        if r > 0:
+            c[6] = 0
+            c[7] = 0
+            rt_child_more(c, 0)
+        elseif r != -4:
+            return 0
+        end
+    end
+    return 1
+end
+
+# Waits until one of the n files in POLL has something; at most `most` nanoseconds,
+# or without limit when that is below 0.
+when rt_poll(n, most):
+    p = 0
+    if most >= 0:
+        p = POLL + 2048
+        p[0] = most / 1000000000
+        p[1] = most % 1000000000
+    end
+    if raw.arch() == 0: return raw.syscall(271, POLL, n, p, 0, 0) end
+    return raw.syscall(73, POLL, n, p, 0, 0)
+end
+
+# kit.wait: the place in the list of the first program that has an answer, or ended.
+when rt_kit_wait(list, line):
+    n = list[1]
+    if n > CHILD_MAX or n == 0: rt_raise(raw.text("kit.wait needs 1 to 256 numbers"), line) end
+    while true:
+        i = 0
+        while i < n:
+            c = rt_child_any(rt_list_get(list, i), rt_list_kind(list), line)
+            if c[3] < 0 or c[6] != c[7]: return i end
+            POLL[i] = c[3] + 4294967296
+            i += 1
+        end
+        if rt_poll(n, -1) > 0:
+            i = 0
+            while i < n:
+                if raw.shr(POLL[i], 48) != 0: return i end
+                i += 1
+            end
+        end
+    end
+end
+
+when rt_child_any(x, kind, line):
+    id = rt_int(rt_to_any(x, kind))
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] == id and id != 0: return c end
+        i += 1
+    end
+    rt_raise(raw.text("kit.wait: no program has this number, or it was finished"), line)
+end
+
+# --- programs attached to this one ---
+#
+# The compiler puts them after the end of the executable, then for each of them where
+# it starts and its size, then how many there are and a mark.
+
+const PARTS_MARK = 6076010426186126923
+
+# Copies part i to the file `to`: 0 or an error.
+when rt_part_copy(i, to):
+    raw.copy(PATH, raw.text("/proc/self/exe") + 48, 14)
+    raw.storex8(PATH, 14, 0)
+    fd = rt_open(READ_FLAGS)
+    if fd < 0: return fd end
+    last = rt_seek(fd, -16, 2)
+    n = rt_read_fd(fd, FDS + 32, 16)
+    r = -2
+    if n == 16 and FDS[5] == PARTS_MARK and i >= 0 and i < FDS[4]:
+        rt_seek(fd, last - 16 * (FDS[4] - i), 0)
+        n = rt_read_fd(fd, FDS + 32, 16)
+        at = FDS[4]
+        left = FDS[5]
+        r = 0
+        if n == 16: r = rt_seek(fd, at, 0) end
+        if r > 0: r = 0 end
+        while left > 0 and r == 0:
+            if raw.arch() == 0:
+                n = raw.syscall(40, to, fd, 0, left)
+            else:
+                n = raw.syscall(71, to, fd, 0, left)
+            end
+            if n > 0:
+                left -= n
+            elseif n != -4:
+                r = n
+                if n == 0: r = -5 end
+            end
+        end
+    end
+    rt_close(fd)
+    return r
+end
+
+# kit.open_part: as kit.open, for part i. It runs from memory; where the system does
+# not allow that (Android), from a file that is gone once it runs.
+when rt_kit_open_part(i, args, line):
+    first = rt_memory_file(17)              # close on exec, may be run
+    if first == -22: first = rt_memory_file(1) end
+    if first < 0: return first end
+    fd = rt_dup_away(first)
+    rt_close(first)
+    r = rt_part_copy(i, fd)
+    if r == 0:
+        p = raw.text("/proc/self/fd/")
+        n = rt_text_int(fd)
+        r = rt_kit_open(rt_text_add(p, n, line), args, line)
+    end
+    rt_close(fd)
+    if r == -13 or r == -1:
+        t = rt_kit_part_file(i, raw.text(""), line)
+        r = rt_kit_open(t, args, line)
+        rt_path_set(t)
+        rt_unlink(0)
+    end
+    return r
+end
+
+# --- a folder for this run ---
+
+const TEMP = raw.state("temp", 8)           # 0, or a page: its paths, each with a 0 at the end
+const TEMP_USED = raw.state("temp used", 8)
+const TEMP_BYTES = 65536
+
+when rt_unlink(folder):
+    if raw.arch() == 0: return raw.syscall(263, -100, PATH, folder) end
+    return raw.syscall(35, -100, PATH, folder)
+end
+
+when rt_env_text(name, other):
+    env = ARGS[0] + 8 * raw.load(ARGS[0], 0) + 16
+    n = name[1]
+    while env[0] != 0:
+        p = env[0]
+        i = 0
+        while i < n and raw.loadx8(p, i) == raw.loadx8(name[4], i): i += 1 end
+        if i == n:
+            if raw.loadx8(p, n) == 61: return rt_text_c(p + n + 1) end
+        end
+        env += 8
+    end
+    return other
+end
+
+# Notes the path in PATH, to be removed at the end. Its length.
+when rt_temp_note():
+    n = 0
+    while raw.loadx8(PATH, n) != 0: n += 1 end
+    raw.copy(TEMP[0] + TEMP_USED[0], PATH, n + 1)
+    TEMP_USED[0] += n + 1
+    return n
+end
+
+# kit.part_file: part i as a file with this ending, in a folder that only this user
+# may look into and that is removed at the end of the program. Its path.
+when rt_kit_part_file(i, ending, line):
+    if TEMP[0] == 0:
+        TEMP[0] = rt_map(TEMP_BYTES)
+        if TEMP[0] == 0: rt_raise(raw.text("Not enough memory"), line) end
+        TEMP_USED[0] = 0
+        base = rt_env_text(raw.text("TMPDIR"), raw.text("/tmp"))
+        pid = 0
+        if raw.arch() == 0:
+            pid = raw.syscall(39)
+        else:
+            pid = raw.syscall(172)
+        end
+        n = rt_text_int(pid)
+        t = rt_text_int(rt_clock(0))
+        t = "{base}/kravo-{n}-{t}"
+        r = rt_path_set(t)
+        if r == 0:
+            if raw.arch() == 0:
+                r = raw.syscall(258, -100, PATH, 448)
+            else:
+                r = raw.syscall(34, -100, PATH, 448)
+            end
+        end
+        if r != 0:
+            rt_unmap(TEMP[0], TEMP_BYTES)
+            TEMP[0] = 0
+            rt_raise(rt_os_error(raw.text("Cannot make a folder"), t, r), line)
+        end
+        rt_temp_note()
+        AT_END[0] = raw.faddr("rt_workers_end")
+    end
+    base = rt_text_c(TEMP[0])
+    n = rt_text_int(i)
+    k = rt_text_int(TEMP_USED[0])
+    t = "{base}/part{n}-{k}{ending}"
+    r = rt_path_set(t)
+    if TEMP_USED[0] + t[1] >= TEMP_BYTES: r = -28 end
+    if r == 0:
+        if raw.arch() == 0:
+            fd = raw.syscall(257, -100, PATH, 524481, 448)
+        else:
+            fd = raw.syscall(56, -100, PATH, 524481, 448)
+        end
+        r = fd
+        if fd >= 0:
+            rt_temp_note()
+            r = rt_part_copy(i, fd)
+            rt_close(fd)
+        end
+    end
+    if r != 0: rt_raise(rt_os_error(raw.text("Cannot write"), t, r), line) end
+    return t
+end
+
+when rt_temp_end():
+    first = TEMP[0]
+    p = first + TEMP_USED[0]
+    # from the last to the first, which is the folder
+    while p > first:
+        q = p - 1
+        while q > first and raw.loadx8(q - 1, 0) != 0: q -= 1 end
+        raw.copy(PATH, q, p - q)
+        rt_unlink(raw.select(q == first, 512, 0))
+        p = q
+    end
+    TEMP[0] = 0
+end
+
+when rt_signal_mask(how, set, old):
+    if raw.arch() == 0: return raw.syscall(14, how, set, old, 8) end
+    return raw.syscall(135, how, set, old, 8)
+end
+
+# Writes to a pipe. When nobody reads it the kernel would end this program with a
+# signal; here that is error 32.
+when rt_write_pipe(fd, p, n):
+    SIGNALS[0] = 4096
+    rt_signal_mask(0, SIGNALS, SIGNALS + 8)
+    r = rt_write_rest(fd, p, n)
+    if r == -32:
+        SIGNALS[2] = 0
+        SIGNALS[3] = 0
+        if raw.arch() == 0:
+            raw.syscall(128, SIGNALS, 0, SIGNALS + 16, 8)
+        else:
+            raw.syscall(137, SIGNALS, 0, SIGNALS + 16, 8)
+        end
+    end
+    rt_signal_mask(2, SIGNALS + 8, 0)
+    return r
+end
+
+when rt_sys_send(id, t, line):
+    c = rt_child(raw.text("sys.send"), id, BY_USER, line)
+    rt_flush()
+    r = -32
+    if c[2] >= 0: r = rt_write_pipe(c[2], t[4], t[1]) end
+    raw.keep(t)
+    if r < 0: rt_raise(rt_os_error(raw.text("Cannot send to the program"), 0, r), line) end
+end
+
+# The place of the first line end from p on, or 0.
+when rt_line_end(p, stop):
+    while p + 8 <= stop:
+        # a byte of w is 0 where a line ends
+        w = raw.bxor(p[0], 723401728380766730)
+        w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
+        if w != 0: return p + raw.shr(raw.ctz(w), 3) end
+        p += 8
+    end
+    while p < stop:
+        if raw.loadx8(p, 0) == 10: return p end
+        p += 1
+    end
+    return 0
+end
+
+# Reads more from the program. 0 at the end.
+when rt_child_more(c, line):
+    if c[3] < 0: return 0 end
+    if c[6] == c[7]:
+        c[6] = 0
+        c[7] = 0
+    end
+    if c[7] == c[5]:
+        n = c[7] - c[6]
+        if n >= LINE_ROOM: rt_raise(raw.text("A line from a program exceeds 256 MiB limit"), line) end
+        size = 65536
+        while size < 2 * n: size = 2 * size end
+        p = rt_map(size)
+        if p == 0: rt_raise(raw.text("Not enough memory for a line from a program"), line) end
+        raw.copy(p, c[4] + c[6], n)
+        if c[4] != 0: rt_unmap(c[4], c[5]) end
+        c[4] = p
+        c[5] = size
+        c[6] = 0
+        c[7] = n
+    end
+    n = rt_read_fd(c[3], c[4] + c[7], c[5] - c[7])
+    if n <= 0:
+        rt_close(c[3])
+        c[3] = -1
+        return 0
+    end
+    c[7] += n
+    return 1
+end
+
+# The next line without its end, or none when there is no more.
+when rt_sys_receive(id, line):
+    c = rt_child(raw.text("sys.receive"), id, BY_USER, line)
+    rt_flush()
+    seen = c[7] - c[6]
+    q = rt_line_end(c[4] + c[6], c[4] + c[7])
+    while q == 0:
+        if rt_child_more(c, line) == 0: break end
+        q = rt_line_end(c[4] + c[6] + seen, c[4] + c[7])
+        seen = c[7] - c[6]
+    end
+    p = c[4] + c[6]
+    n = q - p
+    if q == 0:
+        n = c[7] - c[6]
+        if n == 0: return T_NONE end
+        c[6] = c[7]
+    else:
+        c[6] += n + 1
+    end
+    if n > 0:
+        if raw.loadx8(p, n - 1) == 13: n -= 1 end
+    end
+    if rt_is_utf8(p, p + n) == 0: rt_raise(raw.text("A line from the program is not valid UTF-8 text"), line) end
+    return rt_bytes_text(p, n)
+end
+
+# Tells the program that nothing more comes, and waits until it ends: its exit code.
+when rt_sys_finish(id, line):
+    c = rt_child(raw.text("sys.finish"), id, BY_USER, line)
+    rt_flush()
+    if c[2] >= 0: rt_close(c[2]) end
+    c[2] = -1
+    while rt_child_more(c, line): c[6] = c[7] end
+    code = rt_end_code(rt_wait(c[1]))
+    rt_child_free(c)
+    return code
+end
+
+# Ends the program at once.
+when rt_sys_stop(id, line):
+    c = rt_child(raw.text("sys.stop"), id, BY_USER, line)
+    rt_kill(c[1])
+    rt_wait(c[1])
+    rt_child_free(c)
+end
+
+# --- copies of this program ---
+#
+# A copy goes on with everything as it is now, on another core. What it prints goes
+# into a file in memory, then its answer, then the lengths of both and a mark. The
+# original prints the first part when it takes the answer.
+
+const COPY_MARK = 5211300893524345675
+const SHARE = raw.state("share", 8)         # in a copy: how many cores it may use
+
+when rt_memory_file(flags):
+    if raw.arch() == 0: return raw.syscall(319, raw.text("kravo") + 48, flags) end
+    return raw.syscall(279, raw.text("kravo") + 48, flags)
+end
+
+when rt_seek(fd, to, from):
+    if raw.arch() == 0: return raw.syscall(8, fd, to, from) end
+    return raw.syscall(62, fd, to, from)
+end
+
+# 0 in the copy, its number in the original. The copy may use `share` cores.
+when rt_copy_start(share, line):
+    c = rt_child_place(line)
+    rt_flush()
+    r = rt_pipe(FDS)
+    if r == 0:
+        fd = rt_memory_file(1)
+        r = fd
+        if fd >= 0:
+            r = rt_fork()
+            if r < 0: rt_close(fd) end
+        end
+        if r != 0: rt_close(rt_write_end(FDS)) end
+        if r < 0: rt_close(rt_read_end(FDS)) end
+    end
+    if r < 0: rt_raise(rt_os_error(raw.text("Cannot make a copy of the program"), 0, r), line) end
+    if r > 0:
+        id = rt_child_set(c, r, -1, rt_read_end(FDS), COPY)
+        c[9] = fd
+        return id
+    end
+    # The copy: nothing from the terminal, and the programs that run are not its own.
+    rt_die_with_parent()
+    rt_dup(fd, 1)
+    rt_close(fd)
+    OUT_TTY[0] = 2
+    IN_AT[0] = 0
+    IN_AT[1] = 0
+    rt_no_input()
+    AT_END[0] = 0
+    TEMP[0] = 0
+    SHARE[0] = share
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] != 0: rt_child_free(c) end
+        i += 1
+    end
+    return 0
+end
+
+when rt_no_input():
+    raw.storex8(PATH, 0, 47)
+    raw.copy(PATH + 1, raw.text("dev/null") + 48, 8)
+    raw.storex8(PATH, 9, 0)
+    fd = rt_open(CLOSE_ON_EXEC)
+    if fd > 0:
+        rt_dup(fd, 0)
+        rt_close(fd)
+    end
+end
+
+# In the copy: gives the answer and ends.
+when rt_copy_end(t):
+    rt_flush()
+    if AT_END[0] != 0: rt_workers_end() end
+    SIGNALS[0] = rt_seek(1, 0, 1)
+    SIGNALS[1] = t[1]
+    SIGNALS[2] = COPY_MARK
+    r = rt_write_rest(1, t[4], t[1])
+    raw.keep(t)
+    if r == 0: rt_write_rest(1, SIGNALS, 24) end
+    rt_end_now(0)
+end
+
+# In the original: waits for the copy, prints what it printed if `shown`, and gives its
+# answer.
+when rt_copy_answer(id, shown, line):
+    c = rt_child(raw.text("kit.answer"), id, COPY, line)
+    code = rt_end_code(rt_wait(c[1]))
+    size = rt_seek(c[9], 0, 2)
+    p = 0
+    if size > 0:
+        if raw.arch() == 0:
+            p = raw.syscall(9, 0, size, 1, 2, c[9], 0)
+        else:
+            p = raw.syscall(222, 0, size, 1, 2, c[9], 0)
+        end
+        if raw.ult(-4096, p): p = 0 end
+    end
+    rt_child_free(c)
+    printed = size
+    good = 0
+    if p != 0 and size >= 24:
+        # the lengths need not stand at a multiple of 8
+        raw.copy(SIGNALS, p + size - 24, 24)
+        if SIGNALS[2] == COPY_MARK and SIGNALS[0] + SIGNALS[1] + 24 == size:
+            good = 1
+            printed = SIGNALS[0]
+        end
+    end
+    if p != 0 and shown: rt_out(p, printed) end
+    t = 0
+    if good: t = rt_bytes_text(p + printed, SIGNALS[1]) end
+    if p != 0: rt_unmap(p, size) end
+    if good == 0: rt_raise("A copy of the program ended without an answer (exit code {rt_text_int(code)})", line) end
+    return t
+end
+
+# In a copy: what was printed since the last call, which is then not printed.
+when rt_kit_printed(line):
+    rt_flush()
+    n = rt_seek(1, 0, 1)
+    if n <= 0: return raw.text("") end
+    p = rt_map(n)
+    if p == 0: rt_raise(raw.text("Not enough memory"), line) end
+    rt_seek(1, 0, 0)
+    size = 0
+    while size < n:
+        r = rt_read_fd(1, p + size, n - size)
+        if r <= 0: break end
+        size += r
+    end
+    rt_seek(1, 0, 0)
+    if raw.arch() == 0: raw.syscall(77, 1, 0) else: raw.syscall(46, 1, 0) end
+    t = rt_bytes_text(p, size)
+    rt_unmap(p, n)
+    return t
+end
+
+# A list of the numbers from 0 to n - 1 that several copies share: each takes the next
+# one with kit.next. It is a pipe, so n may be 8192 at most.
+when rt_kit_queue(n, line):
+    r = rt_pipe(FDS)
+    if r < 0 or n > 8192: rt_raise(rt_os_error(raw.text("Cannot make a queue"), 0, r), line) end
+    p = rt_map(8 * n + 8)
+    if p == 0: rt_raise(raw.text("Not enough memory"), line) end
+    i = 0
+    while i < n:
+        p[i] = i
+        i += 1
+    end
+    rt_write_rest(rt_write_end(FDS), p, 8 * n)
+    rt_unmap(p, 8 * n + 8)
+    rt_close(rt_write_end(FDS))
+    return rt_read_end(FDS)
+end
+
+# The next number, or -1 when all are taken.
+when rt_kit_next(q):
+    if rt_read_fd(q, FDS + 32, 8) == 8: return FDS[4] end
+    return -1
+end
+
+when rt_kit_queue_end(q):
+    rt_close(q)
+end
+
+# How many cores this program may use.
+when rt_cores():
+    if SHARE[0] != 0: return SHARE[0] end
+    if raw.arch() == 0:
+        n = raw.syscall(204, 0, 128, STAT)
+    else:
+        n = raw.syscall(123, 0, 128, STAT)
+    end
+    count = 0
+    i = 0
+    while i < n / 8:
+        w = STAT[i]
+        while w != 0:
+            w = raw.band(w, w - 1)
+            count += 1
+        end
+        i += 1
+    end
+    if count == 0: count = 1 end
+    return count
+end
+
+# Whether this program (not one that it is a copy of) started the one with this number.
+when rt_kit_alive(id):
+    i = 0
+    while i < CHILD_MAX:
+        c = CHILDREN + CHILD_BYTES * i
+        if c[0] == id and id != 0: return 1 end
+        i += 1
+    end
+    return 0
+end
+
+# An error that happened elsewhere, at a line that is known.
+when rt_kit_fail(t, at):
+    rt_raise(t, at)
+end
+
+when rt_kit_may(flag):
+    return raw.band(INFO[0][INFO_FLAGS], flag) != 0
+end

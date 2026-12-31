@@ -68,6 +68,7 @@ model Lower:
     blk             # per HIR block: IR block
     out = 0         # type of the value the last operation gave
     positive        # per HIR value: an int that is never negative
+    entered = {}    # HIR blocks that something goes to
 end
 
 # --- instructions ---
@@ -1137,7 +1138,18 @@ SYS_RT = {
     "sys.args": ["rt_args", "", false, "Lt"], "sys.env": ["rt_env", "t", true, "tn"],
     "sys.time_ms": ["rt_time_ms", "", false, "f"], "sys.monotonic_ms": ["rt_mono_ms", "", false, "f"],
     "sys.eprint": ["rt_eprint", "a", false, "n"], "sys.write": ["rt_write", "a", false, "n"],
-    "sys.read_line": ["rt_read_line", "", true, "tn"], "sys.run": ["rt_sys_run", "ta", true, "run"]
+    "sys.read_line": ["rt_read_line", "", true, "tn"], "sys.run": ["rt_sys_run", "ta", true, "run"],
+    "sys.start": ["rt_sys_start", "ta", true, "i"], "sys.send": ["rt_sys_send", "it", true, "n"],
+    "sys.receive": ["rt_sys_receive", "i", true, "tn"], "sys.finish": ["rt_sys_finish", "i", true, "i"],
+    "sys.stop": ["rt_sys_stop", "i", true, "n"],
+    "kit.copy": ["rt_copy_start", "i", true, "i"], "kit.answer": ["rt_copy_answer", "ib", true, "t"],
+    "kit.printed": ["rt_kit_printed", "", true, "t"], "kit.queue": ["rt_kit_queue", "i", true, "i"],
+    "kit.next": ["rt_kit_next", "i", false, "i"], "kit.queue_end": ["rt_kit_queue_end", "i", false, "n"],
+    "kit.alive": ["rt_kit_alive", "i", false, "b"],
+    "kit.cores": ["rt_cores", "", false, "i"], "kit.open": ["rt_kit_open", "ta", true, "i"], "kit.line": ["rt_kit_line", "a", true, "t"],
+    "kit.open_part": ["rt_kit_open_part", "ia", true, "i"],
+    "kit.part_file": ["rt_kit_part_file", "it", true, "t"],
+    "kit.wait": ["rt_kit_wait", "a", true, "i"], "kit.may": ["rt_kit_may", "i", false, "b"]
 }
 FS_RT = {
     "fs.read": ["rt_fs_read", "t", true, "t"], "fs.read_bytes": ["rt_fs_read_bytes", "t", true, "Li"],
@@ -1319,6 +1331,20 @@ when module_call(l, v, full, args, line):
             code = int(l, 0)
         end
         rt_fail(l, "rt_exit", [code, int(l, line)], line)
+        return -1
+    end
+    if full == "kit.give":
+        if n != 1: return wrong_count(l, full, 1, n, line) end
+        t = want_text(l, args[0][0], args[0][1], full, line)
+        if l.cur >= 0: rt_fail(l, "rt_copy_end", [t], line) end
+        return -1
+    end
+    if full == "kit.fail":
+        if n != 2: return wrong_count(l, full, 2, n, line) end
+        t = want_text(l, args[0][0], args[0][1], full, line)
+        if l.cur < 0: return -1 end
+        k = want_int(l, args[1][0], args[1][1], full, line)
+        if l.cur >= 0: rt_fail(l, "rt_kit_fail", [t, k], line) end
         return -1
     end
     name = full
@@ -2182,6 +2208,7 @@ when lower_value(l, v):
         write_cell(l, vs, infer.variable(l.w, h.id, h.x[v]))
     elseif o == hir.H_TRY:
         op(l, "trypush", [], l.blk[h.handlers[h.x[v]]])
+        l.entered["{h.handlers[h.x[v]]}"] = true
     elseif o == hir.H_END_TRY:
         op(l, "trypop", [])
     elseif o == hir.H_CAUGHT:
@@ -2521,6 +2548,11 @@ when lower_copy(s, c):
     for each b in h.order:
         if not c.reach[b]: continue end
         l.cur = l.blk[b]
+        if b != h.order[0] and not l.entered.has("{b}"):
+            # what comes before it always raises an error
+            stop(l, "internal", 0)
+            continue
+        end
         for each v in h.binsts[b]:
             lower_value(l, v)
             if l.cur < 0: break end
@@ -2588,6 +2620,7 @@ when finish_block(l, b):
             go(l, b, 1 - k)
         else:
             branch(l, truth(l, l.val[v], l.ty[v]), l.blk[h.bto[b][0]], l.blk[h.bto[b][1]])
+            for each to in h.bto[b]: l.entered["{to}"] = true end
         end
     elseif term == hir.T_JMP:
         go(l, b, 0)
@@ -2607,6 +2640,7 @@ when go(l, b, e):
         k += 1
     end
     jump(l, l.blk[to], xs)
+    l.entered["{to}"] = true
 end
 
 # --- the program ---
@@ -2737,7 +2771,7 @@ when program(prog, opts = {}):
         r = "-"
         if t != 0 and not infer.is_unit(w, t): r = type_name(infer.rep(t)) end
         f = ir.declare(m, name, ps, r)
-        f.label = fn.name
+        if not prog.quiet.has("{c.fid}"): f.label = fn.name end
     end
     counted = find_counted(w)
     for each id in w.live:

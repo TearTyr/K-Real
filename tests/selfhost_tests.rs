@@ -13,6 +13,7 @@ const DRIVER: &str = include_str!("../compiler/dump_tokens.kv");
 const AST_DRIVER: &str = include_str!("../compiler/dump_ast.kv");
 const GEC_WRITER: &str = include_str!("../compiler/gec.kv");
 const CODEGEN: &str = include_str!("../compiler/codegen.kv");
+const FOREIGN: &str = include_str!("../compiler/foreign.kv");
 
 fn rust_tokens(src: &str) -> String {
     match Lexer::new(src).tokenize() {
@@ -534,6 +535,8 @@ fs.write_bytes("out.gec", encoded.bytes)
             .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         h.modules
             .insert("codegen.kv".to_string(), CODEGEN.to_string());
+        h.modules
+            .insert("foreign.kv".to_string(), FOREIGN.to_string());
         let p = compile_bundle(driver, "slice1.kv", &mut h).expect("bundle slice1 driver");
         encode_gec(&p).expect("encode slice1 driver")
     });
@@ -751,6 +754,8 @@ print compiled.error
             .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         host.modules
             .insert("codegen.kv".to_string(), CODEGEN.to_string());
+        host.modules
+            .insert("foreign.kv".to_string(), FOREIGN.to_string());
         run_source(driver, &mut host).expect("negative Slice 2 check should run");
         assert!(host.output.contains("outside a loop"), "{}", host.output);
     }
@@ -885,6 +890,8 @@ print compiled.error
             .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         host.modules
             .insert("codegen.kv".to_string(), CODEGEN.to_string());
+        host.modules
+            .insert("foreign.kv".to_string(), FOREIGN.to_string());
         run_source(driver, &mut host).expect("negative Slice 3 check should run");
         assert!(host.output.contains(needle), "{}", host.output);
     }
@@ -1002,6 +1009,8 @@ assert len(prog.tests) == t_before
         .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     host.modules
         .insert("codegen.kv".to_string(), CODEGEN.to_string());
+    host.modules
+        .insert("foreign.kv".to_string(), FOREIGN.to_string());
     run_source(mod_driver, &mut host).expect("module compile should run");
     let kreal_mod_bytes = host.byte_files.get("mod.gec").expect("mod.gec written");
     assert_eq!(kreal_mod_bytes, &rust_mod_bytes);
@@ -1047,6 +1056,8 @@ print compiled.error
             .insert("gec.kv".to_string(), GEC_WRITER.to_string());
         host.modules
             .insert("codegen.kv".to_string(), CODEGEN.to_string());
+        host.modules
+            .insert("foreign.kv".to_string(), FOREIGN.to_string());
         run_source(driver, &mut host).expect("negative Slice 4 check should run");
         assert!(host.output.contains(needle), "{}", host.output);
     }
@@ -1120,6 +1131,9 @@ fs.write_bytes("bundle.gec", built.bytes)
     khost
         .modules
         .insert("codegen.kv".to_string(), CODEGEN.to_string());
+    khost
+        .modules
+        .insert("foreign.kv".to_string(), FOREIGN.to_string());
     khost.modules.insert(
         "bundler.kv".to_string(),
         include_str!("../compiler/bundler.kv").to_string(),
@@ -1172,6 +1186,8 @@ print built.error
         .insert("gec.kv".to_string(), GEC_WRITER.to_string());
     host.modules
         .insert("codegen.kv".to_string(), CODEGEN.to_string());
+    host.modules
+        .insert("foreign.kv".to_string(), FOREIGN.to_string());
     host.modules.insert(
         "bundler.kv".to_string(),
         include_str!("../compiler/bundler.kv").to_string(),

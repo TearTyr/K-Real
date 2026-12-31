@@ -46,7 +46,8 @@ const REP_FLOAT = 2
 const REP_BOOL = 3
 const REP_PTR = 4
 
-MODULES = ["math", "json", "sys", "fs", "random", "dom", "bit", "path", "py"]
+# `kit` is for the library in `lib/`, which is written in Kravo; it is not in SPEC.md.
+MODULES = ["math", "json", "sys", "fs", "random", "dom", "bit", "path", "py", "kit"]
 
 # Result of each module function: a letter per kind, see `letters`.
 MODULE_FNS = {
@@ -56,6 +57,10 @@ MODULE_FNS = {
     "json.parse": "json", "json.stringify": "t",
     "sys.args": "Lt", "sys.env": "tn", "sys.time_ms": "f", "sys.monotonic_ms": "f", "sys.eprint": "n",
     "sys.write": "n", "sys.read_line": "tn", "sys.exit": "", "sys.run": "run",
+    "sys.start": "i", "sys.send": "n", "sys.receive": "tn", "sys.finish": "i", "sys.stop": "n",
+    "kit.copy": "i", "kit.give": "", "kit.answer": "t", "kit.cores": "i",
+    "kit.printed": "t", "kit.queue": "i", "kit.next": "i", "kit.queue_end": "n", "kit.alive": "b", "kit.fail": "",
+    "kit.open": "i", "kit.line": "t", "kit.open_part": "i", "kit.part_file": "t", "kit.wait": "i", "kit.may": "b",
     "fs.read": "t", "fs.read_bytes": "Li", "fs.write_bytes": "n", "fs.write": "n", "fs.append": "n",
     "fs.exists": "b", "fs.list_dir": "Lt", "fs.read_lines": "Lt", "fs.is_dir": "b", "fs.size": "i",
     "fs.mkdir": "n", "fs.make_runnable": "n", "fs.remove": "n", "fs.full_path": "t",
@@ -1549,85 +1554,145 @@ when finish(w, entry):
     find_unset(w, entry)
 end
 
-# Finds globals that may be read before they are set. Walks the script in order;
-# at each call, everything the callee can reach is checked against what is set.
+# Finds globals that may be read before they are set. Goes down the tree of dominators
+# of the script: what a block sets is set in every block under it. At each call,
+# everything the callee can reach is checked against what is set there.
 when find_unset(w, entry):
-    ng = len(w.gty)
-    is_set = []
-    g = 0
-    while g < ng:
-        is_set.add(g < 6)
-        g += 1
+    # What is set now, in the order of setting: globals, and for an imported file its
+    # number as -1 - n. Leaving a branch takes entries off again, so each also has a
+    # number that is never used twice.
+    log = [-1000000]
+    numbers = [0]
+    serial = 0
+    at = []             # global -> its place in `log`, -1 when it is not set
+    # (The functions below share the names of this one, so loops here need their own.)
+    for each one in w.gty:
+        if len(at) < 6: at.add(0) else: at.add(-1) end
     end
-    seen = []           # copies already checked
-    for each c in w.copies: seen.add(false) end
-    imported = {}
-    when check_reads(id):
-        if seen[id]: return end
-        seen[id] = true
-        stack = [id]
-        while len(stack) > 0:
-            c = w.copies[stack.pop()]
+    module_at = []
+    for each one in w.u.prog.modules: module_at.add(-1) end
+    # A copy that was checked needs no other check while the last thing it needs, at
+    # place `need`, is still the same entry.
+    need = []
+    need_number = []
+    mark = []
+    for each one in w.copies:
+        need.add(-1)
+        need_number.add(-1)
+        mark.add(0)
+    end
+    round = 0
+
+    when note_set(x):
+        serial += 1
+        if x >= 0: at[x] = len(log) else: module_at[-1 - x] = len(log) end
+        log.add(x)
+        numbers.add(serial)
+    end
+    when forget(n):
+        while len(log) > n:
+            x = log.pop()
+            numbers.pop()
+            if x >= 0: at[x] = -1 else: module_at[-1 - x] = -1 end
+        end
+    end
+    # The place in `log` that a read depends on.
+    when read_global(slot):
+        if at[slot] < 0:
+            w.gunset[slot] = true
+            return 0
+        end
+        return at[slot]
+    end
+    when read_export(c, h, v):
+        t = c.ty[h.args[v][0]]
+        top = 0
+        for each a in atoms(w, t):
+            if bit.shr(a, 20) == A_FILE:
+                slot = export_slot(w, bit.band(a, ATOM_ID), h.x[v])
+                if slot >= 0:
+                    n = read_global(slot)
+                    if n > top: top = n end
+                end
+            end
+        end
+        return top
+    end
+    when still_good(id):
+        n = need[id]
+        return n >= 0 and n < len(log) and numbers[n] == need_number[id]
+    end
+    when check_reads(first):
+        if still_good(first): return end
+        round += 1
+        mark[first] = round
+        found = [first]
+        top = 0
+        i = 0
+        while i < len(found):
+            c = w.copies[found[i]]
+            i += 1
             h = w.u.funcs[c.fid]
             for each b in h.order:
                 if c.reach[b]:
                     for each v in h.binsts[b]:
                         o = h.op[v]
-                        if o == hir.H_GLOBAL_GET and not is_set[h.x[v]]: w.gunset[h.x[v]] = true end
-                        if o == hir.H_GET_FIELD or o == hir.H_CALL_METHOD: check_exports(c, h, v) end
+                        n = 0
+                        if o == hir.H_GLOBAL_GET: n = read_global(h.x[v]) end
+                        if o == hir.H_GET_FIELD or o == hir.H_CALL_METHOD: n = read_export(c, h, v) end
+                        if n > top: top = n end
                     end
                 end
             end
             for each k in c.calls:
-                if not seen[k]:
-                    seen[k] = true
-                    stack.add(k)
+                if mark[k] != round:
+                    mark[k] = round
+                    if still_good(k):
+                        if need[k] > top: top = need[k] end
+                    else:
+                        found.add(k)
+                    end
                 end
             end
         end
-    end
-    when check_exports(c, h, v):
-        t = c.ty[h.args[v][0]]
-        for each a in atoms(w, t):
-            if bit.shr(a, 20) == A_FILE:
-                slot = export_slot(w, bit.band(a, ATOM_ID), h.x[v])
-                if slot >= 0 and not is_set[slot]: w.gunset[slot] = true end
-            end
+        for each id in found:
+            need[id] = top
+            need_number[id] = numbers[top]
         end
     end
     when walk(c):
         h = w.u.funcs[c.fid]
-        last = -1
+        base = len(log)
+        under = []
+        for each b in h.bterm: under.add([]) end
         for each b in h.order:
-            if h.bterm[b] == hir.T_RET and c.reach[b]: last = b end
+            if b != 0 and c.reach[b]: under[h.idom[b]].add(b) end
         end
-        for each b in h.order:
-            if not c.reach[b]: continue end
-            # Blocks on every way to the end; what they set stays set.
-            sure = last >= 0 and hir.dominates(h, b, last) and h.loop_of[b] < 0
+        ends = 0
+        set_there = {}      # global or file -> how many of the ends it is set at
+        todo = [[0, base]]
+        while len(todo) > 0:
+            item = todo.pop()
+            b = item[0]
+            forget(item[1])
+            keep = -1
             for each v in h.binsts[b]:
                 o = h.op[v]
                 if o == hir.H_GLOBAL_GET:
-                    if not is_set[h.x[v]]: w.gunset[h.x[v]] = true end
+                    read_global(h.x[v])
                 elseif o == hir.H_GLOBAL_SET or o == hir.H_CONST_SET:
-                    if sure: is_set[h.x[v]] = true end
+                    if at[h.x[v]] < 0: note_set(h.x[v]) end
                 elseif o == hir.H_TRY:
                     # The rest of this block may be left for the catch block.
-                    sure = false
+                    if keep < 0: keep = len(log) end
                 elseif o == hir.H_IMPORT_FILE:
-                    k = "{h.x[v]}"
-                    if sure and not imported.has(k):
-                        imported[k] = true
-                        t = c.tgt[v]
-                        if t is not none and not seen[t[1]]:
-                            seen[t[1]] = true
-                            walk(w.copies[t[1]])
-                        end
-                    elseif c.tgt[v] is not none:
-                        check_reads(c.tgt[v][1])
+                    t = c.tgt[v]
+                    if t is not none and module_at[h.x[v]] < 0:
+                        walk(w.copies[t[1]])
+                        note_set(-1 - h.x[v])
                     end
                 else:
-                    if o == hir.H_GET_FIELD or o == hir.H_CALL_METHOD: check_exports(c, h, v) end
+                    if o == hir.H_GET_FIELD or o == hir.H_CALL_METHOD: read_export(c, h, v) end
                     t = c.tgt[v]
                     if t is not none:
                         i = 1
@@ -1638,9 +1703,22 @@ when find_unset(w, entry):
                     end
                 end
             end
+            if h.bterm[b] == hir.T_RET:
+                ends += 1
+                i = base
+                while i < len(log):
+                    set_there["{log[i]}"] = set_there.get("{log[i]}", 0) + 1
+                    i += 1
+                end
+            end
+            if keep < 0: keep = len(log) end
+            for each x in under[b]: todo.add([x, keep]) end
+        end
+        forget(base)
+        for each k in set_there:
+            if set_there[k] == ends: note_set(num(k)) end
         end
     end
-    seen[entry.id] = true
     walk(entry)
 end
 
