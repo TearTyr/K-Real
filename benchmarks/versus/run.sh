@@ -10,10 +10,7 @@
 #     --count             also count instructions with valgrind, which ignores a busy machine (2 minutes more)
 #     --json FILE         every CPU time, wall time, count and size
 #
-# If native/build.kv exists, Kravo's own native compiler is a column without any option, as if by:
-#   --build native='target/release/kreal run --allow-fs native/build.kv -- {} -o {out}'
-#
-# KREAL (default ./target/release/kreal), PYTHON, LUA, LUAJIT, BLOOD and CC name the programs to use.
+# KRAVO (default ./kravo), PYTHON, LUA, LUAJIT, BLOOD and CC name the programs to use.
 # BLOOD_ARCHIVE names the Blood release archive, only to report its size. CPU picks the core.
 # CFLAGS adds flags for the C programs, for example CFLAGS='-O1 -march=x86-64'.
 set -euo pipefail

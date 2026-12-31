@@ -197,9 +197,9 @@ def find(variable, *choices):
 def compare(opt, names, tmp):
     load_before = os.getloadavg()
     cpus = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
-    kreal = find("KREAL", "./target/release/kreal", "kreal")
-    if not kreal:
-        sys.exit("Kravo is needed: cargo build --release, or set KREAL")
+    kravo = find("KRAVO", "./kravo", "kravo")
+    if not kravo:
+        sys.exit("Kravo is needed: bash scripts/build.sh, or set KRAVO")
     python = os.path.abspath(sys.executable)
     lua, luajit = find("LUA", "lua5.4", "lua"), find("LUAJIT", "luajit")
     blood, cc = find("BLOOD", "blood"), find("CC", "clang", "gcc", "cc")
@@ -228,9 +228,7 @@ def compare(opt, names, tmp):
     def fill(words, kr, out=""):
         return [w.replace("{out}", str(out)).replace("{}", str(kr)) for w in words]
 
-    native = HERE.parents[1] / "native" / "build.kv"
-    if native.exists() and not opt.build:  # Kravo's own native compiler, written in Kravo
-        opt.build = [f"native={shlex.join([kreal, 'run', '--allow-fs', str(native), '--', '{}', '-o', '{out}'])}"]
+    opt.build.insert(0, f"Kravo={shlex.join([kravo, 'build', '{}', '-o', '{out}'])}")
     runs_with, builds_with = extras(opt.run), extras(opt.build)
     compilers = {c: (lambda n, kr, out, w=w: fill(w, kr, out)) for c, w in builds_with.items()}
     if blood:
@@ -256,17 +254,8 @@ def compare(opt, names, tmp):
     # Compile time: hello with nothing cached (best of 3), the other programs, then no change.
     built, compile_ms, hello_size = {}, {}, {}
     hello = SUITE / "startup.kv"
-    compilers = {"Kravo": lambda n, kr, out: [kreal, "build", str(kr), "-o", f"{out}.gec"], **compilers}
     for column in compilers:
         firsts, took = [], []
-        if column == "Kravo":  # bytecode: only for its size and compile time
-            for (n, size), (kr, _, _) in cases.items():
-                if size == "small":
-                    ms = min(once(compilers[column](n, kr, tmp / f"{n}.small"))[0] for _ in range(3))
-                    (firsts if n == "startup" else took).append(ms)
-            hello_size[column] = os.path.getsize(tmp / "startup.small.gec")
-            compile_ms[column] = (min(firsts), statistics.mean(took or firsts), min(firsts))
-            continue
         for _ in range(3):
             shutil.rmtree(tmp / "blood-cache", ignore_errors=True)
             built[column, "startup", "small"], ms = build(column, "startup", "small", hello)
@@ -290,12 +279,12 @@ def compare(opt, names, tmp):
         special = HERE / "lua" / f"{n}.jit.lua"
         return str(special if jit and special.exists() else HERE / "lua" / f"{n}.lua")
 
-    columns = ["Kravo", *runs_with, *builds_with, "Python"]
+    columns = [*builds_with, *runs_with, "Python"]
     columns += [c for c, there in (("Lua", lua), ("LuaJIT", luajit), ("Blood", blood), ("C", cc)) if there]
     commands, wrong = {}, []
     for (n, size), (kr, py, arg) in cases.items():
         want = output([python, str(py)])
-        row = {"Kravo": [kreal, "run", str(kr)], "Python": [python, str(py)]}
+        row = {"Python": [python, str(py)]}
         row.update({c: fill(w, kr) for c, w in runs_with.items()})
         if lua:
             row["Lua"] = [lua, lua_file(n, False), *arg]
@@ -368,7 +357,7 @@ def compare(opt, names, tmp):
     machine = next((r.split(":")[1].strip() for r in open("/proc/cpuinfo") if r.startswith("model name")), os.uname().machine)
     print(f"{time.strftime('%Y-%m-%d')}, {machine}, core {cpu} of {os.cpu_count()}, "
           f"load {load_before[0]:.1f} before and {load_after[0]:.1f} after, {opt.runs} runs (large) and {opt.runs * 3} (small).")
-    tools = {"Kravo": (kreal, "version"), "Python": (python, "-V"), "Lua": (lua, "-v"), "LuaJIT": (luajit, "-v"),
+    tools = {"Kravo": (kravo, "version"), "Python": (python, "-V"), "Lua": (lua, "-v"), "LuaJIT": (luajit, "-v"),
              "Blood": (blood, "--version"), "C": (cc, "--version")}
     print("; ".join(f"{c}: {version(*tools[c])}" for c in columns if c in tools) + ".\n")
 
@@ -421,7 +410,7 @@ def compare(opt, names, tmp):
         table(["Program", *columns], rows)
 
     found = packages()
-    paths = {"Kravo": kreal, "Python": python, "Lua": lua, "LuaJIT": luajit, "Blood": blood, "C": cc,
+    paths = {"Python": python, "Lua": lua, "LuaJIT": luajit, "Blood": blood, "C": cc,
              **{c: w[0] for c, w in {**runs_with, **builds_with}.items()}}
     # A compiler run as a script also needs its .kv sources and the front end in compiler/.
     scripts = {c: [Path(w).resolve().parent for w in words if w.endswith(".kv") and "{" not in w] for c, words in builds_with.items()}
