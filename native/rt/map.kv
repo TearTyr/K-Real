@@ -4,6 +4,10 @@
 # of the index or 0]. An entry is [key, value]; a removed one is [0, 0]. The entries
 # stand right behind these five words, or in a block of their own.
 #
+# Bits 8-31 of the header are 0 or a number for the names, which the quick build gives to maps
+# that one `{...}` makes (rt_k_entries): with the same number the same names stand in the same
+# places right behind the five words. Whoever moves or removes an entry takes it away.
+#
 # Up to 8 entries are searched one by one. A larger map has an index: slot = the hash
 # in bits 32-63, then the entry's number + 1. 0 is a free slot, GONE one whose entry was removed.
 #
@@ -14,6 +18,7 @@ use raw
 const MAP_SMALL = 8
 const GONE = 4294967295
 const ROOM = 4294967296      # one more in bits 32-63 of the third word
+const NO_SHAPE = -4294967041  # all bits of a header but 8-31
 
 # --- hash of a text, kept in the text ---
 
@@ -162,6 +167,7 @@ when rt_map_resize(m, cap):
         end
         p += 16
     end
+    m[0] = raw.band(m[0], NO_SHAPE)
     m[3] = e
     n = cap
     index = 0
@@ -232,6 +238,7 @@ end
 when rt_map_remove(m, key):
     p = rt_map_entry(m, key)
     if p == 0: return T_UNSET end
+    m[0] = raw.band(m[0], NO_SHAPE)
     v = p[1]
     index = m[4]
     if index != 0:

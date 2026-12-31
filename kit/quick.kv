@@ -200,8 +200,8 @@ end
 
 acc = -1         # register A has the value of this slot, or -1
 gen = 1
-stamp = []       # `kint` counts where this is `gen`
-kint = []        # a tagged int
+stamp = []       # `kint` counts where this is `gen` or -gen
+kint = []        # a tagged int, or with -gen the place of a text in the state
 cell = []        # the slot holds a cell
 waits = []       # a callee or receiver that waits in the slot: W_..., which one, and since when
 which = []
@@ -585,6 +585,167 @@ when thunk(k, count, more = none):
     return at
 end
 
+# --- numbers with a point ---
+#
+# A shared piece of code tries what two numbers need when one of them is a float in the word
+# itself (docs/NATIVE.md, Values) and the other that or a small int. Everything else, two ints
+# too, goes on to the function of the runtime, which has the last word on what is allowed.
+
+FLOAT_BOTH = 0   # A and B to d0 and d1. When it cannot, x86-64 has ZF 0 and ARM64 w2 not 0.
+FLOAT_PACK = 0   # d0 to A, and back to the one who called the piece
+
+when code_of(x64, arm64):
+    if arm:
+        for each w in arm64: put(w, 4) end
+    else:
+        for each b in x64: put(b, 1) end
+    end
+end
+
+when call_piece(to):
+    if arm:
+        put(CALL + bit.band(bit.shr(to - here(), 2), 67108863), 4)
+    else:
+        put(bit.bor(232, bit.shl(bit.band(to - here() - 5, 4294967295), 8)), 5)
+    end
+end
+
+when float_pieces():
+    FLOAT_BOTH = here()
+    code_of([
+        137, 194, 33, 202, 246, 194, 1, 117, 67,                # mov edx, eax; and edx, ecx; test dl, 1; jne bad
+        73, 185, 0, 0, 0, 0, 0, 0, 0, 36,                       # mov r9, FLOAT_BIAS
+        168, 1, 117, 54, 141, 80, 252, 246, 194, 7, 117, 45,    # test al, 1; jne int0; lea edx, [rax - 4]; test dl, 7; jne bad
+        72, 137, 194, 72, 193, 202, 5, 76, 41, 202,             # mov rdx, rax; ror rdx, 5; sub rdx, r9
+        102, 72, 15, 110, 194,                                  # movq xmm0, rdx
+        246, 193, 1, 117, 39, 141, 81, 252, 246, 194, 7, 117, 17,   # the same for rcx and xmm1
+        72, 137, 202, 72, 193, 202, 5, 76, 41, 202, 102, 72, 15, 110, 202,
+        49, 210, 195,                                           # xor edx, edx; bad: ret
+        72, 137, 194, 72, 209, 250, 242, 72, 15, 42, 194, 235, 212, # int0: mov rdx, rax; sar rdx, 1; cvtsi2sd xmm0, rdx; jmp
+        72, 137, 202, 72, 209, 250, 242, 72, 15, 42, 202, 49, 210, 195,
+        ], [
+        167837698, 301989954, 889193058, 3538190339,            # and w2, w0, w1; and w2, w2, 1; cbnz w2, bad; mov x3, FLOAT_BIAS
+        301989890, 889192994, 301991938, 1358958658, 889192866, # and w2, w0, 1; cbnz w2, int0; and w2, w0, 7; sub w2, w2, 4; cbnz w2, bad
+        2478838786, 3405971522, 2657550400,                     # ror x2, x0, 5; sub x2, x2, x3; fmov d0, x2
+        301989922, 889192834, 301991970, 1358958658, 889192610, # the same for x1 and d1
+        2478904354, 3405971522, 2657550401,
+        1384120322, 3596551104,                                 # mov w2, 0; bad: ret
+        2470575106, 2657222720, 402653172,                      # int0: asr x2, x0, 1; scvtf d0, x2; b
+        2470575138, 2657222721, 1384120322, 3596551104,
+    ])
+    FLOAT_PACK = here()
+    code_of([
+        102, 72, 15, 126, 192, 76, 1, 200, 72, 193, 200, 59,    # movq rax, xmm0; add rax, r9; ror rax, 59
+        141, 80, 252, 246, 194, 7, 117, 1, 195,                 # lea edx, [rax - 4]; test dl, 7; jne over; ret
+        ], [
+        2657484800, 2332229632, 2478894080,                     # fmov x0, d0; add x0, x0, x3; ror x0, x0, 59
+        301991938, 1358958658, 889192514, 3596551104,           # and w2, w0, 7; sub w2, w2, 4; cbnz w2, over; ret
+    ])
+    # One that is very large or very small needs memory.
+    if arm:
+        put(LDR + bit.shl(T.rt_box_float, 10) + 32 * TABLE + 16, 4)
+        put(BR + 32 * 16, 4)
+    else:
+        put(bit.bor(10944321, bit.shl(bit.band(8 * T.rt_box_float - NEAR, 4294967295), 24)), 7)
+    end
+end
+
+# A piece that has both numbers as floats, or goes on `over` bytes (x86-64) or words (ARM64) later.
+when with_floats(over, words):
+    at = here()
+    if arm: put(2854093809, 4) end                              # mov x17, x30
+    call_piece(FLOAT_BOTH)
+    if arm:
+        put(2853241854, 4)                                      # mov x30, x17
+        put(889192450 + 32 * (words + 1), 4)                    # cbnz w2, on
+    else:
+        put(117 + 256 * over, 2)                                # jne on
+    end
+    return at
+end
+
+# a + b, a - b and a * b (op 0, 1, 2).
+when float_arith(op, k):
+    at = with_floats(9, 2)
+    code_of([242, 15, [88, 92, 89][op], 193], [[509683712, 509687808, 509675520][op]])
+    jump_back(FLOAT_PACK)
+    thunk(k, 2)
+    return at
+end
+
+when float_div(k):
+    at = with_floats(18, 4)
+    code_of([
+        15, 87, 210, 102, 15, 46, 202, 116, 9,                  # xorps xmm2, xmm2; ucomisd xmm1, xmm2; je on
+        242, 15, 94, 193,                                       # divsd xmm0, xmm1
+        ], [509616168, 1409286240, 509679616])                      # fcmp d1, 0; b.eq on; fdiv d0, d0, d1
+    jump_back(FLOAT_PACK)
+    thunk(k, 2)
+    return at
+end
+
+# Two small ints whose division leaves a rest; the second is not 0.
+when float_quotient():
+    at = here()
+    code_of([
+        73, 185, 0, 0, 0, 0, 0, 0, 0, 36,                       # mov r9, FLOAT_BIAS
+        72, 209, 248, 72, 209, 249, 242, 72, 15, 42, 192, 242, 72, 15, 42, 201,
+        242, 15, 94, 193,                                       # sar and cvtsi2sd for both; divsd xmm0, xmm1
+        ], [3538190339, 2470575104, 2470575137, 2657222656, 2657222689, 509679616])
+    jump_back(FLOAT_PACK)
+    return at
+end
+
+# a < b, a <= b, a > b and a >= b (op 0 to 3): 1 or 0. One that is not a number gives 0.
+when float_cmp(op, k):
+    at = with_floats(11, 3)
+    code_of(
+        # ucomisd one, other; seta or setae al; movzx eax, al; ret
+        [102, 15, 46, [200, 200, 193, 193][op], 15, [151, 147, 151, 147][op], 192, 15, 182, 192, 195],
+        # fcmp d0, d1; cset x0, mi ls gt ge; ret
+        [509681664, [2594133984, 2594146272, 2594166752, 2594158560][op], 3596551104],
+    )
+    thunk(k, 2, op)
+    return at
+end
+
+when float_eq(k):
+    at = with_floats(16, 3)
+    code_of(
+        # ucomisd xmm0, xmm1; setnp dl; sete al; and al, dl; movzx eax, al; ret
+        [102, 15, 46, 193, 15, 155, 194, 15, 148, 192, 32, 208, 15, 182, 192, 195],
+        [509681664, 2594117600, 3596551104],
+    )
+    thunk(k, 2)
+    return at
+end
+
+when float_neg(k):
+    at = here()
+    code_of(
+        [141, 80, 252, 246, 194, 7, 117, 5, 72, 131, 240, 16, 195],  # lea edx, [rax - 4]; test dl, 7; jne on; xor rax, 16; ret
+        [301991938, 1358958658, 889192546, 3531341824, 3596551104],
+    )
+    thunk(k, 1)
+    return at
+end
+
+# The word for a float with these bits, or 0 when it needs memory.
+when float_word(bits):
+    high = bit.band(bit.shr(bits, 32) + bit.shl(9, 26), 4294967295)
+    if bit.band(bit.shr(high, 27), 7) != 4: return 0 end
+    return bit.bor(bit.shl(bit.bor(bit.shl(high, 32), bit.band(bits, 4294967295)), 5), bit.shr(high, 27))
+end
+
+test "floats as words":
+    for each x in [0.0, 1.0, -1.0, 0.001, 3.25, 1000000.5, -7.125, num("1e300"), num("1e-300")]:
+        w = float_word(bit.float_bits(x))
+        assert bit.band(w, 7) == 4
+        assert float_word(bit.float_bits(-x)) == bit.bxor(w, 16)
+    end
+    for each x in [num("1e100"), num("1e-100")]: assert float_word(bit.float_bits(x)) == 0 end
+end
+
 # --- the object ---
 
 T = {}           # places in the table
@@ -594,6 +755,7 @@ texts = {}       # text -> its place in the state
 text_places = []  # places and texts of its text objects
 text_values = []
 number_table = []
+headers = {}     # names of a map: where the state keeps the header for it
 module_at = []   # per module: its place as a value, or 0
 const_at = []    # per constant: its place in the state, or 0
 refs = {}        # names of imported files: "import name" -> its place in the state
@@ -611,6 +773,7 @@ gflag = []       # place of the flag of a constant that may be set twice, or 0
 
 # Shared pieces of code.
 t_arith = []
+t_quotient = 0
 t_cmp = []
 t_eq = 0
 t_truthy = 0
@@ -1128,8 +1291,10 @@ when stubs():
             tag_int()
             jump_back(back)
         elseif k == S_DIVIDE:
-            move(0, 6)
-            move(1, 7)
+            if not arm:
+                move(0, 6)
+                move(1, 7)
+            end
             call_here(x)
             jump_back(back)
         else:
@@ -1317,12 +1482,15 @@ when divide(op, s):
         put(MSUB + bit.shl(3, 16) + bit.shl(C, 10) + 32 * 4 + 3, 4)
         if op == 21:
             test_zero(3)
-            away_if(CC_NE, s)
+            z = stub(S_DIVIDE, t_quotient)
+            away_if(CC_NE, z)
             move(A, 4)
+            tag_int()
+            back_here(z)
         else:
             move(A, 3)
+            tag_int()
         end
-        tag_int()
     else:
         # Both fit in 32 bits and the second is not 0: the short division is much faster.
         put(222141224225096, 6)                  # mov rdx, rax; or rdx, rcx
@@ -1335,7 +1503,7 @@ when divide(op, s):
         put(4059550257, 4)                      # xor edx, edx; div ecx
         if op == 21:
             put(53893, 2)                      # test edx, edx
-            z = stub(S_DIVIDE, t_arith[3])
+            z = stub(S_DIVIDE, t_quotient)
             away_if(CC_NE, z)
             tag_int()
             back_here(z)
@@ -1405,8 +1573,11 @@ when load_constant(a, i):
     k = prog.consts[i]
     kind = k.kind
     if kind == "Text":
-        at_state(A, text_at(k.value))
+        at = text_at(k.value)
+        at_state(A, at)
         store(a)
+        kint[a] = at
+        stamp[a] = -gen
     elseif kind == "Int":
         v = k.value
         if v >= -4611686018427387904 and v < 4611686018427387904:
@@ -1415,7 +1586,8 @@ when load_constant(a, i):
             boxed(a, i, K_INT, v)
         end
     elseif kind == "Float":
-        boxed(a, i, K_FLOAT, k.value)
+        w = float_word(bit.bor(k.value, 0))
+        if w != 0: immediate(a, w) else: boxed(a, i, K_FLOAT, k.value) end
     elseif kind == "Bool":
         v = T_FALSE
         if k.value: v = T_TRUE end
@@ -1870,7 +2042,13 @@ when body(f, id):
                 check_window(b, 2 * c)
                 at_slot(ARGS[0], b)
                 constant(ARGS[1], c)
-                call(T.rt_k_dict)
+                names = known_keys(b, c)
+                if names == "":
+                    call(T.rt_k_dict)
+                else:
+                    at_state(ARGS[2], header_of(names))
+                    call(T.rt_k_entries)
+                end
                 store(a)
             elseif op == 8:
                 load(A, a)
@@ -2153,6 +2331,26 @@ when load_table(r, k):
     if arm: put(LDR + bit.shl(k, 10) + 32 * TABLE + r, 4) else: mem(139, r, 14, 8 * k - NEAR) end
 end
 
+# What the names in the window of a map are, or "" if they are not constants, no two the same.
+when known_keys(window, n):
+    if n == 0 or n > 8: return "" end
+    names = []
+    i = 0
+    while i < n:
+        at = window + 2 * i
+        if stamp[at] != -gen or kint[at] in names: return "" end
+        names.add(kint[at])
+        i += 1
+    end
+    return names.join(" ")
+end
+
+# The place of the header that all maps with these names get when the program runs.
+when header_of(names):
+    if not headers.has(names): headers[names] = place(1) end
+    return headers[names]
+end
+
 when get_index(a, b, c):
     load(A, b)
     load(B, c)
@@ -2222,12 +2420,7 @@ when get_field(a, b, k):
         consumed(b)
         v = 4614256656552045848
         if name == "E": v = 4613303445314885481 end
-        at = place(2)
-        number_table.add(at + bit.shl(K_FLOAT, 32))
-        number_table.add(bit.bor(v, 0))
-        at_state(A, at)
-        acc = -1
-        store(a)
+        immediate(a, float_word(v))
         return
     end
     load(A, b)
@@ -2566,6 +2759,7 @@ when compile(program, arch, source):
     text_places = []
     text_values = []
     number_table = []
+    headers = {}
     refs = {}
     ref_table = []
     imports = []
@@ -2628,16 +2822,17 @@ when compile(program, arch, source):
         put(0, 8)
         i += 1
     end
-    t_arith = []
-    for each name in ["rt_add", "rt_sub", "rt_mul", "rt_div", "rt_mod", "rt_pow"]: t_arith.add(thunk(T[name], 2)) end
+    float_pieces()
+    t_arith = [float_arith(0, T.rt_add), float_arith(1, T.rt_sub), float_arith(2, T.rt_mul), float_div(T.rt_div), thunk(T.rt_mod, 2), thunk(T.rt_pow, 2)]
+    t_quotient = float_quotient()
     t_cmp = []
-    for each k in [0, 1, 2, 3]: t_cmp.add(thunk(T.rt_cmp, 2, k)) end
-    t_eq = thunk(T.rt_eq, 2)
+    for each k in [0, 1, 2, 3]: t_cmp.add(float_cmp(k, T.rt_cmp)) end
+    t_eq = float_eq(T.rt_eq)
     t_truthy = thunk(T.rt_truthy, 1)
     t_index = thunk(T.rt_index, 2)
     t_index_set = thunk(T.rt_k_index_set, 3)
     t_append = thunk(T.rt_k_append, 2)
-    t_neg = thunk(T.rt_neg, 1)
+    t_neg = float_neg(T.rt_neg)
     t_in = thunk(T.rt_in, 2)
     t_deep = here()
     line = 0

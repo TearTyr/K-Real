@@ -1,0 +1,68 @@
+# Maps that `{...}` makes with the same names, and what takes a map out of that: a name more,
+# a name less, the same names in another order. The quick build remembers where a value stands.
+when make(i): return { id: i, v: i * 2 } end
+when get(m): return m.v end
+when put(m, x): m.v = x end
+
+a = make(1)
+b = { id: 5, v: "x" }
+print get(a)
+print get(b)
+put(a, 7)
+print get(a)
+a.more = 3
+print get(a)
+put(a, 8)
+print a
+b.remove("id")
+print get(b)
+put(b, "y")
+print b
+b.id = 9
+print get(b)
+print b
+
+c = make(4)
+c.remove("v")
+try: print get(c) catch e: print e end
+put(c, 3)
+print get(c)
+print c
+try: print get({ id: 1 }) catch e: print e end
+
+d = make(8)
+for each k in d: print k end
+d.id = none
+print d
+print d == { id: none, v: 16 }
+print d == { v: 16, id: none }
+print get({ v: 1, id: 2 })
+print get({ id: 2, v: 1 })
+print get({ id: 2, v: 1, w: 0 })
+print { id: 1, id: 2 }
+print { id: 1, "v": 2 }
+print { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, v: 9 }
+print get({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, v: 9 })
+
+# a name that comes after a choice
+when choice(x): return { id: x or 5, v: x and 6 } end
+print choice(none)
+print choice(1)
+
+# many of them, some changed while others stay
+all = []
+for each i in range(1000):
+    m = make(i)
+    if i % 3 == 0: m.extra = i end
+    if i % 5 == 0: m.remove("id") end
+    all.add(m)
+end
+total = 0
+for each m in all:
+    total += get(m)
+    put(m, 1)
+end
+print total
+total = 0
+for each m in all: total += get(m) + len(m) end
+print total

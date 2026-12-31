@@ -617,6 +617,8 @@ end
 
 # --- fields ---
 
+const SHAPES = raw.state("shapes", 8)   # how many numbers for the names of maps are given
+
 when rt_k_field(x, name, kept):
     if rt_kind(x) == K_MODEL:
         i = rt_field_at(x, name)
@@ -625,6 +627,9 @@ when rt_k_field(x, name, kept):
             kept[1] = 8 + 8 * i
             return x[1 + i]
         end
+    elseif rt_kind(x) == K_MAP:
+        p = rt_k_near(x, name, kept)
+        if p != 0: return p[0] end
     end
     if rt_kind(x) == K_MODULE:
         if x[1] == 0:
@@ -646,8 +651,14 @@ when rt_k_field_set(x, name, v, kept):
             x[1 + i] = v
             return
         end
+    elseif rt_kind(x) == K_MAP:
+        rt_k_check_map(x, HIDDEN_LINE)
+        p = rt_k_near(x, name, kept)
+        if p != 0:
+            p[0] = v
+            return
+        end
     end
-    if rt_kind(x) == K_MAP: rt_k_check_map(x, HIDDEN_LINE) end
     rt_field_set(x, name, v, HIDDEN_LINE)
 end
 
@@ -673,6 +684,42 @@ when rt_k_dict(window, n):
         n -= 1
     end
     return m
+end
+
+# The same for 1 to 8 names of which no two are the same: the window is what the map holds.
+# `like` is 0 or the header that all maps with these names get.
+when rt_k_entries(window, n, like):
+    header = like[0]
+    if header == 0:
+        if SHAPES[0] < 16777215: SHAPES[0] += 1 end
+        header = K_MAP
+        if SHAPES[0] < 16777215: header += raw.shl(SHAPES[0], 8) end
+        like[0] = header
+    end
+    m = rt_alloc(40 + 16 * n, header)
+    m[1] = n
+    m[2] = n * ROOM + n
+    m[3] = m + 40
+    m[4] = 0
+    p = m + 40
+    stop = p + 16 * n
+    while p < stop:
+        p[0] = window[0]
+        p[1] = window[1]
+        p += 16
+        window += 16
+    end
+    return m
+end
+
+# Where the value of this name stands in a map with a number for its names, or 0.
+when rt_k_near(x, name, kept):
+    if raw.band(x[0], 4294967040) == 0: return 0 end
+    p = rt_map_entry(x, name)
+    if p == 0: return 0 end
+    kept[0] = x[0]
+    kept[1] = p + 8 - x
+    return p + 8
 end
 
 when rt_k_template(window, n):
