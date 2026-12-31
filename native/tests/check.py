@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares native code with native/interp.kv on IR programs.
 
-  check.py [--arch x64|arm64] [--kreal path] [--keep dir] files.ir ...
+  check.py [--arch x64|arm64] [--kravo path] [--keep dir] files.ir ...
   check.py [--arch ...] --random FIRST COUNT
 
 Only for testing: needs Python, and qemu-aarch64 for the other machine.
@@ -20,8 +20,8 @@ sys.path.insert(0, HERE)
 import irgen  # noqa: E402
 
 
-def kreal(a, script, args):
-    return subprocess.run([a.kreal, "run", "--allow-fs", os.path.join(HERE, script), "--"] + args,
+def kravo(a, script, args):
+    return subprocess.run([a.kravo, "run", "--allow-fs", os.path.join(HERE, script), "--"] + args,
                           capture_output=True, text=True)
 
 
@@ -33,7 +33,7 @@ def runner(arch):
 
 def check(a, files):
     """Returns [(file, problem or None)]."""
-    want = kreal(a, "irrun.kv", [a.arch] + files)
+    want = kravo(a, "irrun.kv", [a.arch] + files)
     lines = want.stdout.splitlines()
     if len(lines) != len(files):
         if len(files) == 1:
@@ -42,7 +42,7 @@ def check(a, files):
     args = [a.arch + ("/%d" % a.step if a.step else "")]
     for f in files:
         args += [f, f + ".out"]
-    built = kreal(a, "irbuild.kv", args)
+    built = kravo(a, "irbuild.kv", args)
     if built.returncode != 0:
         if len(files) == 1:
             return [(files[0], "compiler: " + (built.stdout + built.stderr)[-600:])]
@@ -75,7 +75,7 @@ def check(a, files):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--arch", default="x64")
-    p.add_argument("--kreal", default=os.path.join(HERE, "../../target/release/kreal"))
+    p.add_argument("--kravo", default=os.path.join(HERE, "../../kravo"))
     p.add_argument("--step", type=int, help="use only every STEP-th register")
     p.add_argument("--keep", help="directory for the programs")
     p.add_argument("--random", nargs=2, type=int, metavar=("FIRST", "COUNT"))
