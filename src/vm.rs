@@ -148,6 +148,8 @@ pub struct Vm {
     next_module_scope: u32,
     dom_handlers: HashMap<String, Value>,
     last_trace: Vec<(String, usize)>,
+    /// Function and position of the callback frames an error has already left, outermost first.
+    left_frames: Vec<(u32, u32)>,
     fuel: Option<u64>,
     rng_state: u64,
 }
@@ -212,6 +214,7 @@ impl Vm {
             next_module_scope: 1,
             dom_handlers: HashMap::new(),
             last_trace: Vec::new(),
+            left_frames: Vec::new(),
             fuel: None,
             rng_state: DEFAULT_RNG_SEED,
         };
@@ -527,6 +530,11 @@ impl Vm {
         let res = self.run_until_depth(stop_depth, host);
         if !self.open_upvalues.is_empty() {
             self.close_upvalues(saved_reg_top);
+        }
+        if res.is_err() {
+            let left = self.frames.iter().skip(stop_depth);
+            self.left_frames
+                .splice(0..0, left.map(|frame| (frame.func_id, frame.ip)));
         }
         self.frames.truncate(stop_depth);
         self.handlers.truncate(saved_handlers);
@@ -1375,6 +1383,7 @@ impl Vm {
     fn fail_with_trace(&mut self, err: KError) -> KError {
         self.last_trace.clear();
         if err.kind == ErrorKind::Exit {
+            self.left_frames.clear();
             self.frames.clear();
             self.loops.clear();
             self.handlers.clear();
@@ -1383,12 +1392,14 @@ impl Vm {
             self.reg_top = 0;
             return err;
         }
-        for frame in &self.frames {
-            let func = &self.program.funcs[frame.func_id as usize];
-            let prev_ip = frame.ip.saturating_sub(1) as usize;
+        let own = self.frames.iter().map(|frame| (frame.func_id, frame.ip));
+        for (id, ip) in own.chain(self.left_frames.iter().copied()) {
+            let func = &self.program.funcs[id as usize];
+            let prev_ip = ip.saturating_sub(1) as usize;
             self.last_trace
                 .push((func.name.clone(), func.line_at(prev_ip)));
         }
+        self.left_frames.clear();
         self.frames.clear();
         self.loops.clear();
         self.handlers.clear();
@@ -1471,6 +1482,7 @@ impl Vm {
         let Some(handler) = self.handlers.pop() else {
             return Err(err);
         };
+        self.left_frames.clear();
         if !self.open_upvalues.is_empty() && handler.frame_depth < self.frames.len() {
             let unwind_base = self.frames[handler.frame_depth].base as usize;
             self.close_upvalues(unwind_base);

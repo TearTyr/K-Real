@@ -667,6 +667,20 @@ fn v032_rich_diagnostics_caret_backtrace_and_typo_hint() {
 }
 
 #[test]
+fn errors_in_callbacks_name_every_function_on_the_way() {
+    let src = "when inner(q):\n    return 10 / q\nend\nwhen outer(p):\n    return [1, 0].map(inner)\nend\n";
+    let trace = "  in inner (line 2)\n  in outer (line 5)\n  in <script> (line ";
+    for before in ["", "try:\n    [0].map(inner)\ncatch e:\n    print e\nend\n"] {
+        let mut host = BufferHost::new();
+        let source = format!("{src}{before}print [1].map(outer)\n");
+        let err = kreal::run_source_with_fuel(&source, &mut host, None)
+            .expect_err("dividing by zero must stop the program");
+        assert!(err.contains(trace), "{err}");
+        assert_eq!(err.matches("  in ").count(), 3, "{err}");
+    }
+}
+
+#[test]
 fn v032_seeded_fuzzer_1000_programs_never_panic() {
     fn next(s: &mut u64) -> usize {
         *s ^= *s << 13;
