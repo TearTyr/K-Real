@@ -145,18 +145,21 @@ end
 
 # --- what is kept ---
 
-# Where the results are: a folder of this user, shared by all projects.
-when store():
+# The folder of this user for what is kept, shared by all projects.
+when cache_folder():
     base = sys.env("KRAVO_CACHE")
+    if base is not none: return base end
+    base = sys.env("XDG_CACHE_HOME")
     if base is none:
-        base = sys.env("XDG_CACHE_HOME")
-        if base is none:
-            home = sys.env("HOME")
-            if home is none: home = "/tmp" end
-            base = "{home}/.cache"
-        end
-        base = "{base}/kravo"
+        home = sys.env("HOME")
+        if home is none: home = "/tmp" end
+        base = "{home}/.cache"
     end
+    return "{base}/kravo"
+end
+
+when store():
+    base = cache_folder()
     make_folder("{base}/parts")
     return "{base}/parts"
 end

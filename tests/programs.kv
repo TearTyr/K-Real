@@ -1,0 +1,239 @@
+# Runs Kravo programs and compares what they do with the files beside them: output,
+# error text and exit code.
+#
+#   ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
+#   ./programs --build "./kravo build" [FILE.kv | FOLDER]...
+#   ./programs --run "./kravo run" [FILE.kv | FOLDER]...
+#
+#   --build COMMAND    makes an executable of each program, then starts that
+#   --run COMMAND      starts each program with this
+#   --target NAME      x64 or arm64; one for another machine runs in qemu
+#   --strict           a program that the compiler refuses counts as wrong
+#   --save             writes the files for programs that have none; read them before you
+#                      keep them
+#
+# Without a file: tests/programs, native/tests/programs, benchmarks/suite, examples, apps.
+# Beside a program FILE.kv:
+#
+#   FILE.kv.out    what it prints
+#   FILE.kv.err    "exit N", then its error text; only if N is not 0 or there is a text
+#   FILE.kv.in     the input
+#   FILE.kv.args   the arguments, one on each line
+#
+# "# needs: --allow-fs" in a program gives it permissions. A program runs in an empty
+# folder of its own.
+use sys
+use sys.fs
+use kit
+use math
+
+const PLACES = ["tests/programs", "native/tests/programs", "benchmarks/suite", "examples", "apps"]
+
+model Options:
+    build = none
+    run = none
+    target = ""
+    strict = false
+    save = false
+    files = []
+end
+
+model Job:
+    path                # of the program
+    folder              # what belongs to it lies there
+    id = 0
+end
+
+to stop(message):
+    sys.eprint(message)
+    sys.exit(2)
+end
+
+to read_options(args):
+    o = Options()
+    i = 0
+    while i is less than length of args:
+        arg = args[i]
+        if arg is in ["--build", "--run", "--target"]:
+            i += 1
+            value = args[i] otherwise ""
+            if arg is "--build": o.build = value
+            else if arg is "--run": o.run = value
+            else: o.target = value end
+        else if arg is "--strict":
+            o.strict = true
+        else if arg is "--save":
+            o.save = true
+        else if arg.starts_with("-"):
+            stop("programs: unknown option {arg}")
+        else:
+            o.files.add(arg)
+        end
+        i += 1
+    end
+    if (o.build is none) is (o.run is none): stop("usage: programs --build COMMAND | --run COMMAND [--target x64|arm64] [--strict] [--save] [FILE.kv | FOLDER]...") end
+    if o.files is empty: o.files = PLACES.filter(when(p): return fs.is_dir(p) end) end
+    return o
+end
+
+to shell(t): return "'" + t.replace("'", "'\\''") + "'" end
+
+to content(path):
+    if not fs.exists(path): return "" end
+    return fs.read(path)
+end
+
+to permissions(path):
+    parts = fs.read(path).split("# needs: ")
+    if length of parts is 1: return "" end
+    return parts[1].split("\n")[0]
+end
+
+# A command with its program's place written out, because it runs in another folder.
+to from_anywhere(command):
+    words = command.split(" ")
+    if words[0].contains("/"): words[0] = fs.full_path(words[0]) end
+    return words.join(" ")
+end
+
+to is_this_machine(target):
+    machine = sys.run("uname", ["-m"]).output.trim()
+    return target is "" or target is "arm64" and machine is "aarch64" or target is "x64" and machine is "x86_64"
+end
+
+# The lines for the shell that make and start one program.
+to script(o, job, emulator):
+    path = shell(fs.full_path(job.path))
+    words = content(job.path + ".args").split("\n").filter(when(w): return w is not "" end)
+    args = words.map(when(w): return shell(w) end).join(" ")
+    input = "/dev/null"
+    if fs.exists(job.path + ".in"): input = shell(fs.full_path(job.path + ".in")) end
+    lines = ["cd {shell(job.folder)} && mkdir home || exit 1"]
+    allow = permissions(job.path)
+    start = "{o.run} {allow} {path} -- {args}"
+    if o.build is not none:
+        target = ""
+        if o.target is not "": target = "--target {o.target}" end
+        # Built from the folder that the programs of this repository are in: the reference
+        # was, and some of its messages name the file.
+        lines.add("(cd {shell(fs.full_path("."))} && {o.build} {allow} {target} {path} -o {shell(job.folder)}/app) > made 2>&1 || \{ echo refused; exit; \}")
+        start = "{emulator} ../app {args}"
+    end
+    lines.add("cd home && HOME=/home/kreal {start} < {input} > ../out 2> ../err")
+    lines.add("echo $?")
+    return lines.join("\n")
+end
+
+# `show` prints the time since the start.
+to without_times(t):
+    if not t.contains("ms]"): return t end
+    lines = t.split("\n").map(when(line):
+        parts = line.split("ms]")
+        if length of parts is 1 or not line.starts_with("["): return line end
+        number = parts[0].slice(1)
+        for each c in number:
+            if not c in "0123456789.": return line end
+        end
+        return "[time]" + parts.slice(1).join("ms]")
+    end)
+    return lines.join("\n")
+end
+
+# "" or the first line that differs.
+to difference(name, want, got):
+    if want is got: return "" end
+    a = want.split("\n")
+    b = got.split("\n")
+    i = 0
+    while i is less than length of a and i is less than length of b:
+        if a[i] is not b[i]: break end
+        i += 1
+    end
+    first = (a[i] otherwise "the end").slice(0, 200)
+    second = (b[i] otherwise "the end").slice(0, 200)
+    return "\n    {name}, line {i + 1}\n      want {first}\n      got  {second}"
+end
+
+# "same", "refused: why", or what is wrong.
+to judge(o, job, answer):
+    if answer is "refused":
+        why = fs.read("{job.folder}/made").trim()
+        if why.contains("internal error") or not (why.starts_with("native: ") or why.contains("Error")):
+            return "the compiler failed: {why}"
+        end
+        return "refused: {why.slice(0, 300)}"
+    end
+    code = answer otherwise "no answer"
+    output = ""
+    text = ""
+    try:
+        output = without_times(fs.read("{job.folder}/out"))
+        text = without_times(fs.read("{job.folder}/err"))
+    catch e: return "its output cannot be read: {e}" end
+    if code is not "0" or text is not "": text = "exit {code}\n{text}" end
+    if not fs.exists(job.path + ".out"):
+        if not o.save: return "there is no {job.path}.out; make it with --save" end
+        fs.write(job.path + ".out", output)
+        if text is not "": fs.write(job.path + ".err", text) end
+        return "saved"
+    end
+    wrong = difference("exit code and error text", content(job.path + ".err"), text) + difference("output", fs.read(job.path + ".out"), output)
+    if wrong is "": return "same" end
+    return "DIFFERENT{wrong}"
+end
+
+to remove_all(path):
+    if fs.is_dir(path):
+        for each name in fs.list_dir(path): remove_all("{path}/{name}") end
+    end
+    fs.remove(path)
+end
+
+to main():
+    o = read_options(sys.args())
+    if o.build is not none: o.build = from_anywhere(o.build) else: o.run = from_anywhere(o.run) end
+    emulator = ""
+    if not is_this_machine(o.target): emulator = {arm64: "qemu-aarch64", x64: "qemu-x86_64"}[o.target] end
+    paths = []
+    for each f in o.files:
+        if fs.is_dir(f):
+            for each name in fs.list_dir(f):
+                if name.ends_with(".kv") and (o.save or fs.exists("{f}/{name}.out")): paths.add("{f}/{name}") end
+            end
+        else:
+            paths.add(f)
+        end
+    end
+    base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-programs-{math.floor(sys.time_ms())}"
+    counts = {same: 0, refused: 0, wrong: 0}
+    note = when(job, result):
+        kind = "wrong"
+        if result is in ["same", "saved"]: kind = "same" else if result.starts_with("refused"): kind = "refused" end
+        counts[kind] += 1
+        if result is not "same": print "{job.path}: {result}" end
+    end
+    # As many at the same time as there are cores.
+    busy = []
+    next = 0
+    while next is less than length of paths or busy is not empty:
+        while next is less than length of paths and length of busy is less than kit.cores():
+            job = Job(paths[next], "{base}/{next}")
+            fs.mkdir(job.folder)
+            job.id = sys.start("sh", ["-c", script(o, job, emulator)])
+            busy.add(job)
+            next += 1
+        end
+        i = kit.wait(busy.map(when(j): return j.id end))
+        job = busy[i]
+        busy.remove(i)
+        answer = sys.receive(job.id)
+        sys.finish(job.id)
+        note(job, judge(o, job, answer))
+        remove_all(job.folder)
+    end
+    if fs.exists(base): fs.remove(base) end
+    print "{counts.same} same, {counts.refused} refused, {counts.wrong} wrong"
+    if counts.wrong is more than 0 or o.strict and counts.refused is more than 0: sys.exit(1) end
+end
+
+main()

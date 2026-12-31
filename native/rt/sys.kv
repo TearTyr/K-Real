@@ -564,6 +564,45 @@ when rt_fs_full_path(t, line):
     rt_raise(rt_os_error(raw.text("Cannot find"), t, n), line)
 end
 
+const PATH_2 = raw.state("path 2", 4352)
+
+# kit.move: gives the file `t` the name `to`, at once: whoever looks sees the old file
+# there or the new one. 0 or an error.
+when rt_kit_move(t, to, line):
+    n = rt_path(raw.text("kit.move"), t, line)
+    if n < 0: return n end
+    raw.copy(PATH_2, PATH, t[1] + 1)
+    n = rt_path(raw.text("kit.move"), to, line)
+    if n < 0: return n end
+    if raw.arch() == 0: return raw.syscall(82, PATH_2, PATH) end
+    return raw.syscall(38, -100, PATH_2, -100, PATH)
+end
+
+# kit.private_folder: makes the folder if it is not there. 1 if only this user may look
+# into it and write to it.
+when rt_kit_private_folder(t, line):
+    n = rt_path(raw.text("kit.private_folder"), t, line)
+    if n < 0: return 0 end
+    if raw.arch() == 0:
+        raw.syscall(258, -100, PATH, 448)
+        me = raw.syscall(107)
+    else:
+        raw.syscall(34, -100, PATH, 448)
+        me = raw.syscall(175)
+    end
+    if rt_stat() != 0: return 0 end
+    mode = STAT[3]
+    owner = raw.shr(mode, 32)
+    if raw.arch() == 1:
+        mode = STAT[2]
+        owner = raw.band(STAT[3], 4294967295)
+    end
+    if rt_stat_is_dir() == 0 or owner != me: return 0 end
+    if raw.band(mode, 63) == 0: return 1 end
+    if raw.arch() == 0: return raw.syscall(90, PATH, 448) == 0 end
+    return raw.syscall(53, -100, PATH, 448) == 0
+end
+
 when rt_fs_mkdir(t, line):
     n = rt_path(raw.text("fs.mkdir"), t, line)
     if n == 0: n = rt_make_dirs(t[1]) end

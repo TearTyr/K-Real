@@ -337,7 +337,7 @@ and `example()` remain valid.
 
 ## Projects: `kravo.toml`
 
-`build` and `doc` (and in `kreal`, `run`, `test` and `check`) use the manifest's `entry` when no file is
+`run`, `build` and `doc` (and in `kreal`, `test` and `check`) use the manifest's `entry` when no file is
 named. Without a manifest or an `entry`, that is `main.kv`. Only the current folder
 is searched. `kravo` reads `kreal.toml` where there is no `kravo.toml`; `kreal` knows
 only `kreal.toml`.
@@ -352,9 +352,11 @@ entry = "src/app.kv"
 - Other keys are ignored, and `kravo doctor` lists them. Everything from the first
   `[table]` on is left for later versions.
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
+- `kravo run` keeps the program it made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
+  another folder), which only you can read, and starts that the next time if nothing changed.
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
-  output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec` and its
-  executable if `kravo` made it, and nothing else.
+  output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec`, its
+  executable if `kravo` made it, and what `run` keeps, and nothing else.
 - `kravo doc [file.kv] [-o out.md]` lists public functions, models and constants with
   the comment lines directly above them. Names starting with `_` are left out.
 - Under `--json`, `check`, `build` and `test` print errors found in the program as
@@ -368,8 +370,8 @@ entry = "src/app.kv"
 
 - What is no longer used is freed for you, also lists and maps that contain themselves.
   Printing those is safe: `[1, [...]]`.
-- The values of a program may use 1 GB. `kreal run` and `kreal test` can change that with
-  `--max-memory MB`; `kravo build` has no such flag yet. Going over raises a
+- The values of a program may use 1 GB. `run` and `build` can change that with
+  `--max-memory MB`. Going over raises a
   `Memory limit` error that `try` can catch.
 - The limit does not count everything, so the process can use more for a short time.
 - `s = s + piece` takes time in proportion to `piece`, not to `s`, once `s` is a few hundred bytes long.

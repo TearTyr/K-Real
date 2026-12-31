@@ -1,13 +1,14 @@
 # Tests of the `kravo` command. Run them from the top folder of the repository:
 #
 #   ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run
-#   ./cli-tests ./kravo [KREAL]
+#   ./cli-tests ./kravo [KREAL] [--only GROUP]
 #
 # KREAL is the released kreal-linux-x86_64 or a build of src/. With it, the output of
 # both commands is compared too, apart from the names.
 use sys
 use sys.fs
 use json
+use kit
 use math
 
 args = sys.args()
@@ -18,8 +19,13 @@ end
 top = fs.full_path(".")
 kravo_path = fs.full_path(args[0])
 kreal_path = none
+only = none
+if args[-2] otherwise "" == "--only":
+    only = args.pop()
+    args.pop()
+end
 if len(args) > 1: kreal_path = fs.full_path(args[1]) end
-base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-cli-{math.floor(sys.time_ms())}"
+base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-cli-{math.floor(sys.time_ms())}-{only}"
 passed = 0
 failed = 0
 
@@ -34,9 +40,9 @@ end
 
 when equal(name, got, want): check(name, got == want, "  got  {json.stringify(got)}\n  want {json.stringify(want)}") end
 
-# Runs a program in a folder: {code, output, error}.
+# Runs a program in a folder: {code, output, error}. What it keeps stays in `base`.
 when run_in(folder, program, words):
-    all = ["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", folder, program]
+    all = ["-c", "cd \"$1\" && shift && KRAVO_CACHE=\"$1\" && export KRAVO_CACHE && shift && exec \"$@\"", "sh", folder, base + "/kept", program]
     for each w in words: all.add(w) end
     return sys.run("sh", all)
 end
@@ -176,6 +182,60 @@ when test_project():
     equal("kreal.toml still counts", kravo(d, ["build"]).output, "Built main\n")
 end
 
+when test_run():
+    d = folder("run")
+    kept = base + "/kept/run"
+    fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
+    fs.write(d + "/main.kv", "use sys\nuse \"./helper.kv\"\nprint \"\{helper.val()\} \{sys.args()\} \{input()\}\"\nsys.exit(7)\n")
+    ask = when(words): return run_in(d, "sh", ["-c", "echo hi | \"$0\" run " + words, kravo_path]) end
+    r = ask("main.kv -- a -b")
+    equal("run passes on arguments, input and the exit code", [r.code, r.output, r.error], [7, "1 [\"a\", \"-b\"] hi\n", ""])
+    programs = when(): return fs.list_dir(kept).filter(when(n): return n.ends_with(".out") end) end
+    equal("it keeps one program", len(programs()), 1)
+    one = "{kept}/{programs()[0]}"
+    bytes = fs.read_bytes(one)
+    equal("again, without a file name", ask("").output, "1 [] hi\n")
+    equal("the folder is private", sys.run("stat", ["-c", "%a", kept]).output, "700\n")
+    fs.write(one, "broken")
+    equal("a broken program is made again", ask("main.kv").output, "1 [] hi\n")
+    check("with the same bytes", fs.read_bytes(one) == bytes)
+    fs.write(d + "/helper.kv", "when val():\n    return 2\nend\n")
+    equal("a change in another file is seen", ask("main.kv").output, "2 [] hi\n")
+    equal("the old program is gone", len(programs()), 1)
+    sys.run("chmod", ["755", kept])
+    works("an open folder", kravo(d, ["run", "helper.kv"]))
+    equal("is made private", sys.run("stat", ["-c", "%a", kept]).output, "700\n")
+
+    fs.write(d + "/perm.kv", "use sys.fs\ntry: print fs.exists(\"perm.kv\") catch e: print e end\n")
+    check("no permission", kravo(d, ["run", "perm.kv"]).output.contains("--allow-fs"))
+    equal("with permission", kravo(d, ["run", "perm.kv", "--allow-fs"]).output, "true\n")
+    check("which is not kept", kravo(d, ["run", "perm.kv"]).output.contains("--allow-fs"))
+    fs.write(d + "/big.kv", "xs = []\nfor each i in range(900000): xs.add(\"\{i\}\") end\nprint len(xs)\n")
+    equal("the usual memory", kravo(d, ["run", "big.kv"]).output, "900000\n")
+    fails("less memory", kravo(d, ["run", "--max-memory", "8", "big.kv"]), "Memory limit (8 MB) exceeded")
+    works("in a build", kravo(d, ["build", "--max-memory", "8", "big.kv"]))
+    fails("too", run_in(d, "./big", []), "Memory limit (8 MB) exceeded")
+
+    fs.write(d + "/wait.kv", "print 1\ninput()\nwhile true: 1 end\n")
+    r = run_in(d, "sh", ["-c", "sleep 3 | \"$0\" run wait.kv & sleep 0.5; kill -TERM $!; wait $!; echo $?", kravo_path])
+    check("a signal ends the program", r.output.ends_with("143\n"), r.output)
+    fs.write(d + "/fail.kv", "print 1\nprint 1 / 0\n")
+    r = kravo(d, ["run", "fail.kv"])
+    equal("an error", [r.code, r.output, r.error.contains("Division by zero")], [1, "1\n", true])
+    fs.write(d + "/bad.kv", "print (\n")
+    fails("run of a broken program", kravo(d, ["run", "bad.kv"]), "ParseError at line 2")
+    fails("run of no file", kravo(d, ["run", "none.kv"]), "IoError — Could not read 'none.kv': No such file or directory")
+    for each words in [["main.kv", "a"], ["--what", "main.kv"], ["--max-memory"], ["--max-memory", "x", "main.kv"], ["--max-memory", "-1", "main.kv"]]:
+        all = ["run"]
+        for each w in words: all.add(w) end
+        fails("run {words}", kravo(d, all), "IoError — ")
+    end
+    fs.write(d + "/kravo.toml", "name = \"x\"\n")
+    check("clean --dry-run tells of kept programs", kravo(d, ["clean", "--dry-run"]).output.contains("kept program(s)"))
+    check("clean removes them", kravo(d, ["clean"]).output.contains("Removed ") and not fs.exists(kept))
+    equal("once", kravo(d, ["clean"]).output, "Nothing to clean.\n")
+end
+
 when test_build():
     d = folder("build")
     fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
@@ -253,7 +313,7 @@ when test_words():
     equal("explain", kravo(d, ["explain", "fuel"]).output, "fuel: Execution hit --fuel N. Fix the loop or raise the fuel budget.\n")
     fails("explain nonsense", kravo(d, ["explain", "nonsense"]), "Unknown code 'nonsense'")
     fails("an unknown command", kravo(d, ["dance"]), "Unknown command 'dance'")
-    for each w in ["run", "test", "check", "map", "repl", "dis", "dump"]:
+    for each w in ["test", "check", "map", "repl", "dis", "dump"]:
         fails("what is not ready says so: {w}", kravo(d, [w]), "is not ready yet")
     end
 end
@@ -498,17 +558,54 @@ when test_reference():
 end
 
 fs.mkdir(base)
-test_words()
-test_new()
-test_fmt()
-test_project()
-test_build()
-test_endings()
-test_library()
-test_spoken()
-test_bridge()
-test_docs()
-if kreal_path is not none: test_reference() end
-sys.run("rm", ["-r", base])
+TESTS = {
+    words: test_words,
+    new: test_new,
+    fmt: test_fmt,
+    project: test_project,
+    run: test_run,
+    build: test_build,
+    endings: test_endings,
+    library: test_library,
+    spoken: test_spoken,
+    bridge: test_bridge,
+    docs: test_docs
+}
+if kreal_path is not none: TESTS.reference = test_reference end
+
+# Each group runs in a program of its own, as many at the same time as there are cores.
+if only is not none:
+    TESTS[only]()
+    sys.run("rm", ["-r", base])
+    print "{passed} {failed}"
+    sys.exit(0)
+end
+busy = []
+names = TESTS.keys()
+next = 0
+while next < len(names) or len(busy) > 0:
+    while next < len(names) and len(busy) < kit.cores():
+        words = [kravo_path]
+        if kreal_path is not none: words.add(kreal_path) end
+        words.add("--only")
+        words.add(names[next])
+        busy.add({name: names[next], id: sys.start(fs.full_path("/proc/self/exe"), words), lines: []})
+        next += 1
+    end
+    i = kit.wait(busy.map(when(b): return b.id end))
+    line = sys.receive(busy[i].id)
+    if line is not none:
+        busy[i].lines.add(line)
+    else:
+        lines = busy[i].lines
+        code = sys.finish(busy[i].id)
+        counts = ["0", "1"]
+        if code == 0: counts = lines.pop().split(" ") else: lines.add("FAIL {busy[i].name} ended with code {code}") end
+        for each l in lines: print l end
+        passed += num(counts[0])
+        failed += num(counts[1])
+        busy.remove(i)
+    end
+end
 print "{passed} passed, {failed} failed"
 if failed > 0: sys.exit(1) end

@@ -2,7 +2,7 @@ name: Kravo CI
 
 on:
   push:
-    branches: [ "main", "dev", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**", "varia/**", "infra/**", "ci/**", "refactor/**" ]
+    branches: [ "main", "dev", "v0.3", "v0.4", "perf/**", "gec/**", "phase2/**", "ssa/**", "wasm/**", "jit/**", "ai/**", "varia/**", "infra/**", "ci/**", "refactor/**", "claude/**" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -144,8 +144,11 @@ jobs:
       - name: Programs do what the reference did
         run: |
           set -euo pipefail
-          python3 native/tests/native.py --compiler ./k2 --strict
-          python3 native/tests/native.py --compiler ./k2 --strict benchmarks/suite/*.kv examples/*.kv apps/*.kv
+          ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
+          ./programs --build "./k2 --check" --strict
+          # Once from the source, once from what the first time kept.
+          ./programs --run "./kravo run" --strict
+          ./programs --run "./kravo run" --strict
 
       - name: Compile time grows with the size of a program, not with its square
         run: |

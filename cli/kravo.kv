@@ -1,6 +1,6 @@
 # The `kravo` command.
 #
-#   ./kn cli/kravo.kv -o kravo --allow-fs --allow-env     (docs/PLAN.md, Start here)
+#   ./k2 cli/kravo.kv -o kravo --allow-fs --allow-env --allow-run     (docs/PLAN.md, Start here)
 #
 # It holds the whole compiler, so it can build itself: kravo build cli/kravo.kv
 use sys
@@ -9,17 +9,19 @@ use "./doc.kv"
 use "./errors.kv"
 use "./fmt.kv"
 use "./project.kv"
+use "./run.kv"
 
 const VERSION = "0.6.0-dev"         # as in kravo.toml
 
 # Commands that kreal has and this one does not yet, with their step in docs/PLAN.md.
-LATER = {"run": 2, "test": 3, "check": 4, "map": 4, "repl": 5, "dis": 5, "dump": 5}
+LATER = {"test": 3, "check": 4, "map": 4, "repl": 5, "dis": 5, "dump": 5}
 
 const HELP = "
 Usage:
   kravo new [--template app|cli|lib] <dir>
   kravo init
-  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--cache dir] [--changed] [--json] [file.kv] [-o out]
+  kravo run [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [file.kv] [-- args...]
+  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--cache dir] [--changed] [--json] [file.kv] [-o out]
   kravo fmt [--write | --check] <file.kv>...
   kravo doc [file.kv] [-o out.md]
   kravo clean [--dry-run]
@@ -30,8 +32,9 @@ Usage:
   kravo help
 
 build makes an executable that needs nothing else. It may only do what an --allow flag permits.
-With no file, build and doc use 'entry' from kravo.toml, or main.kv.
-Not ready yet: run, test, check, map, repl, dis, dump. Until then kreal, of release 0.5.0, has them.
+run keeps the executable for the next time (~/.cache/kravo) and starts it.
+With no file, run, build and doc use 'entry' from kravo.toml, or main.kv.
+Not ready yet: test, check, map, repl, dis, dump. Until then kreal, of release 0.5.0, has them.
 "
 
 const GUIDE = "Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)
@@ -46,7 +49,7 @@ Models:  model M: field; status = \"open\"; to m(): self.field end end
 Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs)
 Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
-CLI:     new(--template) init build(--target|--cache|--changed|--json) fmt
+CLI:     new(--template) init run build(--target|--cache|--changed|--json) fmt
          doc clean doctor(--json) explain version help guide
 "
 
@@ -89,7 +92,9 @@ when main(args):
     word = "help"
     if len(args) > 0: word = args[0] end
     rest = args.slice(1)
-    if word == "build":
+    if word == "run":
+        run.command(rest)
+    elseif word == "build":
         build.command(rest)
     elseif word == "fmt":
         fmt.command(rest)

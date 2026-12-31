@@ -2,6 +2,8 @@
 use sys
 use sys.fs
 use json
+use kit
+use math
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
 use "../native/compile.kv"
@@ -12,15 +14,48 @@ use "./project.kv"
 
 PERMISSIONS = {"--allow-fs": compile.ALLOW_FS, "--allow-env": compile.ALLOW_ENV, "--allow-run": compile.ALLOW_RUN}
 
+# What a build is asked for.
+model Want:
+    target              # "x64", "arm64" or "gec"
+    flags = 0           # permissions, added up
+    memory = 0          # what the program may use, in bytes; 0 is the usual limit
+end
+
+# The machine that this compiler runs on.
+when this_machine():
+    if rtfiles.HOST == "": return "x64" end
+    return rtfiles.HOST
+end
+
+when add_permission(want, arg):
+    if not permission_set(want.flags, PERMISSIONS[arg]): want.flags += PERMISSIONS[arg] end
+end
+
+# Bytes for the text after --max-memory.
+when memory_bytes(value):
+    mb = whole_number("--max-memory", value)
+    if mb > 34359738368: mb = 34359738368 end
+    return mb * 1048576
+end
+
+# The number after a flag; `value` is none when nothing stands there.
+when whole_number(flag, value):
+    if value is none: errors.stop(errors.io("Missing numeric value after '{flag}'")) end
+    good = value != "" and len(value) < 19
+    for each c in value:
+        if c < "0" or c > "9": good = false end
+    end
+    if not good: errors.stop(errors.io("Invalid {flag} value '{value}'")) end
+    return num(value)
+end
+
 when command(args):
     input = none
     output = none
-    target = rtfiles.HOST
-    if target == "": target = "x64" end
+    want = Want(this_machine())
     as_json = false
     changed = false
     cache = none
-    flags = 0
     permission = none
     i = 0
     while i < len(args):
@@ -36,18 +71,22 @@ when command(args):
             elseif arg == "--cache":
                 cache = args[i]
             else:
-                target = args[i]
-                if not target in ["x64", "arm64", "gec"]:
-                    errors.stop(errors.io("Unsupported build target '{target}'. Expected x64, arm64 or gec."))
+                want.target = args[i]
+                if not want.target in ["x64", "arm64", "gec"]:
+                    errors.stop(errors.io("Unsupported build target '{want.target}'. Expected x64, arm64 or gec."))
                 end
             end
+        elseif arg == "--max-memory":
+            i += 1
+            permission = arg
+            want.memory = memory_bytes(args.slice(i, i + 1)[0] otherwise none)
         elseif arg == "--json":
             as_json = true
         elseif arg == "--changed":
             changed = true
         elseif PERMISSIONS.has(arg):
             permission = arg
-            if not permission_set(flags, PERMISSIONS[arg]): flags += PERMISSIONS[arg] end
+            add_permission(want, arg)
         elseif not arg.starts_with("-") and input is none:
             input = arg
         else:
@@ -55,6 +94,7 @@ when command(args):
         end
         i += 1
     end
+    target = want.target
     if target == "gec" and permission is not none:
         errors.stop(errors.io("'{permission}' is for executables; a .gec file gets its permissions when it runs"))
     end
@@ -73,7 +113,17 @@ when command(args):
     source = ""
     try: source = fs.read(input)
     catch e: fail(errors.io("Could not read '{input}': {errors.reason(e)}")) end
-    result = make(source, input, target, flags, cache)
+    result = none
+    key = ""
+    if cache is not none:
+        key = key_of(source, input, want)
+        kept = load(cache, key, key)
+        if kept is not none: result = {bytes: kept, error: none} end
+    end
+    if result is none:
+        result = make(source, input, want)
+        if result.error is none and cache is not none: keep(cache, key, key, result) end
+    end
     if result.error is not none: fail(result.error) end
     # `--changed` leaves an identical file alone, so its time still says when the
     # program last changed.
@@ -112,14 +162,10 @@ when write(output, bytes, target):
     if target != "gec": fs.make_runnable(output) end
 end
 
-# {bytes, error}, from the cache folder if one is given and nothing has changed.
-when make(source, input, target, flags, cache):
-    key = ""
-    if cache is not none:
-        key = sha256.hex("{rtfiles.ID}\n{target} {flags}\n{input}\n{source}".bytes())
-        kept = load(cache, key)
-        if kept is not none: return {bytes: kept, error: none} end
-    end
+# {bytes, error, used}: `used` has the text of each file that the program names, or none
+# for one that only the compiler of another language read.
+when make(source, input, want):
+    target = want.target
     # Paths that go up are read from the root: "../x.kv" has no other fixed name.
     path = input
     if "/{input}".contains("/../"): path = fs.full_path(input) end
@@ -142,7 +188,7 @@ when make(source, input, target, flags, cache):
             full_path: when(p): return fs.full_path(p) end,
             build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
         }
-        try: bytes = compile.executable(source, path, {arch: target, flags: flags, read: read, tools: tools})
+        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, read: read, tools: tools})
         catch e:
             why = compile.plain(e)
             if not why.starts_with(compile.REFUSED): raise why end
@@ -153,8 +199,7 @@ when make(source, input, target, flags, cache):
         bytes = workers.attach(bytes, r.parts)
         for each p in others.files: used[p] = none end
     end
-    if cache is not none: keep(cache, key, bytes, used) end
-    return {bytes: bytes, error: none}
+    return {bytes: bytes, error: none, used: used}
 end
 
 # What the native compiler refuses it tells as "line 3, in f: 'x' is not supported".
@@ -173,37 +218,51 @@ end
 
 # --- the cache ---
 #
-# KEY.out is a result. KEY.deps has the hash of that result, then a line per used
-# file: its hash and its path. The key covers the program's own text, what is asked
-# for, and this compiler.
+# NAME.out is a result. NAME.deps has the hash of that result and its key, then a line
+# per used file: its hash and its path. The key covers the program's own text, what is
+# asked for, and this compiler. `build` names a result after its key, `run` after its
+# program, so that a program that changes does not leave its old results behind.
 
-when load(folder, key):
-    if not fs.exists("{folder}/{key}.deps"): return none end
+when key_of(source, input, want):
+    return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory}\n{input}\n{source}".bytes())
+end
+
+# The kept result, or none when something it was made from has changed.
+when load(folder, name, key):
+    if not fs.exists("{folder}/{name}.deps"): return none end
     try:
-        lines = fs.read_lines("{folder}/{key}.deps")
+        lines = fs.read_lines("{folder}/{name}.deps")
+        head = lines[0].split("\t")
+        if head[1] != key: return none end
         for each line in lines.slice(1):
             parts = line.split("\t")
             if sha256.hex(fs.read_bytes(parts[1])) != parts[0]: return none end
         end
-        bytes = fs.read_bytes("{folder}/{key}.out")
-        if sha256.hex(bytes) != lines[0]: return none end
+        bytes = fs.read_bytes("{folder}/{name}.out")
+        if sha256.hex(bytes) != head[0]: return none end
         return bytes
     catch e: return none end
 end
 
-when keep(folder, key, bytes, used):
-    lines = [sha256.hex(bytes)]
-    paths = used.keys()
+# Keeps what `make` gave. False when that is not possible, which is no reason to fail.
+when keep(folder, name, key, made):
+    lines = ["{sha256.hex(made.bytes)}\t{key}"]
+    paths = made.used.keys()
     paths.sort()
-    for each p in paths:
-        # A file that only a compiler of another language read has no text here.
-        if used[p] is none: used[p] = fs.read(p) end
-        lines.add("{sha256.hex(used[p].bytes())}\t{p}")
-    end
-    # A cache that cannot be written is no reason to fail.
+    part = "{folder}/{name}.{math.floor(sys.time_ms())}"
     try:
+        for each p in paths:
+            source = made.used[p]
+            if source is none: source = fs.read(p) end
+            lines.add("{sha256.hex(source.bytes())}\t{p}")
+        end
         fs.mkdir(folder)
-        fs.write_bytes("{folder}/{key}.out", bytes)
-        fs.write("{folder}/{key}.deps", lines.join("\n") + "\n")
-    catch e: return end
+        # Others may read or start the old ones just now, so the new ones take their place
+        # when they are complete.
+        fs.write_bytes(part, made.bytes)
+        fs.make_runnable(part)
+        moved = kit.move(part, "{folder}/{name}.out")
+        fs.write(part, lines.join("\n") + "\n")
+        return moved == 0 and kit.move(part, "{folder}/{name}.deps") == 0
+    catch e: return false end
 end
