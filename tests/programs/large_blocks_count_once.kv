@@ -1,0 +1,10 @@
+# A limit of 40 MB leaves room for one text of 25 MB, and then for a list of 24 MB.
+# stress: no
+# needs: --max-memory 40
+s = "abcdefgh"
+while len(s) < 25000000: s = s + s.slice(0, 1000000) end
+print len(s) > 25000000
+s = none
+l = [0]
+repeat 3000000 times: l.add(1) end
+print len(l)
