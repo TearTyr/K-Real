@@ -600,6 +600,7 @@ end
 MAKERS = {typed: typed, mixed: mixed, loops: loops, grammar: grammar}
 KINDS = ["typed", "mixed", "loops", "grammar", "broken"]
 const FUEL = "200000"
+const TOO_MUCH = -1    # instead of the exit code: it prints without end
 const USAGE = "usage: random-tests KRAVO [--count N] [--seed N] [--only typed|mixed|loops|grammar|broken] [--print]"
 
 model Options:
@@ -659,7 +660,12 @@ end
 to did(o, words, command = none):
     all = ["KRAVO_CACHE=" + o.cache, "timeout", "20", command otherwise o.kravo]
     for each w in words: all.add(w) end
-    r = sys.run("env", all)
+    r = none
+    try: r = sys.run("env", all)
+    catch err:
+        if not err.contains("16 MiB"): raise err end
+        return {code: TOO_MUCH, output: "", error: ""}
+    end
     lines = r.output.split("\n").map(when(line):
         if line.starts_with("[") and line.contains("ms] "): return "[time] " + line.split("ms] ").slice(1).join("ms] ") end
         return line
@@ -669,6 +675,7 @@ end
 
 # "" or what is wrong with how the command ended, whatever it was given.
 to crash(r):
+    if r.code is TOO_MUCH: return "prints more than 16 MiB" end
     if r.code is 124: return "takes too long" end
     if r.code is not 0 and r.code is not 1: return "crash: exit code {r.code}: {r.error.slice(0, 300)}" end
     if r.error.contains("internal error"): return "internal error: {r.error.slice(0, 300)}" end
@@ -679,9 +686,10 @@ end
 to try_out(o, source, file):
     fs.write(file, source)
     slow = did(o, ["run", "--fuel", FUEL, file], o.vm)
+    if slow.code is TOO_MUCH: return {word: "endless", text: ""} end
     why = crash(slow)
     if why is not "": return {word: "WRONG", text: "the VM: {why}"} end
-    if slow.error.contains("fuel"): return {word: "endless", text: ""} end
+    if slow.error.contains("Fuel budget exhausted"): return {word: "endless", text: ""} end
     fast = did(o, ["run", file])
     why = crash(fast)
     if why is not "": return {word: "WRONG", text: "native: {why}"} end
@@ -725,6 +733,7 @@ end
 # The program with as many lines taken out as possible while it still goes wrong in the
 # same way.
 to smaller(o, source, file, text, trial):
+    if text.contains("takes too long"): return source end
     same_way = text.split(":")[0].split("\n")[0]
     lines = source.split("\n")
     size = math.max(math.floor(length of lines / 2.0), 1)
