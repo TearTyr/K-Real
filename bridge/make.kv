@@ -39,14 +39,15 @@ when quoted_list(texts): return "[" + texts.map(when(t): return quoted(t) end).j
 RESERVED = ["and", "or", "not", "if", "elseif", "else", "end", "match", "default", "for", "each", "in", "while", "repeat",
     "times", "break", "continue", "when", "return", "model", "use", "const", "true", "false", "none", "try", "catch", "raise",
     "assert", "print", "show", "defer", "test", "is", "self", "type_of", "len", "text", "num", "range", "input", "comptime",
-    "example", "provide"]
+    "example", "provide", "call", "keys", "values", "has", "get", "remove"]
 
 when safe_name(name):
     if name in RESERVED: return name + "_" end
     return name
 end
 
-# {source, error} for the file at `path`. `tools` has functions, because the released
+# {source, error, names, left_out} for the file at `path`: the names of its functions here,
+# and why others cannot be called. `tools` has functions, because the released
 # compiler, which builds this one, lacks what they need:
 #   adapter(name)         the text of an adapter
 #   full_path(path)       the path from /
@@ -91,11 +92,10 @@ when module(path, source, tools):
         taken[name] = true
         out.add(wrapper(f, name))
     end
-    if not taken.has("call"):
-        # for what cannot be found by reading
-        out.add("when call(name_, args_ = []): return bridge_.call(W_, name_, args_.slice(0), false) end")
-    end
-    return {source: out.join("\n") + "\n", error: none}
+    # for what cannot be found by reading
+    taken.call = true
+    out.add("when call(name_, args_ = []): return bridge_.call(W_, name_, args_.slice(0), false) end")
+    return {source: out.join("\n") + "\n", error: none, names: taken, left_out: found.left_out}
 end
 
 when wrapper(f, name):

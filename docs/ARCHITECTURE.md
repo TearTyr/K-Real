@@ -102,11 +102,12 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `vm/library.kv`, `files.kv` | The functions and methods that every program has; files in memory for `provide {fs}` |
 | `vm/session.kv`, `mutate.kv` | Programs that grow line by line, for `repl`; programs with one change each, for `--mutate` |
 
-`bridge/`, programs of other languages ([PLAN.md](PLAN.md#bridge-every-language-in-one-program)):
+`bridge/`, [files of other languages](LANGUAGES.md) (how it is built: [PLAN.md](PLAN.md#bridge-every-language-in-one-program)):
 
 | File | Does |
 |---|---|
 | `bridge/read.kv`, `calls.kv`, `make.kv` | Find the functions in a file of another language; write the code that calls them; make a Kravo module of it |
+| `bridge/names.kv` | Finds the call of a function that such a file does not have, before the program runs |
 | `bridge/build.kv`, `bridge.kv` | Run the other compilers; talk to the workers from inside the program |
 | `bridge/py.kv`, `py.py` | `use py` ([PYTHON.md](PYTHON.md)) |
 | `bridge/testing.kv` | Runs the tests of a file, for `kravo test` |

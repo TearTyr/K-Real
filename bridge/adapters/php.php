@@ -38,20 +38,6 @@ function back($v) {
     return array_map(__NAMESPACE__ . "\\back", $v);
 }
 
-function load(string $path, string $text) {
-    // The file itself when it is there and the same, so its own `include`s work.
-    if (@file_get_contents($path) === $text) {
-        (static function () use ($path) {
-            foreach (array_keys(get_defined_vars()) as $n) unset($$n);
-            ob_start();
-            include func_get_arg(0);
-            ob_end_flush();
-        })($path);
-    } else {
-        eval("namespace; ?>" . $text);
-    }
-}
-
 function where(\Throwable $e): string {
     global $start;
     if ($e->getFile() === $start["path"]) return $start["file"] . ":" . $e->getLine();
@@ -68,7 +54,7 @@ while (($line = fgets($asked)) !== false) {
         if ($broken) throw $broken;
         if (!$loaded) {
             try {
-                chdir(dirname($start["path"])) ;
+                chdir(dirname($start["path"]));
             } catch (\Throwable $e) {}
             try {
                 // At the top level, so that its variables are global.

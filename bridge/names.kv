@@ -1,0 +1,111 @@
+# Finds the use of a function that a file of another language does not have, before the
+# program runs. It says nothing unless it is sure: only where the name that `use` gave can
+# mean nothing but that file, since everywhere else it stands before a dot.
+use "../compiler/foreign.kv"
+use "../compiler/lexer.kv"
+
+# What a file of another language is besides its functions: a map (docs/SPEC.md).
+OF_MAPS = ["len", "keys", "values", "has", "get", "remove"]
+
+# An error for the Kravo file with this text, "" for the main one as `name`, or none.
+# `about(spec)` gives {names, left_out} of the file that `use` names so (bridge/make.kv), or none.
+when missing(source, name, about):
+    if not uses_foreign(source): return none end
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: return none end
+    list = lexed.tokens
+    n = len(list)
+    given = {}          # name -> the file as `use` names it
+    i = 0
+    while i + 1 < n:
+        if list[i].kind == "Use" and list[i + 1].kind == "Text":
+            spec = list[i + 1].value
+            if foreign.is_foreign(spec):
+                file = spec.split("/")[-1]
+                as_ = file.slice(0, len(file) - len(foreign.ending(file)) - 1)
+                if i + 3 < n and list[i + 2].kind == "Ident" and list[i + 2].value == "as":
+                    as_ = list[i + 3].value
+                    list[i + 3].kind = "Given"
+                end
+                if given.has(as_): return none end
+                given[as_] = spec
+            end
+        end
+        i += 1
+    end
+    i = 0
+    while i < n:
+        t = list[i]
+        if t.kind == "Ident" and given.has(t.value) and not after_dot(list, i):
+            if i + 2 >= n or list[i + 1].kind != "Dot": given.remove(t.value) end
+        end
+        i += 1
+    end
+    found = {}
+    i = 0
+    while i + 2 < n:
+        t = list[i]
+        if t.kind == "Ident" and given.has(t.value) and not after_dot(list, i):
+            spec = given[t.value]
+            if not found.has(spec): found[spec] = about(spec) end
+            word = said(list[i + 2])
+            why = none
+            if word != "" and found[spec] is not none: why = problem(spec.split("/")[-1], found[spec], word, t.value) end
+            if why is not none:
+                if name != "": why = "{name}: {why}" end
+                return "CompileError at line {list[i + 2].line}:{list[i + 2].col} — {why}"
+            end
+        end
+        i += 1
+    end
+    return none
+end
+
+when uses_foreign(source):
+    for each part in source.split("use \"").slice(1):
+        if foreign.is_foreign(part.split("\"")[0]): return true end
+    end
+    return false
+end
+
+# The word that a token stands for, "" when it is none.
+when said(t):
+    if t.kind == "Ident": return t.value end
+    for each word in lexer.KEYWORDS.keys():
+        if lexer.KEYWORDS[word] == t.kind: return word end
+    end
+    return ""
+end
+
+when after_dot(list, i): return i > 0 and list[i - 1].kind == "Dot" end
+
+when problem(file, about, name, given):
+    if about.names.has(name): return none end
+    if about.names.has(name + "_"):
+        return "'{name}' has a meaning of its own in Kravo, so the function of {file} is called '{name}_' here"
+    end
+    if name in OF_MAPS: return none end
+    if about.left_out.has(name): return "'{name}' of {file} cannot be called: it {about.left_out[name]}" end
+    names = about.names.keys().filter(when(k): return k != "call" end)
+    has = names.slice(0, 8).join(", ")
+    if len(names) > 8: has += " and {len(names) - 8} more" end
+    return "{file} has no function '{name}' that can be found by reading it, only {has}. Use {given}.call(\"{name}\", [...]) for one that is made while it runs"
+end
+
+test "a function that is not there":
+    about = when(spec): return {names: {add: true, times_: true, call: true}, left_out: {later: "is async, which needs a runtime of its own"}} end
+    error = when(source): return missing(source, "", about) end
+    assert error("use \"./a.py\" as it\nprint it.add(1, 2)\nit.call(\"x\")\nit.keys()\n") is none
+    head = "use \"./a.py\" as it\n"
+    assert error(head + "print it.add(1, 2)\n") is none
+    assert error(head + "print it.keys()\n") is none
+    assert error(head + "print\nit.minus(1)\n").starts_with("CompileError at line 3:4 — a.py has no function 'minus' that can be found by reading it, only add, times_. Use it.call(")
+    assert error(head + "it.later()\n") == "CompileError at line 2:4 — 'later' of a.py cannot be called: it is async, which needs a runtime of its own"
+    assert error("use \"./a.py\"\nprint 1\na.minus(1)\n").contains("line 3:3")
+    assert error(head + "it.times(1)\n") == "CompileError at line 2:4 — 'times' has a meaning of its own in Kravo, so the function of a.py is called 'times_' here"
+    # Where the name may be something else, nothing is said.
+    assert error(head + "it = \{ minus: 1 \}\nprint it.minus\n") is none
+    assert error(head + "when f(it): return it.minus end\n") is none
+    assert error(head + "print x.it.minus\n") is none
+    assert error("use \"./a.kv\" as it\nit.minus()\n") is none
+end

@@ -6,6 +6,7 @@ use kit
 use math
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
+use "../compiler/foreign.kv"
 use "../kit/program.kv"
 use "../kit/quick.kv" as quicker
 use "../native/compile.kv"
@@ -14,6 +15,8 @@ use "../native/sha256.kv"
 use "./errors.kv"
 use "./project.kv"
 use "./quick.kv"
+
+const OTHER_LANGUAGE = "Files of other languages only work in a compiled program, so not with --fuel, --mutate or a .gec file"
 
 PERMISSIONS = {
     "--allow-fs": compile.ALLOW_FS, "--allow-env": compile.ALLOW_ENV, "--allow-run": compile.ALLOW_RUN,
@@ -239,6 +242,7 @@ when make(source, input, want):
     used = {}
     time = program.now()
     read = when(p):
+        if target == "gec" and foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
         r = compile.read_source(p)
         if r.error is none: used[p] = r.source end
         return r

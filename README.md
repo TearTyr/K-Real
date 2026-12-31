@@ -84,7 +84,7 @@ Change `main.kv`, run it again, and you are programming. `kravo run --watch` doe
 - **A program is one small file.** It needs nothing else on the machine it runs on. "Hello, world!" is less than 3 KB.
 - **It does not guess.** `5 + "hi"` is an error, and so is a whole number that grows past 64 bits. Every error names its line.
 - **You decide what a program may do.** It can use files, environment variables or other programs only if you run or build it with `--allow-fs`, `--allow-env` or `--allow-run`.
-- **It speaks with other languages.** `use "./stats.py" as stats` and call its functions. This works with files in Python, JavaScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#, if that language is installed. It is new, and tested on x86-64 only.
+- **It speaks with other languages.** `use "./stats.py" as stats` and call its functions. This works with files in Python, JavaScript, TypeScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#, if that language is installed. It is new; [here](docs/LANGUAGES.md) is an example of each.
 - **It is fast.** In [12 small test programs](docs/NATIVE.md#speed) it is 4 to 100 times as fast as Python, and about as fast as C that makes the same safety checks, compiled with Clang `-O3`.
 - **It needs little memory.** A program that keeps a million values took [less than the same one](docs/RESEARCH.md#little-memory) in Python, Node and Ruby, for all seven kinds of values that were tried.
 - **It builds itself.** The compiler is written in Kravo and compiles itself in about 3 seconds, without LLVM, an assembler or a linker.
@@ -108,6 +108,7 @@ Kravo is young and changes often. This is where it stands on 31 December 2026, i
 |---|---|
 | The language on one page | [`SKILL.md`](SKILL.md) |
 | Every rule, function and limit | [`docs/SPEC.md`](docs/SPEC.md) |
+| Files in Python, C and 13 other languages in your program | [`docs/LANGUAGES.md`](docs/LANGUAGES.md) |
 | Programs to try and to learn from | [`docs/APPS.md`](docs/APPS.md) |
 
 | To work on Kravo | Read |

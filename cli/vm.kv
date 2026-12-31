@@ -14,7 +14,6 @@ use "../vm/vm.kv" as machine
 use "./build.kv"
 use "./errors.kv"
 
-const OTHER_LANGUAGE = "Files of other languages only work in a compiled program, so not with --fuel, --mutate or a .gec file"
 
 when has_gec_ending(path): return path.ends_with(".gec") or path.ends_with(".krc") end
 
@@ -36,7 +35,7 @@ when gec_bytes(path):
 end
 
 when read_source(path):
-    if foreign.is_foreign(path): return {source: none, error: OTHER_LANGUAGE} end
+    if foreign.is_foreign(path): return {source: none, error: build.OTHER_LANGUAGE} end
     return compile.read_source(path)
 end
 

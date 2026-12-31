@@ -1,0 +1,54 @@
+# needs: --allow-run
+# Programs that run beside this one: what they are sent, what they answer, how they end.
+use sys
+
+echo = sys.start("cat", [])
+sys.send(echo, "o")
+sys.send(echo, "ne\n")
+sys.send(echo, "two words\nand a second line\n")
+print sys.receive(echo)
+print sys.receive(echo)
+print sys.receive(echo)
+print sys.finish(echo)
+
+# two at the same time, and an answer that has no end of line
+a = sys.start("sh", ["-c", "read x; echo \"a got $x\"; read x; printf \"a got $x\"; exit 3"])
+b = sys.start("sh", ["-c", "read x; echo \"b got $x\""])
+sys.send(b, "2\n")
+sys.send(a, "1\n")
+print sys.receive(a)
+print sys.receive(b)
+sys.send(a, "3\n")
+print sys.receive(a)
+print sys.receive(a)
+print sys.finish(a)
+print sys.finish(b)
+
+# more than fits into a pipe, in both ways
+long = "x"
+repeat 18 times: long += long end
+c = sys.start("sh", ["-c", "read x; echo $\{#x}; printf '%0100000d\\n' 7"])
+sys.send(c, long + "\n")
+print sys.receive(c)
+print len(sys.receive(c))
+print sys.finish(c)
+
+# what it prints and nobody reads does not hold it up
+print sys.finish(sys.start("sh", ["-c", "printf '%0300000d' 1; exit 4"]))
+
+# ended before it is done
+d = sys.start("sleep", ["100"])
+sys.stop(d)
+try: sys.send(d, "x") catch e: print e end
+try: print sys.receive(d) catch e: print e end
+try: sys.finish(d) catch e: print e end
+try: sys.stop(d) catch e: print e end
+try: sys.start("/no/such/program", []) catch e: print e end
+try: sys.receive(77) catch e: print e end
+
+# It listens no more, says so, and somebody writes to it.
+e = sys.start("sh", ["-c", "exec <&-; echo closed; exit 5"])
+print sys.receive(e)
+try: sys.send(e, "x") catch f: print f end
+print sys.receive(e)
+print sys.finish(e)

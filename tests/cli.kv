@@ -1101,6 +1101,66 @@ when test_bridge():
     fs.write(d + "/p.kv", "use \"{top}/tests/bridge/all.py\" as it\nprint it.add(2, 3)\n")
     works("build without permission", kravo(d, ["build", "p.kv"]))
     fails("run without permission", run_in(d, "./p", []), "pass --allow-run")
+
+    # Other ways to write such a file.
+    for each l in [
+        ["plain.js", "node", "print it.base(\"/a/b.txt\")\nprint it.twice(4)", "b.txt\n8\n"],
+        ["common.js", "node", "print it.helper(2)\nprint it.minus(5, 3)\nprint it.plus(1, 2)\nprint it.times_(3, 4)\nprint it.late(1)", "6\n2\n3\n12\n101\n"],
+        ["typed.ts", "node", "print it.describe(\{ name: \"Ann\", age: 5 \})\nprint it.add(1, 2)\nprint it.pick([7, 8], 1)\nprint it.pick([7, 8])", "Ann is 5\n3\n8\n7\n"],
+        ["module.lua", "lua", "print it.plus(1, 2)\nprint it.minus(5, 3)\nprint it.shout(\"hi\")", "3\n2\nHI1\n"],
+        ["names.py", "python3", "print it.get_(1, 2)\nprint it.has_(3)\nprint it.keys_()\nprint it.times_(2, 3)\nprint it.call_(1)\nprint it.call(\"get\", [3, 4])\nprint it.call(\"call\", [5])", "3\nhas 3\nkeys\n6\ncalled with 1\n7\ncalled with 5\n"],
+        ]:
+        if not installed(l[1]):
+            print "not checked, {l[1]} is not installed: {l[0]}"
+            continue
+        end
+        fs.write(d + "/p.kv", "use \"{top}/tests/bridge/{l[0]}\" as it\n{l[2]}\n")
+        for each words in [["build", "p.kv", "--allow-run"], ["build", "--quick", "p.kv", "--allow-run"]]:
+            works("{words} with {l[0]}", kravo(d, words))
+            r = run_in(d, "./p", [])
+            equal("{words} {l[0]}", [r.code, r.output], [0, l[3]])
+        end
+    end
+
+    # The examples of docs/LANGUAGES.md: "**C**, `them.c`." and then its text.
+    NEEDS = {js: "node", ts: "node", lua: "lua", rb: "ruby", php: "php", pl: "perl", sh: "bash", c: "gcc", cpp: "g++", rs: "rustc", go: "go", zig: "zig", java: "javac", cs: "dotnet"}
+    n = 0
+    for each part in fs.read("{top}/docs/LANGUAGES.md").split("\n**").slice(1):
+        if not part.contains("**, `") or not part.contains("```"): continue end
+        file = part.split("**, `")[1].split("`")[0]
+        n += 1
+        ending = file.split(".")[-1]
+        if not installed(NEEDS[ending]): continue end
+        example = part.split("```")[1]
+        fs.write("{d}/{file}", example.slice(len(example.split("\n")[0]) + 1))
+        add = "add"
+        greet = "greet"
+        if ending in ["go", "cs"]:
+            add = "Add"
+            greet = "Greet"
+        end
+        fs.write(d + "/p.kv", "use \"./{file}\" as them\nprint them.{add}(2, 3)\nprint them.{greet}(\"Ann\")\n")
+        r = kravo(d, ["run", "--allow-run", "p.kv"])
+        equal("docs/LANGUAGES.md, {file}", [r.code, r.output], [0, "5\nHello, Ann!\n"])
+    end
+    equal("examples in docs/LANGUAGES.md", n, 14)
+
+    # What the file does not have is found before the program runs, in both builds.
+    fs.write(d + "/lib.kv", "use \"{top}/tests/bridge/plain.js\" as js\nwhen f(): return js.inside(1) end\n")
+    for each l in [
+        ["use \"{top}/tests/bridge/all.py\" as it\nprint it.nope(1)", "line 2:10 — all.py has no function 'nope' that can be found by reading it, only "],
+        ["use \"{top}/tests/bridge/names.py\" as it\nprint it.times(1, 2)", "line 2:10 — 'times' has a meaning of its own in Kravo, so the function of names.py is called 'times_' here"],
+        ["use \"./lib.kv\"\nprint lib.f()", "line 2:21 — lib.kv: plain.js has no function 'inside' that can be found by reading it, only base, twice. Use js.call(\"inside\", [...])"],
+        ]:
+        fs.write(d + "/p.kv", l[0] + "\n")
+        for each words in [["build", "--allow-run", "p.kv"], ["build", "--quick", "--allow-run", "p.kv"], ["run", "--allow-run", "p.kv"]]:
+            fails("{words}, a function that is not there", kravo(d, words), l[1])
+        end
+    end
+    fs.write(d + "/p.kv", "use \"{top}/tests/bridge/all.py\" as it\nprint it.add(2, 3)\n")
+    for each words in [["build", "--target", "gec", "p.kv"], ["run", "--fuel", "1000", "p.kv"]]:
+        fails("{words} with a Python file", kravo(d, words), "Files of other languages only work in a compiled program")
+    end
 end
 
 # --- the programs in apps/ and tools/ ---

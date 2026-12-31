@@ -1,6 +1,7 @@
 # From source to an executable: what `kravo build` and native/build.kv share.
 use sys.fs
 use "../bridge/make.kv" as bridge
+use "../bridge/names.kv"
 use "../compiler/bundler.kv"
 use "../compiler/foreign.kv"
 use "./arm64.kv"
@@ -169,6 +170,9 @@ end
 when module_of(source, path, opts):
     read = opts.get("read", read_source)
     read_program = program_reader(read, opts)
+    others = {}         # files of other languages -> what was read
+    users = []          # files that may use one: [path, text]
+    if names.uses_foreign(source): users.add([path, source]) end
     small = opts.get("small", false)
     outer = none
     if opts.get("tests") is not none and opts.get("table") is none:
@@ -177,8 +181,25 @@ when module_of(source, path, opts):
     r = bundler.compile_bundle(source, path, when(p):
         if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read, small), error: none} end
         if p.ends_with("native/rtcode.kv"): return {source: packed_code(p, read, small), error: none} end
-        return read_program(p)
+        x = read_program(p)
+        if foreign.is_foreign(p):
+            others[p] = x
+        elseif x.error is none:
+            if names.uses_foreign(x.source): users.add([p, x.source]) end
+        end
+        return x
         end, outer, {py: "kravo:py"})
+    for each u in users:
+        name = ""
+        if u[0] != path: name = bundler.seen_from(bundler.parent_dir(path), u[0]) end
+        wrong = names.missing(u[1], name, when(spec):
+            p = bundler.resolve_module_path(u[0], spec)
+            if not others.has(p): others[p] = read_program(p) end
+            if others[p].error is not none: return none end
+            return others[p]
+        end)
+        if wrong is not none: raise "{REFUSED}{wrong}" end
+    end
     if r.error is not none: raise "{REFUSED}{r.error}" end
     if opts.get("table") is not none:
         # The part of a quick build that is always the same (kit/link.kv).

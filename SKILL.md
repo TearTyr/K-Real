@@ -261,7 +261,7 @@ app.kv ─► compiler/lexer ─► parser ─► codegen ─► bytecode ─►
 | `native/` | Machine code and the runtime (`docs/NATIVE.md`) | No, the same |
 | `cli/`, `check/`, `vm/` | The `kravo` command; `check` and `map`; the small VM | Yes |
 | `kit/` | The quick build (`docs/NATIVE.md`); only `cli/` may import it | Yes |
-| `bridge/` | Files of other languages, `use py`, the runner of tests | `read.kv`, `make.kv` and `calls.kv` no, the rest yes |
+| `bridge/` | Files of other languages, `use py`, the runner of tests | `read.kv`, `make.kv`, `calls.kv` and `names.kv` no, the rest yes |
 | `tests/` | `cli.kv` the command, library and spoken forms; `programs.kv` runs programs; `compiler.kv` the bytecode; `random.kv` random programs; `keep.kv` changes in a program of 1,000 files; `speed.kv` | Yes |
 | `apps/`, `examples/`, `benchmarks/`, `tools/` | Programs | Yes; most have the older spelling still |
 
@@ -338,5 +338,6 @@ Say what changed, what was run, what failed and what was not checked. Do not cla
 | `docs/GEC.md` | bytecode files |
 | `docs/ARCHITECTURE.md` | which file does what |
 | `docs/BENCHMARKS.md` | how to measure |
+| `docs/LANGUAGES.md` | files of other languages in a program |
 | `docs/APPS.md`, `docs/PYTHON.md`, `docs/UI.md` | larger programs, `use py`, the UI experiment |
 | `AGENTS.md` | the rules for contributors |

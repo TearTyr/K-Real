@@ -1,0 +1,24 @@
+one
+two words
+and a second line
+0
+a got 1
+b got 2
+a got 3
+none
+3
+0
+262144
+100000
+0
+4
+[line:42] sys.send: no program has this number, or it was finished
+[line:43] sys.receive: no program has this number, or it was finished
+[line:44] sys.finish: no program has this number, or it was finished
+[line:45] sys.stop: no program has this number, or it was finished
+[line:46] Cannot run '/no/such/program': No such file or directory (os error 2)
+[line:47] sys.receive: no program has this number, or it was finished
+closed
+[line:52] Cannot send to the program: Broken pipe (os error 32)
+none
+5

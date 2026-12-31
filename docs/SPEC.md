@@ -49,6 +49,7 @@ Notes:
 - `use "./lib"` without an ending means `lib.kv`, or in `kravo` also `lib.kr` when only that exists.
 - `lib.name` is what `name` held when the file had finished loading. When the file sets it again later, give the file a function that returns it. `lib.name = 5` does not work in native programs ([what they refuse](NATIVE.md#what-it-refuses)).
 - Do not call a function of a file `len`, `keys`, `values`, `has`, `get` or `remove`. Behind the name of the file, these are the methods of a map.
+- `use "./stats.py" as stats` loads a file of [another language](#files-of-other-languages).
 
 ## 3. Operators (Lowest → Highest)
 1. `or` (gives the first value that counts as true, else the last one; looks at the right side only if it must)
@@ -216,12 +217,19 @@ The rest comes with `use`:
 | `time_ms()`, `monotonic_ms()` | Milliseconds since 1970; milliseconds since the program started. Both are a `float` |
 | `exit(code?)` | Ends the program, with a code from 0 to 255 |
 | `env(name)` | An environment variable, or `none` (needs `--allow-env`) |
-| `run(program, args)` | Starts another program (needs `--allow-run`) |
+| `run(program, args)` | Runs another program to its end (needs `--allow-run`) |
+| `start(program, args)` | Starts another program that runs beside this one, and gives its number (needs `--allow-run`) |
+| `send(n, text)` | Sends it the text as it is; a line needs its `\n` |
+| `receive(n)` | The next line that it prints, without the end of the line, or `none` when there is no more |
+| `finish(n)` | Tells it that nothing more comes, waits for its end and gives its exit code |
+| `stop(n)` | Ends it at once |
 
 `sys.run` waits for the end of the program and gives `{code, output, error}`: `sys.run("git", ["status"]).output`.
   - The arguments are a list of texts and arrive as they are; no shell reads them. A name without `/` is looked up in `PATH`.
   - The program gets no input. A program ended by signal N has code 128 + N.
   - It raises an error if the program cannot start, or if its output is not UTF-8 or exceeds 16 MiB. A code other than 0 is not an error.
+
+`sys.start` is for a talk with a program: `cat = sys.start("cat", [])`, `sys.send(cat, "hi\n")`, `print sys.receive(cat)`, `sys.finish(cat)`. What it writes to its error output goes to the one of this program. After `finish` and `stop`, the number is no longer good.
 
 **`use sys.fs`** gives the name `fs` (all of it needs `--allow-fs`; not in the browser)
 
@@ -336,6 +344,15 @@ the capabilities its own body uses directly. Calls are not followed.
 `kravo test` runs it, a normal run skips it. It must stand at the top level, not
 inside functions or `defer`. The word `example` is not reserved, so `example = 1`
 and `example()` remain valid.
+
+## Files of other languages
+
+`use` can name a file in Python, JavaScript, TypeScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java or C#; its ending says which. [LANGUAGES.md](LANGUAGES.md) has an example of each and what must be installed.
+- The file runs in a program of its own from `use` to the end, so it needs `--allow-run` and keeps its state. It works in compiled programs only, not with `--fuel`, `--mutate` or in a `.gec` file.
+- Numbers, texts, `true`, `false`, `none`, lists and maps are copied in both directions. Anything else stays there, and the program gets something that stands for it.
+- An error or a crash there is an error here, and `catch` gets it. After a crash, the next call starts the file anew.
+- A name that is a word of Kravo or a method of a map gets a `_` at its end: `it.times_(3, 4)`, `it.get_(1)`.
+- A function that cannot be found by reading the file is an error when building. `it.call("name", [1, 2])` calls one that is only made while the file runs.
 
 ## Projects: `kravo.toml`
 

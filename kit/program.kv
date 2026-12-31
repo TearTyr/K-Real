@@ -13,6 +13,7 @@ use math
 use sys
 use sys.fs
 use "../bridge/make.kv"
+use "../bridge/names.kv"
 use "../compiler/bundler.kv"
 use "../compiler/codegen.kv"
 use "../compiler/foreign.kv"
@@ -716,6 +717,22 @@ when same_words(words, path, at): return kit.words(path, at, len(words)) == word
 # the usual build does it, which also tells what is wrong with the program. `changed` is
 # false when it was up to date, `stamp` tells this build from others. `opts` are those of Maker. With `aside` others may start the
 # old program at any time, so a new one takes its place in one step.
+# Whether the files of other languages have the functions that the program calls. If not, the usual
+# build says so.
+when look_at_names(files, tools):
+    if len(files.filter(when(f): return foreign.is_foreign(f.path) end)) == 0: return end
+    read = compile.program_reader(compile.read_source, {tools: tools})
+    for each f in files:
+        if is_added(f.path) or len(f.uses.filter(when(u): return foreign.is_foreign(u) end)) == 0: continue end
+        wrong = names.missing(fs.read(f.path), "", when(spec):
+            r = read(bundler.resolve_module_path(f.path, spec))
+            if r.error is not none: return none end
+            return r
+        end)
+        if wrong is not none: quick.stop("a call of a function that a file of another language does not have") end
+    end
+end
+
 when bring(out, plan_path, main, opts, aside = false):
     head = head_of(main, opts)
     plan = read_plan(plan_path, head)
@@ -731,6 +748,7 @@ when bring(out, plan_path, main, opts, aside = false):
         m = Maker(main, opts, olds, plan)
         m.gather()
         files = m.order()
+        look_at_names(files, opts.tools)
         intact = false
         if plan is not none: intact = kit.changed(out) == plan.out_changed end
         if intact and same_files(files, plan.files):
