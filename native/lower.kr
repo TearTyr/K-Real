@@ -22,6 +22,7 @@ const PTR = 4
 # Alias classes of memory operations (docs/NATIVE.md).
 const AT_TEXT = 3
 const AT_LIST = 4
+const NO_WRAP = 1      # `imm` of an add or sub that cannot overflow, for the optimizer
 const AT_MAP = 5
 const AT_FIELD = 6
 const AT_FN = 7
@@ -925,7 +926,7 @@ when position(l, list, i, positive, line):
         other = block(l)
         ir.branch(l.f, l.cur, op(l, "ult", [i, n]), good, [i], other, [])
         l.cur = other
-        j = op(l, "add", [i, n])
+        j = op(l, "add", [i, n], NO_WRAP)
         ir.branch(l.f, l.cur, op(l, "ult", [j, n]), good, [j], bad, [])
     end
     l.cur = bad
@@ -969,7 +970,7 @@ when append(l, list, cls, x, t):
     jump(l, ready)
     l.cur = ready
     write_elem(l, list, n, y, k)
-    op(l, "store", [list, op(l, "add", [n, int(l, 1)])], 8, AT_LIST)
+    op(l, "store", [list, op(l, "add", [n, int(l, 1)], NO_WRAP)], 8, AT_LIST)
 end
 
 when nothing(l):
@@ -1007,7 +1008,7 @@ when list_method(l, v, x, cls, name, args, vs, line):
     if name == "pop":
         k = op(l, "load", [x], 8, AT_LIST)
         check(l, op(l, "ne", [k, int(l, 0)]), "pop_empty", line)
-        k = op(l, "sub", [k, int(l, 1)])
+        k = op(l, "sub", [k, int(l, 1)], NO_WRAP)
         r = read_elem(l, x, k, cls)
         op(l, "store", [x, k], 8, AT_LIST)
         return ends(l, r)
@@ -1105,7 +1106,7 @@ when map_list(l, v, x, cls, is_filter, fn, line):
             end
         end
         l.cur = after
-        jump(l, head, [op(l, "add", [i, int(l, 1)])])
+        jump(l, head, [op(l, "add", [i, int(l, 1)], NO_WRAP)])
     end
     l.cur = done
     l.out = infer.list_type(own)
@@ -2143,9 +2144,9 @@ when lower_value(l, v):
     elseif o == hir.H_RAW_LT:
         val[v] = op(l, "lt", [val[vs[0]], val[vs[1]]])
     elseif o == hir.H_INC:
-        val[v] = op(l, "add", [val[vs[0]], int(l, 1)])
+        val[v] = op(l, "add", [val[vs[0]], int(l, 1)], NO_WRAP)
     elseif o == hir.H_DEC:
-        val[v] = op(l, "sub", [val[vs[0]], int(l, 1)])
+        val[v] = op(l, "sub", [val[vs[0]], int(l, 1)], NO_WRAP)
     elseif o == hir.H_RANGE_START:
         val[v] = range_start(l, vs, line)
     elseif o == hir.H_RANGE_END:
@@ -2530,6 +2531,30 @@ when lower_copy(s, c):
         end
         if l.cur >= 0: finish_block(l, b) end
     end
+    note_objects(l)
+end
+
+# Values of one kind of object only: what they point to can be read wherever they
+# are known. A word that also stands for a value of a wider type does not count.
+when note_objects(l):
+    solid = l.f.solid
+    wide = []
+    v = 0
+    for each x in l.val:
+        if x >= 0:
+            t = l.ty[v]
+            one = t != 0 and (t == infer.TEXT or t == infer.list_type(infer.list_of(t)) or t == infer.map_type(infer.map_of(t)))
+            if not one and infer.rep(t) == PTR and bit.band(t, bit.shl(1, infer.SET_AT) - 1) == 0:
+                items = infer.atoms(l.w, t)
+                one = len(items) == 1 and bit.shr(items[0], 20) == infer.A_INSTANCE
+            end
+            if one: solid["{x}"] = true else: wide.add(x) end
+        end
+        v += 1
+    end
+    for each x in wide:
+        if solid.has("{x}"): solid.remove("{x}") end
+    end
 end
 
 # `len`, `range` and the like are set from the start, also when the program
@@ -2785,12 +2810,9 @@ when add_start(s, opts):
     words = []
     repeat rtsig.INFO_WORDS times: words.add(0) end
     relocs = []
-    ts = []
-    for each t in m.traps:
-        ts.add(rtsig.trap_number(t.kind))
-        ts.add(t.line)
-    end
-    relocs.add([rtsig.INFO_TRAPS, "d", ir.add_data(m, ts)])
+    # filled in by rawlower.finish: the optimizer can add some
+    m.named["trap_list"] = ir.add_data(m, [0, 0])
+    relocs.add([rtsig.INFO_TRAPS, "d", m.named["trap_list"]])
     # models and records
     table = []
     links = []

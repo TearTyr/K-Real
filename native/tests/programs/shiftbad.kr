@@ -1,0 +1,10 @@
+use bit
+when tell(f):
+    try: print f()
+    catch e: print e end
+end
+tell(when(): return bit.shr(1, -1) end)
+tell(when(): return bit.shl(1, -1) end)
+tell(when(): return bit.shl(1, 64) end)
+tell(when(): return bit.shl(5, 3) end)
+print bit.shr(1, -1)

@@ -58,6 +58,8 @@ end
 # --- walking the stack ---
 # `a` is the address of the word that holds a return address (docs/NATIVE.md).
 
+const SITES = 524288      # function numbers from here on are places in "sites"
+
 # size + func * 2^20 + line * 2^40 for a return address; 0 when it is not known.
 when rt_frame(ret):
     t = raw.data("frames")
@@ -88,7 +90,18 @@ when rt_line(a):
 end
 
 when rt_label(e):
-    return raw.data("labels")[raw.band(raw.shr(e, 20), 1048575)]
+    f = raw.band(raw.shr(e, 20), 1048575)
+    if f >= SITES: return raw.data("sites")[3 * (f - SITES)] end
+    return raw.data("labels")[f]
+end
+
+# What called the code of `e` when that is a function that was put into another one:
+# a table word as a frame of its own would have. 0 when it has a frame.
+when rt_outer(e):
+    f = raw.band(raw.shr(e, 20), 1048575)
+    if f < SITES: return 0 end
+    s = raw.data("sites") + 24 * (f - SITES)
+    return raw.shl(s[1], 40) + raw.shl(s[2], 20)
 end
 
 # K-Real functions on the stack above `a`.
@@ -97,7 +110,11 @@ when rt_count_frames(a):
     while true:
         e = rt_frame(a[0])
         if e == 0: return n end
-        if rt_label(e) != 0: n += 1 end
+        x = e
+        while x != 0:
+            if rt_label(x) != 0: n += 1 end
+            x = rt_outer(x)
+        end
         a += 8 + raw.band(e, 1048575)
     end
 end
@@ -154,25 +171,29 @@ when rt_die(t, line):
     while true:
         e = rt_frame(a[0])
         if e == 0: break end
-        name = rt_label(e)
-        if name != 0:
-            if skip != 0:
-                skip = 0
-            else:
-                if total > 20 and i == 10:
-                    rt_say(raw.text("  ... "))
-                    rt_out_int(total - 20)
-                    rt_say(raw.text(" more calls ...\n"))
+        x = e
+        while x != 0:
+            name = rt_label(x)
+            if name != 0:
+                if skip != 0:
+                    skip = 0
+                else:
+                    if total > 20 and i == 10:
+                        rt_say(raw.text("  ... "))
+                        rt_out_int(total - 20)
+                        rt_say(raw.text(" more calls ...\n"))
+                    end
+                    if total <= 20 or i < 10 or i >= total - 10:
+                        rt_say(raw.text("  in "))
+                        rt_say(name)
+                        rt_say(raw.text(" (line "))
+                        rt_out_int(raw.shr(x, 40))
+                        rt_say(raw.text(")\n"))
+                    end
+                    i += 1
                 end
-                if total <= 20 or i < 10 or i >= total - 10:
-                    rt_say(raw.text("  in "))
-                    rt_say(name)
-                    rt_say(raw.text(" (line "))
-                    rt_out_int(raw.shr(e, 40))
-                    rt_say(raw.text(")\n"))
-                end
-                i += 1
             end
+            x = rt_outer(x)
         end
         a += 8 + raw.band(e, 1048575)
     end

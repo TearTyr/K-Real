@@ -93,7 +93,8 @@ end
 
 # From p on, the first byte that is '"', '\' or a control character; `stop` if none.
 when rt_js_scan(p, stop):
-    while p + 8 <= stop:
+    while p < stop:
+        # Eight bytes at once; those after the end do no harm.
         w = p[0]
         q = raw.bxor(w, QUOTES)
         s = raw.bxor(w, SLASHES)
@@ -101,15 +102,13 @@ when rt_js_scan(p, stop):
         m = raw.bor(m, raw.band(s - ONES, raw.bxor(s, -1)))
         m = raw.bor(m, raw.band(w - SPACES, raw.bxor(w, -1)))
         m = raw.band(m, TOPS)
-        if m != 0: return p + raw.shr(raw.ctz(m), 3) end
+        if m != 0:
+            p += raw.shr(raw.ctz(m), 3)
+            return raw.select(p < stop, p, stop)
+        end
         p += 8
     end
-    while p < stop:
-        c = raw.load8(p, 0)
-        if c == 34 or c == 92 or c < 32: return p end
-        p += 1
-    end
-    return p
+    return stop
 end
 
 # Reads a text. Without escapes: its length, and it ends just before the last byte
@@ -472,9 +471,20 @@ when rt_js_put_map(v):
 end
 
 when rt_js_put_text(t):
-    rt_sb_byte(34)
     p = t[4]
-    stop = p + t[1]
+    n = t[1]
+    stop = p + n
+    if rt_js_scan(p, stop) == stop:
+        b = rt_sb_need(n + 2)
+        out = b + 16 + b[1]
+        raw.store8(out, 0, 34)
+        raw.copy(out + 1, p, n)
+        raw.storex8(out, n, 1, 34)
+        b[1] += n + 2
+        raw.keep(t)
+        return
+    end
+    rt_sb_byte(34)
     while true:
         q = rt_js_scan(p, stop)
         rt_sb_bytes(p, q - p)

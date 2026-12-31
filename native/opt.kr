@@ -550,6 +550,7 @@ model Work:
     rel_b = []
     rel_k = []
     rel_next = []
+    uses = []        # per value: how often it was used at the start
     consts           # "i5" and so on -> value, for the current root block
     top = []         # constants to put at the top of the root block
     out = []         # instructions of the block being rebuilt
@@ -567,6 +568,7 @@ when grow(w):
         w.hi.add(HIGHEST)
         w.nz.add(false)
         w.rel.add(-1)
+        w.uses.add(2)
         i += 1
     end
 end
@@ -1050,6 +1052,22 @@ when has_const(f, v, op):
     return f.op[v] == op and f.op[f.args[v][1]] == "iconst"
 end
 
+# `a` is x % j for an odd j above 1: x % j == 0 without a division. The product of x
+# with the inverse of j is small exactly when j divides x.
+when divides(w, v, a, same):
+    f = w.f
+    x = f.args[a][0]
+    j = f.imm[f.args[a][1]]
+    most = word.div(HIGHEST, j)
+    y = before(w, "mul", [x, int_const(w, inverse(j))])
+    if w.lo[x] < 0:
+        y = before(w, "add", [y, int_const(w, most)])
+        most = most * 2
+    end
+    if same: return become(w, v, "ule", [y, int_const(w, most)]) end
+    return become(w, v, "ult", [int_const(w, most), y])
+end
+
 # An int op on two values: a value that equals it, CHANGED, or -1.
 when simplify(w, v, code):
     f = w.f
@@ -1219,6 +1237,10 @@ when simplify_compare(w, v, code, a, b, kb, k):
         if hi[a] < lo[b] or lo[a] > hi[b]: return int_const(w, bool_int(not same)) end
         if kb:
             if k == 0:
+                if w.uses[a] == 1 and has_const(f, a, "srem"):
+                    j = f.imm[f.args[a][1]]
+                    if j > 1 and j % 2 == 1: return divides(w, v, a, same) end
+                end
                 if w.nz[a]: return int_const(w, bool_int(not same)) end
                 if not same:
                     if is_bool(w, a): return a end
@@ -1470,7 +1492,16 @@ when memory_of(m, f, effects):
             elseif code == 65:
                 if f.imm[v] < 62: slots = bit.bor(slots, bit.shl(1, f.imm[v])) end
             elseif code == 67:
-                k = cells_of(mem, effects[f.imm[v]])
+                k = effects[f.imm[v]]
+                if k == FIELDS_OF_LIST and m.funcs[f.imm[v]].name == "rt_list_grow":
+                    # the length stays
+                    k = 1
+                    for each key in ["f4 16", "f4 24"]:
+                        if mem.cells.has(key): k = bit.bor(k, bit.shl(1, mem.cells[key])) end
+                    end
+                else:
+                    k = cells_of(mem, k)
+                end
             elseif code > 67 and code < 74:
                 # handler records and system calls included
                 k = ALL_CELLS
@@ -1557,8 +1588,93 @@ end
 
 const TABLE = 512
 
-# `limits`: per value [lo, hi] for loop variables, as text keys (see loop_ranges).
-when values(m, f, s, effects, limits = none):
+# Per value: the block that defines it, or -1.
+when homes(f):
+    home = []
+    for each o in f.op: home.add(-1) end
+    i = 0
+    for each b in f.blocks:
+        for each v in b.params: home[v] = i end
+        for each v in b.insts: home[v] = i end
+        i += 1
+    end
+    return home
+end
+
+# How the loop variable `p` moves from one round to the next: 1 it never gets
+# smaller, 2 it never gets larger, 3 it stays, 0 not known. Looks at every value
+# that can come around, so one step the wrong way decides for all.
+when direction(w, s, loop, p, at, home):
+    f = w.f
+    head = loop.head
+    mask = 3
+    seen = {}
+    work = []
+    when add_edges(b, k, from):
+        for each q in from:
+            blk = f.blocks[q]
+            if blk.then_to == b: work.add(blk.then_args[k]) end
+            if blk.term == "br" and blk.else_to == b: work.add(blk.else_args[k]) end
+        end
+    end
+    add_edges(head, at, loop.latches)
+    while len(work) > 0:
+        v = work.pop()
+        key = "{v}"
+        if v == p or seen.has(key): continue end
+        if len(seen) > 40: return 0 end
+        seen[key] = true
+        op = f.op[v]
+        if op == "add" and f.imm[v] == 1 or op == "addc" or op == "sub" and f.imm[v] == 1 or op == "subc":
+            step = f.args[v][1]
+            lo = LOWEST
+            hi = HIGHEST
+            if f.op[step] == "iconst":
+                lo = f.imm[step]
+                hi = lo
+            elseif home[step] >= 0 and home[step] != head and dominates(s, home[step], head):
+                step = w.rep[step]
+                lo = w.lo[step]
+                hi = w.hi[step]
+            end
+            if op.starts_with("sub"):
+                x = lo
+                lo = minus(0, hi)
+                hi = minus(0, x)
+            end
+            if lo < 0: mask = bit.band(mask, 2) end
+            if hi > 0: mask = bit.band(mask, 1) end
+            work.add(f.args[v][0])
+        elseif op == "select":
+            work.add(f.args[v][1])
+            work.add(f.args[v][2])
+        elseif op == "param" and home[v] >= 0 and home[v] != head and s.dom[home[v]] >= 0 and dominates(s, head, home[v]):
+            b = home[v]
+            k = 0
+            while f.blocks[b].params[k] != v: k += 1 end
+            from = []
+            for each q in s.pred[b]:
+                if not (q in from): from.add(q) end
+            end
+            add_edges(b, k, from)
+        else:
+            return 0
+        end
+        if mask == 0: return 0 end
+    end
+    return mask
+end
+
+# The inverse of an odd number modulo 2^64.
+when inverse(k):
+    x = k
+    repeat 6 times: x = word.wrap_mul(x, word.wrap_sub(2, word.wrap_mul(k, x))) end
+    return x
+end
+
+# Constant folding, equal values, loads that are known, checks that cannot fail.
+# `solid` tells whether functions of the runtime are known by QUIET_CALLS.
+when values(m, f, s, effects):
     w = Work(m: m, f: f, consts: {})
     grow(w)
     rep = w.rep
@@ -1575,6 +1691,16 @@ when values(m, f, s, effects, limits = none):
     ncells = len(mem.classes)
     nslots = f.slots
     if nslots > 62: nslots = 62 end
+    home = homes(f)
+    w.uses = ops.map(when(o): return 0 end)
+    for each b in f.blocks:
+        for each v in b.insts:
+            for each a in argl[v]: w.uses[a] += 1 end
+        end
+        for each a in b.then_args: w.uses[a] += 1 end
+        for each a in b.else_args: w.uses[a] += 1 end
+        if b.cond >= 0: w.uses[b.cond] += 1 end
+    end
     # What each loop writes.
     loop_kills = []
     loop_slots = []
@@ -1590,11 +1716,7 @@ when values(m, f, s, effects, limits = none):
     end
     # Available expressions: a hash table whose newest entries go first.
     heads = []
-    i = 0
-    while i < TABLE:
-        heads.add(-1)
-        i += 1
-    end
+    repeat TABLE times: heads.add(-1) end
     e_hash = []
     e_next = []
     e_code = []
@@ -1603,6 +1725,31 @@ when values(m, f, s, effects, limits = none):
     e_imm = []
     e_value = []
     e_version = []
+    when note(code, a, b, k, ver, v):
+        h = bit.band(code * 31 + a * 7 + b * 129 + bit.band(k, 1048575) * 17 + ver * 5, TABLE - 1)
+        e_hash.add(h)
+        e_next.add(heads[h])
+        heads[h] = len(e_code)
+        e_code.add(code)
+        e_a.add(a)
+        e_b.add(b)
+        e_imm.add(k)
+        e_version.add(ver)
+        e_value.add(v)
+    end
+    when known(code, a, b, k, ver):
+        i = heads[bit.band(code * 31 + a * 7 + b * 129 + bit.band(k, 1048575) * 17 + ver * 5, TABLE - 1)]
+        while i >= 0:
+            if e_a[i] == a and e_code[i] == code and e_b[i] == b and e_imm[i] == k and e_version[i] == ver: return e_value[i] end
+            i = e_next[i]
+        end
+        return -1
+    end
+    # Loads of a place that the loop writes, where the value at the end of each round
+    # is known: it can stay in a register. key -> [loop, code, address, offset, cell,
+    # loads, way back -> value]
+    carried = {}
+    born = {}        # version of a cell -> the loop at whose head it was made
     stamp = 0
     exits = []       # per block: versions of cells, then of slots; none: not reached yet
     reached = []
@@ -1610,10 +1757,31 @@ when values(m, f, s, effects, limits = none):
         exits.add(none)
         reached.add(false)
     end
-    # Per parameter: what the edges seen so far pass.
-    p_same = {}
-    p_lo = {}
-    p_hi = {}
+    # Per parameter: what the edges seen so far pass. -2: none seen, -1: not one value.
+    p_same = []
+    p_lo = []
+    p_hi = []
+    for each o in ops:
+        p_same.add(-2)
+        p_lo.add(HIGHEST)
+        p_hi.add(LOWEST)
+    end
+    when edge(from, to, args):
+        if exits[to] is not none: return end
+        reached[to] = true
+        i = 0
+        for each p in f.blocks[to].params:
+            a = args[i]
+            if p_same[p] == -2:
+                p_same[p] = a
+            elseif p_same[p] != a:
+                p_same[p] = -1
+            end
+            if lo[a] < p_lo[p]: p_lo[p] = lo[a] end
+            if hi[a] > p_hi[p]: p_hi[p] = hi[a] end
+            i += 1
+        end
+    end
     root = -1
     todo = []
     b = len(f.blocks) - 1
@@ -1624,7 +1792,7 @@ when values(m, f, s, effects, limits = none):
     while len(todo) > 0:
         b = todo.pop()
         if b < 0:
-            # leave: [relations, undo, entries] were kept below the marker
+            # leave a block: forget what was learned in it
             k = todo.pop()
             while len(e_hash) > k:
                 heads[e_hash.pop()] = e_next.pop()
@@ -1637,14 +1805,13 @@ when values(m, f, s, effects, limits = none):
             end
             k = todo.pop()
             undo_to(w, k, todo.pop())
-            if b == -2:
-                put_constants(w, root)
-            end
+            if b == -2: put_constants(w, root) end
             continue
         end
         blk = f.blocks[b]
         preds = s.pred[b]
         is_root = s.dom[b] < 0
+        odd = is_root    # ways in that are not known
         if is_root:
             root = b
             w.consts = {}
@@ -1652,21 +1819,16 @@ when values(m, f, s, effects, limits = none):
             if b == 0 or blk.handler: reached[b] = true end
         end
         loop = -1
-        odd = false      # an edge from a block that comes later, and is no loop
         if s.inside[b] >= 0 and s.loops[s.inside[b]].head == b: loop = s.inside[b] end
         for each p in preds:
-            if exits[p] is none and not (loop >= 0 and dominates(s, b, p)):
-                if p >= b or is_root:
-                    odd = true
-                    reached[b] = true
-                end
+            if p >= b and not (loop >= 0 and p in s.loops[loop].latches):
+                odd = true
+                reached[b] = true
             end
         end
-        if not reached[b]:
-            # what it dominates cannot be reached either
-            if is_root: put_constants(w, root) end
-            continue
-        end
+        if is_root and len(preds) > 0: reached[b] = true end
+        # What it dominates cannot be reached either.
+        if not reached[b]: continue end
         todo.add(len(w.rel_a))
         todo.add(len(w.undo))
         todo.add(len(e_hash))
@@ -1675,18 +1837,10 @@ when values(m, f, s, effects, limits = none):
         else:
             todo.add(-1)
         end
-        for each k in s.kids[b].slice(0):
-            todo.add(k)
-        end
-        # kids in order: the first one on top
-        i = len(todo) - len(s.kids[b])
-        j = len(todo) - 1
-        while i < j:
-            k = todo[i]
-            todo[i] = todo[j]
-            todo[j] = k
-            i += 1
-            j -= 1
+        i = len(s.kids[b]) - 1
+        while i >= 0:
+            todo.add(s.kids[b][i])
+            i -= 1
         end
         # Versions of memory at the top of the block.
         version = none
@@ -1711,11 +1865,9 @@ when values(m, f, s, effects, limits = none):
         end
         if version is none:
             version = []
-            i = 0
-            while i < ncells + nslots:
+            repeat ncells + nslots times:
                 stamp += 1
                 version.add(stamp)
-                i += 1
             end
         elseif loop >= 0:
             i = 0
@@ -1723,6 +1875,7 @@ when values(m, f, s, effects, limits = none):
                 if bit.band(loop_kills[loop], bit.shl(1, i)) != 0:
                     stamp += 1
                     version[i] = stamp
+                    if i > 0: born["{stamp}"] = loop end
                 end
                 i += 1
             end
@@ -1736,26 +1889,765 @@ when values(m, f, s, effects, limits = none):
             end
         end
         # Parameters that get the same value on every edge, and limits of the others.
-        if b != 0 and len(blk.params) > 0:
+        if not odd:
+            i = 0
             for each p in blk.params:
-                key = text(p)
-                same = -1
-                if not odd: same = p_same.get(key, -1) end
-                if same >= 0 and loop >= 0:
-                    i = blk.params_index(p) if false else -1
+                same = p_same[p]
+                if loop >= 0 and same >= 0:
+                    # the ways back must bring the same value too
+                    for each q in s.loops[loop].latches:
+                        z = f.blocks[q]
+                        if z.then_to == b:
+                            a = z.then_args[i]
+                            if a != p and rep[a] != same: same = -1 end
+                        end
+                        if z.term == "br" and z.else_to == b:
+                            a = z.else_args[i]
+                            if a != p and rep[a] != same: same = -1 end
+                        end
+                    end
                 end
                 if same >= 0:
                     rep[p] = same
                 elseif ty[p] == "i":
-                    if limits is not none and limits.has(key):
-                        lo[p] = limits[key][0]
-                        hi[p] = limits[key][1]
-                    elseif loop < 0 and not odd and p_lo.has(key):
-                        lo[p] = p_lo[key]
-                        hi[p] = p_hi[key]
+                    if loop < 0:
+                        lo[p] = p_lo[p]
+                        hi[p] = p_hi[p]
+                    else:
+                        d = direction(w, s, s.loops[loop], p, i, home)
+                        if bit.band(d, 1) != 0:
+                            lo[p] = p_lo[p]
+                            if p_same[p] >= 0: relate(w, p_same[p], p, 0) end
+                        end
+                        if bit.band(d, 2) != 0:
+                            hi[p] = p_hi[p]
+                            if p_same[p] >= 0: relate(w, p, p_same[p], 0) end
+                        end
+                    end
+                    if lo[p] > 0 or hi[p] < 0: nz[p] = true end
+                end
+                i += 1
+            end
+            # The branch that leads here.
+            if loop < 0 and len(preds) == 1:
+                q = f.blocks[preds[0]]
+                if q.term == "br" and q.then_to != q.else_to: learn(w, q.cond, q.then_to == b) end
+            end
+        end
+        w.out = []
+        for each v in blk.insts:
+            replace_all(argl[v], rep)
+            code = CODES[ops[v]]
+            if code < 5:
+                key = "s{imm[v]}"
+                if code == 0: key = "i{imm[v]}" end
+                if code == 1: key = "f{imm[v]}" end
+                if code == 3: key = "d{imm[v]}" end
+                if code == 4: key = "a{imm[v]}" end
+                if w.consts.has(key):
+                    rep[v] = w.consts[key]
+                else:
+                    note_constant(w, key, v)
+                end
+                continue
+            end
+            if code < 51:
+                r = CHANGED
+                n = 0
+                while r == CHANGED and n < 12:
+                    code = CODES[ops[v]]
+                    if code < 28:
+                        r = simplify(w, v, code)
+                    elseif code > 29:
+                        r = simplify_other(w, v, code)
+                    else:
+                        r = -1
+                        if ops[argl[v][0]] == "iconst": r = int_const(w, word.unary(ops[v], imm[argl[v][0]])) end
+                    end
+                    n += 1
+                end
+                if r >= 0:
+                    rep[v] = r
+                    continue
+                end
+                code = CODES[ops[v]]
+                a = argl[v][0]
+                c = -1
+                if len(argl[v]) > 1: c = argl[v][1] end
+                z = 0
+                if code == 50: z = argl[v][2] end
+                r = known(code, a, c, z, 0)
+                if r >= 0:
+                    rep[v] = r
+                    continue
+                end
+                if ty[v] == "i":
+                    span(w, v, code)
+                    lo[v] = w.l
+                    hi[v] = w.h
+                    if w.l > 0 or w.h < 0: nz[v] = true end
+                end
+                note(code, a, c, z, 0, v)
+            elseif code < 57:
+                a = argl[v][0]
+                c = -1
+                if len(argl[v]) > 1: c = argl[v][1] end
+                r = known(code, a, c, imm[v], version[of[v]])
+                if r >= 0:
+                    rep[v] = r
+                    continue
+                end
+                if ty[v] == "i":
+                    span(w, v, code)
+                    lo[v] = w.l
+                    hi[v] = w.h
+                end
+                note(code, a, c, imm[v], version[of[v]], v)
+                if code < 54:
+                    i = born.get("{version[of[v]]}", -1)
+                    if i >= 0:
+                        # the address must be good before the loop
+                        if ops[a] == "saddr" or f.solid.has("{a}") and home[a] >= 0 and not (home[a] in s.loops[i].blocks):
+                            key = "{i} {code} {a} {imm[v]}"
+                            if not carried.has(key): carried[key] = [i, code, a, imm[v], of[v], [], {}] end
+                            carried[key][5].add(v)
+                        end
+                    end
+                end
+            elseif code == 64:
+                if imm[v] < 62:
+                    r = known(64, -1, -1, imm[v], version[ncells + imm[v]])
+                    if r >= 0 and ty[r] == ty[v]:
+                        rep[v] = r
+                        continue
+                    end
+                    note(64, -1, -1, imm[v], version[ncells + imm[v]], v)
+                end
+            elseif code == 65:
+                if imm[v] < 62:
+                    stamp += 1
+                    version[ncells + imm[v]] = stamp
+                    note(64, -1, -1, imm[v], stamp, argl[v][0])
+                end
+            elseif code == 66:
+                a = argl[v][0]
+                if nz[a] or lo[a] > 0: continue end
+                learn(w, a, true)
+            else:
+                k = kills[v]
+                if k != 0:
+                    i = 0
+                    while i < ncells:
+                        if bit.band(k, bit.shl(1, i)) != 0:
+                            stamp += 1
+                            version[i] = stamp
+                        end
+                        i += 1
+                    end
+                end
+                if code < 63:
+                    # what was stored is what a load there gives
+                    a = argl[v]
+                    x = a[len(a) - 1]
+                    c = -1
+                    if len(a) > 2: c = a[1] end
+                    if code != 58 and code != 61 or lo[x] >= 0 and hi[x] < 256:
+                        note(code - 6, a[0], c, imm[v], version[of[v]], x)
+                    end
+                end
+            end
+            w.out.add(v)
+        end
+        blk.insts = w.out
+        exits[b] = version
+        if blk.cond >= 0:
+            while rep[blk.cond] != blk.cond: blk.cond = rep[blk.cond] end
+        end
+        for each key in carried:
+            z = carried[key]
+            if b in s.loops[z[0]].latches:
+                r = known(z[1], z[2], -1, z[3], version[z[4]])
+                if r >= 0: z[6]["{b}"] = r end
+            end
+        end
+        if blk.term == "jmp":
+            replace_all(blk.then_args, rep)
+            edge(b, blk.then_to, blk.then_args)
+        elseif blk.term == "br":
+            c = blk.cond
+            while (ops[c] == "eq" or ops[c] == "ne") and ops[argl[c][1]] == "iconst" and imm[argl[c][1]] == 0:
+                if ops[c] == "eq":
+                    x = blk.then_to
+                    blk.then_to = blk.else_to
+                    blk.else_to = x
+                    x = blk.then_args
+                    blk.then_args = blk.else_args
+                    blk.else_args = x
+                end
+                c = argl[c][0]
+            end
+            blk.cond = c
+            if nz[c] or lo[c] > 0 or hi[c] < 0:
+                to_jump(blk, true)
+            elseif lo[c] == 0 and hi[c] == 0:
+                to_jump(blk, false)
+            end
+            replace_all(blk.then_args, rep)
+            if blk.term == "jmp":
+                edge(b, blk.then_to, blk.then_args)
+            else:
+                replace_all(blk.else_args, rep)
+                split = blk.then_to != blk.else_to
+                k = len(w.undo)
+                r = len(w.rel_a)
+                if split: learn(w, c, true) end
+                edge(b, blk.then_to, blk.then_args)
+                undo_to(w, k, r)
+                if split: learn(w, c, false) end
+                edge(b, blk.else_to, blk.else_args)
+                undo_to(w, k, r)
+            end
+        end
+    end
+    for each key in carried:
+        z = carried[key]
+        l = s.loops[z[0]]
+        if len(z[6]) == len(l.latches) and l.head > 0: carry(w, s, l, z) end
+    end
+    rewrite(f, rep)
+end
+
+# Gives the head of loop `l` one more parameter for what `z` describes.
+when carry(w, s, l, z):
+    f = w.f
+    kind = f.ty[z[5][0]]
+    from = []
+    for each p in s.pred[l.head]:
+        if not (p in from): from.add(p) end
+    end
+    q = ir.add_param(f, l.head, kind)
+    f.pos[q] = 0
+    grow(w)
+    for each v in z[5]: w.rep[v] = q end
+    for each p in from:
+        b = f.blocks[p]
+        if p in l.latches:
+            x = z[6]["{p}"]
+        else:
+            x = ir.new_value(f, f.op[z[5][0]], kind, [z[2]], z[3], f.pos[z[5][0]])
+            grow(w)
+            b.insts.add(x)
+        end
+        if b.then_to == l.head: b.then_args.add(x) end
+        if b.term == "br" and b.else_to == l.head: b.else_args.add(x) end
+    end
+end
+
+when put_constants(w, root):
+    b = w.f.blocks[root]
+    top = w.top
+    if len(top) == 0: return none end
+    for each v in b.insts: top.add(v) end
+    b.insts = top
+    w.top = []
+end
+
+# --- unused values ---
+
+when dce(f):
+    live = []
+    for each o in f.op: live.add(false) end
+    home = []
+    at = []
+    for each o in f.op:
+        home.add(-1)
+        at.add(0)
+    end
+    into = []        # per block: [args of an edge] lists
+    i = 0
+    for each b in f.blocks:
+        into.add([])
+        k = 0
+        for each p in b.params:
+            home[p] = i
+            at[p] = k
+            k += 1
+        end
+        i += 1
+    end
+    work = []
+    when need(v):
+        if not live[v]:
+            live[v] = true
+            work.add(v)
+        end
+    end
+    for each b in f.blocks:
+        for each v in b.insts:
+            flags = ir.OPS[f.op[v]][2]
+            if flags.contains("w") or flags.contains("x"): need(v) end
+        end
+        if b.cond >= 0: need(b.cond) end
+        if b.term == "jmp" or b.term == "br": into[b.then_to].add(b.then_args) end
+        if b.term == "br": into[b.else_to].add(b.else_args) end
+    end
+    for each p in f.blocks[0].params: live[p] = true end
+    while len(work) > 0:
+        v = work.pop()
+        if home[v] >= 0:
+            for each e in into[home[v]]: need(e[at[v]]) end
+        else:
+            for each a in f.args[v]: need(a) end
+        end
+    end
+    i = 0
+    for each b in f.blocks:
+        b.insts = b.insts.filter(when(v): return live[v] end)
+        if i > 0:
+            all = true
+            for each p in b.params:
+                if not live[p]: all = false end
+            end
+            if not all:
+                for each e in into[i]:
+                    k = len(e) - 1
+                    while k >= 0:
+                        if not live[b.params[k]]: e.remove(k) end
+                        k -= 1
+                    end
+                end
+                b.params = b.params.filter(when(p): return live[p] end)
+            end
+        end
+        i += 1
+    end
+end
+
+# --- work that does not change, out of loops ---
+
+# A block before each loop head that only the way into the loop goes through.
+# True when blocks were added: then the shape must be made anew.
+when add_entries(f, s):
+    changed = false
+    for each l in s.loops:
+        h = l.head
+        out = []
+        for each p in s.pred[h]:
+            if not (p in l.latches) and not (p in out): out.add(p) end
+        end
+        if h == 0 or len(out) == 0 or len(out) == 1 and f.blocks[out[0]].term == "jmp": continue end
+        n = ir.new_block(f)
+        ps = []
+        for each p in f.blocks[h].params: ps.add(ir.add_param(f, n, f.ty[p])) end
+        ir.jump(f, n, h, ps)
+        for each p in out:
+            b = f.blocks[p]
+            if b.then_to == h: b.then_to = n end
+            if b.term == "br" and b.else_to == h: b.else_to = n end
+        end
+        changed = true
+    end
+    return changed
+end
+
+when licm(m, f, s, effects):
+    if len(s.loops) == 0: return none end
+    mem = memory_of(m, f, effects)
+    home = homes(f)
+    for each l in s.loops:
+        if l.head == 0: continue end
+        inside = {}
+        kills = 0
+        for each b in l.blocks:
+            inside["{b}"] = true
+            kills = bit.bor(kills, mem.block[b])
+        end
+        to = -1
+        for each p in s.pred[l.head]:
+            if not inside.has("{p}"): to = p end
+        end
+        if to < 0 or f.blocks[to].term != "jmp": continue end
+        when outside(v):
+            return home[v] >= 0 and not inside.has("{home[v]}")
+        end
+        order = l.blocks.slice(0)
+        order.sort()
+        for each b in order:
+            blk = f.blocks[b]
+            stay = []
+            for each v in blk.insts:
+                code = CODES[f.op[v]]
+                args = f.args[v]
+                move = false
+                if code > 4 and code < 57 and not (code > 7 and code < 11) and not (code > 16 and code < 25) and not (code > 33 and code < 40):
+                    move = true
+                    for each a in args:
+                        if not outside(a): move = false end
+                    end
+                    if move and (code == 25 or code == 26):
+                        k = 0
+                        if f.op[args[1]] == "iconst": k = f.imm[args[1]] end
+                        move = k > 0
+                    end
+                    if move and code > 50:
+                        move = bit.band(kills, bit.shl(1, mem.of[v])) == 0 and (b == l.head or f.solid.has("{args[0]}") and code < 54)
+                    end
+                end
+                if move:
+                    f.blocks[to].insts.add(v)
+                    home[v] = to
+                else:
+                    stay.add(v)
+                end
+            end
+            if len(stay) < len(blk.insts): blk.insts = stay end
+        end
+    end
+end
+
+# --- the collector's rule ---
+
+# Is this the address inside an object, found in the object itself?
+when is_inner(f, v):
+    if f.op[v] != "load": return false end
+    kind = f.pos[v]
+    k = f.imm[v]
+    return kind == 4 and k == 24 or kind == 3 and k == 32 or kind == 5 and k >= 32
+end
+
+# Keeps an object alive as long as an address inside it is used, when a call may
+# come between.
+when keep_bases(f):
+    inner = []
+    calls = []
+    i = 0
+    any = false
+    for each b in f.blocks:
+        c = false
+        for each v in b.insts:
+            if is_inner(f, v): inner.add([v, i]) end
+            code = CODES[f.op[v]]
+            if code > 66 and code < 72: c = true end
+        end
+        if c and b.term != "dead" and b.term != "trap": any = true end
+        calls.add(c)
+        i += 1
+    end
+    if not any or len(inner) == 0: return none end
+    pred = ir.preds(f)
+    for each e in inner:
+        v = e[0]
+        base = f.args[v][0]
+        # blocks where it is used
+        users = []
+        i = 0
+        for each b in f.blocks:
+            used = b.cond == v
+            for each x in b.insts:
+                if v in f.args[x]: used = true end
+            end
+            if used: users.add(i) end
+            i += 1
+        end
+        seen = {}
+        work = users.slice(0)
+        far = false
+        while len(work) > 0:
+            b = work.pop()
+            if calls[b]: far = true end
+            if b != e[1]:
+                for each p in pred[b]:
+                    if not seen.has("{p}"):
+                        seen["{p}"] = true
+                        work.add(p)
                     end
                 end
             end
         end
+        if not far: continue end
+        for each b in users:
+            blk = f.blocks[b]
+            out = []
+            for each x in blk.insts:
+                out.add(x)
+                if v in f.args[x]: out.add(ir.new_value(f, "keep", "-", [base], 0, 0)) end
+            end
+            blk.insts = out
+        end
     end
+end
+
+# --- small functions into their callers ---
+
+const SMALL = 40           # instructions that are worth a call
+const MOST = 3000          # a caller does not grow beyond this
+const MOST_SITES = 1000    # columns are below 1024
+
+when size_of(f):
+    n = 0
+    for each b in f.blocks: n += len(b.insts) + 1 end
+    return n
+end
+
+# Can calls of this function be replaced by its code?
+when can_inline(g):
+    if g.counted or g.slots > 0 or len(g.blocks) == 0: return false end
+    if size_of(g) > SMALL + len(g.blocks[0].insts): return false end
+    n = 0
+    for each b in g.blocks:
+        if b.handler or b.term == "unwind": return false end
+        for each v in b.insts:
+            code = CODES[g.op[v]]
+            if code > 63 and code < 66 or code > 67 and code < 75: return false end
+            if code > 4: n += 1 end
+        end
+    end
+    return n <= SMALL
+end
+
+# A place in `g` as a place in `f`, where the call at `site` stands. `made` maps
+# columns of `g` to columns of `f`.
+when place_in(m, g, pos, site, made):
+    if pos == 0: return 0 end
+    return pos - pos % 1024 + column_in(m, g, pos % 1024, site, made)
+end
+
+when column_in(m, g, col, site, made):
+    if col < 2: return site end
+    key = "{col}"
+    if not made.has(key):
+        x = m.sites[col - 2]
+        m.sites.add({func: x.func, line: x.line, outer: column_in(m, g, x.outer, site, made), home: m.sites[site - 2].home})
+        made[key] = len(m.sites) + 1
+    end
+    return made[key]
+end
+
+# Replaces the call `v`, instruction `at` of block `b`, by the code of `g`.
+when put_in(m, f, b, at, v, g):
+    m.sites.add({func: g.index, line: bit.shr(f.pos[v], 10), outer: math.max(f.pos[v] % 1024, 1), home: f.index})
+    site = len(m.sites) + 1
+    made = {}
+    blk = f.blocks[b]
+    new = []
+    for each o in g.op: new.add(-1) end
+    k = 0
+    for each p in g.blocks[0].params:
+        new[p] = f.args[v][k]
+        k += 1
+    end
+    first = len(f.blocks)
+    for each x in g.blocks: ir.new_block(f) end
+    rest = ir.new_block(f)
+    # values first: a block may use what a later one in the list defines
+    n = 0
+    for each x in g.blocks:
+        y = f.blocks[first + n]
+        if n > 0:
+            for each p in x.params: new[p] = ir.add_param(f, first + n, g.ty[p]) end
+        end
+        for each u in x.insts:
+            code = CODES[g.op[u]]
+            imm = g.imm[u]
+            pos = g.pos[u]
+            if code > 7 and code < 11 or code == 66: imm = trap_in(m, g, imm, site, made) end
+            if not (code > 50 and code < 64): pos = place_in(m, g, pos, site, made) end
+            w = ir.new_value(f, g.op[u], g.ty[u], g.args[u], imm, pos)
+            if g.solid.has("{u}"): f.solid["{w}"] = true end
+            y.insts.add(w)
+            new[u] = w
+        end
+        n += 1
+    end
+    when here(a): return new[a] end
+    n = 0
+    for each x in g.blocks:
+        y = f.blocks[first + n]
+        for each w in y.insts: f.args[w] = f.args[w].map(here) end
+        if x.term == "ret":
+            y.term = "jmp"
+            y.then_to = rest
+            if f.ty[v] != "-": y.then_args = [new[x.cond]] end
+        else:
+            y.term = x.term
+            y.imm = x.imm
+            if x.term == "trap": y.imm = trap_in(m, g, x.imm, site, made) end
+            if x.cond >= 0: y.cond = new[x.cond] end
+            if x.then_to >= 0: y.then_to = x.then_to + first end
+            if x.else_to >= 0: y.else_to = x.else_to + first end
+            y.then_args = x.then_args.map(here)
+            y.else_args = x.else_args.map(here)
+        end
+        n += 1
+    end
+    y = f.blocks[rest]
+    y.insts = blk.insts.slice(at + 1)
+    y.term = blk.term
+    y.cond = blk.cond
+    y.imm = blk.imm
+    y.then_to = blk.then_to
+    y.then_args = blk.then_args
+    y.else_to = blk.else_to
+    y.else_args = blk.else_args
+    if f.ty[v] != "-":
+        # the result is what the ways out bring
+        f.op[v] = "param"
+        f.args[v] = []
+        f.imm[v] = 0
+        f.pos[v] = 0
+        y.params.add(v)
+    end
+    blk.insts = blk.insts.slice(0, at)
+    blk.term = "jmp"
+    blk.cond = -1
+    blk.then_to = first
+    blk.then_args = []
+    blk.else_to = -1
+    blk.else_args = []
+    return rest
+end
+
+when trap_in(m, g, id, site, made):
+    t = m.traps[id]
+    return ir.add_trap(m, t.kind, t.line, column_in(m, g, t.col, site, made))
+end
+
+when inline_calls(m, f, able):
+    total = size_of(f)
+    b = 0
+    last = len(f.blocks)
+    done = false
+    while b < last:
+        at = b
+        i = 0
+        while i < len(f.blocks[at].insts):
+            v = f.blocks[at].insts[i]
+            if f.op[v] == "call" and able[f.imm[v]] and f.imm[v] != f.index:
+                g = m.funcs[f.imm[v]]
+                if total < MOST and len(m.sites) < MOST_SITES - 50:
+                    total += size_of(g)
+                    at = put_in(m, f, at, i, v, g)
+                    i = -1
+                    done = true
+                end
+            end
+            i += 1
+        end
+        b += 1
+    end
+    if done: renumber(f, walk(f)) end
+end
+
+# Callees before callers.
+when call_order(m, last):
+    seen = []
+    for each f in m.funcs: seen.add(false) end
+    out = []
+    root = 0
+    while root < last:
+        stack = [[root, none, 0]]
+        if seen[root]: stack = [] end
+        seen[root] = true
+        while len(stack) > 0:
+            top = stack[len(stack) - 1]
+            if top[1] is none:
+                to = []
+                f = m.funcs[top[0]]
+                for each b in f.blocks:
+                    for each v in b.insts:
+                        if f.op[v] == "call" and f.imm[v] < last: to.add(f.imm[v]) end
+                    end
+                end
+                top[1] = to
+            end
+            if top[2] < len(top[1]):
+                x = top[1][top[2]]
+                top[2] = top[2] + 1
+                if not seen[x]:
+                    seen[x] = true
+                    stack.add([x, none, 0])
+                end
+            else:
+                out.add(top[0])
+                stack.pop()
+            end
+        end
+        root += 1
+    end
+    return out
+end
+
+# Empties the functions that nothing refers to any more.
+when drop_unused(m, last):
+    seen = []
+    for each f in m.funcs: seen.add(false) end
+    work = [m.entry]
+    for each d in m.data:
+        for each r in d.relocs:
+            if r[1] == "f": work.add(r[2]) end
+        end
+    end
+    while len(work) > 0:
+        x = work.pop()
+        if not seen[x]:
+            seen[x] = true
+            f = m.funcs[x]
+            for each b in f.blocks:
+                for each v in b.insts:
+                    if f.op[v] == "call" or f.op[v] == "faddr": work.add(f.imm[v]) end
+                end
+            end
+        end
+    end
+    i = 0
+    while i < last:
+        f = m.funcs[i]
+        if not seen[i] and len(f.blocks) > 0:
+            b = f.blocks[ir.new_block(f)]
+            b.params = f.blocks[0].params
+            f.blocks = [b]
+        end
+        i += 1
+    end
+end
+
+# --- all of it ---
+
+when tidy(m, f, effects):
+    clean(f)
+    values(m, f, shape(f), effects)
+    clean(f)
+    dce(f)
+end
+
+when improve(m, f, effects):
+    tidy(m, f, effects)
+    s = shape(f)
+    if len(s.loops) > 0:
+        if add_entries(f, s):
+            renumber(f, walk(f))
+            s = shape(f)
+        end
+        licm(m, f, s, effects)
+        tidy(m, f, effects)
+    end
+end
+
+# Optimizes the program's own functions: the first `last` ones. The functions of the
+# runtime are known by what QUIET_CALLS says.
+when run(m, last):
+    effects = call_effects(m)
+    able = []
+    for each f in m.funcs: able.add(false) end
+    order = call_order(m, last)
+    for each i in order:
+        f = m.funcs[i]
+        if len(f.blocks) > 0:
+            inline_calls(m, f, able)
+            improve(m, f, effects)
+            able[i] = can_inline(f)
+        end
+    end
+    drop_unused(m, last)
+    for each i in order: keep_bases(m.funcs[i]) end
 end

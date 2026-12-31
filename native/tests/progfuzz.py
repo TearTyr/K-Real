@@ -7,6 +7,7 @@ maps, loops and errors: the native build must do exactly what the VM does.
 import argparse
 import os
 import random
+import subprocess
 import sys
 import tempfile
 
@@ -324,13 +325,17 @@ def main():
     a = ap.parse_args()
     kreal = os.path.abspath(a.kreal)
     counts = {}
+    os.makedirs(a.keep, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "p.kr")
         for seed in range(a.seed, a.seed + a.count):
             src = Gen(seed, not a.numbers).program()
             with open(path, "w") as f:
                 f.write(src)
-            r = native.check(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
+            try:
+                r = native.check(kreal, a.target, path, os.path.join(tmp, "p"), ["--stress"] if a.stress else [])
+            except subprocess.TimeoutExpired:
+                r = "slow"
             word = r.split(":")[0].split(" ")[0]
             counts[word] = counts.get(word, 0) + 1
             if word != "same":

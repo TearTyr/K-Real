@@ -805,6 +805,25 @@ when finish(m):
             i += 1
         end
     end
+    if m.named.has("trap_list") and len(m.traps) > 0:
+        d = m.data[m.named["trap_list"]]
+        d.words = []
+        for each t in m.traps:
+            d.words.add(rtsig.trap_number(t.kind))
+            d.words.add(t.line)
+        end
+    end
+    if m.named.has("sites") and len(m.sites) > 0:
+        d = m.data[m.named["sites"]]
+        d.words = []
+        d.relocs = []
+        for each x in m.sites:
+            d.relocs.add([len(d.words), "d", ir.add_text(m, m.funcs[x.func].label)])
+            d.words.add(0)
+            d.words.add(x.line)
+            d.words.add(bit.shr(bit.band(ir.frame_owner(x.home, x.outer), 1099511627775), 20))
+        end
+    end
 end
 
 when compile_text(source, names):

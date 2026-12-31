@@ -8,6 +8,8 @@
 #   --emit sizes       print where each function is in the file, its bytes and its name
 #   --allow-fs         the program may read and write files
 #   --allow-env        the program may read environment variables
+#   --no-opt           skip the optimizer
+#   --check            for tests: checks what the optimizer made
 #   --stress           for tests: the program collects at every allocation
 #
 # It compiles itself, and the result needs neither kreal nor any other file:
@@ -20,6 +22,7 @@ use "../compiler/bundler.kr"
 use "./infer.kr"
 use "./ir.kr"
 use "./lower.kr"
+use "./opt.kr"
 use "./rawlower.kr"
 use "./rtfiles.kr"
 use "./elf.kr"
@@ -80,6 +83,16 @@ when compile(source, path, opts):
         if e.ends_with(infer.NO_SUPPORT): raise "{REFUSED}{plain(e)}" end
         raise "internal error: {e}"
     end
+    if opts.get("optimize", true): opt.run(m, len(m.funcs)) end
+    if opts.get("check", false):
+        wrong = []
+        for each f in m.funcs:
+            if len(f.blocks) > 0:
+                for each x in ir.verify_func(m, f): wrong.add(x) end
+            end
+        end
+        if len(wrong) > 0: raise "internal error: {wrong.slice(0, 5).join("; ")}" end
+    end
     lib = rawlower.lazy_library(runtime_files())
     needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
     for each name in needed:
@@ -94,6 +107,8 @@ when main():
     out = none
     emit = "elf"
     flags = 0
+    optimize = true
+    check = false
     arch = rtfiles.HOST
     if arch == "": arch = "x64" end
     args = sys.args()
@@ -109,6 +124,10 @@ when main():
             else:
                 emit = args[i]
             end
+        elseif a == "--check":
+            check = true
+        elseif a == "--no-opt":
+            optimize = false
         elseif a == "--allow-fs":
             flags += 1
         elseif a == "--allow-env":
@@ -130,7 +149,7 @@ when main():
     src = read_source(path)
     if src.error is not none: fail(src.error) end
     m = none
-    try: m = compile(src.source, path, {arch: arch, flags: flags, source: src.source})
+    try: m = compile(src.source, path, {arch: arch, flags: flags, source: src.source, optimize: optimize, check: check})
     catch e:
         why = plain(e)
         if why.starts_with(REFUSED): fail("{path}: {why.slice(len(REFUSED))}") end

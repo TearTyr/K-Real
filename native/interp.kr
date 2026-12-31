@@ -759,10 +759,10 @@ when frame_table(vm):
     for each f in m.funcs:
         if len(f.blocks) > 0:
             c = decode(vm, fi)
-            base = c.size - 8 + bit.shl(fi, 20)
+            base = c.size - 8
             if f.counted:
                 out.add(return_address(fi, -5))
-                out.add(base)
+                out.add(base + ir.frame_owner(fi, 0))
             end
             k = 0
             for each v in c.owner:
@@ -770,12 +770,12 @@ when frame_table(vm):
                 if op == 7 or op == 8 or op == 9 or op == 14 or op == 20 or op == 53 or op == 58:
                     line = 0
                     if op == 14 or op == 58:
-                        line = bit.shr(f.pos[v], 10)
+                        line = f.pos[v]
                     elseif c.steps[k * 5 + 4] < len(m.traps):
-                        line = m.traps[c.steps[k * 5 + 4]].line
+                        line = m.traps[c.steps[k * 5 + 4]].line * 1024 + m.traps[c.steps[k * 5 + 4]].col
                     end
                     out.add(return_address(fi, k * 5))
-                    out.add(base + bit.shl(line, 40))
+                    out.add(base + ir.frame_owner(fi, line))
                 end
                 k += 1
             end

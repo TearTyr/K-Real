@@ -60,6 +60,7 @@ model Func:
     blocks         # list of Block
     slots = 0      # number of 8-byte frame slots
     counted = false  # takes one step of call depth (docs/NATIVE.md)
+    solid = {}       # values that are objects wherever they are defined, as text -> true
     label = ""       # name shown in call traces; empty for runtime functions
 end
 
@@ -83,6 +84,10 @@ model Module:
     # becomes the address of the function or data item plus the word's own value.
     data
     traps          # list of {kind, line, col}
+    # inlined calls: list of {func, line, outer, home}. Code whose place has column
+    # 2 + k belongs to sites[k]: function `func`, called from `line` in the code with
+    # column `outer` (1: `home` itself) of the function `home`
+    sites
     state = 0      # bytes of zeroed writable memory
     entry = -1
     arch = "x64"   # or "arm64": system call numbers in the runtime depend on it
@@ -92,7 +97,7 @@ model Module:
 end
 
 when new_module():
-    return Module(funcs: [], func_index: {}, data: [], traps: [], named: {}, texts: {}, places: {handler: 0}, state: 8)
+    return Module(funcs: [], func_index: {}, data: [], traps: [], sites: [], named: {}, texts: {}, places: {handler: 0}, state: 8)
 end
 
 # Declares a function. The body may be filled in later.
@@ -213,6 +218,14 @@ when unwind(f, block, record):
     b = f.blocks[block]
     b.term = "unwind"
     b.cond = record
+end
+
+# The upper part of a word of the frame table: whose code is at `pos` in function
+# number `func`, and the line (docs/NATIVE.md, "Frame table").
+when frame_owner(func, pos):
+    col = bit.band(pos, 1023)
+    if col > 1: func = 524288 + col - 2 end
+    return bit.shl(func, 20) + bit.shl(bit.shr(pos, 10), 40)
 end
 
 # --- facts passes need ---

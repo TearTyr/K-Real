@@ -122,7 +122,7 @@ fix_kind = []
 fix_to = []
 fix_add = []
 ret_at = []      # position after a call, its line, and the distance to our return address
-ret_line = []
+ret_line = []      # (line * 1024 + column)
 ret_size = []
 
 pool = []        # 64-bit constants, and where they are
@@ -1363,7 +1363,7 @@ when shift(v, ext):
     b = ARG[v][1]
     d = result_reg(v, R10)
     if OP[b] == "iconst":
-        n = IMM[b]
+        n = bit.band(IMM[b], 63)      # as the processor does; code after a trap can hold any count
         if ext == 4 and n > 0 and n < 4 and LOC[a] >= 0 and LOC[a] < 32 and d != LOC[a]:
             if n == 1: lea(d, LOC[a], LOC[a], 0, 0) else: lea(d, -1, LOC[a], n, 0) end
             finish(v, d)
@@ -2023,7 +2023,7 @@ when emit_call(v):
         emit_args(args, 0, [], [])
         call_code(IMM[v])
     end
-    note_return(bit.shr(F.pos[v], 10))
+    note_return(F.pos[v])
     if TY[v] == "f": finish(v, 32) elseif TY[v] == "i": finish(v, RAX) end
     bring_back(W.save[v])
 end
@@ -2396,7 +2396,7 @@ when emit_function():
         mov_ri(RDI, trap_ids[i])
         if trap_func >= 0:
             call_code(trap_func)
-            note_return(M.traps[trap_ids[i]].line)
+            note_return(M.traps[trap_ids[i]].line * 1024 + M.traps[trap_ids[i]].col)
         else:
             # No runtime (tests): exit with the trap id as status.
             for each x in [184, 231, 0, 0, 0, 15, 5]: buf.add(x) end

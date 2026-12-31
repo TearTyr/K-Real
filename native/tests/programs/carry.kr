@@ -1,0 +1,73 @@
+# Fields, lengths and globals that change inside loops, through more than one name.
+model Pair:
+    a
+    b = 0
+    when both(n): self.a += n
+        self.b += self.a
+    end
+end
+when same(p, q, n):
+    repeat n times:
+        p.a += 1
+        q.a += 10
+        p.b = q.a
+    end
+    return p.a + q.b
+end
+x = Pair(a: 1)
+y = Pair(a: 2)
+print same(x, y, 5)
+print same(x, x, 5)
+print [x.a, x.b, y.a, y.b]
+when fill(xs, ys, n):
+    i = 0
+    while i < n:
+        xs.add(i)
+        if i % 3 == 0: ys.add(len(xs)) end
+        if i % 7 == 6: xs.pop() end
+        if i % 50 == 49: continue_at(xs) end
+        i += 1
+    end
+    return len(xs) + len(ys)
+end
+when continue_at(xs): xs.remove(0) end
+one = []
+print fill(one, one, 200)
+print one.slice(0, 30)
+print fill([], [], 200)
+total = 0
+when bump(n):
+    for each k in range(n):
+        total += k
+        if k == 5: other() end
+    end
+    return total
+end
+when other(): total = total * 2 end
+print bump(20)
+print total
+when until(xs):
+    n = 0
+    while len(xs) > 0:
+        n += xs.pop()
+        if n > 40:
+            try: xs[90] = 1
+            catch e: print e end
+            break
+        end
+    end
+    return [n, len(xs)]
+end
+print until([1, 2, 3])
+print until([10, 20, 30, 40])
+when maybe(v, n):
+    # `v` is a list only when the loop runs
+    s = 0
+    for each k in range(n):
+        if k > 0: s += len(v) + v[0] end
+    end
+    return s
+end
+print maybe(5, 1)
+print maybe([4, 5], 4)
+print maybe("ab", 0)

@@ -127,8 +127,9 @@ the frame, and walking looks the same on both.
 - `rt_deep` is called from the entry of the function that has no depth left. The trace
   leaves that function out, as the VM does.
 - Inlining a runtime function: calls in it with `pos` 0 get the `pos` of the call that
-  is replaced. Inlining a labelled function that can fail or call would lose a line of
-  the trace, so it must not be done.
+  is replaced. Inlining a labelled function adds an entry to `m.sites`, and the column in
+  the `pos` of its code becomes 2 + the entry's index. In the table, `func` is then
+  524288 + that index, and the runtime prints the lines of trace that the call would have had.
 
 `m.named` also has `"labels"`: per function a pointer to its label as a text object, or 0.
 `rawlower.finish(m)` fills it after the optimizer and before the backend.
@@ -235,8 +236,8 @@ Only runtime functions that a program reaches are compiled into it.
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
 | `json`, `sys`, `sys.fs`, `random`, `path` | work |
 | `py`, `dom` | refused for now |
-| Optimizer | not started |
-| Compiling itself | works on x86-64 and ARM64 (tested under qemu): the result compiles itself again to the same 2 MB file, byte for byte |
+| Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
+| Compiling itself | works on x86-64 and ARM64 (tested under qemu): the result compiles itself again to the same 2.5 MB file, byte for byte |
 
 A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository:
 
@@ -258,22 +259,22 @@ All 25 programs in `benchmarks/suite` build and match the VM.
 
 ### Speed
 
-31 December 2026, x86-64, least CPU time in ms, no optimizer yet. Run it with `bash benchmarks/versus/run.sh`.
+31 December 2026, x86-64, least CPU time in ms. Run it with `bash benchmarks/versus/run.sh`.
 
 | Program | VM | Native | Blood 0.0.28 | C (Clang -O3) |
 |---|---:|---:|---:|---:|
-| `fib` 33 | 285.7 | 17.1 | 16.7 | 17.2 |
-| `loop_fn` 10 x 1,000,000 | 179.1 | 14.2 | 8.1 | 9.0 |
-| `loop_top` 10,000,000 | 267.6 | 13.7 | 13.8 | 13.8 |
-| `sieve` 2,000,000 | 485.2 | 29.9 | 8.0 | 8.8 |
-| `quicksort` 100,000 | 94.6 | 11.6 | 8.4 | 8.9 |
-| `list_ops` 1,000,000 | 136.4 | 35.3 | 110.1 | 133.5 |
-| `nbody` 150,000 | 107.8 | 5.1 | 4.8 | 4.5 |
-| `objects` 10,000 | 241.7 | 8.3 | 3.8 | 3.9 |
-| `float_math` 1,000,000 | 24.1 | 1.9 | 2.9 | 2.8 |
-| `bit_crc32` 3,000,000 | 123.8 | 7.9 | 8.0 | 8.0 |
-| `trees` 600 | 162.7 | 9.1 | 10.3 | 22.9 |
-| `map_ops` 1,000,000 | 116.2 | 54.9 | 43.5 | 53.9 |
-| **Mean speed against the VM** | 1x | 12x | 14x | 12x |
+| `fib` 33 | 230.4 | 16.3 | 15.6 | 17.4 |
+| `loop_fn` 10 x 1,000,000 | 175.2 | 4.8 | 6.4 | 6.5 |
+| `loop_top` 10,000,000 | 271.4 | 9.0 | 10.2 | 10.2 |
+| `sieve` 2,000,000 | 328.0 | 7.8 | 7.1 | 7.6 |
+| `quicksort` 100,000 | 93.7 | 9.8 | 7.6 | 8.4 |
+| `list_ops` 1,000,000 | 123.6 | 26.5 | 119.1 | 135.2 |
+| `nbody` 150,000 | 101.5 | 4.1 | 4.2 | 4.0 |
+| `objects` 10,000 | 245.2 | 3.1 | 3.5 | 3.7 |
+| `float_math` 1,000,000 | 27.4 | 2.0 | 2.7 | 2.7 |
+| `bit_crc32` 3,000,000 | 111.5 | 7.6 | 7.6 | 7.5 |
+| `trees` 600 | 137.7 | 7.7 | 9.2 | 18.5 |
+| `map_ops` 1,000,000 | 115.0 | 39.3 | 33.8 | 47.1 |
+| **Mean speed against the VM** | 1x | 17x | 14x | 13x |
 
-A "hello" program is 8 KB (Blood 82.6 KB, C 14.5 KB). Run on the VM, the compiler builds small programs in about 0.3 s; compiled by itself it builds `fib` in 0.009 s and its own source in 2.5 s instead of 17 s. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.
+A "hello" program is 6.4 KB (Blood 82.6 KB, C 14.5 KB). Run on the VM, the compiler builds small programs in about 0.3 s; compiled by itself it builds `fib` in 0.009 s and its own source in 5 s instead of 34 s. Blood needs about 0.3 to 0.6 s the first time and 0.006 s when nothing changed.

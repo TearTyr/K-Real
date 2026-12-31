@@ -194,7 +194,7 @@ fix_space = []
 fix_to = []
 fix_add = []
 ret_at = []      # position after a call, its line, and the distance to our return address
-ret_line = []
+ret_line = []      # (line * 1024 + column)
 ret_size = []
 short_tests = true    # may tbz be used? It reaches 32 KB.
 test_reg = 0
@@ -493,9 +493,10 @@ end
 
 # The same for places where register 31 reads as 0.
 when or_zero(v, temp):
+    # First of all: a register that holds 0 for others may be in use again here.
+    if OP[v] == "iconst" and IMM[v] == 0: return ZERO end
     l = LOC[v]
     if l >= 0 and l < 64: return l end
-    if OP[v] == "iconst" and IMM[v] == 0: return ZERO end
     into(temp, v)
     return temp
 end
@@ -1164,7 +1165,7 @@ when emit_shift(v):
     d = result_reg(v, T1)
     x = in_reg(ARG[v][0], T1)
     if OP[b] == "iconst":
-        shift_imm(o, d, x, IMM[b])
+        shift_imm(o, d, x, bit.band(IMM[b], 63))      # code after a trap can hold any count
     else:
         op = LSLV
         if o == "shr": op = LSRV elseif o == "sar": op = ASRV end
@@ -1538,7 +1539,7 @@ when emit_call(v):
         emit_args(args, 0, [], [])
         call_code(IMM[v])
     end
-    note_return(bit.shr(F.pos[v], 10), 8 * frame_words - 8)
+    note_return(F.pos[v], 8 * frame_words - 8)
     if TY[v] == "f": finish(v, 32) elseif TY[v] == "i": finish(v, 0) end
     bring_back(W.save[v])
 end
@@ -1908,7 +1909,7 @@ when emit_function():
         mov_ri(0, trap_ids[i])
         if trap_func >= 0:
             call_code(trap_func)
-            note_return(M.traps[trap_ids[i]].line, size)
+            note_return(M.traps[trap_ids[i]].line * 1024 + M.traps[trap_ids[i]].col, size)
         else:
             # No runtime (tests): exit with the trap id as status.
             mov_ri(8, 94)

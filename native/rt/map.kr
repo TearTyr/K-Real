@@ -78,18 +78,17 @@ when rt_map_entry(m, key):
 end
 
 when rt_map_scan(m, key):
+    h = key[3]
+    if h == 0: h = rt_text_hash(key) end
     p = m[4]
     stop = p + 16 * m[2]
     while p < stop:
-        if p[0] == key: return p end
-        p += 16
-    end
-    h = rt_text_hash(key)
-    p = m[4]
-    while p < stop:
         k = p[0]
+        if k == key: return p end
         if k != 0:
-            if rt_text_hash(k) == h:
+            c = k[3]
+            if c == 0: c = rt_text_hash(k) end
+            if c == h:
                 if rt_text_eq(k, key): return p end
             end
         end

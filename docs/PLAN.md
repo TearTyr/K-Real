@@ -48,7 +48,7 @@ Measured on 30 December 2026 on a shared x86-64 cloud machine: 12 programs, best
 | Download | 1.3 MB | | 0.4 MB | 0.6 MB | 149.7 MB | 86.2 MB |
 | Compile "hello", nothing cached | 1.9 ms | | | | 586 ms | 55 ms |
 
-K-Real already won on size and compile time. Speed was the gap, and a faster VM could not close it: Lua's VM is only twice as fast. Native code can. On 31 December the first native builds were 12x the speed of the VM on the same programs, against 14x for Blood ([table](NATIVE.md#speed)).
+K-Real already won on size and compile time. Speed was the gap, and a faster VM could not close it: Lua's VM is only twice as fast. Native code can. On 31 December native builds reached 17x the speed of the VM on the same programs, against 14x for Blood ([table](NATIVE.md#speed)).
 
 ### Next
 
@@ -56,7 +56,7 @@ K-Real already won on size and compile time. Speed was the gap, and a faster VM 
    1. *(Done)* A real number program (functions, `if`, `while`, `print`) runs on x86-64 with the VM's exact output.
    2. *(Done in CI)* The same on ARM64, tested in CI and then on a phone in Termux. Phones are the main target, so this comes before more language features.
    3. *(Done, except `py` and `dom`)* Floats, lists and models. Then text, maps, closures and errors.
-   4. The optimizer. On average the first builds are already within 1.2x of Blood. Target: level with it on every one of the 12 programs. Largest gaps: `sieve` 3.7x, `objects` 2.2x, `loop_fn` 1.8x.
+   4. *(Ahead of Blood on average since 31 December)* The optimizer. Mean speed against the VM: 17x, Blood 14x. Target: level with it on every one of the 12 programs. Gaps left: `quicksort` 1.3x, `map_ops` 1.2x, `sieve` 1.1x. It also makes the compiler build itself about 30% slower.
    5. *(Compiles itself since 31 December, on x86-64 and ARM64)* The compiler compiles itself, and Rust is no longer needed (section Q.2). Still in Rust: the `kreal` command with its VM, tests, formatter and package tools.
 2. **Speed of the VM.** It stays the reference and runs scripts and the compiler. Target: level with Lua, and 15 ms or less on the benchmark suite. Not ahead of item 1.
 3. **Memory:** cheaper allocation, for the VM and the native runtime. Section S rules out hidden collector pauses, and the first native collector stops the program while it works. Measure those pauses on a phone, then choose between collecting in small steps and freeing at once what provably has one owner.

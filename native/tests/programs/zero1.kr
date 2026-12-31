@@ -1,0 +1,14 @@
+# A constant 0 that is kept in a register for others, then stored.
+xs = [1, 2, 3]
+try:
+catch err:
+end
+try:
+    for each i in range(3):
+        xs.clear()
+        xs[2] = 2.0
+    end
+catch err:
+end
+print xs
+print o.n

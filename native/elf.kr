@@ -9,6 +9,7 @@
 # entry code adds that address to the words in the data that hold addresses.
 
 use bit
+use "./ir.kr"
 use "./x64.kr"
 use "./arm64.kr"
 
@@ -76,7 +77,7 @@ when write(m, arch):
         words = [len(c.calls)]
         for each r in c.calls:
             words.add(code_at + r[0])
-            words.add(r[1] + bit.shl(r[2], 20) + bit.shl(r[3], 40))
+            words.add(r[1] + ir.frame_owner(r[2], r[3]))
         end
         # Filled in below, when the address of the table is known.
         m.data[frames].words = words

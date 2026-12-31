@@ -11,6 +11,7 @@ import argparse
 import os
 import platform
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -21,9 +22,16 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 EMULATOR = {} if platform.machine() in ("aarch64", "arm64") else {"arm64": ["qemu-aarch64"]}
 
 
-def run(cmd, given=b""):
-    p = subprocess.run(cmd, input=given, capture_output=True, timeout=300, cwd=ROOT)
-    return p.returncode, p.stdout, p.stderr
+MOST = 64 << 20     # bytes of output; more ends the program
+
+
+def run(cmd, given=b"", timeout=300):
+    limit = lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (MOST, MOST))
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.run(cmd, input=given, stdout=out, stderr=err, timeout=timeout, cwd=ROOT, preexec_fn=limit)
+        out.seek(0)
+        err.seek(0)
+        return p.returncode, out.read(), err.read()
 
 
 def check(kreal, target, path, out, options=()):
@@ -34,7 +42,7 @@ def check(kreal, target, path, out, options=()):
     first = open(path, encoding="utf-8").read().split("# needs: ")
     allow = first[1].split("\n")[0].split() if len(first) > 1 else []
     given = open(path + ".in", "rb").read() if os.path.exists(path + ".in") else b""
-    code, _, err = run([kreal, "run", "--allow-fs", "native/build.kr", "--", path, "-o", out, "--target", target, *options, *allow])
+    code, _, err = run([kreal, "run", "--allow-fs", "native/build.kr", "--", "--check", path, "-o", out, "--target", target, *options, *allow])
     if code != 0 or not os.path.exists(out):
         text = err.decode(errors="replace").strip()
         ok = text.startswith("native: ") and "internal error" not in text
@@ -42,6 +50,8 @@ def check(kreal, target, path, out, options=()):
         return kind + ": " + text[:300]
     os.chmod(out, 0o755)
     vm = run([kreal, "run", *allow, path], given)
+    if len(vm[1]) >= MOST:
+        return "too much output"
     native = run(EMULATOR.get(target, []) + [out], given)
     # `show` prints the time since the start
     vm, native = ([re.sub(rb"(?m)^\[\d+\.\d{3}ms\]", b"[time]", x) if type(x) is bytes else x for x in r] for r in (vm, native))
