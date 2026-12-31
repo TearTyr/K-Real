@@ -327,9 +327,13 @@ when has_kind(l, x, kind):
     return p
 end
 
+const FAILS = 3     # infer.UNSET + infer.NONE: any value, and nothing works with it
+
 # Splits a value by what it can be: a list of [type, block, value]. Everything
-# that is no object, floats and boxed ints included, is one part.
-when split(l, x, t):
+# that is no object, floats and boxed ints included, is one part. `fails(type)` tells that a
+# part does what the runtime does with any value, mostly an error. All such parts are one, at
+# the end and with the type FAILS, so nothing is compared only to do the same twice.
+when split(l, x, t, fails = none):
     w = l.w
     parts = []      # [type, block, header word or kind, is it only a kind]
     scalars = bit.band(t, infer.UNSET + infer.NONE + infer.BOOL + infer.INT + infer.FLOAT)
@@ -348,12 +352,20 @@ when split(l, x, t):
     end
     if len(parts) == 0: return [[t, l.cur, x]] end
     if len(parts) == 1 and scalars == 0: return [[parts[0][0], l.cur, x]] end
+    failing = false
+    if fails is not none:
+        good = parts.filter(when(p): return not fails(p[0]) end)
+        failing = len(good) < len(parts)
+        parts = good
+        if len(parts) == 0: return [[FAILS, l.cur, as_rep(l, x, t, ANY)]] end
+    end
     x = as_rep(l, x, t, ANY)
     out = []
     rest = -1
-    boxes = bit.band(scalars, infer.INT + infer.FLOAT) != 0
+    boxes = bit.band(scalars, infer.INT + infer.FLOAT) != 0 or failing
+    if failing: rest = block(l) end
     if scalars != 0:
-        rest = block(l)
+        if rest < 0: rest = block(l) end
         ptr = block(l)
         branch(l, op(l, "band", [x, int(l, 7)]), rest, ptr)
         l.cur = ptr
@@ -381,7 +393,11 @@ when split(l, x, t):
             l.cur = no
         end
     end
-    if scalars != 0: out.add([scalars, rest, x]) end
+    if failing:
+        out.add([FAILS, rest, x])
+    elseif scalars != 0:
+        out.add([scalars, rest, x])
+    end
     l.cur = -1
     return out
 end
@@ -1497,13 +1513,53 @@ when pick_number(l, name, args, line):
     return ir.emit(l.f, l.cur, "select", [op(l, "flt", [fs[0], fs[1]]), xs[1], y], 0, ty)
 end
 
+const LIST_METHODS = " add len get remove pop clear reverse sort join slice map filter "
+const MAP_METHODS = " len keys values has get remove "
+
+# Whether calling the method on such a value always ends in rt_err_method.
+when no_method(l, t, name):
+    if t == infer.TEXT: return name != "slice" and not TEXT_RT.has(name) end
+    if infer.list_of(t) != 0: return not LIST_METHODS.contains(" {name} ") end
+    cls = infer.map_of(t)
+    if cls != 0:
+        if MAP_METHODS.contains(" {name} "): return false end
+        keys = l.w.ckeys[cls]
+        if keys is none: return bit.shr(elem_type(l, cls), infer.SET_AT) == 0 end
+        i = infer.key_at(keys, name)
+        if i < 0: return true end
+        return bit.shr(infer.canon(l.w, l.w.cftypes[cls][i]), infer.SET_AT) == 0
+    end
+    if bit.shr(t, infer.SET_AT) == 0: return false end
+    a = infer.atoms(l.w, t)[0]
+    kind = bit.shr(a, 20)
+    if kind == infer.A_INSTANCE: return infer.method_of(l.w, bit.band(a, infer.ATOM_ID), name) < 0 end
+    return kind != infer.A_FILE and kind != infer.A_MODULE
+end
+
+# Whether reading the field ends in what rt_err_field says; with `setting`, writing it.
+when no_field(l, t, name, setting):
+    if t == infer.TEXT or infer.list_of(t) != 0: return true end
+    cls = infer.map_of(t)
+    if cls != 0:
+        if setting: return false end
+        keys = l.w.ckeys[cls]
+        if keys is none: return elem_type(l, cls) == 0 end
+        return infer.key_at(keys, name) < 0
+    end
+    if bit.shr(t, infer.SET_AT) == 0: return false end
+    a = infer.atoms(l.w, t)[0]
+    kind = bit.shr(a, 20)
+    if kind == infer.A_INSTANCE: return infer.field_index(l.w, bit.band(a, infer.ATOM_ID), name) < 0 end
+    return kind != infer.A_FILE and kind != infer.A_MODULE
+end
+
 when call_method(l, v):
     h = l.h
     vs = h.args[v]
     name = h.x[v]
     line = h.pos[v]
     args = values_from(l, vs, 1)
-    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]]), when(t, x):
+    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], when(t): return no_method(l, t, name) end), when(t, x):
         if t == infer.TEXT: return text_method(l, v, x, name, args, line) end
         if infer.list_of(t) != 0: return list_method(l, v, x, infer.list_of(t), name, args, vs, line) end
         if infer.map_of(t) != 0: return map_method(l, v, x, infer.map_of(t), name, args, line) end
@@ -1605,7 +1661,7 @@ when read_field(l, v):
     name = l.h.x[v]
     line = l.h.pos[v]
     w = l.w
-    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]]), when(t, x):
+    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], when(t): return no_field(l, t, name, false) end), when(t, x):
         if infer.map_of(t) != 0: return read_key(l, x, infer.map_of(t), name, line) end
         if bit.shr(t, infer.SET_AT) != 0:
             a = infer.atoms(w, t)[0]
@@ -1641,7 +1697,7 @@ when write_field(l, v):
     w = l.w
     y = l.val[vs[1]]
     ty = l.ty[vs[1]]
-    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]]), when(t, x):
+    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], when(t): return no_field(l, t, name, true) end), when(t, x):
         if infer.map_of(t) != 0:
             write_key(l, x, infer.map_of(t), name, y, ty)
             return nothing(l)
@@ -1667,7 +1723,12 @@ when read_index(l, v):
     line = l.h.pos[v]
     i = l.val[vs[1]]
     ti = l.ty[vs[1]]
-    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]]), when(t, x):
+    fails = when(t):
+        if t == infer.TEXT or infer.list_of(t) != 0: return bit.band(ti, infer.INT) == 0 end
+        if infer.map_of(t) != 0: return bit.band(ti, infer.TEXT) == 0 end
+        return true
+    end
+    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], fails), when(t, x):
         if (t == infer.TEXT or infer.list_of(t) != 0) and bit.band(ti, infer.INT) != 0:
             k = i
             if ti != infer.INT: k = untag(l, index_kind(l, x, t, i, ti, rtsig.K_INT, line), INT) end
@@ -1714,7 +1775,12 @@ when write_index(l, v):
     ti = l.ty[vs[1]]
     y = l.val[vs[2]]
     ty = l.ty[vs[2]]
-    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]]), when(t, x):
+    fails = when(t):
+        if infer.list_of(t) != 0: return ti != infer.INT end
+        if infer.map_of(t) != 0: return ti != infer.TEXT end
+        return true
+    end
+    return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], fails), when(t, x):
         if infer.list_of(t) != 0 and ti == infer.INT:
             k = position(l, x, i, l.positive[vs[1]], line)
             r = elem_kind(l, infer.list_of(t))
