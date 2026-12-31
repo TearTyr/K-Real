@@ -36,6 +36,13 @@ cp k2 /tmp/k2-old             # before the change
 bash benchmarks/versus/run.sh --build old='/tmp/k2-old {} -o {out}'
 ```
 
+Two more, whose results are in [RESEARCH.md](RESEARCH.md):
+
+```bash
+python3 benchmarks/versus/suite.py    # both builds against Python, 24 programs
+bash benchmarks/versus/memory.sh      # memory of a million values, beside Python, Node and Ruby; needs cc
+```
+
 ## How long compiling takes
 
 ```bash

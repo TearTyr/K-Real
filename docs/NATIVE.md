@@ -80,6 +80,15 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   value is a tagged word in a stack of its own, beside the machine's stack; the collector looks
   through it. Whole numbers, comparisons, lists and calls of known functions are done in place.
   Everything else calls the runtime, through a table.
+- **Floats:** each object has shared pieces of code for `+`, `-`, `*`, `/`, `==`, `<` and so on, and for a minus
+  sign. They do the work when one side is a float in its word and the other one too, or a small int. All else goes
+  on to the runtime, so only it decides what is allowed and what an error says.
+- **Fields:** the place of `x.name` remembers the header of the last `x` and how far its value is from the start.
+  The header of a model tells its fields. A map from `{...}` with 1 to 8 constant names has a number for them
+  in bits 8-31, the same for all such maps of the file, and its entries stand right behind the five words.
+  `rt_map_resize` and `rt_map_remove` take the number away, since then a value may stand elsewhere.
+- **Methods:** where a name belongs to texts, lists or maps, the call looks at the kind and calls the library
+  function directly. For a model the place remembers the method it found the last time.
 - **The base image** is an ordinary program with the runtime and the library functions that a
   program could call. It is made once for each version of `kravo` and each machine, and copied.
 - **After it comes the area:** an index, and each object in a room of its own, whole pages with
@@ -378,7 +387,8 @@ read. `ir.add_text(m, s)` makes a constant text; `ir.state_place(m, name, bytes)
 reserves state memory.
 
 Every object starts with one header word: bits 0–7 kind, 8–15 element kind or
-flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
+flags, 32–63 model or function id. In a map bits 8–31 are 0 or a number for its names
+([quick build](#the-quick-build)). Sizes are in words; offsets in bytes.
 
 | Kind | Layout after the header |
 |---|---|
@@ -553,6 +563,9 @@ in ms. Times on this machine differ by up to a third from one run to the next.
 
 Against C, two programs make most of the difference: `list_ops` sorts, where C's `qsort` calls a function for
 each comparison, and `trees` asks for memory all the time. Without these two, C takes 1.1 times as long.
+
+Both builds against Python 3.13 with 24 programs, and the memory that values take beside Python, Node and Ruby, are in
+[RESEARCH.md](RESEARCH.md#faster-than-python).
 
 **Size and compile time**, on the same machine:
 

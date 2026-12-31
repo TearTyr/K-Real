@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** Kravo builds itself ([Part 1](#part-1-kravo-builds-itself)). Building is instant now, also for large programs ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)), and programs are small (G8). Next: finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
+> **Now:** Kravo builds itself ([Part 1](#part-1-kravo-builds-itself)). Building is instant now, also for large programs ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)), and programs are small (G8). Next: finish the [Bridge](#bridge-every-language-in-one-program), then make the language [more dynamic](#fast-small-and-dynamic). [The order](#the-order) says what comes next, and [RESEARCH.md](RESEARCH.md) why.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -13,7 +13,7 @@ Version 3.0 (31 December 2026) replaces v2.2. Sections about the old layout and 
 For a new session:
 
 1. Read this page up to Part 2, then [`AGENTS.md`](../AGENTS.md) and [`NATIVE.md`](NATIVE.md).
-2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time), B-numbers those of the [Bridge](#bridge-every-language-in-one-program). The owner asked on 31 December 2026 for as much as possible at once, on `dev`: finish a step, push it, then go on with the next.
+2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time), B-numbers those of the [Bridge](#bridge-every-language-in-one-program), and S, M and D those of [Fast, small and dynamic](#fast-small-and-dynamic). The owner asked on 31 December 2026 for as much as possible at once, on `dev`: finish a step, push it, then go on with the next.
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
@@ -52,7 +52,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (2,815,184 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (2,851,488 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -89,11 +89,11 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 
 ## After that
 
-1. **Speed:** level with [Blood](https://github.com/anomalyco/blood) on each of the 12 programs. On average Kravo is ahead (17x its VM, Blood 14x, C 13x; [table](NATIVE.md#speed)). Gaps: `quicksort` 1.3x, `map_ops` 1.2x, `sieve` 1.1x.
-2. **Memory:** shorter collector pauses. Measure them on a phone, then choose between collecting in small steps and freeing at once what provably has one owner. Hidden pauses are ruled out.
-3. **Language and library:** compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In Kravo only, once.
-4. **Compiler:** what is left of [GEC](#gec-from-source-to-program-in-no-time).
-5. **Platform:** app screens and Android, in Part 2.
+[The order](#the-order) has all steps in one list. Beyond them:
+
+1. **Speed:** level with [Blood](https://github.com/anomalyco/blood) on each of the 12 programs. On average Kravo is ahead ([table](NATIVE.md#speed)). It was behind on `quicksort` (1.3x), `map_ops` (1.2x) and `sieve` (1.1x); `map_ops` takes 0.76 of the time since then, the others were not compared again.
+2. **Language and library:** compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In Kravo only, once.
+3. **Platform:** app screens and Android, in Part 2.
 
 ## Rules
 
@@ -113,8 +113,8 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | B1 (of step 0, the run on a phone is open) |
-| Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
+| Current step | B1 (of step 0, the run on a phone is open); part of S1 was done before it, at the owner's wish |
+| Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
 
@@ -325,6 +325,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 - Measured: 180,000 lines per second on one core with everything, from reading to the finished file. The lexer works on bytes now and is seven times as fast. Flat lists instead of an object per token were not needed for that.
 - It runs 27 times as fast as the old VM on average over the 12 programs of `benchmarks/suite` that had a number. **One stays behind:** `float_math` is as fast as the old VM (31 ms, 27 before), because each float gets a cell of its own in memory. The next slowest, `nbody`, is 4.8 times as fast. The best build needs 1.2 ms for `float_math`.
 - The same on all test programs on both machines, also with memory collected at every allocation, and on thousands of random ones. Two test programs use a module as a value and get the usual build; so do `use py`, `use dom` and files of other languages.
+- Later the same day floats got a place in the word itself, and maps with known names a number for them. `float_math` and `nbody` take less than a quarter of the time they did, `trees` a third. On average the quick build takes 0.68 of the time ([RESEARCH.md](RESEARCH.md#faster-than-python)).
 
 **Done when** it compiles 100,000 lines per second on one core, runs at least three times as fast as the old VM, and prints the same on every test program and 1,000 random ones.
 
@@ -340,7 +341,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 - One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
 - `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 62 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
-- The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time. **Open:** make that code at least half as large, and floats in it faster (`float_math` takes 31 ms, and 1.2 ms in the best build).
+- The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time. **Open:** make that code at least half as large. Floats in it are faster now ([S1](#s1-no-slow-programs-in-the-quick-build)).
 - Nearly every program gets the quick build now: modules and imported files as values, `use` in a function, `use py`, files of languages that are not compiled, and models whose defaults are computed in a function. No program in the tests falls back to the usual build.
 - `kravo test` too: after a change in one of 1,000 files with a test each it takes 30 ms, and 1,700 ms with the usual build.
 
@@ -409,9 +410,103 @@ Collected on 31 December 2026 for the time after G10. The numbers are those of t
 | Short codes for frequent pieces of text, each text readable alone | [FSST](https://www.vldb.org/pvldb/vol13/p2649-boncz.pdf): half the size at 1 to 3 cycles per byte | done for a compiler's own texts; next, the constant texts of large programs |
 | Replace one function in the finished file | [Zig](https://ziglang.org/devlog/2026/) | today whole files are replaced, in 13 ms; only worth it for files of more than 10,000 lines |
 
+# Fast, small and dynamic
+
+The owner's wish of 31 December 2026: faster than Python, memory safe, little memory, nearly no CPU, and a truly dynamic language. [RESEARCH.md](RESEARCH.md) has what was read and measured for it.
+
+## The goal, in numbers
+
+| | Now | Goal |
+|---|---:|---:|
+| Best build against Python 3.13, average of 24 programs | 10.7x to 12.3x | 15x |
+| the slowest of them | 2.2x (`text_ops`) | 4x |
+| Quick build, average | 4.8x to 5.2x | 8x |
+| the slowest of them | 1.6x (`text_ops`) | 3x |
+| Memory against Python, Node and Ruby, seven kinds of values | least in all seven, in both builds | stays so |
+| Quick build against the best build | the same, but for maps with fixed names: 109 MB and 47 | at most 1.3 times as much |
+| Longest pause with 100,000 maps alive | 1.5 ms on a PC, not measured on a phone | 4 ms on a phone |
+| CPU while waiting | 0% | 0% |
+
+**Bytecode stays**, but as the step between the parser and machine code, for `.gec` files and for the small VM. It is not how a program normally runs, and will not be ([why](RESEARCH.md#is-bytecode-still-the-best)).
+
+## Steps
+
+### S1. No slow programs in the quick build
+
+- `text_ops`, `text_build`, `log_scan`, `map_ops` and `map_churn` are under 3x. Their time is in the runtime, spread over many small functions, so what helps there helps the best build too: fewer steps for short texts, for `split` and for looking up a name.
+- `list_ops` and `closures`: calls of small functions from `map`, `filter` and `sort`.
+- The code is 4.5 times as large as its source. Half of that would also make large programs faster to write.
+
+**Done when** no program of `benchmarks/suite` is under 3x in the quick build, and what programs print has not changed.
+
+### S2. Kinds known per block
+
+- Where the best build cannot tell the kind of a value for a whole function, it tests it each time. With up to two versions of a block, one for the kind that was just tested, most of these tests go ([Static Basic Block Versioning](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28)).
+- First count how many tests of kinds are left in the programs of `apps/` and `benchmarks/suite`. If they take less than 5% of the time, drop this step and write that down here.
+
+### M1. Records in the quick build
+
+- A map from `{...}` whose names never change takes 109 bytes there and 47 in the best build. The number for its names is already in the header; what is left is to keep the names once, not in each map, and to give a map its own names when it gets another one.
+
+### M2. Short pauses *(when app screens need it)*
+
+- Measure on a phone first. Then mark in small steps between the work of the program. Hidden pauses are ruled out, and so is a second thread: it would cost CPU while nothing happens.
+
+### D1. Look into a model
+
+Today a model is closed: `p[name]`, `for each name in p`, `p.has(name)` and `f = p.go` are errors. The proposal, with the words that maps already use:
+
+```kravo
+model Point:
+    x
+    y
+    when size(): return math.sqrt(self.x ^ 2 + self.y ^ 2) end
+end
+
+p = Point(x: 3, y: 4)
+for each name in p: print "{name} is {p[name]}" end    # x is 3, y is 4
+p["x"] = 6                                             # an error if there is no field x
+if p.has("z"): print p.z end
+size = p.size                                          # the method, which remembers p
+print size()
+```
+
+- A method that the model itself has wins over `has` and `keys`.
+- The names of a model stay fixed: `p.z = 1` is still an error with its line. That catches typing mistakes, and a map is there for names that come and go.
+- It must cost nothing where it is not used. `rt_field_at` in `native/rt/map.kv` already finds a field by its name.
+- In the best build, the quick build and the small VM at once, with `SPEC.md`, tests and `tests/random.kv`.
+
+### D2. Own models with `+`, `<` and `print` *(the owner decides about the words)*
+
+- A method with a spoken name that the sign calls: `when plus(other)`, `when is_less_than(other)`, `when as_text()`. Without such a method the sign is an error, as today. Never a conversion that nobody asked for.
+
+### D3. Counting without an end
+
+- `for each i in range(3000000)` is an error, since a `range` has at most 1,000,000 elements. In a loop no list is made, so the limit has no reason there. It stays for `range` as a value.
+
+### D4. Run a text as code *(the owner decides whether at all)*
+
+- The small VM is there, but not in a finished program. It would need a permission of its own, such as `--allow-code`, and get neither files nor programs without theirs. The VM can already limit how many steps such a text may take (`--fuel`).
+
 ## The order
 
-G1 to G8 are done, and steps 1 to 9 of Part 1, but for the release. Next: B1 (what is left), B2, B3, G9 and G10. Steps 10 and 11 come when Windows or the browser is needed.
+G1 to G8 are done, and steps 1 to 9 of Part 1, but for the release. From here, one after the other:
+
+| | Step | Why here |
+|---:|---|---|
+| 1 | [B1](#b1-calls-works-on-x86-64-not-marked-done), what is left | begun, and close to the end |
+| 2 | [D1](#d1-look-into-a-model) and [D3](#d3-counting-without-an-end) | what most keeps Kravo from being truly dynamic; small |
+| 3 | [S1](#s1-no-slow-programs-in-the-quick-build) | the quick build is what people meet first, with `kravo run` |
+| 4 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun |
+| 5 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory |
+| 6 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo |
+| 7 | HTTPS and ZIP files in the library | programs of daily life, and the comparison below |
+| 8 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more |
+| 9 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them |
+| when needed | [M2](#m2-short-pauses-when-app-screens-need-it), [10](#10-windows), [11](#11-the-browser) | with app screens, for Windows, for the browser |
+| the owner | [0](#0-on-a-phone), [9](#9-release-060-for-the-owner), D2, D4, the [name](#q31-design-position) for the kind of language | needs a phone or a decision |
+
+What was measured and brought nothing is in [RESEARCH.md](RESEARCH.md), so that nobody tries it twice.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 
@@ -1356,7 +1451,7 @@ Dynamic operations must remain well-defined and safe. A dynamic value should nev
 Choose and document a memory model before adding more native execution features. The target is memory safety by default, including when users write ordinary dynamic code.
 
 - Managed Kravo objects are allocated and reclaimed by the runtime; no raw pointer arithmetic is exposed in safe Kravo code.
-- The current GC design remains the starting point. Benchmark tracing/collection pauses, heap growth, allocation rate, and object lifetime patterns before deciding whether to add generational, incremental, or concurrent collection.
+- The current GC design remains the starting point. Pauses and memory are [measured](RESEARCH.md#little-memory); what comes next is [M2](#m2-short-pauses-when-app-screens-need-it).
 - Use stack allocation and scalar replacement for proven short-lived values where escape analysis makes it safe.
 - Use value types/inline storage for small predictable data where semantics are clear.
 - Make mutable aliasing and concurrency rules explicit. Prevent data races in safe code through ownership, isolation, or synchronized shared-state abstractions.
@@ -1433,7 +1528,18 @@ Before finalizing syntax or runtime choices, create a “Kravo design principles
 
 ### Q.3.1 Design position
 
-Kravo must not be designed by taking conventional class-based OOP and renaming classes, nor by requiring developers to adopt a purely functional model. It should define its own programming model from first principles. The exact paradigm name is intentionally open until semantics, examples, and usability tests establish a better description.
+Kravo must not be designed by taking conventional class-based OOP and renaming classes, nor by requiring developers to adopt a purely functional model. It should define its own programming model from first principles.
+
+**Proposed name: a *plainspoken* language** *(the owner decides)*. Object-oriented programs are built from objects that send each other messages, functional ones from functions that are put together. A plainspoken program is a row of things to do, in the words one would say them:
+
+1. **Said as spoken.** Read a line aloud, and it is close to what a person would say.
+2. **Values are just values.** Any name holds any kind. Data is plain, and whatever has the right names fits.
+3. **It says what it means.** Nothing is converted, wrapped or allowed in silence. What is wrong is an error with its line.
+4. **It asks first.** Files, programs and the network need a permission.
+
+No class trees and no rule against changing things: both ways of working are possible, neither is asked for. One sentence for the README: *"Kravo is a plainspoken language: dynamic like Python, compiled to small, fast programs, and written the way you would say it."*
+
+"Spoken programming" is not free: [Begel and Graham](https://people.eecs.berkeley.edu/~harmonia/harmonia/research/slssd/index.html) used it for writing code by voice. A search on 31 December 2026 found no kind of programming called "plainspoken". Languages in plain English exist ([Plain English](https://osdev.org/Plain_English_Programming)), and so do gradual, duck and soft typing, which name only how kinds are checked.
 
 The design target is a **direct, dynamic, intent-and-flow-oriented language**: developers express data, transformations, actions, relationships, and effects directly, without mandatory class hierarchies, ceremony-heavy declarations, or a requirement to make everything immutable or compose everything as pure functions.
 

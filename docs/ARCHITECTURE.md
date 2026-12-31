@@ -125,7 +125,7 @@ The rest:
 | `tests/speed.kv` | The times of `benchmarks/suite/` |
 | `native/tests/` | Programs with what they must print, and how long the compiler takes |
 | `examples/`, `apps/` | Small programs; real programs and their shared library ([APPS.md](APPS.md)) |
-| `benchmarks/` | Speed ([BENCHMARKS.md](BENCHMARKS.md)) |
+| `benchmarks/` | Speed and memory ([BENCHMARKS.md](BENCHMARKS.md)); what was learned is in [RESEARCH.md](RESEARCH.md) |
 | `tools/` | `speak.kv` rewrites a program into the spoken forms; `ndjson.kv` works with lines of JSON |
 | `web/` | The page of the browser playground |
 

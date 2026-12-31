@@ -86,6 +86,7 @@ Change `main.kv`, run it again, and you are programming. `kravo run --watch` doe
 - **You decide what a program may do.** It can use files, environment variables or other programs only if you run or build it with `--allow-fs`, `--allow-env` or `--allow-run`.
 - **It speaks with other languages.** `use "./stats.py" as stats` and call its functions. This works with files in Python, JavaScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#, if that language is installed. It is new, and tested on x86-64 only.
 - **It is fast.** In [12 small test programs](docs/NATIVE.md#speed) it is 4 to 100 times as fast as Python, and about as fast as C that makes the same safety checks, compiled with Clang `-O3`.
+- **It needs little memory.** A program that keeps a million values took [less than the same one](docs/RESEARCH.md#little-memory) in Python, Node and Ruby, for all seven kinds of values that were tried.
 - **It builds itself.** The compiler is written in Kravo and compiles itself in about 3 seconds, without LLVM, an assembler or a linker.
 
 ## Status
