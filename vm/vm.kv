@@ -1,0 +1,1092 @@
+# Runs a program from its bytecode, without making an executable: for the repl, for
+# .gec files, and for runs with a limit (`--fuel`, `--mutate`). It does what compiled
+# programs do and is much slower. The instructions are in compiler/codegen.kv; whoever
+# makes a Vm must have the program looked at by verify.kv.
+use bit
+use random
+use "../compiler/codegen.kv" as c
+use "./files.kv"
+use "./library.kv"
+use "./values.kv" as v
+
+const MOST_CALLS = 10000
+const MOST_CALLBACKS = 40       # a function that `map` calls calls `map`, and so on
+const MOST_REGISTERS = 1048576
+const MOST_STEPS = 1000000      # of `range`
+const TRACE_LINES = 20
+const NO_LIMIT = 9223372036854775807
+
+const REPEAT = 1
+const RANGE = 2
+const ITEMS = 3
+
+const END = 255                 # behind the last instruction of every function
+
+MODULES = {
+    math: v.Named(v.MODULE, "math"), bit: v.Named(v.MODULE, "bit"), json: v.Named(v.MODULE, "json"),
+    sys: v.Named(v.MODULE, "sys"), "sys.fs": v.Named(v.MODULE, "fs"), random: v.Named(v.MODULE, "random"),
+    "web.dom": v.Named(v.MODULE, "dom"), path: v.Named(v.MODULE, "path")
+}
+BUILTINS = library.BUILTINS.map(when(name): return v.Named(v.BUILTIN, name) end)
+RANGE_FUNCTION = BUILTINS[4]
+unset = v.unset
+
+model Func:
+    id
+    name
+    code                    # the words, then END
+    lines                   # line of each word, or empty
+    size                    # registers
+    params
+    captured                # see `upvalues` in codegen
+    calls                   # argument names of calls
+    models
+end
+
+model Frame:
+    func
+    regs
+    cells                   # of the closure that runs, or none
+    base                    # where its registers would stand on one stack
+    ret                     # register of the caller for the result
+    handlers                # how many there were when it began
+    loops
+    pc = 0
+    open = none             # cells whose variable is a register now, by register
+end
+
+model Loop:
+    kind
+    next
+    end_
+    items
+end
+
+model Handler:
+    frames
+    loops
+    at
+    is_global
+    slot
+end
+
+model Vm:
+    prog
+    host
+    fuel = NO_LIMIT
+    funcs = []
+    consts = []
+    functions = {}          # one value for each function that is no closure
+    globals = []
+    fixed = []              # for each global: it is a constant
+    frames = []
+    loops = []
+    handlers = []
+    callbacks = 0
+    imported = {}
+    importing = []
+    exit = none             # the code of `sys.exit`, which nothing catches
+    # An error on its way: its text and line, when they are not those of the instruction.
+    raised = false
+    error = ""
+    line = 0
+    left = []               # [function, pc] of callbacks that an error has left
+    trace = []              # [name, line] of the calls, outermost first
+end
+
+when create(prog, host):
+    vm = Vm(prog, host)
+    random.seed(0)
+    refresh(vm)
+    return vm
+end
+
+# Takes in what the program got since the last time.
+when refresh(vm):
+    prog = vm.prog
+    while len(vm.globals) < len(prog.global_names):
+        i = len(vm.globals)
+        value = unset
+        if i < len(BUILTINS):
+            if prog.global_names[i] == BUILTINS[i].name: value = BUILTINS[i] end
+        end
+        vm.globals.add(value)
+        vm.fixed.add(false)
+    end
+    while len(vm.consts) < len(prog.consts):
+        k = prog.consts[len(vm.consts)]
+        value = k.value
+        if k.kind == "Float": value = bit.float_from_bits(k.value)
+        elseif k.kind == "Fn": value = function_value(vm, k.value) end
+        vm.consts.add(value)
+    end
+    while len(vm.funcs) < len(prog.funcs):
+        f = prog.funcs[len(vm.funcs)]
+        code = []
+        for each word in f.code: code.add(bit.bor(word, 0)) end
+        code.add(END)
+        lines = []
+        for each s in f.spans: lines.add(bit.bor(s.line, 0)) end
+        vm.funcs.add(Func(len(vm.funcs), f.name, code, lines, bit.bor(f.max_regs, 0), f.params, f.upvalues, f.call_metas, f.model_metas))
+    end
+end
+
+when function_value(vm, id):
+    key = "{id}"
+    if not vm.functions.has(key): vm.functions[key] = v.Fn(v.FN, id, none) end
+    return vm.functions[key]
+end
+
+when line_at(func, at):
+    if at < 0 or at >= len(func.lines): return 0 end
+    return func.lines[at]
+end
+
+# --- running ---
+
+when shorten(xs, n):
+    while len(xs) > n: xs.pop() end
+end
+
+when registers(n):
+    out = []
+    repeat n times: out.add(none) end
+    return out
+end
+
+when use_fuel(vm):
+    if vm.fuel == 0: raise "Fuel budget exhausted" end
+    vm.fuel -= 1
+end
+
+# Where the registers of a function start that the current one calls.
+when next_base(vm):
+    if len(vm.frames) == 0: return 0 end
+    f = vm.frames[-1]
+    return f.base + f.func.size
+end
+
+# Runs a function from nothing. What the program has set before stays.
+when run_function(vm, id):
+    refresh(vm)
+    vm.frames = []
+    vm.loops = []
+    vm.handlers = []
+    vm.callbacks = 0
+    vm.trace = []
+    vm.left = []
+    vm.raised = false
+    vm.exit = none
+    return run_own(vm, id)
+end
+
+# Runs the script and then its tests, which see what it has set. Gives {passed, failed}
+# with the name of each failed test and the reason; `raise` when the script fails.
+when run_tests(vm):
+    run_function(vm, vm.prog.entry_func)
+    passed = 0
+    failed = []
+    host = vm.host
+    for each t in vm.prog.tests:
+        given = []
+        if t.provide is not none: given = t.provide end
+        if "fs" in given: host.files = files.Files() end
+        host.stopped = "clock" in given
+        try:
+            run_function(vm, t.func_id)
+            passed += 1
+        catch e: failed.add([t.name, error_text(vm)]) end
+        host.files = none
+        host.stopped = false
+    end
+    return {passed: passed, failed: failed}
+end
+
+# The same within a run, for a module; `raise` with the reason when it fails.
+when run_own(vm, id):
+    depth = len(vm.frames)
+    handlers = len(vm.handlers)
+    loops = len(vm.loops)
+    func = vm.funcs[id]
+    base = next_base(vm)
+    if base + func.size > MOST_REGISTERS: raise "VM register stack overflow" end
+    vm.frames.add(Frame(func, registers(func.size), none, base, 0, handlers, loops))
+    try: return run(vm, depth)
+    catch e:
+        keep_error(vm, e)
+        if depth == 0:
+            make_trace(vm)
+        else:
+            shorten(vm.frames, depth)
+            shorten(vm.handlers, handlers)
+            shorten(vm.loops, loops)
+        end
+        raise vm.error
+    end
+end
+
+# An error that `run` did not see belongs to line 0.
+when keep_error(vm, e):
+    if vm.raised: return end
+    vm.raised = true
+    vm.error = plain(e)
+    vm.line = 0
+end
+
+when plain(e): return e.slice(len(e.split("] ")[0]) + 2) end
+
+when make_trace(vm):
+    all = []
+    for each f in vm.frames: all.add([f.func, f.pc]) end
+    for each f in vm.left: all.add(f) end
+    vm.trace = []
+    if vm.exit is none:
+        for each f in all:
+            if not vm.prog.quiet.has("{f[0].id}"): vm.trace.add([f[0].name, line_at(f[0], f[1] - 1)]) end
+        end
+    end
+    vm.left = []
+    vm.frames = []
+    vm.loops = []
+    vm.handlers = []
+end
+
+# "RuntimeError at line 3:1 — why", for the error that came last.
+when error_text(vm):
+    if vm.exit is not none:
+        if vm.line > 0: return "Exit at line {vm.line}:0 — {vm.exit}" end
+        return "Exit — {vm.exit}"
+    end
+    if vm.line > 0: return "RuntimeError at line {vm.line}:1 — {vm.error}" end
+    return "RuntimeError — {vm.error}"
+end
+
+# The error for people: with its line of the source, or none, and the calls.
+when diagnostic(vm, source):
+    col = 1
+    if vm.exit is not none: col = 0 end
+    return with_source(error_text(vm), vm.line, col, source) + calls_text(vm)
+end
+
+when with_source(message, line, col, source):
+    out = message + "\n"
+    if source is none or line < 1: return out end
+    lines = source.split("\n")
+    if line > len(lines) or line == len(lines) and lines[-1] == "": return out end
+    row = lines[line - 1]
+    if row.ends_with("\r") and line < len(lines): row = row.slice(0, -1) end
+    number = "{line}"
+    while len(number) < 4: number = " " + number end
+    pad = ""
+    while len(pad) < col - 1: pad += " " end
+    return out + "  {number} | {row}\n       | {pad}^\n"
+end
+
+when calls_text(vm):
+    out = []
+    total = len(vm.trace)
+    half = TRACE_LINES / 2
+    i = 0
+    while i < total:
+        call = vm.trace[total - 1 - i]
+        if total > TRACE_LINES and i == half: out.add("  ... {total - TRACE_LINES} more calls ...\n") end
+        if total <= TRACE_LINES or i < half or i >= total - half: out.add("  in {call[0]} (line {call[1]})\n") end
+        i += 1
+    end
+    return out.join("")
+end
+
+# Calls a function with values, for `map` and `filter`.
+when call(vm, callee, args):
+    if vm.callbacks >= MOST_CALLBACKS: raise "Maximum callback depth ({MOST_CALLBACKS}) exceeded" end
+    tag = v.tag_of(callee)
+    if tag == v.BUILTIN: return library.builtin(vm.host, callee.name, args) end
+    if tag != v.FN: raise "Value of type {v.type_name(callee)} is not callable" end
+    depth = len(vm.frames)
+    handlers = len(vm.handlers)
+    loops = len(vm.loops)
+    enter(vm, callee, args, 0, next_base(vm))
+    vm.callbacks += 1
+    try:
+        out = run(vm, depth)
+        vm.callbacks -= 1
+        return out
+    catch e:
+        vm.callbacks -= 1
+        keep_error(vm, e)
+        left = []
+        for each f in vm.frames.slice(depth): left.add([f.func, f.pc]) end
+        for each f in vm.left: left.add(f) end
+        vm.left = left
+        shorten(vm.frames, depth)
+        shorten(vm.handlers, handlers)
+        shorten(vm.loops, loops)
+        raise vm.error
+    end
+end
+
+# Begins a function with the first of its arguments given.
+when enter(vm, callee, args, ret, base):
+    func = vm.funcs[callee.id]
+    if len(vm.frames) >= MOST_CALLS: raise "Maximum call depth ({MOST_CALLS}) exceeded" end
+    use_fuel(vm)
+    n = len(args)
+    if n > len(func.params): raise "Too many arguments for function '{func.name}'" end
+    if base + func.size > MOST_REGISTERS: raise "VM register stack overflow" end
+    while n < len(func.params):
+        p = func.params[n]
+        if not p.has_default: raise "Missing required argument '{p.name}' for '{func.name}'" end
+        args.add(unset)
+        n += 1
+    end
+    while n < func.size:
+        args.add(none)
+        n += 1
+    end
+    vm.frames.add(Frame(func, args, callee.cells, base, ret, len(vm.handlers), len(vm.loops)))
+end
+
+# Begins a function, or makes an instance; `names` has none for an argument without a name.
+when call_named(vm, callee, names, args, ret):
+    regs = vm.frames[-1].regs
+    tag = v.tag_of(callee)
+    if tag == v.KIND:
+        regs[ret] = instance(callee, names, args)
+        return
+    end
+    if tag == v.BUILTIN:
+        for each name in names:
+            if name is not none: raise "Built-in '{callee.name}' does not accept named arguments" end
+        end
+        regs[ret] = library.builtin(vm.host, callee.name, args)
+        return
+    end
+    if tag != v.FN: raise "Value of type {v.type_name(callee)} is not callable" end
+    func = vm.funcs[callee.id]
+    if len(vm.frames) >= MOST_CALLS: raise "Maximum call depth ({MOST_CALLS}) exceeded" end
+    use_fuel(vm)
+    base = next_base(vm)
+    if base + func.size > MOST_REGISTERS: raise "VM register stack overflow" end
+    own = []
+    for each p in func.params: own.add(unset) end
+    next = 0
+    i = 0
+    while i < len(args):
+        at = next
+        if names[i] is none:
+            if at >= len(own): raise "Too many arguments for function '{func.name}'" end
+            next += 1
+        else:
+            at = position(func.params.map(when(p): return p.name end), names[i])
+            if at < 0: raise "Function '{func.name}' has no parameter '{names[i]}'" end
+        end
+        if own[at] != unset: raise "Duplicate argument '{func.params[at].name}' for '{func.name}'" end
+        own[at] = args[i]
+        i += 1
+    end
+    i = 0
+    while i < len(own):
+        if own[i] == unset and not func.params[i].has_default:
+            raise "Missing required argument '{func.params[i].name}' for '{func.name}'"
+        end
+        i += 1
+    end
+    while len(own) < func.size: own.add(none) end
+    vm.frames.add(Frame(func, own, callee.cells, base, ret, len(vm.handlers), len(vm.loops)))
+end
+
+when position(names, name):
+    i = 0
+    while i < len(names):
+        if names[i] == name: return i end
+        i += 1
+    end
+    return -1
+end
+
+when instance(kind, names, args):
+    count = len(kind.names)
+    own = []
+    for each name in kind.names: own.add(unset) end
+    next = 0
+    i = 0
+    while i < len(args):
+        at = next
+        if names[i] is none:
+            next += 1
+        else:
+            at = position(kind.names, names[i])
+            if at < 0: raise "Model '{kind.name}' has no field '{names[i]}'" end
+        end
+        if at >= count: raise "Too many arguments for model '{kind.name}'" end
+        if own[at] != unset: raise "Duplicate argument '{kind.names[at]}' for model '{kind.name}'" end
+        own[at] = args[i]
+        i += 1
+    end
+    fields = {}
+    i = 0
+    while i < count:
+        value = own[i]
+        if value == unset:
+            value = kind.defaults[i]
+            if value == unset: raise "Missing required field '{kind.names[i]}' for model '{kind.name}'" end
+            value = v.copy(value)
+        end
+        fields[kind.names[i]] = value
+        i += 1
+    end
+    return v.Inst(v.INST, kind, fields)
+end
+
+when store_global(vm, slot, value):
+    if vm.fixed[slot]: raise "Cannot reassign constant '{vm.prog.global_names[slot]}'" end
+    vm.globals[slot] = value
+end
+
+# --- imports ---
+
+when import_file(vm, spec):
+    if vm.imported.has(spec): return vm.imported[spec] end
+    module = none
+    if spec.starts_with("bundle:"):
+        digits = spec.slice(7)
+        for each m in range(len(vm.prog.modules)):
+            if "{m}" == digits: module = vm.prog.modules[m] end
+        end
+        if module is none and len(vm.prog.modules) > 0: raise "Unknown bundled module" end
+    end
+    if module is none: raise "Cannot open module '{spec}': not found" end
+    if spec in vm.importing: raise "Circular import detected" end
+    vm.importing.add(spec)
+    try: run_own(vm, module.entry)
+    catch e:
+        vm.importing.pop()
+        raise plain(e)
+    end
+    vm.importing.pop()
+    out = {}
+    for each x in module.exports:
+        if vm.globals[x.slot] != unset: out[x.name] = vm.globals[x.slot] end
+    end
+    vm.imported[spec] = out
+    return out
+end
+
+# --- methods ---
+
+# Calls a method. True when that began a function of the program.
+when call_method(vm, name, a, n, ret):
+    f = vm.frames[-1]
+    regs = f.regs
+    x = regs[a]
+    t = type_of(x)
+    if t == "instance":
+        tag = x.tag
+        if tag == v.INST:
+            id = x.kind.methods.get(name, -1)
+            if id < 0: raise "Model '{x.kind.name}' has no method '{name}'" end
+            enter(vm, function_value(vm, id), regs.slice(a, a + n + 1), ret, f.base + a)
+            return true
+        end
+        if tag != v.MODULE: raise "{v.type_name(x)} has no method '{name}'" end
+        args = regs.slice(a + 1, a + n + 1)
+        if name == "exit" and x.name == "sys": leave(vm, args) end
+        regs[ret] = library.module_call(vm.host, x.name, name, args)
+        return false
+    end
+    args = regs.slice(a + 1, a + n + 1)
+    if t == "text":
+        regs[ret] = library.text_method(x, name, args)
+    elseif t == "list":
+        if name == "map" or name == "filter":
+            library.expect(name, 1, args)
+            regs[ret] = apply(vm, x.slice(0), args[0], name == "filter")
+        else:
+            regs[ret] = library.list_method(x, name, args)
+        end
+    elseif t == "map":
+        if not name in ["len", "keys", "values", "has", "get", "remove"]:
+            callee = x.get(name)
+            tag = v.tag_of(callee)
+            if tag == v.FN or tag == v.BUILTIN or tag == v.KIND:
+                depth = len(vm.frames)
+                names = []
+                for each one in args: names.add(none) end
+                call_named(vm, callee, names, args, ret)
+                return len(vm.frames) > depth
+            end
+        end
+        regs[ret] = library.map_method(x, name, args)
+    else:
+        raise "{t} has no method '{name}'"
+    end
+    return false
+end
+
+when apply(vm, items, callee, is_filter):
+    out = []
+    for each x in items:
+        y = call(vm, callee, [x])
+        if is_filter:
+            if y: out.add(x) end
+        else:
+            out.add(y)
+        end
+    end
+    return out
+end
+
+when leave(vm, args):
+    code = 0
+    if len(args) > 1: raise "sys.exit expected 0 or 1 argument(s), got {len(args)}" end
+    if len(args) == 1:
+        code = args[0]
+        if type_of(code) != "int": raise "'sys.exit' expected int, got {v.type_name(code)}" end
+        if code < 0 or code > 255: raise "sys.exit code must be between 0 and 255" end
+    end
+    vm.exit = code
+    raise "{code}"
+end
+
+# --- instructions that are not in the loop itself ---
+
+when define_model(vm, meta, regs):
+    names = []
+    defaults = []
+    for each part in meta.fields:
+        names.add(part.name)
+        if part.default_reg is none: defaults.add(unset) else: defaults.add(regs[part.default_reg]) end
+    end
+    methods = {}
+    for each m in meta.methods: methods[m.name] = m.func_id end
+    return v.Kind(v.KIND, meta.name, names, defaults, methods)
+end
+
+when closure(vm, f, id):
+    cells = []
+    for each u in vm.funcs[id].captured:
+        if u.is_local:
+            cells.add(cell(f, u.index))
+        else:
+            if f.cells is none: raise "Missing closure context" end
+            cells.add(f.cells[u.index])
+        end
+    end
+    return v.Fn(v.FN, id, cells)
+end
+
+# The cell of a register: all functions that use the variable share it.
+when cell(f, r):
+    if f.open is none: f.open = [] end
+    for each one in f.open:
+        if one.at == r: return one end
+    end
+    made = v.Cell(f.regs, r)
+    f.open.add(made)
+    return made
+end
+
+# The registers from `r` on get new variables; functions keep the old ones.
+when close_cells(f, r):
+    if f.open is none: return end
+    still = []
+    for each one in f.open:
+        if one.at >= r:
+            one.place = [f.regs[one.at]]
+            one.at = 0
+        else:
+            still.add(one)
+        end
+    end
+    f.open = still
+end
+
+when items_of(x):
+    t = type_of(x)
+    if t == "text": return x.split("") end
+    if t == "list": return x.slice(0) end
+    if t == "map": return x.keys() end
+    raise "Cannot iterate over {v.type_name(x)}"
+end
+
+when undefined(vm, slot):
+    names = vm.prog.global_names
+    name = names[slot]
+    best = none
+    least = 4
+    i = 0
+    for each n in names:
+        if vm.globals[i] != unset and not n.starts_with("mod#"):
+            longest = len(name.bytes())
+            if len(n.bytes()) > longest: longest = len(n.bytes()) end
+            limit = 1
+            if longest >= 9: limit = 3 elseif longest >= 6: limit = 2 end
+            far = len(n) - len(name)
+            if far <= limit and 0 - far <= limit:
+                d = distance(name, n)
+                if d > 0 and d <= limit and d < least:
+                    best = n
+                    least = d
+                end
+            end
+        end
+        i += 1
+    end
+    if best is none: raise "Undefined variable '{name}'" end
+    raise "Undefined variable '{name}' (Did you mean '{best}'?)"
+end
+
+# How many letters to add, take out or change.
+when distance(a, b):
+    row = range(len(b) + 1)
+    i = 0
+    for each x in a:
+        i += 1
+        next = [i]
+        j = 0
+        for each y in b:
+            d = row[j]
+            if x != y: d += 1 end
+            j += 1
+            if row[j] + 1 < d: d = row[j] + 1 end
+            if next[j - 1] + 1 < d: d = next[j - 1] + 1 end
+            next.add(d)
+        end
+        row = next
+    end
+    return row[-1]
+end
+
+# What is wrong, when the message for the instruction at `at` names the type of a function,
+# a model or a module: to Kravo they are all instances.
+when with_types(message, f, at):
+    if not message.contains("instance") or message.starts_with("Model '"): return message end
+    word = f.func.code[at]
+    op = bit.band(word, 255)
+    a = bit.band(bit.shr(word, 8), 255)
+    b = bit.band(bit.shr(word, 16), 255)
+    x = bit.shr(word, 24)
+    values = []
+    if op == c.OP_IN and type_of(f.regs[x]) == "instance":
+        values = [f.regs[x]]
+    elseif op >= c.OP_ADD and op <= c.OP_IN or op == c.OP_GET_INDEX:
+        values = [f.regs[b], f.regs[x]]
+    elseif op >= c.OP_ADD_IK and op <= c.OP_GE_IK or op == c.OP_NEG or op == c.OP_GET_FIELD:
+        values = [f.regs[b]]
+    elseif op == c.OP_SET_INDEX:
+        values = [f.regs[b], f.regs[a]]
+    elseif op == c.OP_CALL_POS or op == c.OP_CALL_METHOD:
+        values = f.regs.slice(a + 1, a + 1 + b)
+    elseif op == c.OP_CALL_NAMED:
+        values = f.regs.slice(a + 1, a + 1 + len(f.func.calls[b + 256 * x].arg_names))
+    else:
+        return message
+    end
+    # The first instance of the message is the first one of the values.
+    parts = message.split("instance")
+    out = parts[0]
+    i = 1
+    for each one in values:
+        if type_of(one) == "instance" and i < len(parts):
+            out += v.type_name(one) + parts[i]
+            i += 1
+        end
+    end
+    while i < len(parts):
+        out += "instance" + parts[i]
+        i += 1
+    end
+    return out
+end
+
+# --- the loop ---
+
+# Runs until there are only `stop` frames left, and gives the result of the last one.
+when run(vm, stop):
+    frames = vm.frames
+    globals = vm.globals
+    consts = vm.consts
+    f = frames[-1]
+    code = f.func.code
+    regs = f.regs
+    pc = f.pc
+    at = pc
+    while true:
+        try:
+            while true:
+                word = code[pc]
+                at = pc
+                pc += 1
+                op = bit.band(word, 255)
+                a = bit.band(bit.shr(word, 8), 255)
+                b = bit.band(bit.shr(word, 16), 255)
+                x = bit.shr(word, 24)
+                if op < 18:
+                    if op < 7:
+                        if op == c.OP_MOVE:
+                            regs[a] = regs[b]
+                        elseif op == c.OP_LOAD_K:
+                            regs[a] = consts[bit.shr(word, 16)]
+                        elseif op == c.OP_LOAD_G:
+                            value = globals[bit.shr(word, 16)]
+                            if value == unset: undefined(vm, bit.shr(word, 16)) end
+                            regs[a] = value
+                        elseif op == c.OP_STORE_G:
+                            store_global(vm, bit.shr(word, 16), regs[a])
+                        elseif op == c.OP_LOAD_NONE:
+                            regs[a] = none
+                        elseif op == c.OP_STORE_CONST_G:
+                            slot = bit.shr(word, 16)
+                            if vm.fixed[slot] or globals[slot] != unset:
+                                raise "Constant '{vm.prog.global_names[slot]}' is already defined"
+                            end
+                            vm.fixed[slot] = true
+                            globals[slot] = regs[a]
+                        end
+                    elseif op < 12:
+                        if op == c.OP_BUILD_LIST:
+                            regs[a] = regs.slice(b, b + x)
+                        elseif op == c.OP_LIST_APPEND:
+                            if type_of(regs[a]) == "list": regs[a].add(regs[b]) end
+                        elseif op == c.OP_CONCAT:
+                            made = ""
+                            i = b
+                            while i < b + x:
+                                made += v.shown(regs[i])
+                                i += 1
+                            end
+                            regs[a] = made
+                        elseif op == c.OP_BUILD_MAP:
+                            made = {}
+                            i = b
+                            while i < b + 2 * x:
+                                if type_of(regs[i]) != "text": raise "Expected text key, got {v.type_name(regs[i])}" end
+                                made[regs[i]] = regs[i + 1]
+                                i += 2
+                            end
+                            regs[a] = made
+                        else:
+                            if type_of(regs[a]) == "map":
+                                if type_of(regs[b]) != "text": raise "Expected text key, got {v.type_name(regs[b])}" end
+                                regs[a][regs[b]] = regs[x]
+                            end
+                        end
+                    elseif op == c.OP_GET_INDEX:
+                        regs[a] = regs[b][regs[x]]
+                    elseif op == c.OP_SET_INDEX:
+                        regs[a][regs[b]] = regs[x]
+                    elseif op == c.OP_NOT:
+                        regs[a] = not regs[b]
+                    elseif op == c.OP_IS_NONE:
+                        regs[a] = regs[b] is none
+                    elseif op == c.OP_IS_NOT_NONE:
+                        regs[a] = regs[b] is not none
+                    else:
+                        regs[a] = -regs[b]
+                    end
+                elseif op < 31:
+                    if op == c.OP_ADD:
+                        regs[a] = regs[b] + regs[x]
+                    elseif op == c.OP_SUB:
+                        regs[a] = regs[b] - regs[x]
+                    elseif op == c.OP_EQ:
+                        regs[a] = regs[b] == regs[x]
+                    elseif op == c.OP_LT:
+                        regs[a] = regs[b] < regs[x]
+                    elseif op == c.OP_MUL:
+                        regs[a] = regs[b] * regs[x]
+                    elseif op == c.OP_NOT_EQ:
+                        regs[a] = regs[b] != regs[x]
+                    elseif op == c.OP_GT:
+                        regs[a] = regs[b] > regs[x]
+                    elseif op == c.OP_LT_EQ:
+                        regs[a] = regs[b] <= regs[x]
+                    elseif op == c.OP_GT_EQ:
+                        regs[a] = regs[b] >= regs[x]
+                    elseif op == c.OP_DIV:
+                        regs[a] = regs[b] / regs[x]
+                    elseif op == c.OP_MOD:
+                        regs[a] = regs[b] % regs[x]
+                    elseif op == c.OP_IN:
+                        regs[a] = regs[b] in regs[x]
+                    else:
+                        regs[a] = regs[b] ^ regs[x]
+                    end
+                elseif op < 40:
+                    if op == c.OP_CALL_POS:
+                        callee = regs[a]
+                        tag = v.tag_of(callee)
+                        if tag == v.FN:
+                            f.pc = pc
+                            enter(vm, callee, regs.slice(a + 1, a + 1 + b), x, f.base + a + 1)
+                            f = frames[-1]
+                            code = f.func.code
+                            regs = f.regs
+                            pc = 0
+                            at = 0
+                        elseif tag == v.BUILTIN:
+                            regs[x] = library.builtin(vm.host, callee.name, regs.slice(a + 1, a + 1 + b))
+                        elseif tag == v.KIND:
+                            regs[x] = instance(callee, registers(b), regs.slice(a + 1, a + 1 + b))
+                        else:
+                            raise "Value of type {v.type_name(callee)} is not callable"
+                        end
+                    elseif op == c.OP_RETURN:
+                        value = regs[a]
+                        frames.pop()
+                        shorten(vm.handlers, f.handlers)
+                        shorten(vm.loops, f.loops)
+                        if len(frames) <= stop: return value end
+                        ret = f.ret
+                        f = frames[-1]
+                        code = f.func.code
+                        regs = f.regs
+                        pc = f.pc
+                        regs[ret] = value
+                    elseif op == c.OP_ENTER_ITER:
+                        items = items_of(regs[a])
+                        vm.loops.add(Loop(ITEMS, 0, len(items), items))
+                    elseif op == c.OP_ENTER_REPEAT:
+                        n = regs[a]
+                        if type_of(n) != "int": raise "repeat count must be int, got {v.type_name(n)}" end
+                        if n < 0: raise "repeat count cannot be negative" end
+                        vm.loops.add(Loop(REPEAT, 0, n, none))
+                    elseif op == c.OP_EXIT_LOOP:
+                        if len(vm.loops) > 0: vm.loops.pop() end
+                    elseif op == c.OP_POP_HANDLER:
+                        if len(vm.handlers) > 0: vm.handlers.pop() end
+                    elseif op == c.OP_PRINT:
+                        library.out(vm.host, v.shown(regs[a]) + "\n")
+                    elseif op == c.OP_SHOW:
+                        value = regs[a]
+                        time = v.milliseconds(library.elapsed(vm.host))
+                        library.out(vm.host, "[{time}ms] [line:{line_at(f.func, at)}] [depth:{len(frames) - 1}] [{v.type_name(value)}] {v.debug(value)}\n")
+                    elseif op == c.OP_ASSERT:
+                        if not regs[a]:
+                            if x == 1: raise v.shown(regs[b]) end
+                            raise "Assertion failed"
+                        end
+                    end
+                elseif op < 50:
+                    if op == c.OP_ADD_IK:
+                        regs[a] = regs[b] + x
+                    elseif op == c.OP_SUB_IK:
+                        regs[a] = regs[b] - x
+                    elseif op == c.OP_LT_IK:
+                        regs[a] = regs[b] < x
+                    elseif op == c.OP_LE_IK:
+                        regs[a] = regs[b] <= x
+                    elseif op == c.OP_GT_IK:
+                        regs[a] = regs[b] > x
+                    elseif op == c.OP_GE_IK:
+                        regs[a] = regs[b] >= x
+                    elseif op == c.OP_LOAD_UPVAL:
+                        if f.cells is none:
+                            regs[a] = none
+                        else:
+                            one = f.cells[b]
+                            regs[a] = one.place[one.at]
+                        end
+                    elseif op == c.OP_STORE_UPVAL:
+                        if f.cells is not none:
+                            one = f.cells[b]
+                            one.place[one.at] = regs[a]
+                        end
+                    elseif op == c.OP_CLOSE_UPVALS:
+                        close_cells(f, a)
+                    else:
+                        again(vm, v.shown(regs[a]), b == 1, line_at(f.func, at))
+                    end
+                elseif op < 66:
+                    aux = code[pc]
+                    pc += 1
+                    wide = bit.shr(word, 16)
+                    if op == c.OP_JMP_IF_FALSE:
+                        if not regs[a]:
+                            if aux <= at: use_fuel(vm) end
+                            pc = aux
+                        end
+                    elseif op == c.OP_JMP:
+                        if aux <= at: use_fuel(vm) end
+                        pc = aux
+                    elseif op == c.OP_JMP_IF_TRUE:
+                        if regs[a]:
+                            if aux <= at: use_fuel(vm) end
+                            pc = aux
+                        end
+                    elseif op == c.OP_JMP_IF_SET:
+                        if regs[a] != unset: pc = aux end
+                    elseif op == c.OP_STEP_ITER or op == c.OP_STEP_REPEAT:
+                        use_fuel(vm)
+                        if len(vm.loops) == 0: raise "Internal loop state error" end
+                        loop = vm.loops[-1]
+                        i = loop.next
+                        if i >= loop.end_:
+                            vm.loops.pop()
+                            pc = aux
+                        else:
+                            loop.next = i + 1
+                            if op == c.OP_STEP_ITER:
+                                value = i
+                                if loop.kind != RANGE:
+                                    value = none
+                                    if loop.kind == ITEMS: value = loop.items[i] end
+                                end
+                                if a == 0: regs[wide] = value else: store_global(vm, wide, value) end
+                            end
+                        end
+                    elseif op == c.OP_GET_FIELD:
+                        name = consts[bit.band(aux, 65535)]
+                        value = regs[b]
+                        t = type_of(value)
+                        if t == "map":
+                            regs[a] = value[name]
+                        elseif t == "instance":
+                            regs[a] = field(value, name)
+                        else:
+                            raise "Cannot read field '{name}' on {t}"
+                        end
+                    elseif op == c.OP_SET_FIELD:
+                        name = consts[bit.band(aux, 65535)]
+                        value = regs[a]
+                        t = type_of(value)
+                        if t == "map":
+                            value[name] = regs[b]
+                        elseif v.tag_of(value) == v.INST:
+                            if not value.fields.has(name): raise "Model '{value.kind.name}' has no field '{name}'" end
+                            value.fields[name] = regs[b]
+                        else:
+                            raise "Cannot set field '{name}' on {v.type_name(value)}"
+                        end
+                    elseif op == c.OP_CALL_METHOD or op == c.OP_CALL_NAMED:
+                        f.pc = pc
+                        began = false
+                        if op == c.OP_CALL_METHOD:
+                            began = call_method(vm, consts[aux], a, b, x)
+                        else:
+                            names = f.func.calls[wide].arg_names
+                            call_named(vm, regs[a], names, regs.slice(a + 1, a + 1 + len(names)), aux)
+                            began = v.tag_of(regs[a]) == v.FN
+                        end
+                        if began:
+                            f = frames[-1]
+                            code = f.func.code
+                            regs = f.regs
+                            pc = 0
+                            at = 0
+                        end
+                    elseif op == c.OP_ENTER_RANGE:
+                        # Others, and wrong or too big numbers, are for the call that follows.
+                        if regs[a] == RANGE_FUNCTION:
+                            from = 0
+                            to_ = regs[a + 1]
+                            if b == 2:
+                                from = to_
+                                to_ = regs[a + 2]
+                            end
+                            if type_of(from) == "int" and type_of(to_) == "int":
+                                good = to_ <= from
+                                if not good:
+                                    if from < 0: good = to_ <= from + MOST_STEPS else: good = to_ - from <= MOST_STEPS end
+                                end
+                                if good:
+                                    vm.loops.add(Loop(RANGE, from, to_, none))
+                                    pc = aux
+                                end
+                            end
+                        end
+                    elseif op == c.OP_CLOSURE:
+                        regs[a] = closure(vm, f, aux)
+                    elseif op == c.OP_PUSH_HANDLER:
+                        vm.handlers.add(Handler(len(frames), len(vm.loops), aux, a == 1, wide))
+                    else:
+                        value = none
+                        if op == c.OP_DEFINE_MODEL:
+                            value = define_model(vm, f.func.models[aux], regs)
+                        elseif op == c.OP_IMPORT:
+                            value = module_value(consts[aux])
+                        else:
+                            f.pc = pc
+                            value = import_file(vm, consts[aux])
+                        end
+                        if a == 1: store_global(vm, wide, value) else: regs[wide] = value end
+                    end
+                else:
+                    # Behind the last instruction.
+                    frames.pop()
+                    shorten(vm.handlers, f.handlers)
+                    shorten(vm.loops, f.loops)
+                    if len(frames) <= stop: return none end
+                    ret = f.ret
+                    f = frames[-1]
+                    code = f.func.code
+                    regs = f.regs
+                    pc = f.pc
+                    regs[ret] = none
+                end
+            end
+        catch e:
+            f.pc = pc
+            if not vm.raised:
+                vm.error = with_types(plain(e), f, at)
+                vm.line = line_at(f.func, at)
+            end
+            caught = false
+            if vm.exit is none and len(vm.handlers) > 0: caught = vm.handlers[-1].frames > stop end
+            if not caught:
+                vm.raised = true
+                raise vm.error
+            end
+            vm.raised = false
+            vm.left = []
+            h = vm.handlers.pop()
+            shorten(frames, h.frames)
+            shorten(vm.loops, h.loops)
+            f = frames[-1]
+            code = f.func.code
+            regs = f.regs
+            pc = h.at
+            at = pc
+            message = "[line:{vm.line}] {vm.error}"
+            if h.is_global: store_global(vm, h.slot, message) else: regs[h.slot] = message end
+        end
+    end
+end
+
+when field(x, name):
+    if x.tag == v.INST:
+        if not x.fields.has(name): raise "Model '{x.kind.name}' has no field '{name}'" end
+        return x.fields[name]
+    end
+    if x.tag == v.MODULE and x.name == "math":
+        if name == "PI": return 3.141592653589793 end
+        if name == "E": return 2.718281828459045 end
+        raise "math has no member '{name}'"
+    end
+    raise "Cannot read field '{name}' on {v.type_name(x)}"
+end
+
+when module_value(name):
+    if MODULES.has(name): return MODULES[name] end
+    if name == "py" or name == "kit": raise "'{name}' only works in a compiled program" end
+    raise "Unknown module '{name}'"
+end
+
+# `raise`. A caught message, "[line:N] why", keeps its line when it is raised again.
+when again(vm, message, is_caught, line):
+    vm.raised = true
+    vm.error = message
+    vm.line = line
+    if is_caught and message.starts_with("[line:"):
+        digits = message.slice(6).split("] ")[0]
+        good = digits != "" and len(digits) < 19 and len(message) >= len(digits) + 8
+        for each d in digits:
+            if d < "0" or d > "9": good = false end
+        end
+        if good:
+            vm.line = num(digits)
+            vm.error = message.slice(len(digits) + 8)
+        end
+    end
+    raise vm.error
+end

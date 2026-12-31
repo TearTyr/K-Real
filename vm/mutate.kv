@@ -1,0 +1,148 @@
+# Finds out what the tests of a program do not notice: flips one operator or one
+# true/false at a time, outside the tests, and runs them. A mutant has no files, no
+# environment and prints nothing; a limit on its steps ends loops that never end.
+use "../compiler/codegen.kv"
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "./library.kv"
+use "./verify.kv"
+use "./vm.kv" as machine
+
+const FUEL = 50000
+const MOST = 100
+
+# Operator -> what it becomes, and both as they are written.
+FLIPS = {
+    Add: ["Sub", "+", "-"], Sub: ["Add", "-", "+"], Mul: ["Div", "*", "/"], Div: ["Mul", "/", "*"],
+    Eq: ["NotEq", "==", "!="], NotEq: ["Eq", "!=", "=="], Lt: ["LtEq", "<", "<="], LtEq: ["Lt", "<=", "<"],
+    Gt: ["GtEq", ">", ">="], GtEq: ["Gt", ">=", ">"], And: ["Or", "and", "or"], Or: ["And", "or", "and"]
+}
+
+# {killed, survived}: `survived` has {from, line, to} for each change that no test noticed.
+when run(source, fuel):
+    killed = 0
+    survived = []
+    # The parser may use one part of the tree twice, as in `xs[i] += 1`.
+    tree = copy(parser.parse(lexer.tokenize(source).tokens).stmts)
+    places = []
+    block(places, tree)
+    for each node in places.slice(0, MOST):
+        old = node.a
+        info = {from: "{old}", line: node.line, to: "{old}"}
+        if node.kind == "Bool":
+            node.a = not old
+            info.to = "{not old}"
+        else:
+            node.a = FLIPS[old][0]
+            info.from = FLIPS[old][1]
+            info.to = FLIPS[old][2]
+        end
+        made = codegen.compile_program(tree)
+        node.a = old
+        if made.error is none: made.error = verify.check(made.program) end
+        if made.error is not none: continue end
+        vm = machine.create(made.program, library.Host(false, false, false, [], true))
+        vm.fuel = fuel
+        passed = false
+        try: passed = len(machine.run_tests(vm).failed) == 0
+        catch e: passed = false end
+        if passed: survived.add(info) else: killed += 1 end
+    end
+    return {killed: killed, survived: survived}
+end
+
+when copy(x):
+    t = type_of(x)
+    if t == "list": return x.map(copy) end
+    if t != "instance": return x end
+    return parser.Node(x.kind, x.line, copy(x.a), copy(x.b), copy(x.c), copy(x.d), copy(x.e))
+end
+
+# --- the places to change, in the order of the program ---
+
+when block(places, stmts):
+    for each s in stmts: stmt(places, s) end
+end
+
+when defaults(places, items):
+    for each p in items:
+        if p[1] is not none: expr(places, p[1]) end
+    end
+end
+
+when stmt(places, s):
+    k = s.kind
+    if k == "Assign":
+        expr(places, s.c)
+    elseif k == "Const":
+        expr(places, s.b)
+    elseif k == "Print" or k == "Show" or k == "Raise" or k == "Expr":
+        expr(places, s.a)
+    elseif k == "Return":
+        if s.a is not none: expr(places, s.a) end
+    elseif k == "Assert":
+        expr(places, s.a)
+        if s.b is not none: expr(places, s.b) end
+    elseif k == "If":
+        for each branch in s.a:
+            expr(places, branch[0])
+            block(places, branch[1])
+        end
+        if s.b is not none: block(places, s.b) end
+    elseif k == "Match":
+        expr(places, s.a)
+        for each arm in s.b:
+            expr(places, arm[0])
+            stmt(places, arm[1])
+        end
+        if s.c is not none: stmt(places, s.c) end
+    elseif k == "ForEach":
+        expr(places, s.b)
+        block(places, s.c)
+    elseif k == "Repeat" or k == "While":
+        expr(places, s.a)
+        block(places, s.b)
+    elseif k == "Function":
+        defaults(places, s.b)
+        block(places, s.c)
+    elseif k == "Model":
+        defaults(places, s.b)
+        for each m in s.c: block(places, m.c) end
+    elseif k == "Defer":
+        block(places, s.b)
+        block(places, s.a)
+    elseif k == "Try":
+        block(places, s.a)
+        block(places, s.c)
+    end
+end
+
+when expr(places, e):
+    k = e.kind
+    if k == "Bool":
+        places.add(e)
+    elseif k == "Binary":
+        if FLIPS.has(e.a): places.add(e) end
+        expr(places, e.b)
+        expr(places, e.c)
+    elseif k == "Unary":
+        expr(places, e.b)
+    elseif k == "Field":
+        expr(places, e.a)
+    elseif k == "Index":
+        expr(places, e.a)
+        expr(places, e.b)
+    elseif k == "List" or k == "Template":
+        for each part in e.a: expr(places, part) end
+    elseif k == "Map":
+        for each entry in e.a: expr(places, entry[1]) end
+    elseif k == "Call":
+        expr(places, e.a)
+        for each arg in e.b: expr(places, arg[1]) end
+    elseif k == "MethodCall":
+        expr(places, e.a)
+        for each arg in e.c: expr(places, arg) end
+    elseif k == "Lambda":
+        block(places, e.b)
+    end
+end

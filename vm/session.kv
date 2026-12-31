@@ -1,0 +1,89 @@
+# Programs that grow line by line, for the repl: what one line sets, the next one sees.
+use "../compiler/bundler.kv"
+use "../compiler/codegen.kv"
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "./values.kv" as v
+use "./verify.kv"
+use "./vm.kv" as machine
+
+model Session:
+    vm
+    files               # the files that were used, see compiler/bundler.kv
+end
+
+when begin(host, read):
+    return Session(machine.create(codegen.new_program(), host), bundler.Bundler(read, [], []))
+end
+
+# {value, error}: what the last line gives, or a text that tells what is wrong.
+when evaluate(s, source):
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: return wrong(lexed.error, source) end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none: return wrong(parsed.error, source) end
+    prog = s.vm.prog
+    old = {consts: len(prog.consts), names: len(prog.global_names), funcs: len(prog.funcs), tests: len(prog.tests), modules: len(prog.modules)}
+    made = codegen.compile_entry(parsed.stmts, prog, 0, true, [])
+    problem = made.error
+    if problem is none: problem = s.files.link(prog, old.funcs, len(prog.funcs), "") end
+    if problem is none: problem = verify.check_from(prog, old.funcs) end
+    if problem is not none:
+        go_back(s, old)
+        return wrong(problem, source)
+    end
+    try: return {value: machine.run_function(s.vm, made.func_id), error: none}
+    catch e: return {value: none, error: machine.diagnostic(s.vm, source)} end
+end
+
+when go_back(s, old):
+    prog = s.vm.prog
+    machine.shorten(prog.consts, old.consts)
+    for each ids in [prog.text_ids, prog.const_ids]:
+        for each key in ids:
+            if ids[key] >= old.consts: ids.remove(key) end
+        end
+    end
+    while len(prog.global_names) > old.names: prog.global_index.remove(prog.global_names.pop()) end
+    machine.shorten(prog.funcs, old.funcs)
+    machine.shorten(prog.tests, old.tests)
+    machine.shorten(prog.modules, old.modules)
+    machine.shorten(s.files.done, old.modules)
+    s.files.open.clear()
+end
+
+# "ParseError at line 1:7 — why" with the line it is about.
+when wrong(message, source):
+    at = [0, 0]
+    head = message.split(" — ")[0].split(" at line ")
+    if len(head) > 1: at = head[1].split(":").map(when(n): return num(n) end) end
+    return {value: none, error: machine.with_source(message, at[0], at[1], source)}
+end
+
+# [name, value as text] of what the user has set, in order.
+when variables(s):
+    prog = s.vm.prog
+    found = {}
+    i = 0
+    for each name in prog.global_names:
+        if i < len(s.vm.globals) and not name in codegen.BUILTIN_NAMES and not name.starts_with("mod#"):
+            if s.vm.globals[i] != v.unset: found[name] = v.debug(s.vm.globals[i]) end
+        end
+        i += 1
+    end
+    names = found.keys()
+    names.sort()
+    return names.map(when(name): return [name, found[name]] end)
+end
+
+# Whether a block is still open.
+when needs_more(source):
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: return false end
+    depth = 0
+    for each t in lexed.tokens:
+        if t.kind == "End": depth -= 1
+        elseif t.kind in ["If", "Match", "For", "Repeat", "While", "When", "Model", "Test", "Try"]: depth += 1 end
+    end
+    return depth > 0
+end

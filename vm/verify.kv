@@ -1,0 +1,235 @@
+# Looks at a whole program before it runs in the VM: every register, jump, constant,
+# global and table number must exist. The VM does not check them again. Must refuse what
+# src/verify.rs refuses, with the same words.
+use bit
+use "../compiler/codegen.kv" as c
+
+const MOST = 65535
+const MAX_REGS = 250
+
+# Names of the instructions, by number.
+OPS = [
+    "Nop", "LoadK", "LoadG", "StoreG", "StoreConstG", "Move", "LoadNone", "BuildList", "ListAppend",
+    "BuildMap", "MapSet", "Concat", "GetIndex", "SetIndex", "Neg", "Not", "IsNone", "IsNotNone",
+    "Add", "Sub", "Mul", "Div", "Mod", "Pow", "Eq", "NotEq", "Lt", "Gt", "LtEq", "GtEq", "In",
+    "CallPos", "EnterIter", "EnterRepeat", "ExitLoop", "PopHandler", "Print", "Show", "Assert",
+    "Return", "AddIK", "SubIK", "LtIK", "LeIK", "GtIK", "GeIK", "LoadUpval", "StoreUpval",
+    "CloseUpvals", "Raise", "Jmp", "JmpIfFalse", "JmpIfTrue", "JmpIfSet", "StepIter", "StepRepeat",
+    "PushHandler", "GetField", "SetField", "CallNamed", "CallMethod", "DefineModel", "Import",
+    "Closure", "ImportFile", "EnterRange"
+]
+
+# What an instruction has, as a letter for each thing to look at.
+when shapes():
+    s = []
+    for each name in OPS: s.add("") end
+    for each op in [c.OP_LOAD_NONE, c.OP_PRINT, c.OP_SHOW, c.OP_RETURN, c.OP_ENTER_ITER, c.OP_ENTER_REPEAT, c.OP_CLOSE_UPVALS]: s[op] = "one" end
+    for each op in [c.OP_LOAD_G, c.OP_STORE_G, c.OP_STORE_CONST_G]: s[op] = "global" end
+    for each op in [c.OP_MOVE, c.OP_NEG, c.OP_NOT, c.OP_IS_NONE, c.OP_IS_NOT_NONE, c.OP_LIST_APPEND]: s[op] = "two" end
+    for each op in [c.OP_ADD_IK, c.OP_SUB_IK, c.OP_LT_IK, c.OP_LE_IK, c.OP_GT_IK, c.OP_GE_IK]: s[op] = "number" end
+    for each op in [c.OP_MAP_SET, c.OP_GET_INDEX, c.OP_SET_INDEX]: s[op] = "three" end
+    op = c.OP_ADD
+    while op <= c.OP_IN:
+        s[op] = "three"
+        op += 1
+    end
+    return s
+end
+
+SHAPES = shapes()
+
+when fail(message): raise message end
+
+# none, or what is wrong with the program.
+when check(prog):
+    return check_from(prog, 0)
+end
+
+# The same for a program that was right and got functions from `first` on.
+when check_from(prog, first):
+    try: look(prog, first)
+    catch e: return "CompileError — {e.slice(len(e.split("] ")[0]) + 2)}" end
+    return none
+end
+
+when look(prog, first):
+    globals = len(prog.global_names)
+    count = len(prog.funcs)
+    if globals > MOST: fail("Global table exceeds 65535 entries") end
+    if len(prog.consts) > MOST: fail("Constant pool exceeds 65535 entries") end
+    if len(prog.tests) > MOST: fail("Test table exceeds 65535 entries") end
+    if len(prog.modules) > MOST: fail("Module table exceeds 65535 entries") end
+    if count == 0 or count > MOST: fail("Invalid function table size") end
+    if prog.entry_func >= count: fail("Invalid entry function index") end
+    for each t in prog.tests:
+        if t.func_id >= count: fail("Invalid test function index") end
+    end
+    for each m in prog.modules:
+        if len(m.exports) > MOST: fail("Module export table too large") end
+        good = m.entry < count
+        for each e in m.exports:
+            if e.slot >= globals: good = false end
+        end
+        if not good: fail("Invalid bundled module") end
+    end
+    i = first
+    while i < count:
+        function(prog, prog.funcs[i])
+        i += 1
+    end
+    for each k in prog.consts:
+        if k.kind == "Fn" and k.value >= count: fail("Function constant {k.value} out of bounds") end
+    end
+end
+
+when text_const(prog, k, what):
+    if k >= len(prog.consts): fail("Constant index {k} out of bounds") end
+    if prog.consts[k].kind != "Text": fail("{what} constant {k} must be text") end
+end
+
+when function(prog, f):
+    size = f.max_regs
+    if size < 1 or size > MAX_REGS: fail("Invalid max_regs {size} in '{f.name}'") end
+    if len(f.params) > size: fail("Parameter count exceeds max_regs in '{f.name}'") end
+    if len(f.upvalues) > MOST: fail("Upvalue table exceeds 65535 entries") end
+    if len(f.call_metas) > MOST or len(f.model_metas) > MOST: fail("Metadata table exceeds 65535 entries") end
+    for each m in f.call_metas:
+        if len(m.arg_names) > 255: fail("Call metadata exceeds 255 arguments") end
+    end
+    for each m in f.model_metas:
+        if len(m.fields) > MOST or len(m.methods) > MOST: fail("Model metadata table too large") end
+    end
+    code = []
+    for each word in f.code: code.add(bit.bor(word, 0)) end
+    count = len(code)
+    if len(f.spans) != 0 and len(f.spans) != count: fail("Debug span count mismatch in '{f.name}'") end
+    # Where instructions begin: only there may a jump go.
+    begins = []
+    ip = 0
+    while ip < count:
+        op = bit.band(code[ip], 255)
+        if op > c.OP_MAX: fail("Invalid opcode byte at {ip}") end
+        begins.add(true)
+        if op >= c.OP_FIRST_AUX:
+            if ip + 1 >= count: fail("Truncated AUX word for {OPS[op]} at {ip}") end
+            begins.add(false)
+            ip += 1
+        end
+        ip += 1
+    end
+    register = when(r, what):
+        if r >= size: fail("{what} register {r} out of bounds (max {size})") end
+    end
+    target = when(t, what):
+        good = t < count
+        if good: good = begins[t] end
+        if not good: fail("Invalid {what} target {t} in '{f.name}'") end
+    end
+    place = when(is_global, slot):
+        if is_global == 1 and slot < len(prog.global_names): return end
+        if is_global == 0 and slot < size: return end
+        fail("Invalid slot ({is_global}, {slot})")
+    end
+    ip = 0
+    while ip < count:
+        word = code[ip]
+        op = bit.band(word, 255)
+        a = bit.band(bit.shr(word, 8), 255)
+        b = bit.band(bit.shr(word, 16), 255)
+        x = bit.shr(word, 24)
+        wide = bit.shr(word, 16)
+        next = 0
+        if op >= c.OP_FIRST_AUX: next = code[ip + 1] end
+        shape = SHAPES[op]
+        if shape == "three":
+            register(a, "a")
+            register(b, "b")
+            register(x, "c")
+        elseif shape == "two":
+            register(a, "a")
+            register(b, "b")
+        elseif shape == "one":
+            register(a, "operand")
+        elseif shape == "number":
+            register(a, "dst")
+            register(b, "lhs")
+        elseif shape == "global":
+            register(a, "operand")
+            if wide >= len(prog.global_names): fail("Global slot {wide} out of bounds") end
+        elseif op == c.OP_LOAD_K:
+            register(a, "dst")
+            if wide >= len(prog.consts): fail("Constant index {wide} out of bounds") end
+        elseif op == c.OP_LOAD_UPVAL or op == c.OP_STORE_UPVAL:
+            register(a, "reg")
+            if b >= len(f.upvalues): fail("Upvalue index {b} out of bounds") end
+        elseif op == c.OP_BUILD_LIST or op == c.OP_CONCAT:
+            register(a, "dst")
+            if x > 0 and b + x > size: fail("Range register window out of bounds") end
+        elseif op == c.OP_BUILD_MAP:
+            register(a, "dst")
+            if x > 0 and b + x * 2 > size: fail("Map register window out of bounds") end
+        elseif op == c.OP_RAISE:
+            register(a, "error")
+        elseif op == c.OP_ASSERT:
+            register(a, "cond")
+            if x == 1: register(b, "msg") end
+        elseif op == c.OP_CALL_POS:
+            register(a, "callee")
+            register(x, "dst")
+            if a + 1 + b > size: fail("Call argument window out of bounds") end
+        elseif op == c.OP_JMP or op == c.OP_STEP_REPEAT:
+            target(next, "jump")
+        elseif op == c.OP_JMP_IF_FALSE or op == c.OP_JMP_IF_TRUE or op == c.OP_JMP_IF_SET:
+            register(a, "cond")
+            target(next, "branch")
+        elseif op == c.OP_STEP_ITER or op == c.OP_PUSH_HANDLER:
+            place(a, wide)
+            target(next, "target")
+        elseif op == c.OP_GET_FIELD or op == c.OP_SET_FIELD:
+            register(a, "a")
+            register(b, "b")
+            text_const(prog, bit.band(next, 65535), "Field name")
+            if bit.shr(next, 16) >= f.ic_count: fail("Field IC index {bit.shr(next, 16)} out of bounds") end
+        elseif op == c.OP_CALL_NAMED:
+            register(a, "callee")
+            if wide >= len(f.call_metas): fail("Call metadata index out of bounds") end
+            if a + 1 + len(f.call_metas[wide].arg_names) > size: fail("Named call args out of bounds") end
+            if next >= size: fail("Named call dst out of bounds") end
+        elseif op == c.OP_ENTER_RANGE:
+            register(a, "callee")
+            if b != 1 and b != 2: fail("EnterRange expects 1 or 2 args") end
+            if a + 1 + b > size: fail("Range argument window out of bounds") end
+            target(next, "range loop")
+        elseif op == c.OP_CALL_METHOD:
+            register(a, "object")
+            register(x, "dst")
+            if a + 1 + b > size: fail("Method arg window out of bounds") end
+            text_const(prog, next, "Method name")
+        elseif op == c.OP_DEFINE_MODEL:
+            place(a, wide)
+            if next >= len(f.model_metas): fail("Model metadata index out of bounds") end
+            for each part in f.model_metas[next].fields:
+                if part.default_reg is not none: register(part.default_reg, "model default") end
+            end
+            for each m in f.model_metas[next].methods:
+                if m.func_id >= len(prog.funcs): fail("Model method func_id out of bounds") end
+                if len(prog.funcs[m.func_id].params) == 0: fail("Model method must accept 'self'") end
+            end
+        elseif op == c.OP_IMPORT or op == c.OP_IMPORT_FILE:
+            place(a, wide)
+            text_const(prog, next, "Import path")
+        elseif op == c.OP_CLOSURE:
+            register(a, "closure dst")
+            if next >= len(prog.funcs): fail("Closure func_id out of bounds") end
+            for each u in prog.funcs[next].upvalues:
+                if u.is_local:
+                    register(u.index, "captured local")
+                elseif u.index >= len(f.upvalues):
+                    fail("Captured upvalue out of bounds")
+                end
+            end
+        end
+        ip += 1
+        if op >= c.OP_FIRST_AUX: ip += 1 end
+    end
+end

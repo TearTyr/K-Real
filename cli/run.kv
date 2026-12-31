@@ -1,26 +1,29 @@
 # `kravo run`: compiles a program, keeps the result and becomes it. The second start
-# costs no compile time.
+# costs no compile time. A .gec file and a program with --fuel run in the VM.
 use sys
 use sys.fs
 use kit
 use "../bridge/build.kv" as workers
 use "../native/sha256.kv"
+use "../vm/gec.kv"
 use "./build.kv"
 use "./errors.kv"
 use "./project.kv"
+use "./vm.kv"
 
 # So many programs are kept; one more, and all of them are made again when needed.
 const MOST = 500
 
 # Flags of kreal that need a later step of docs/PLAN.md.
-LATER = {"--allow-py": 7, "--fuel": 5}
+LATER = {"--allow-py": 7}
 
-# {path, want, words}: what `run` and `test` get. `known` has the other flags of the
+# {path, want, words, fuel}: what `run` and `test` get. `known` has the other flags of the
 # command, and collects those that are there.
 when options(args, known):
     path = none
     want = build.Want(build.this_machine())
     words = []
+    fuel = none
     i = 0
     while i < len(args):
         arg = args[i]
@@ -32,6 +35,9 @@ when options(args, known):
         elseif arg == "--max-memory":
             i += 1
             want.memory = build.memory_bytes(args.slice(i, i + 1)[0] otherwise none)
+        elseif arg == "--fuel":
+            i += 1
+            fuel = build.whole_number(arg, args.slice(i, i + 1)[0] otherwise none)
         elseif LATER.has(arg):
             errors.stop(errors.io("'{arg}' is not ready yet (step {LATER[arg]} in docs/PLAN.md)"))
         elseif known.has(arg):
@@ -44,14 +50,27 @@ when options(args, known):
         i += 1
     end
     if path is none: path = project.entry() end
-    return {path: path, want: want, words: words}
+    return {path: path, want: want, words: words, fuel: fuel}
 end
 
 when command(args):
     o = options(args, {})
+    bytes = vm.gec_bytes(o.path)
+    if bytes is not none:
+        read = gec.decode(bytes)
+        if read.error is not none: errors.stop(read.error) end
+        vm.start(read.program, none, o)
+        return
+    end
     source = ""
     try: source = fs.read(o.path)
     catch e: errors.stop(errors.io("Could not read '{o.path}': {errors.reason(e)}")) end
+    if o.fuel is not none:
+        made = vm.compile_program(source, o.path)
+        if made.error is not none: errors.stop(made.error) end
+        vm.start(made.program, source, o)
+        return
+    end
     start(o, source, "run", errors.stop)
 end
 

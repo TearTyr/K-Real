@@ -1,0 +1,60 @@
+# `kravo repl`: runs what you type, line by line.
+use sys
+use "../compiler/foreign.kv"
+use "../native/compile.kv"
+use "../vm/session.kv"
+use "../vm/values.kv"
+use "./build.kv"
+use "./errors.kv"
+use "./vm.kv"
+
+when command(args, version):
+    want = build.Want("")
+    for each arg in args:
+        if not build.PERMISSIONS.has(arg): errors.stop(errors.io("Unexpected argument '{arg}'")) end
+        build.add_permission(want, arg)
+    end
+    print "Kravo v{version} REPL — type ':help' for commands, ':quit' to exit."
+    for each arg in args: print NOTES[arg] end
+    s = begin(want)
+    typed = ""
+    while true:
+        if typed == "": sys.write("kv> ") else: sys.write("... ") end
+        line = sys.read_line()
+        if line is none: break end
+        if typed == "":
+            word = line.trim()
+            if word == ":quit" or word == ":exit": break end
+            if word == ":help":
+                print "REPL commands: :help, :vars, :reset, :quit"
+            elseif word == ":vars":
+                all = session.variables(s)
+                if len(all) == 0: print "(no variables defined)" end
+                for each one in all: print "  {one[0]} = {one[1]}" end
+            elseif word == ":reset":
+                s = begin(want)
+                print "Session reset."
+            end
+            if word in ["", ":help", ":vars", ":reset"]: continue end
+        end
+        typed += line + "\n"
+        if session.needs_more(typed): continue end
+        r = session.evaluate(s, typed)
+        typed = ""
+        if r.error is not none: sys.eprint(r.error.slice(0, -1))
+        elseif r.value is not none: print "=> {values.debug(r.value)}" end
+    end
+end
+
+NOTES = {
+    "--allow-fs": "Note: sys.fs file access is enabled (--allow-fs).",
+    "--allow-env": "Note: sys.env access is enabled (--allow-env).",
+    "--allow-run": "Note: starting programs is enabled (--allow-run)."
+}
+
+when begin(want):
+    return session.begin(vm.host_of(want, []), when(p):
+        if foreign.is_foreign(p): return {source: none, error: vm.OTHER_LANGUAGE} end
+        return compile.read_source(p)
+    end)
+end
