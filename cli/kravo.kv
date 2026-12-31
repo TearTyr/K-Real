@@ -10,17 +10,19 @@ use "./errors.kv"
 use "./fmt.kv"
 use "./project.kv"
 use "./run.kv"
+use "./test.kv" as tests
 
 const VERSION = "0.6.0-dev"         # as in kravo.toml
 
 # Commands that kreal has and this one does not yet, with their step in docs/PLAN.md.
-LATER = {"test": 3, "check": 4, "map": 4, "repl": 5, "dis": 5, "dump": 5}
+LATER = {"check": 4, "map": 4, "repl": 5, "dis": 5, "dump": 5}
 
 const HELP = "
 Usage:
   kravo new [--template app|cli|lib] <dir>
   kravo init
   kravo run [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [file.kv] [-- args...]
+  kravo test [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--json] [file.kv]
   kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--max-memory MB] [--cache dir] [--changed] [--json] [file.kv] [-o out]
   kravo fmt [--write | --check] <file.kv>...
   kravo doc [file.kv] [-o out.md]
@@ -33,8 +35,9 @@ Usage:
 
 build makes an executable that needs nothing else. It may only do what an --allow flag permits.
 run keeps the executable for the next time (~/.cache/kravo) and starts it.
-With no file, run, build and doc use 'entry' from kravo.toml, or main.kv.
-Not ready yet: test, check, map, repl, dis, dump. Until then kreal, of release 0.5.0, has them.
+test runs the program and then its 'test' and 'example' lines.
+With no file, run, test, build and doc use 'entry' from kravo.toml, or main.kv.
+Not ready yet: check, map, repl, dis, dump. Until then kreal, of release 0.5.0, has them.
 "
 
 const GUIDE = "Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)
@@ -49,7 +52,7 @@ Models:  model M: field; status = \"open\"; to m(): self.field end end
 Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs)
 Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
-CLI:     new(--template) init run build(--target|--cache|--changed|--json) fmt
+CLI:     new(--template) init run test(--json) build(--target|--cache|--changed|--json) fmt
          doc clean doctor(--json) explain version help guide
 "
 
@@ -94,6 +97,8 @@ when main(args):
     rest = args.slice(1)
     if word == "run":
         run.command(rest)
+    elseif word == "test":
+        tests.command(rest)
     elseif word == "build":
         build.command(rest)
     elseif word == "fmt":

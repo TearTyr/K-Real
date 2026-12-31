@@ -34,7 +34,7 @@ const SWEPT = raw.state("swept", 8)              # free cells in the page swept 
 const FREE = raw.state("free", 384)              # per class: list of free cells
 const TO_SWEEP = raw.state("to sweep", 384)      # per class: pages not swept yet
 const PAGES = raw.state("pages", 384)            # per class: its other pages
-const ROOTS = raw.state("roots", 64)             # objects the runtime itself holds on to
+const ROOTS = raw.state("roots", 80)             # objects the runtime itself holds on to
 const ROOT_SB = 0
 const ROOT_CHARS = 1
 
@@ -342,7 +342,7 @@ when rt_collect():
     EPOCH[0] = epoch
     LIVE[0] = 0
     top = MARK_STACK[0]
-    top = rt_mark_range(ROOTS, 8, top)
+    top = rt_mark_range(ROOTS, 10, top)
     top = rt_mark_range(ERR, 1, top)
     top = rt_mark_range(INFO[0][INFO_GLOBALS], INFO[0][INFO_NGLOBALS], top)
     top = rt_mark_range(sp, raw.shr(STACK_TOP[0] - sp, 3), top)

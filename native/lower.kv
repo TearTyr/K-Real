@@ -53,6 +53,7 @@ model Shared:
     loaded          # bundled module -> offset of its state (1 running, 2 done)
     uses            # runtime function -> where the program first needs it
     changes         # "copy:class" -> may the copy change a list of the class?
+    testing         # its tests run, and `fs` may be a stand-in (native/rt/tests.kv)
 end
 
 model Lower:
@@ -1151,7 +1152,8 @@ SYS_RT = {
     "kit.part_file": ["rt_kit_part_file", "it", true, "t"],
     "kit.wait": ["rt_kit_wait", "a", true, "i"], "kit.may": ["rt_kit_may", "i", false, "b"],
     "kit.become": ["rt_kit_become", "ta", true, "i"], "kit.move": ["rt_kit_move", "tt", true, "i"],
-    "kit.private_folder": ["rt_kit_private_folder", "t", true, "b"]
+    "kit.private_folder": ["rt_kit_private_folder", "t", true, "b"],
+    "kit.testing": ["rt_kit_testing", "t", false, "n"], "kit.provide": ["rt_kit_provide", "i", false, "n"]
 }
 FS_RT = {
     "fs.read": ["rt_fs_read", "t", true, "t"], "fs.read_bytes": ["rt_fs_read_bytes", "t", true, "Li"],
@@ -1314,6 +1316,9 @@ end
 when module_call(l, v, full, args, line):
     spec = MATH_RT.get(full, SYS_RT.get(full, FS_RT.get(full)))
     if spec is not none:
+        if l.s.testing and spec[0].starts_with("rt_fs_"):
+            spec = ["rt_t_{spec[0].slice(3)}", spec[1], spec[2], spec[3]]
+        end
         name = full
         if full == "bit.chr": name = "chr" end
         return table_call(l, v, spec, name, -1, args, line)
@@ -2755,7 +2760,8 @@ when program(prog, opts = {}):
     m.arch = opts.get("arch", "x64")
     s = Shared(
         w: w, m: m, fn_names: {}, records: {}, record_list: [], objects: {}, lines: {}, globals: 0,
-        defaults: [], flags: [], snaps: [], loaded: [], uses: opts.get("uses", {}), changes: {}
+        defaults: [], flags: [], snaps: [], loaded: [], uses: opts.get("uses", {}), changes: {},
+        testing: opts.get("tests") is not none
     )
     lay_out_state(s)
     for each id in w.live:

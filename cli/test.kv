@@ -1,0 +1,25 @@
+# `kravo test`: a program that runs its own code and then its tests, `example` lines
+# included, and tells how many passed. What the tests do is in bridge/testing.kv.
+use sys
+use sys.fs
+use "./errors.kv"
+use "./run.kv"
+
+when command(args):
+    more = {"--json": false, "--mutate": false}
+    o = run.options(args, more)
+    if more["--mutate"]: errors.stop(errors.io("'--mutate' is not ready yet (step 5 in docs/PLAN.md)")) end
+    o.want.tests = "text"
+    fail = errors.stop
+    if more["--json"]:
+        o.want.tests = "json"
+        fail = when(message):
+            print errors.to_json(message, o.path)
+            sys.exit(1)
+        end
+    end
+    source = ""
+    try: source = fs.read(o.path)
+    catch e: fail(errors.io("Could not read '{o.path}': {errors.reason(e)}")) end
+    run.start(o, source, "test", fail)
+end

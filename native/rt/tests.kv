@@ -1,0 +1,280 @@
+# For a program that runs its tests (cli/test.kv): stand-ins for files and clocks, and
+# what an exit or an error does there. Other programs have none of this.
+#
+# With `provide {fs}` a test gets files of its own, in memory. They are a map: a path has
+# a text, or T_TRUE for a folder.
+use raw
+
+const ROOT_FILES = 5
+const ROOT_PATH = 8
+const IN_TEST = raw.state("in test", 8)
+
+# kit.testing: the program begins. With a path, an error that nobody catches is told as JSON.
+when rt_kit_testing(path):
+    AT_EXIT[0] = raw.faddr("rt_test_exit")
+    if path[1] > 0:
+        ROOTS[ROOT_PATH] = path
+        AT_ERROR[0] = raw.faddr("rt_test_error")
+    end
+end
+
+# kit.provide: a test begins, with stand-ins for files (1) and clocks (2). Below 0: it ended.
+when rt_kit_provide(what):
+    ROOTS[ROOT_FILES] = 0
+    STOPPED[0] = 0
+    IN_TEST[0] = 0
+    AT_EXIT[0] = 0
+    if what < 0: return end
+    if raw.band(what, 1): ROOTS[ROOT_FILES] = rt_map_new(4) end
+    STOPPED[0] = raw.shr(what, 1)
+    IN_TEST[0] = 1
+    AT_EXIT[0] = raw.faddr("rt_test_exit")
+end
+
+# sys.exit fails a test, past every `try` and `defer` in it; a line below 0 tells it from
+# an error. Before the tests it is an error: they would not run.
+when rt_test_exit(code, line):
+    n = rt_text_int(code)
+    if IN_TEST[0]:
+        rec = HANDLER[0]
+        while rec[0] != 0: rec = rec[0] end
+        HANDLER[0] = rec
+        rt_raise(n, 0 - line)
+    end
+    if AT_ERROR[0] != 0: rt_say_json(n, raw.text("Exit"), 0, line) end
+    rt_flush()
+    OUT_FD[0] = 2
+    rt_say(raw.text("Exit at line "))
+    rt_out_int(line)
+    rt_say(raw.text(":0 — "))
+    rt_say(n)
+    rt_out_byte(10)
+    rt_show_source(line)
+    rt_quit(1)
+end
+
+when rt_test_error(t, line):
+    rt_say_json(t, raw.text("RuntimeError"), 1, line)
+end
+
+when rt_say_json(t, kind, col, line):
+    AT_ERROR[0] = 0
+    t = rt_json_text(t, line)
+    path = rt_json_text(ROOTS[ROOT_PATH], line)
+    a = rt_text_int(col)
+    b = rt_text_int(line)
+    rt_say("\{\"col\":{a},\"error\":{t},\"kind\":\"{kind}\",\"line\":{b},\"ok\":false,\"path\":{path}\}\n")
+    rt_quit(1)
+end
+
+# --- files in memory ---
+
+# The path as the map has it: without "./" at the start and "/" at the end.
+when rt_mem_key(name, t, line):
+    if t[1] == 0: rt_raise("'{name}' path cannot be empty", line) end
+    p = t[4]
+    n = t[1]
+    from = 0
+    if n >= 2:
+        if raw.loadx8(p, 0) == 46 and raw.loadx8(p, 1) == 47: from = 2 end
+    end
+    while n > from and raw.loadx8(p, n, -1) == 47: n -= 1 end
+    if n - from == 1:
+        if raw.loadx8(p, from) == 46: from = n end
+    end
+    return rt_text_piece(t, from, n)
+end
+
+when rt_mem_fail(what, t, line):
+    rt_raise("Cannot {what} '{t}': not found", line)
+end
+
+# The text of a file, or 0.
+when rt_mem_file(key):
+    v = rt_map_get(ROOTS[ROOT_FILES], key)
+    if v == T_UNSET or v == T_TRUE: return 0 end
+    return v
+end
+
+# 1 when something is in the folder.
+when rt_mem_inside(key):
+    start = rt_text_add(key, raw.text("/"), 0)
+    m = ROOTS[ROOT_FILES]
+    i = 0
+    while i < m[2]:
+        k = rt_map_key(m, i)
+        if k != 0:
+            if rt_text_starts(k, start): return 1 end
+        end
+        i += 1
+    end
+    return 0
+end
+
+when rt_mem_is_dir(key):
+    if key[1] == 0: return 1 end
+    if rt_map_get(ROOTS[ROOT_FILES], key) == T_TRUE: return 1 end
+    return rt_mem_inside(key)
+end
+
+when rt_mem_read(name, t, line):
+    key = rt_mem_key(name, t, line)
+    v = rt_mem_file(key)
+    if v == 0: rt_mem_fail(raw.text("open"), t, line) end
+    return v
+end
+
+when rt_mem_text(name, t, line):
+    v = rt_mem_read(name, t, line)
+    if rt_is_utf8(v[4], v[4] + v[1]) == 0: rt_raise("File '{t}' is not valid UTF-8 text", line) end
+    return v
+end
+
+when rt_mem_put(name, t, data, line):
+    key = rt_mem_key(name, t, line)
+    m = ROOTS[ROOT_FILES]
+    if rt_mem_is_dir(key): rt_raise("Cannot write '{t}': it is a folder", line) end
+    all = data[1]
+    i = 0
+    while i < m[2]:
+        k = rt_map_key(m, i)
+        if k != 0:
+            v = rt_map_value(m, i)
+            if v != T_TRUE and rt_text_eq(k, key) == 0: all += v[1] end
+        end
+        i += 1
+    end
+    if all > FILE_MAX: rt_raise(raw.text("In-memory filesystem exceeds 16 MiB"), line) end
+    rt_map_set(m, key, data)
+end
+
+# Each of these is the library function of the same name, or its stand-in.
+
+when rt_t_fs_read(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_read(t, line) end
+    return rt_mem_text(raw.text("fs.read"), t, line)
+end
+
+when rt_t_fs_read_lines(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_read_lines(t, line) end
+    v = rt_mem_text(raw.text("fs.read_lines"), t, line)
+    return rt_text_lines(v)
+end
+
+when rt_t_fs_read_bytes(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_read_bytes(t, line) end
+    v = rt_mem_read(raw.text("fs.read_bytes"), t, line)
+    return rt_text_bytes(v)
+end
+
+when rt_t_fs_write(t, data, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_write(t, data, line)
+    else:
+        rt_mem_put(raw.text("fs.write"), t, data, line)
+    end
+end
+
+when rt_t_fs_write_bytes(t, list, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_write_bytes(t, list, line)
+        return
+    end
+    rt_mem_key(raw.text("fs.write_bytes"), t, line)
+    n = rt_sb_numbers(list, line)
+    data = rt_bytes_text(ROOTS[ROOT_SB] + 16, n)
+    rt_mem_put(raw.text("fs.write_bytes"), t, data, line)
+end
+
+when rt_t_fs_append(t, data, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_append(t, data, line)
+        return
+    end
+    key = rt_mem_key(raw.text("fs.append"), t, line)
+    old = rt_mem_file(key)
+    if old != 0: data = rt_text_add(old, data, line) end
+    rt_mem_put(raw.text("fs.append"), t, data, line)
+end
+
+when rt_t_fs_exists(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_exists(t, line) end
+    key = rt_mem_key(raw.text("fs.exists"), t, line)
+    if rt_mem_file(key) != 0: return 1 end
+    return rt_mem_is_dir(key)
+end
+
+when rt_t_fs_is_dir(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_is_dir(t, line) end
+    key = rt_mem_key(raw.text("fs.is_dir"), t, line)
+    return rt_mem_is_dir(key)
+end
+
+when rt_t_fs_size(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_size(t, line) end
+    key = rt_mem_key(raw.text("fs.size"), t, line)
+    v = rt_mem_file(key)
+    if v == 0: rt_mem_fail(raw.text("stat"), t, line) end
+    return v[1]
+end
+
+when rt_t_fs_make_runnable(t, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_make_runnable(t, line)
+    else:
+        rt_mem_read(raw.text("fs.make_runnable"), t, line)
+    end
+end
+
+when rt_t_fs_full_path(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_full_path(t, line) end
+    key = rt_mem_key(raw.text("fs.full_path"), t, line)
+    if rt_mem_file(key) == 0 and rt_mem_is_dir(key) == 0: rt_mem_fail(raw.text("find"), t, line) end
+    return rt_text_add(raw.text("/"), key, line)
+end
+
+when rt_t_fs_mkdir(t, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_mkdir(t, line)
+        return
+    end
+    key = rt_mem_key(raw.text("fs.mkdir"), t, line)
+    if rt_mem_file(key) != 0: rt_raise("Cannot create directory '{t}': a file has this name", line) end
+    if key[1] > 0: rt_map_set(ROOTS[ROOT_FILES], key, T_TRUE) end
+end
+
+when rt_t_fs_remove(t, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_remove(t, line)
+        return
+    end
+    key = rt_mem_key(raw.text("fs.remove"), t, line)
+    if rt_mem_file(key) == 0 and rt_mem_inside(key): rt_raise("Cannot remove directory '{t}': not empty", line) end
+    if rt_map_remove(ROOTS[ROOT_FILES], key) == T_UNSET: rt_mem_fail(raw.text("remove"), t, line) end
+end
+
+when rt_t_fs_list_dir(t, line):
+    if ROOTS[ROOT_FILES] == 0: return rt_fs_list_dir(t, line) end
+    key = rt_mem_key(raw.text("fs.list_dir"), t, line)
+    if rt_mem_is_dir(key) == 0: rt_mem_fail(raw.text("list directory"), t, line) end
+    start = key
+    if key[1] > 0: start = rt_text_add(key, raw.text("/"), line) end
+    names = rt_map_new(8)
+    m = ROOTS[ROOT_FILES]
+    i = 0
+    while i < m[2]:
+        k = rt_map_key(m, i)
+        if k != 0:
+            if rt_text_starts(k, start) and k[1] > start[1]:
+                n = start[1]
+                while n < k[1] and raw.loadx8(k[4], n) != 47: n += 1 end
+                name = rt_text_piece(k, start[1], n)
+                rt_map_set(names, name, T_TRUE)
+            end
+        end
+        i += 1
+    end
+    r = rt_map_keys(names)
+    rt_list_sort(r, line)
+    return r
+end

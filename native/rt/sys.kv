@@ -372,10 +372,14 @@ end
 when rt_fs_read_lines(t, line):
     n = rt_read_path(raw.text("fs.read_lines"), t, line)
     rt_check_utf8(t, n, line)
-    all = rt_sb_end()
+    t = rt_sb_end()
+    return rt_text_lines(t)
+end
+
+when rt_text_lines(all):
     r = rt_list_new(PTR, 8)
     p = all[4]
-    stop = p + n
+    stop = p + all[1]
     while p < stop:
         q = rt_find(p, stop, raw.text("\n") + 48, 1)
         next = q + 1
@@ -427,6 +431,13 @@ end
 
 when rt_fs_write_bytes(t, list, line):
     if t[1] == 0: rt_path(raw.text("fs.write_bytes"), t, line) end
+    n = rt_sb_numbers(list, line)
+    e = rt_path(raw.text("fs.write_bytes"), t, line)
+    rt_write_path(e, t, ROOTS[ROOT_SB] + 16, n, line)
+end
+
+# Puts the bytes of the list into the builder; how many.
+when rt_sb_numbers(list, line):
     good = rt_kind(list) == K_LIST
     if good:
         n = list[1]
@@ -447,8 +458,7 @@ when rt_fs_write_bytes(t, list, line):
         good = i == n
     end
     if good == 0: rt_raise(raw.text("fs.write_bytes needs a list of ints from 0 to 255"), line) end
-    e = rt_path(raw.text("fs.write_bytes"), t, line)
-    rt_write_path(e, t, ROOTS[ROOT_SB] + 16, n, line)
+    return n
 end
 
 when rt_fs_append(t, data, line):

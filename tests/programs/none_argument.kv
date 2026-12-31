@@ -1,0 +1,32 @@
+# An argument that is `none` is given: it does not take the default value, and it stays none.
+when given(name, f = none):
+    if f is not none: return "{name}: {f(1)}" end
+    return "{name}: none"
+end
+
+when number(n = 5):
+    if n is none: return "none" end
+    return n + 1
+end
+
+when either(a, n = 5):
+    b = n
+    if a and n is not none: b = n * 2 end
+    return b
+end
+
+when words(t = "x"):
+    if t: return "{t}!" end
+    return "no text, {t}"
+end
+
+f = none
+print given("before", f)
+print given("nothing")
+if len("abc") == 3: f = when(x): return x + 1 end end
+print given("after", f)
+print [number(), number(none), number(7)]
+print [either(true), either(true, none), either(true, 3), either(false, none)]
+print words()
+print words(none)
+print words("y")

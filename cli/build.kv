@@ -19,6 +19,7 @@ model Want:
     target              # "x64", "arm64" or "gec"
     flags = 0           # permissions, added up
     memory = 0          # what the program may use, in bytes; 0 is the usual limit
+    tests = none        # "text" or "json": it runs its tests and reports like this
 end
 
 # The machine that this compiler runs on.
@@ -188,7 +189,7 @@ when make(source, input, want):
             full_path: when(p): return fs.full_path(p) end,
             build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
         }
-        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, read: read, tools: tools})
+        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, tests: want.tests, read: read, tools: tools})
         catch e:
             why = compile.plain(e)
             if not why.starts_with(compile.REFUSED): raise why end
@@ -224,7 +225,7 @@ end
 # program, so that a program that changes does not leave its old results behind.
 
 when key_of(source, input, want):
-    return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory}\n{input}\n{source}".bytes())
+    return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory} {want.tests}\n{input}\n{source}".bytes())
 end
 
 # The kept result, or none when something it was made from has changed.

@@ -17,6 +17,11 @@ const NUMBUF = raw.state("number", 32)
 const FRAMES_MAX = 10000
 const AT_END = raw.state("at end", 8)       # what to do before the program ends, or 0
 
+# These are 0 except in a program that runs its tests (native/rt/tests.kv).
+const AT_EXIT = raw.state("at exit", 8)     # what sys.exit does instead
+const AT_ERROR = raw.state("at error", 8)   # what an error does that nobody catches
+const STOPPED = raw.state("stopped", 8)     # 1: the clocks stand still
+
 when rt_start(args, info, script):
     INFO[0] = info
     ARGS[0] = args
@@ -47,6 +52,7 @@ end
 
 when rt_exit(code, line):
     if raw.ult(255, code): rt_raise(raw.text("sys.exit code must be between 0 and 255"), line) end
+    if AT_EXIT[0] != 0: raw.calli(AT_EXIT[0], code, line) end
     rt_quit(code)
 end
 
@@ -97,6 +103,7 @@ end
 
 # Nanoseconds: clock 0 since 1970, clock 1 since some start.
 when rt_clock(which):
+    if STOPPED[0] != 0: return raw.select(which == 0, 1700000000000000000, T_START[0]) end
     if raw.arch() == 0:
         raw.syscall(228, which, NUMBUF)
     else:
