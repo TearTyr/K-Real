@@ -17,7 +17,7 @@ use "./quick.kv"
 use "./vm.kv"
 use "./watch.kv"
 
-# So many programs are kept; one more, and all of them are made again when needed.
+# So many programs are kept; with one more, those that were used longest ago go.
 const MOST = 500
 
 # Up to so many bytes of source the best build takes less than about 40 ms, so there is no
@@ -93,24 +93,26 @@ when start(o, source, kind, fail, fast = false):
     name = sha256.hex("{kind} {o.want.flags} {o.want.memory} {o.want.tests}\n{o.path}\n{fs.full_path(o.path)}".bytes())
     key = build.key_of(source, o.path, o.want)
     if fast or not build.is_kept(folder, name, key):
-        if fast or kind == "run" and not program.is_small(o.path, source, SMALL):
+        if fast or not program.is_small(o.path, source, SMALL):
             file = "{folder}/{name}.quick"
-            make_room(folder)
+            quick.make_room(folder, 0, MOST)
             r = quick.bring(file, folder, name, o.path, o.want, true)
             if r.error is none:
+                program.note_use("{folder}/{name}.plan")
                 if not r.changed and not fast: improve(o, source, folder, name, key, r.stamp) end
                 become(file, o.words)
             end
         end
         make_best(o, source, folder, name, key, fail)
     end
+    program.note_use("{folder}/{name}.deps")
     become("{folder}/{name}.out", o.words)
 end
 
 when make_best(o, source, folder, name, key, fail):
     made = build.make(source, o.path, o.want)
     if made.error is not none: fail(made.error) end
-    make_room(folder)
+    quick.make_room(folder, 0, MOST)
     if not build.keep(folder, name, key, made): errors.stop(errors.io("Could not write to '{folder}'")) end
 end
 
@@ -131,13 +133,5 @@ when improve(o, source, folder, name, key, stamp):
         # Nobody hears about an error.
         make_best(o, source, folder, name, key, when(message): sys.exit(1) end)
         sys.exit(0)
-    end
-end
-
-when make_room(folder):
-    names = fs.list_dir(folder)
-    if len(names) < 5 * MOST: return end
-    for each name in names:
-        try: fs.remove("{folder}/{name}") catch e: end
     end
 end

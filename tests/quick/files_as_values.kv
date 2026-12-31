@@ -1,0 +1,70 @@
+# An imported file as a value: a map of its names. The usual build refuses this.
+use "./lib/part.kv"
+use "./lib/lib.kv"
+print part.helper.val()
+print part.math.floor(2.5)
+print part
+print part.keys()
+h = part.helper
+print h.val()
+x = lib
+print x.add(1, 2)
+print x.A
+when pick(a, b):
+    m = lib
+    if a: m = part end
+    if b: print m.keys() end
+    for each i in range(2): print m.has("A") end
+    return m
+end
+print pick(true, true) == part
+print pick(false, true) == lib
+all = [lib, part, lib]
+for each one in all: print len(one) end
+print all[0] == all[2]
+print (false or lib).A
+print (1 and part).x
+f = when(q): return q.add end
+print f(lib)(3, 4)
+print lib is a map
+print lib is none
+y = {}.get("a") otherwise lib
+print y.names
+print "{lib.A} {part}"
+for each k in part: print k end
+match lib is none:
+    true -> print "part"
+    default -> print "lib"
+end
+print lib.keys().len() + part.values().len()
+use "./lib/part.kv" as again
+print again == part
+again = 5
+print again
+if lib: print "yes" end
+print not lib
+print lib.get("names", 1)
+print lib["add"](5, 6)
+try: print lib.nope catch e: print e end
+try: lib.nope(1) catch e: print e end
+try: x.nope(1) catch e: print e end
+try: print x.nope catch e: print e end
+try: lib.add(1) catch e: print e end
+try: x.add(1) catch e: print e end
+try: lib(1) catch e: print e end
+try: x(1) catch e: print e end
+try: x[1] catch e: print e end
+try: x + 1 catch e: print e end
+use "./lib/lib.kv" as third
+print third.keys()
+print third.has("add")
+print third.has("nope")
+print len(third)
+print third.len()
+print third.get("A")
+print third.values().len()
+print third
+print "A" in third
+print third["A"]
+print type_of(third)
+for each k in third: print k end

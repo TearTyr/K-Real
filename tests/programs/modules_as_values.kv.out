@@ -1,0 +1,102 @@
+<module math> module
+2
+[line:14] math has no function 'stringify'
+[line:15] math has no function 'join'
+[line:16] math has no function 'shl'
+[line:17] math has no function 'shl'
+[line:18] 'math.floor' expected 1 argument(s), got 0
+3.141592653589793
+2.718281828459045
+[line:21] math has no member 'TAU'
+3
+[line:23] math has no function 'exists'
+[line:24] Value of type module is not callable
+[line:25] Cannot index module with int
+[line:26] Cannot apply '+' to module and int
+[line:27] len() unsupported for module
+false
+<module json> module
+[line:13] json has no function 'floor'
+[1,2]
+[line:15] json has no function 'join'
+[line:16] json has no function 'shl'
+[line:17] json has no function 'shl'
+[line:18] json has no function 'floor'
+[line:19] Cannot read field 'PI' on module
+[line:20] Cannot read field 'E' on module
+[line:21] Cannot read field 'TAU' on module
+[line:22] json has no function 'clamp'
+[line:23] json has no function 'exists'
+[line:24] Value of type module is not callable
+[line:25] Cannot index module with int
+[line:26] Cannot apply '+' to module and int
+[line:27] len() unsupported for module
+false
+<module path> module
+[line:13] path has no function 'floor'
+[line:14] path has no function 'stringify'
+a/b
+[line:16] path has no function 'shl'
+[line:17] path has no function 'shl'
+[line:18] path has no function 'floor'
+[line:19] Cannot read field 'PI' on module
+[line:20] Cannot read field 'E' on module
+[line:21] Cannot read field 'TAU' on module
+[line:22] path has no function 'clamp'
+[line:23] path has no function 'exists'
+[line:24] Value of type module is not callable
+[line:25] Cannot index module with int
+[line:26] Cannot apply '+' to module and int
+[line:27] len() unsupported for module
+false
+<module bit> module
+[line:13] bit has no function 'floor'
+[line:14] bit has no function 'stringify'
+[line:15] bit has no function 'join'
+16
+[line:17] 'shl' expected 2 argument(s), got 1
+[line:18] bit has no function 'floor'
+[line:19] Cannot read field 'PI' on module
+[line:20] Cannot read field 'E' on module
+[line:21] Cannot read field 'TAU' on module
+[line:22] bit has no function 'clamp'
+[line:23] bit has no function 'exists'
+[line:24] Value of type module is not callable
+[line:25] Cannot index module with int
+[line:26] Cannot apply '+' to module and int
+[line:27] len() unsupported for module
+false
+<module fs> module
+[line:13] fs has no function 'floor'
+[line:14] fs has no function 'stringify'
+[line:15] fs has no function 'join'
+[line:16] fs has no function 'shl'
+[line:17] fs has no function 'shl'
+[line:18] fs has no function 'floor'
+[line:19] Cannot read field 'PI' on module
+[line:20] Cannot read field 'E' on module
+[line:21] Cannot read field 'TAU' on module
+[line:22] fs has no function 'clamp'
+[line:23] File access disabled — pass --allow-fs to enable sys.fs
+[line:24] Value of type module is not callable
+[line:25] Cannot index module with int
+[line:26] Cannot apply '+' to module and int
+[line:27] len() unsupported for module
+false
+3
+false
+true
+4
+3
+[line:41] Cannot set field 'x' on module
+[line:42] math has no member 'x'
+<module math>
+module
+4.0
+3.141592653589793
+true
+[<module math>, 1]
+<module math>!
+2
+yes
+{a: <module math>}

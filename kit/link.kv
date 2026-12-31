@@ -3,6 +3,9 @@
 # own. The index is all that ties them together, so a file that changed is one object to
 # put in place, and nothing else moves.
 #
+# In memory an object's state lies FAR bytes after its code. So the area is loaded in banks
+# of that size: the first FAR bytes of it, their state, the next FAR bytes, their state.
+#
 #   base(arch)          the base image: the runtime and kit/library.kv
 #   write(path, ...)    a whole program
 #   change(path, ...)   only what is new in it
@@ -14,6 +17,7 @@ use "./quick.kv"
 
 const PAGE = 4096
 const PART = 65536          # as native/elf.kv: segments start this far apart
+const BANKS = 32            # Linux takes program headers of one page together
 
 # Words of the index, as native/rt/kit.kv has them.
 const KI_FIRST = 16
@@ -49,30 +53,74 @@ when to_words(bytes):
 end
 
 # The headers and the area's place come into it here; the size of the area later.
-when base(arch):
+when base(arch, tests = none):
     lib = library.make()
-    image = compile.base_image(lib.source, lib.names, arch)
+    image = compile.base_image(lib.source, lib.names, arch, tests)
     words = to_words(image.bytes)
     headers = up(len(image.bytes), 16)
-    area = up(headers + 5 * 56, PART)
+    area = up(headers + 56 * (3 + 2 * BANKS), PART)
     address = up(image.total, PART)
     # The data starts at the second segment's place in the file.
     offset = words[8 + 7 + 1]
     i = bit.shr(offset, 3)
     while words[i] != MAGIC: i += 1 end
     words[i] = address - (words[8 + 7 + 2] + 8 * i - offset)
-    # The two segments of the base, then one for the area and one for the state.
+    # The two segments of the base; those of the area follow them.
     table = words.slice(8, 8 + 14)
     words[4] = headers
-    words[7] = bit.bor(bit.band(words[7], bit.bnot(65535)), 5)
     while len(words) < bit.shr(headers, 3): words.add(0) end
     for each w in table: words.add(w) end
-    for each w in [1 + bit.shl(5, 32), area, address, address, 0, 0, PART]: words.add(w) end
-    state = address + quick.FAR
-    for each w in [1 + bit.shl(6, 32), area, state, state, 0, 0, PART]: words.add(w) end
-    for each w in [1685382481 + bit.shl(6, 32), 0, 0, 0, 0, 0, 16]: words.add(w) end
     while len(words) < bit.shr(area, 3): words.add(0) end
     return Base(words, area, address, headers)
+end
+
+# How far a place of the area is from its start in memory.
+when in_memory(place): return place + bit.band(place, -quick.FAR) end
+
+# The first place from `at` on where so many bytes lie in one bank.
+when place_for(at, room):
+    if bit.band(at, quick.FAR - 1) + room > quick.FAR: at = up(at, quick.FAR) end
+    if room > quick.FAR or at + room > BANKS * quick.FAR: quick.stop("a program of this size") end
+    return at
+end
+
+test "an area of more than one bank":
+    far = quick.FAR
+    assert in_memory(4096) == 4096
+    assert in_memory(far - 4096) == far - 4096
+    assert in_memory(far + 4096) == 2 * far + 4096
+    assert place_for(4096, 8192) == 4096
+    assert place_for(far - 8192, 8192) == far - 8192
+    assert place_for(far - 4096, 8192) == far
+    b = Base([0, 0, 0, 0, 0, 0, 0, bit.shl(64, 32) + 3], 65536, 131072, 0)
+    s = segments(b, far + 4096)
+    assert s[1] == bit.shl(64, 32) + 7
+    # its code, then its state, of which the file has nothing
+    assert s[0].slice(14, 21) == [1 + bit.shl(5, 32), 65536 + far, 131072 + 2 * far, 131072 + 2 * far, 4096, 4096, 65536]
+    assert s[0].slice(21, 28) == [1 + bit.shl(6, 32), 65536 + far, 131072 + 3 * far, 131072 + 3 * far, 0, 4096, 65536]
+    said = ""
+    try: place_for(BANKS * far, 4096) catch e: said = e end
+    assert said.contains("a program of this size")
+end
+
+# The program headers after the first two, for an area of so many bytes, and the word of the
+# ELF header with their number.
+when segments(b, bytes):
+    out = []
+    many = 0
+    at = 0
+    while at < bytes:
+        many += 2
+        n = bytes - at
+        if n > quick.FAR: n = quick.FAR end
+        p = b.address + in_memory(at)
+        for each w in [1 + bit.shl(5, 32), b.area + at, p, p, n, n, PART]: out.add(w) end
+        p += quick.FAR
+        for each w in [1 + bit.shl(6, 32), b.area + at, p, p, 0, n, PART]: out.add(w) end
+        at += quick.FAR
+    end
+    for each w in [1685382481 + bit.shl(6, 32), 0, 0, 0, 0, 0, 16]: out.add(w) end
+    return [out, bit.bor(bit.band(b.words[7], bit.bnot(65535)), many + 3)]
 end
 
 # Code from the runtime to a function of an object: (window, function object, table, code).
@@ -142,7 +190,7 @@ when index(files, bytes, opts):
     i = 0
     for each f in files:
         e = KI_FIRST + KI_ENTRY * i
-        words[e] = f.place
+        words[e] = in_memory(f.place)
         words[e + 1] = functions
         words[e + 2] = models
         words[e + 3] = i
@@ -154,10 +202,10 @@ when index(files, bytes, opts):
     words[1] = n
     words[2] = opts.flags
     words[3] = opts.memory
-    words[5] = bytes
+    words[5] = in_memory(bytes)
     words[6] = quick.FAR
     words[7] = models
-    words[8] = files[0].place + files[0].source_at
+    words[8] = in_memory(files[0].place) + files[0].source_at
     words[9] = files[0].source_bytes
     words[KI_STAMP] = opts.stamp
     return words
@@ -170,21 +218,29 @@ when index_room(files):
     return up(n + bit.shr(n, 2), PAGE)
 end
 
+# The words before the area of so many bytes.
+when head_of(b, bytes):
+    head = b.words.slice(0)
+    parts = segments(b, bytes)
+    i = bit.shr(b.headers, 3) + 14
+    for each w in parts[0]:
+        head[i] = w
+        i += 1
+    end
+    head[7] = parts[1]
+    return head
+end
+
 # The whole file anew. `load(f, to, at)` puts a file's object into the
 # file `to` from byte `at` on.
 when write(path, b, files, opts, load):
     at = index_room(files)
     for each f in files:
-        f.place = at
         f.room = room_for(f)
-        at += f.room
+        f.place = place_for(at, f.room)
+        at = f.place + f.room
     end
-    head = b.words.slice(0)
-    i = bit.shr(b.headers, 3) + 14
-    head[i + 4] = at
-    head[i + 5] = at
-    head[i + 7 + 5] = at
-    kit.put(path, 0, head)
+    kit.put(path, 0, head_of(b, at))
     # The last page is whole.
     kit.put(path, b.area + at - 8, [0])
     for each f in files: load(f, path, b.area + f.place) end
@@ -201,14 +257,14 @@ when change(path, b, files, new, old, opts, load):
     if index_room(files) > old.room + bit.shr(old.room, 2): return 0 end
     have = kit.words(path, b.area, KI_FIRST)
     if len(have) != KI_FIRST: return 0 end
-    if have[0] != 1 or have[KI_STAMP] != old.stamp or have[5] != old.bytes: return 0 end
+    if have[0] != 1 or have[KI_STAMP] != old.stamp or have[5] != in_memory(old.bytes): return 0 end
     at = old.bytes
     used = 0
     for each f in files:
         if f.place == 0 or room_for(f) > f.room:
-            f.place = at
             f.room = room_for(f)
-            at += f.room
+            f.place = place_for(at, f.room)
+            at = f.place + f.room
         end
         used += f.room
     end
@@ -218,9 +274,9 @@ when change(path, b, files, new, old, opts, load):
     kit.put(path, b.area, [0])
     if at > old.bytes: kit.put(path, b.area + at - 8, [0]) end
     for each f in new: load(f, path, b.area + f.place) end
-    i = b.headers + 8 * 14
-    kit.put(path, i + 32, [at, at])
-    kit.put(path, i + 56 + 40, [at])
+    parts = segments(b, at)
+    kit.put(path, b.headers + 8 * 14, parts[0])
+    kit.put(path, 8 * 7, [parts[1]])
     kit.put(path, b.area + 8, words.slice(1))
     kit.put(path, b.area, [1])
     return at

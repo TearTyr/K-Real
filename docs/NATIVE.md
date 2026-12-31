@@ -86,6 +86,9 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   some space to grow. An object finds its state (constants, globals, function objects) at a fixed
   distance after its code, and has no address in it that must be patched. Only the index
   (`native/rt/kit.kv` describes its words) says where objects are and which imports which.
+- **Banks:** in memory an object's state lies 1 GB after its code. So the area is loaded in banks:
+  the first GB of it, room for its state, the next GB, and so on, up to 32. Each has two program headers,
+  and no object crosses from one to the next. The index holds addresses as they are in memory.
 - **Kept objects** lie in `~/.cache/kravo/objects`, named after the SHA-256 of the compiler, the machine
   and the text. The last word is a sum over all others; a damaged one is made again. A **plan** for
   each program tells its files, when each was changed last, and where its object is.
@@ -94,24 +97,41 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   rooms, or at the end if they no longer fit. The first word of the index is 0 while that goes on,
   and a stamp makes sure that plan and program belong together. The file is written anew when more
   than half of it is waste, or when it is running just now.
+- **What is kept has a limit** (`make_room` in `cli/quick.kv`). The time of a kept file says when it was used last,
+  give or take a day: using it writes its first bytes once more. Above the limit those that were used
+  longest ago go, until a quarter is free. One build in 64 looks at it, and every build when
+  `KRAVO_CACHE_MB` is set. If an object goes that a program still needs, it is compiled again.
+- **It can prove itself:** `--check` builds the program again in an empty folder and compares every word that counts:
+  the base image, the program headers, the index, and each file's object, kept and in the program.
+  `tests/keep.kv` does that after each of its changes, and changes a number in a program to see that it is found.
 - A file that changed less than 50 ms before it was read is looked at again the next time: it may
   have changed twice at the same time by the system's clock. Linux 6.11 and 6.12 let a program be
   changed while it runs, so there it is always written anew.
 - **Workers** are copies of the compiler (`kit.copy`). They take files from a queue, the largest first,
   and write the objects; one for each 100 KB of source, at most one for each core, and at most one
-  for each 300 MB of free memory.
+  for each 300 MB of free memory. Each reads its files itself. The process that directs them reads a
+  text only to see what it seems to import, and keeps some 2 KB for each file.
 - `kravo run` changes a copy and moves it into its place, since somebody may start the program at the same
   time. `--watch` waits for the system to tell of a change (inotify), and looks at the times four times a
   second where it cannot.
+- For `kravo test`, a file with tests has an object of its own in which it tells `bridge/testing.kv` its tests, and the main
+  file ends with the call that runs them. The base image is another one too: in it `sys.fs` has the stand-ins.
 
-**What it leaves to the usual build:** `use py`, `use dom`, files of other languages, an imported file
-or module as a value, setting a name of an imported file, `use` in a function, a model with
-defaults that are computed inside a function or loop, functions of more than 1 MB on ARM64,
-and the compiler itself. `kravo build --quick` then says why. An error in a program also goes
-there, so its text is always the same.
+**What it leaves to the usual build:** `use dom`, files of languages that are compiled (C, C++, Rust, Go,
+Zig, C#, Java), `lib.name = value` and `lib.remove(...)`, functions of more than 1 MB on ARM64, files that
+import each other, a file name with a tab in it, tests of a program with a `defer` outside its functions, and the
+compiler itself. `kravo build --quick` then says why. An error in a program also goes there, so its text is
+always the same.
 
-The other way round there is one case: the usual build refuses to call a name of an imported file that
-is set more than once, and the quick build does it, as the small VM does.
+**What it can do and the usual build refuses**, as the small VM does it:
+
+- an imported file as a value: `x = lib`, `lib["name"]`, `lib.keys()`, `print lib`. It is a map of its names,
+  made when somebody looks at it, and there is one for each file. Nobody can change it: that is an error
+  with its line, since `lib.name` does not look there
+- `use "./x.kv"` inside a function, also in an `if`, a loop or a `try`, or with a name that gets another
+  value later. The file still runs once, when the program starts
+- a call of a name of an imported file that is set more than once
+- a model with defaults that are computed inside a function or loop. Each run makes a model with its own
 
 Measured on x86-64 with four cores, a program of 1,000 files with 191,000 lines (`./keep-tests ./kravo --speed`):
 
@@ -122,6 +142,19 @@ Measured on x86-64 with four cores, a program of 1,000 files with 191,000 lines 
 | one file changed | 13 |
 | nothing changed | 5 |
 | `kravo run --watch`, from saving to the first line it prints | 32 |
+
+And large ones, of files of 13 KB (`./keep-tests ./kravo --large 1000`). The cores had other work too:
+
+| Source | Lines | Workers | From nothing | One file changed | Nothing changed | Most memory: main process, worker | Program |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 MB, 7,439 files | 3,384,743 | 2 | 9.5 s | 0.1 s | 0.05 s | 31 MB, 19 MB | 458 MB |
+| 1,011 MB, 74,389 files | 33,846,993 | 2 | 129 s | 0.9 s | 0.2 s | 190 MB, 134 MB | 4,577 MB |
+| the same | | 4 | 62 s | 0.8 s | 0.2 s | 164 MB, 127 MB | |
+
+- Such a program is 4.5 times as large as its source, and the kept objects take the same room again.
+- A single file needs about 100 MB of memory for each MB of its text, so files of up to 9 MB stay
+  under 1 GB. The language itself allows 65,535 constants and as many global names in a file.
+- What does not fit is refused: a program with more than 32 GB of objects gets the usual build.
 
 ### Small files
 

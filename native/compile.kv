@@ -136,6 +136,17 @@ end
 # The stand-ins of `provide`, as native/rt/tests.kv has them.
 STAND_INS = {"fs": 1, "clock": 2}
 
+# Which stand-ins a test gets, added up.
+when stand_ins(provide):
+    wanted = 0
+    if provide is not none:
+        for each name in STAND_INS.keys():
+            if name in provide: wanted += STAND_INS[name] end
+        end
+    end
+    return wanted
+end
+
 # The program around a script whose tests run. In place of each function t0, t1, ... the
 # test itself is called.
 when around(tests, path, as_json):
@@ -143,14 +154,8 @@ when around(tests, path, as_json):
     lines = ["use \"kravo:testing\" as testing_", "testing_.begin({bridge.quoted(path)})", "use \"kravo:script\" as script_"]
     i = 0
     for each t in tests:
-        wanted = 0
-        given = t.provide
-        if given is none: given = [] end
-        for each name in STAND_INS.keys():
-            if name in given: wanted += STAND_INS[name] end
-        end
         lines.add("when t{i}(): return none end")
-        lines.add("testing_.one({bridge.quoted(t.name)}, {wanted}, t{i})")
+        lines.add("testing_.one({bridge.quoted(t.name)}, {stand_ins(t.provide)}, t{i})")
         i += 1
     end
     lines.add("testing_.finish({as_json})")
@@ -166,7 +171,7 @@ when module_of(source, path, opts):
     read_program = program_reader(read, opts)
     small = opts.get("small", false)
     outer = none
-    if opts.get("tests") is not none:
+    if opts.get("tests") is not none and opts.get("table") is none:
         outer = when(tests): return around(tests, path, opts.tests == "json") end
     end
     r = bundler.compile_bundle(source, path, when(p):
@@ -176,7 +181,7 @@ when module_of(source, path, opts):
         end, outer, {py: "kravo:py"})
     if r.error is not none: raise "{REFUSED}{r.error}" end
     if opts.get("table") is not none:
-        # The part of a quick build that is always the same (kit/base.kv).
+        # The part of a quick build that is always the same (kit/link.kv).
         i = 0
         for each f in r.program.funcs:
             r.program.quiet["{i}"] = true
@@ -228,9 +233,10 @@ when executable(source, path, opts):
     return smaller(m, opts.arch)
 end
 
-# The base image of the quick build, for kit/base.kv: `names` go into its table.
-when base_image(source, names, arch):
-    m = module_of(source, "library.kv", {arch: arch, table: names})
+# The base image of the quick build, for kit/link.kv: `names` go into its table. `tests` as in
+# `module_of`, or none: programs that run their tests have stand-ins for files.
+when base_image(source, names, arch, tests):
+    m = module_of(source, "library.kv", {arch: arch, table: names, tests: tests})
     rawlower.finish(m)
     return elf.image(m, arch, false)
 end

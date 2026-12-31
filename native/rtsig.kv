@@ -292,10 +292,12 @@ SIGS = {
     rt_k_template: ["ii", "i"],     # (window, parts) text
     rt_k_cell: ["i", "i"],
     rt_k_closure: ["ii", "i"],      # (function object, cells)
-    rt_k_define: ["iii", "i"],      # (window, state, place of the model's record)
+    rt_k_define: ["iiii", "i"],     # (window, state, place of the model's record, 1: defaults of its own)
     rt_k_range: ["iiii", "-"],      # (window, arguments, where the two numbers go, line)
     rt_k_repeat: ["ii", "i"],       # (any, line) int
     rt_k_no_ref: ["iii", "-"],      # (name, 1 for a call, line)
+    rt_k_file: ["ii", "i"],         # (state, which import) map
+    rt_k_index_set: ["iiii", "-"],  # as rt_index_set
     rt_k_const: ["iiii", "-"],      # (state, global, 1 for a second definition, line)
     rt_k_unset: ["iii", "-"],       # (state, global, line)
     rt_k_append: ["ii", "-"]        # (list, any)

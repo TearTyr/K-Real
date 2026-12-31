@@ -34,6 +34,7 @@ end
 # sys.exit fails a test, past every `try` and `defer` in it; a line below 0 tells it from
 # an error. Before the tests it is an error: they would not run.
 when rt_test_exit(code, line):
+    if line == HIDDEN_LINE: line = rt_line(raw.retslot()) end
     n = rt_text_int(code)
     if IN_TEST[0]:
         rec = HANDLER[0]

@@ -1,6 +1,7 @@
 # `kravo test`: a program that runs its own code and then its tests, `example` lines
 # included, and tells how many passed. What the tests do is in bridge/testing.kv;
-# with --mutate and --fuel they run in the VM.
+# with --mutate and --fuel they run in the VM. A larger program gets the quick build, as in
+# cli/run.kv.
 use sys
 use sys.fs
 use "./errors.kv"
@@ -8,7 +9,7 @@ use "./run.kv"
 use "./vm.kv"
 
 when command(args):
-    more = {"--json": false, "--mutate": false}
+    more = {"--json": false, "--mutate": false, "--quick": false}
     o = run.options(args, more)
     o.want.tests = "text"
     fail = errors.stop
@@ -26,5 +27,5 @@ when command(args):
         vm.run_tests(o, source, more["--mutate"], more["--json"], fail)
         return
     end
-    run.start(o, source, "test", fail)
+    run.start(o, source, "test", fail, more["--quick"])
 end

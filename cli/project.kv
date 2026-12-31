@@ -18,6 +18,14 @@ when run_folder(): return "{workers.cache_folder()}/run" end
 # And where the quick build keeps what it made of each file.
 when objects_folder(): return "{workers.cache_folder()}/objects" end
 
+when remove_folder(folder):
+    for each name in fs.list_dir(folder):
+        path_ = "{folder}/{name}"
+        if fs.is_dir(path_): remove_folder(path_) else: fs.remove(path_) end
+    end
+    fs.remove(folder)
+end
+
 const NEW_MAIN = "to greet(name):
     return \"Hello, \{name\}!\"
 end
@@ -289,10 +297,7 @@ when clean(args):
     end
     if not dry_run:
         for each folder in [run_folder(), objects_folder()]:
-            if fs.is_dir(folder):
-                for each name in fs.list_dir(folder): fs.remove("{folder}/{name}") end
-                fs.remove(folder)
-            end
+            if fs.is_dir(folder): remove_folder(folder) end
         end
     end
     if kept > 0:

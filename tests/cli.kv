@@ -421,10 +421,22 @@ when test_quick():
     sys.finish(id)
     equal("and the new one is there", run_in(d, "sh", ["-c", "echo go | ./wait"]).output, "1\nnew\n")
 
-    fs.write(d + "/part.kv", "use \"./helper.kv\"\nx = helper\nprint x.val()\n")
-    r = kravo(d, ["build", "--quick", "part.kv", "-o", "part"])
-    equal("what it cannot do gets the usual build", r.output, "Built part, not quick: an imported file or module as a value, line 2\n")
+    fs.write(d + "/a\tb.kv", "use \"./helper.kv\"\nprint helper.val()\n")
+    r = kravo(d, ["build", "--quick", "a\tb.kv", "-o", "part"])
+    equal("what it cannot do gets the usual build", r.output, "Built part, not quick: such a file name\n")
     equal("which works", run_in(d, "./part", []).output, "22\n")
+    # An imported file is a map whose names nobody can change.
+    x = "x = helper\nprint [x.val(), x.keys()]\n"
+    tries = ["x.val = 1", "x[\"b\"] = 1", "x.remove(\"val\")"]
+    for each t in tries: x += "try: {t} catch e: print e end\n" end
+    fs.write(d + "/part.kv", "use \"./helper.kv\"\n{x}")
+    equal("a file as a value", kravo(d, ["build", "--quick", "part.kv", "-o", "part"]).output, "Built part\n")
+    why = "The names of an imported file cannot be changed\n"
+    equal("cannot be changed", run_in(d, "./part", []).output, "[22, [\"val\"]]\n[line:4] {why}[line:5] {why}[line:6] {why}")
+    fs.write(d + "/set.kv", "use \"./helper.kv\"\nhelper.val = 1\n")
+    fails("nor by its own name", kravo(d, ["build", "--quick", "set.kv"]), "line 2:1 — setting a name of an imported file")
+    fs.write(d + "/set.kv", "use \"./helper.kv\"\nhelper.remove(\"val\")\n")
+    fails("or removed", kravo(d, ["build", "--quick", "set.kv"]), "line 2:1 — 'remove' on an imported file")
     fs.write(d + "/bad.kv", "use \"./helper.kv\"\nprint (\n")
     equal("an error", kravo(d, ["build", "--quick", "bad.kv"]).error, kravo(d, ["build", "bad.kv"]).error)
     fs.write(d + "/round.kv", "use \"./round.kv\"\nprint 1\n")
@@ -432,6 +444,51 @@ when test_quick():
     fails("not packed", kravo(d, ["build", "--quick", "--small", "main.kv"]), "'--quick' and '--small'")
     fails("not a .gec file", kravo(d, ["build", "--quick", "--target", "gec", "main.kv"]), "'--quick' is for executables")
     fails("workers", kravo(d, ["build", "--workers", "2", "main.kv"]), "'--workers' is for '--quick'")
+
+    # Why it did what it did.
+    fs.write(d + "/x.kv", "when val():\n    return 3\nend\n")
+    fs.write(d + "/why.kv", "use \"./x.kv\"\nuse \"./helper.kv\"\nprint x.val()\n")
+    why = when(more = "--quick"): return kravo(d, ["build", more, "--quick", "--why", "why.kv", "-o", "why"]).output end
+    settle = when():
+        # so that the next build does not read files again that are only just written
+        sys.run("sleep", ["0.1"])
+        why()
+    end
+    equal("why: the first time", why(), "Built why\n  there is no earlier build of this program: 2 of 3 files compiled, the others were kept from other builds\n")
+    settle()
+    equal("why: nothing", why(), "Up to date: why\n")
+    fs.write(d + "/x.kv", "when val():\n    return 4\nend\n")
+    equal("why: another text", why(), "Built why\n  x.kv: compiled, its text changed\n")
+    fs.write(d + "/x.kv", "when val():\n    return 3\nend\n")
+    equal("why: an earlier text", why(), "Built why\n  x.kv: not compiled, its text changed, and its object was kept from another build\n")
+    settle()
+    objects = base + "/kept/objects"
+    for each name in fs.list_dir(objects):
+        if not name.contains("."): fs.write("{objects}/{name}", "damaged") end
+    end
+    fs.write(d + "/x.kv", "when val():\n    return 3\nend\n")
+    equal("why: damaged", why(), "Up to date: why\n  x.kv: compiled, its kept object was damaged\n")
+    settle()
+    fs.write(d + "/why", "")
+    equal("why: another program there", why("--check"), "Built why\n  why.kv: compiled, its kept object was damaged\n  helper.kv: compiled, its kept object was damaged\n  all of it is written anew: 'why' was changed or removed\n  the same from nothing: 3 files\n")
+    check("why: other flags", why("--allow-fs").contains("another kravo or with other flags: 0 of 3 files"))
+    r = json.parse(kravo(d, ["build", "--quick", "--why", "--check", "--json", "why.kv", "-o", "why"]).output)
+    equal("as JSON", [len(r["why"]), r["checked"]], [1, 3])
+    fails("only for the quick build", kravo(d, ["build", "--why", "why.kv"]), "'--why' is for '--quick'")
+    # What was used longest ago goes first.
+    size = when(): return num(sys.run("sh", ["-c", "cat {objects}/* | wc -c"]).output.trim()) end
+    for each i in range(1, 9):
+        filler = []
+        for each k in range(100): filler.add("when f{k}(x): return x + {k} + {i} end\n") end
+        fs.write("{d}/big{i}.kv", filler.join("") + "print f1(1)\n")
+        works("big", kravo(d, ["build", "--quick", "big{i}.kv", "-o", "big"]))
+    end
+    before = size()
+    fs.write(d + "/x.kv", "when val():\n    return 5\nend\n")
+    r = run_in(d, "sh", ["-c", "KRAVO_CACHE={base}/kept KRAVO_CACHE_MB=0.4 {kravo_path} build --quick --why why.kv -o why"])
+    check("the limit is kept", before > 400000 and size() <= 400000, "{before} {size()} {r.output}{r.error}")
+    check("what is new stays", kravo(d, ["build", "--quick", "--why", "why.kv", "-o", "why2"]).output.contains("0 of 3 files"))
+    check("and what is old goes", kravo(d, ["build", "--quick", "--why", "big1.kv", "-o", "big"]).output.contains("compiled, "))
 
     # `run` makes the quick build of a program that is not small, and the best one once it
     # runs again without a change.
@@ -458,11 +515,12 @@ when test_quick():
     equal("and back", kravo(d, ["run", "long.kv"]).output, "9\n")
     equal("--quick for a small one", kravo(d, ["run", "--quick", "main.kv"]).output, "22 []\n")
     equal("makes its quick build", len(names(".quick")), 2)
-    # A folder that is full is emptied before the program is made, not after.
+    # In a folder that is full the oldest go before the program is made, not after.
     sys.run("sh", ["-c", "cd {kept} && i=0; while [ $i -lt 2500 ]; do : > x$i.out; i=$((i+1)); done"])
     fs.write(d + "/long.kv", long.join("") + "print f7(f3(1))\n")
     equal("a full folder", kravo(d, ["run", "long.kv"]).output, "11\n")
-    check("is emptied", len(fs.list_dir(kept)) < 10)
+    left = len(fs.list_dir(kept))
+    check("only the newest stay", left > 300 and left < 500 and not fs.exists(kept + "/x0.out") and fs.exists(kept + "/x2499.out"), "{left}")
     fs.write(d + "/kravo.toml", "name = \"x\"\n")
     works("clean", kravo(d, ["clean"]))
     check("clean removes the objects", not fs.exists(base + "/kept/objects") and not fs.exists(kept))
@@ -499,8 +557,9 @@ when test_watch():
     fs.write(d + "/new.kv", "when val(): return \"five\" end\n")
     next_is("and there again", ["five [\"a\"]", ended])
     # What the usual build has to do.
-    fs.write(d + "/part.kv", "use \"./new.kv\"\nx = new\nwhen val(): return x.val() end\n")
-    next_is("not quick", ["five [\"a\"]", ended])
+    fs.write(d + "/n\tw.kv", "when val(): return \"six\" end\n")
+    fs.write(d + "/part.kv", "use \"./n\tw.kv\" as new\nwhen val(): return new.val() end\n")
+    next_is("not quick", ["six [\"a\"]", ended])
     # A program that does not end is ended.
     fs.write(d + "/part.kv", "use sys\nwhen val():\n    sys.run(\"sh\", [\"-c\", \"echo x > {d}/started\"])\n    while true: 1 end\nend\n")
     sys.run("kill", [process])
@@ -521,9 +580,28 @@ when test_watch():
 end
 
 when test_test():
-    d = folder("test")
+    test_with("test", ["test"])
+    test_with("test-quick", ["test", "--quick"])
+    # Several files, with names that the compiler itself would take, and a test in each.
+    d = base + "/test"
+    fs.write(d + "/one.kv", "use \"./two.kv\"\nwhen val(): return 1 end\ntest \"in one\": assert two.val() == 7 end\nprint \"one\"\ndefer print \"one ends\"\n")
+    fs.write(d + "/two.kv", "when val(): return 2 end\ntest \"in two\": 1 / 0 end\nexample val() == 2\nexample val() == 3\n")
+    fs.write(d + "/all.kv", "testing_ = 5\ntesting__0 = 6\nwhen f():\n    use \"./two.kv\"\n    return two.val()\nend\ntest \"mine\": assert f() == testing_ end\nuse \"./one.kv\"\nprint [f(), one.val(), testing__0, f, one.val]\n")
+    kept = base + "/kept/run"
+    r = kravo(d, ["test", "all.kv"])
+    before = len(fs.list_dir(kept))
+    q = kravo(d, ["test", "--quick", "all.kv"])
+    check("a quick build", fs.list_dir(kept).filter(when(n): return n.ends_with(".quick") end).len() > 0 and len(fs.list_dir(kept)) == before + 2)
+    equal("the same from several files", [q.code, q.output, q.error], [r.code, r.output, r.error])
+    equal("in the order of the files", r.error, "FAIL mine: RuntimeError at line 7:1 — Assertion failed\nFAIL in one: RuntimeError at line 3:1 — Assertion failed\nFAIL in two: RuntimeError at line 2:1 — Division by zero\nFAIL example line 4: RuntimeError at line 4:1 — Assertion failed\n")
+    equal("not in the program itself", kravo(d, ["run", "--quick", "all.kv"]).output, "one\none ends\n[2, 1, 6, <fn#1>, <fn#4>]\n")
+end
+
+# `command` is `kravo test` as a list, with the flags that come first.
+when test_with(name, command):
+    d = folder(name)
     ask = when(words):
-        all = ["test"]
+        all = command.slice(0)
         for each w in words: all.add(w) end
         return kravo(d, all)
     end
@@ -964,7 +1042,14 @@ when test_bridge():
         fs.write(d + "/p.kv", code.join("\n") + "\n")
         works("build with {l[0]}", kravo(d, ["build", "p.kv", "--allow-run"]))
         r = run_in(d, "./p", [])
-        equal(l[0], [r.code, r.output], [0, "5\n1.5\nHello, Ann!\n6.5\n[2, 4, 6]\n42\ntrue\n"])
+        wanted = "5\n1.5\nHello, Ann!\n6.5\n[2, 4, 6]\n42\ntrue\n"
+        equal(l[0], [r.code, r.output], [0, wanted])
+        # A quick build has the file too, but for the languages that are compiled.
+        made = kravo(d, ["build", "--quick", "p.kv", "--allow-run"])
+        works("quick build with {l[0]}", made)
+        r = run_in(d, "./p", [])
+        equal("quick, {l[0]}", [r.code, r.output], [0, wanted])
+        if made.output.contains("not quick"): equal("why {l[0]} is not", made.output.split("not quick: ")[1].split(" ")[0], "files") end
     end
     fs.write(d + "/p.kv", "use \"{top}/tests/bridge/all.py\" as it\nprint it.add(2, 3)\n")
     works("build without permission", kravo(d, ["build", "p.kv"]))

@@ -1,0 +1,62 @@
+22
+2
+{helper: {val: <fn#5>}, math: <module math>, x: 1}
+["helper", "math", "x"]
+22
+3
+5
+["helper", "math", "x"]
+false
+false
+true
+["A", "names", "add", "P"]
+true
+true
+true
+4
+3
+4
+true
+5
+1
+7
+true
+false
+["x", "y"]
+5 {helper: {val: <fn#5>}, math: <module math>, x: 1}
+helper
+math
+x
+lib
+7
+true
+5
+yes
+false
+["x", "y"]
+11
+[line:48] Map has no key 'nope'
+[line:49] map has no method 'nope'
+[line:50] map has no method 'nope'
+[line:51] Map has no key 'nope'
+[line:52] Missing required argument 'b' for 'add'
+[line:53] Missing required argument 'b' for 'add'
+[line:54] Value of type map is not callable
+[line:55] Value of type map is not callable
+[line:56] Cannot index map with int
+[line:57] Cannot apply '+' to map and int
+["A", "names", "add", "P"]
+true
+false
+4
+4
+5
+4
+{A: 5, names: ["x", "y"], add: <fn#7>, P: <model P>}
+true
+5
+map
+A
+names
+add
+P
