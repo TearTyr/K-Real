@@ -100,8 +100,8 @@ when keep_line(l, line): l.s.lines["{line}"] = line end
 # Runtime functions that never ask for memory, so they cannot fail. (Nor can those
 # that give a float.)
 NEVER_FAIL = {}
-for each name in "print_any print_int print_float print_bool print_text print_none newline text_eq text_cmp text_has text_len map_get map_has map_remove list_has list_has_word list_has_text eq truthy cb_leave list_reverse list_remove caught".split(" "):
-    NEVER_FAIL["rt_" + name] = true
+for each known in "print_any print_int print_float print_bool print_text print_none newline text_eq text_cmp text_has text_len map_get map_has map_remove list_has list_has_word list_has_text eq truthy cb_leave list_reverse list_remove caught".split(" "):
+    NEVER_FAIL["rt_" + known] = true
 end
 
 # A call of the runtime. The line is for error traces; without one it is the line

@@ -1,0 +1,52 @@
+# Models with defaults that are computed in a function or loop: each run has its own.
+when make(n):
+    size = n * 2
+    model Box:
+        name
+        big = size
+        list = [n, "{n}"]
+        to show_it(): return "{self.name} {self.big} {self.list}" end
+    end
+    return Box
+end
+a = make(3)
+b = make(4)
+junk = []
+for each i in range(20000): junk.add([i]) end
+print a("x").show_it()
+print b("y").show_it()
+print a("x", 1).show_it()
+print a(name: "z", list: []).show_it()
+first = a("p")
+first.list.add(7)
+print a("q").list
+kinds = []
+for each i in range(5):
+    model T:
+        a = i * i
+        b = "{i}"
+    end
+    kinds.add(T)
+end
+for each k in kinds: print "{k().a} {k().b} {k}" end
+try: a() catch e: print e end
+try: a("x", 1, 2, 3) catch e: print e end
+print type_of(a)
+when make(n):
+    size = n * 2
+    model Box:
+        name
+        big = size
+        list = [n]
+        to show_it(): return "{self.name} {self.big} {self.list}" end
+    end
+    return Box("b")
+end
+print make(3).show_it()
+print make(4).show_it()
+for each i in range(3):
+    model T:
+        a = i
+    end
+    print T().a
+end

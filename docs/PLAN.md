@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** Kravo builds itself ([Part 1](#part-1-kravo-builds-itself)). Building is instant now ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)). Next: finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
+> **Now:** Kravo builds itself ([Part 1](#part-1-kravo-builds-itself)). Building is instant now, also for large programs ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)), and programs are small (G8). Next: finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -52,7 +52,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (2,760,192 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (2,798,216 now, 5,172,992 before [G8](#g8-small-files)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -113,7 +113,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G6 (of steps 0 and 7, the run on a phone is open) |
+| Current step | B1 (of step 0, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -242,9 +242,9 @@ What stands in the way of large programs, apart from speed:
 | | Today | Goal |
 |---|---:|---:|
 | Change one file and start again, a program of any size | 25 ms with 1,000 files and 191,000 lines, 32 ms with `--watch`; phone not measured | **50 ms** on a PC, 150 ms on a phone |
-| Nothing changed | 5 ms to know that, for the same program | 10 ms, and 1 s for 1 GB |
+| Nothing changed | 5 ms to know that, for the same program; 0.2 s for 1 GB | 10 ms, and 1 s for 1 GB |
 | "Hello", from nothing | 1.8 ms | 5 ms |
-| 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
+| 1 GB of source from nothing, quick build | 62 s on 4 cores, 129 s on 2; at most 190 MB of memory for each process | **20 s on a PC with 16 cores** |
 | The `kravo` file | 2.8 MB, 0.8 MB with `--small` | under 1 MB |
 
 Is 1 GB in 20 seconds realistic? 1 GB is about 33 million lines, roughly the source of Linux. On 16 cores that is 100,000 lines per second on each. Today it is 64,000 for the test program, of which most functions are unused, and 6,000 for the compiler itself, all of it used and fully optimized. So the *quick* build can get there with less work per line and all cores. The *best* build, which looks at the whole program to make the fastest code, cannot, and no optimizing compiler does. On a phone, 1 GB from nothing takes minutes; what counts there is the first row.
@@ -344,9 +344,15 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 **Done when** four cores are at least three times as fast as one on the 3.6 MB program.
 
-### G6. Large programs
+### G6. Large programs *(done 31 December 2026)*
 
 - One file in memory at a time, then only its object. No table of the whole program with 16-bit numbers.
+- `./keep-tests ./kravo --large 1000` writes such a program: 74,389 files with 33.8 million lines. It builds in 62 s with four workers, no process needs more than 190 MB, and it prints the right sum. After one change it is up to date in 0.8 s. [`NATIVE.md`](NATIVE.md#the-quick-build) has the table.
+- The program is 4.6 GB: the code of the quick build is large. Writing it, and once more as kept objects, takes a good part of the time.
+- Nearly every program gets the quick build now: modules and imported files as values, `use` in a function, `use py`, files of languages that are not compiled, and models whose defaults are computed in a function. No program in the tests falls back to the usual build.
+- `kravo test` too: after a change in one of 1,000 files with a test each it takes 30 ms, and 1,700 ms with the usual build.
+
+- `kravo build --quick --why` tells the reason for each file, as `ninja -d explain` does. `--check` compares with a build from nothing, as Go does with `gocacheverify`. What is kept has a limit, and what was used longest ago goes first, as with `ccache`.
 
 **Done when** a generated program of 1 GB builds with at most 1 GB per worker. Write the time into the table above, whatever it is.
 
@@ -364,7 +370,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 |---|---:|---:|---:|
 | "Hello" | 5,976 | **2,680** | the same |
 | `apps/todo.kv` | 135,216 | **90,752** | 37,952 |
-| `kravo` | 5,172,992 | **2,760,192** | 761,872 |
+| `kravo` | 5,172,992 | **2,760,192** (2,798,216 with G6) | 761,872 |
 | Generated program, 1,000 files, 15,000 functions | 8,612,224 | **4,418,504** | 189,400 |
 
 The speed of the 25 programs in `benchmarks/suite` is the same on average (0.1% apart; single ones differ by up to 6% either way, because their loops land in other places). What did it:
@@ -402,9 +408,9 @@ Collected on 31 December 2026 for the time after G10. The numbers are those of t
 
 | Idea | From | For Kravo |
 |---|---|---|
-| Say why something is built again | [Ninja](https://chromium.googlesource.com/chromium/src/+/HEAD/build/docs/debugging_slow_builds.md), `-d explain` | `kravo build --quick --why`: per file, what changed |
-| Prove that kept results are right | [Go](https://go.dev/src/cmd/go/internal/cache/cache.go), `GODEBUG=gocacheverify=1`: builds again and compares bit for bit | the same for kept objects, for tests and for users who doubt |
-| A limit for what is kept, the longest unused goes first | [ccache](https://ccache.dev/manual/4.6.html), 5 GB | a limit for `~/.cache/kravo`, checked when something is added |
+| Say why something is built again | [Ninja](https://chromium.googlesource.com/chromium/src/+/HEAD/build/docs/debugging_slow_builds.md), `-d explain` | done: `kravo build --quick --why` |
+| Prove that kept results are right | [Go](https://go.dev/src/cmd/go/internal/cache/cache.go), `GODEBUG=gocacheverify=1`: builds again and compares bit for bit | done: `kravo build --quick --check` |
+| A limit for what is kept, the longest unused goes first | [ccache](https://ccache.dev/manual/4.6.html), 5 GB | done: 2 GB each for programs and parts, or `KRAVO_CACHE_MB` |
 | Merge functions with equal code | [gold](https://research.google/pubs/safe-icf-pointer-safe-and-unwinding-aware-identical-code-folding-in-gold/): 6% on Google's programs | 1% in `kravo`; more where a function has copies for several types. A trace must still name the right function |
 | Move repeated rows of instructions into functions of their own | [Uber](https://www.uber.com/blog/how-uber-deals-with-large-ios-app-size/), with LLVM: 17 to 23% of its apps | on cold code only, since each use costs a call |
 | Put functions that call each other side by side | [BOLT](https://arxiv.org/abs/1807.06735): up to 7% for programs of a data center | order by the calls we know when building, without a trial run; would also fix the 6% that come and go with the place of a loop |
@@ -413,7 +419,7 @@ Collected on 31 December 2026 for the time after G10. The numbers are those of t
 
 ## The order
 
-G1, G2 and steps 1 to 9 of Part 1 are done. So is [KIT](#kit-kept-in-time): G3, G4, G5 and G7. Next: G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
+G1 to G8 are done, and steps 1 to 9 of Part 1, but for the release. Next: B1 (what is left), B2, B3, G9 and G10. Steps 10 and 11 come when Windows or the browser is needed.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 

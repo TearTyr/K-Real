@@ -3,17 +3,34 @@
 use sys
 use sys.fs
 use kit
-use path
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
 use "../kit/program.kv"
+use "../native/compile.kv"
+use "../native/rtfiles.kv"
 use "../native/sha256.kv"
 use "./errors.kv"
 use "./project.kv"
 
-# So many objects are kept, or three times what a program has; one more, and all of them
-# are made again when needed.
-const MOST = 4000
+# So many bytes of objects are kept, or twice what the program has, and so many of programs. What
+# was used longest ago goes first.
+const MOST = 2000000000
+
+# Makes the workers of files that must be compiled.
+when builder(target):
+    host = rtfiles.HOST
+    if host == "": host = target end
+    return workers.Builder(target, host, when(name): return compile.other_file("adapters/{name}") end)
+end
+
+# What a program with files of other languages needs (bridge/make.kv). Only here: a second
+# function under one of these names would make their calls slower and larger.
+when tools(others):
+    return {
+        full_path: when(p): return fs.full_path(p) end,
+        build: when(language, file, text_, found): return workers.worker(others, language, file, text_, found) end
+    }
+end
 
 # A folder that only this user may look into: what lies there gets started.
 when private_folder():
@@ -43,28 +60,88 @@ when fixed(input):
     return bundler.normalize_path(input)
 end
 
+when options_of(want, objects, count):
+    return {
+        arch: want.target, flags: want.flags, memory: want.memory, tests: want.tests, objects: objects,
+        workers: count, tools: tools(builder(want.target))
+    }
+end
+
 # The program `out` from the file `input`, with its plan in `folder` under `name`. As
 # program.bring; `count` is how many workers may help, or 0.
 when bring(out, folder, name, input, want, aside, count = 0):
     objects = objects_folder(folder)
     check_private(objects)
-    opts = {arch: want.target, flags: want.flags, memory: want.memory, objects: objects, workers: count}
-    r = program.bring(out, "{folder}/{name}.plan", fixed(input), opts, aside)
-    if r.changed and r.stamp % 64 == 0: make_room(objects, r.files) end
+    limit()         # stops here if it is not a number
+    r = program.bring(out, "{folder}/{name}.plan", fixed(input), options_of(want, objects, count), aside)
+    # A look at all that is kept takes a while, so not every time.
+    if r.changed and (r.stamp % 64 == 0 or sys.env("KRAVO_CACHE_MB") is not none): make_room(objects, 2 * r.bytes) end
     return r
 end
 
-when make_room(folder, files):
-    names = fs.list_dir(folder)
-    if len(names) <= MOST or len(names) <= 3 * files: return end
-    for each name in names:
-        try: fs.remove("{folder}/{name}") catch e: end
+# How many bytes may lie in each of the two folders.
+when limit():
+    text_ = sys.env("KRAVO_CACHE_MB")
+    if text_ is none: return MOST end
+    try: return num(text_) * 1000000
+    catch e: errors.stop(errors.io("KRAVO_CACHE_MB must be a number, not '{text_}'")) end
+end
+
+# Removes what was used longest ago until the folder is a quarter below its limit, or below
+# `least` bytes if that is more. Files with the same name up to the first dot belong together; at
+# most so many `groups` stay.
+when make_room(folder, least = 0, groups = 1000000):
+    most = limit()
+    if most < least: most = least end
+    names = {}
+    bytes = {}
+    last = {}
+    total = 0
+    for each name in fs.list_dir(folder):
+        path = "{folder}/{name}"
+        at = kit.changed(path)
+        n = 0
+        # Others may remove it at the same time.
+        try: n = fs.size(path) catch e: end
+        group = name.split(".")[0]
+        if not names.has(group):
+            names[group] = []
+            bytes[group] = 0
+            last[group] = 0
+        end
+        names[group].add(name)
+        bytes[group] += n
+        total += n
+        if at > last[group]: last[group] = at end
+    end
+    if total <= most and len(names) <= groups: return end
+    order = names.keys().map(when(g): return "{last[g]} {g}" end)
+    order.sort()
+    left = len(names)
+    for each entry in order:
+        if total <= most * 0.75 and left <= groups * 0.75: break end
+        group = entry.split(" ")[1]
+        for each name in names[group]:
+            try: fs.remove("{folder}/{name}") catch e: end
+        end
+        total -= bytes[group]
+        left -= 1
     end
 end
 
+when plan_name(output): return "build-" + sha256.hex("{fs.full_path(".")}\n{output}".bytes()).slice(0, 40) end
+
 # `kravo build --quick`: as `bring`.
 when build(input, output, want, count):
+    return bring(output, private_folder(), plan_name(output), input, want, false, count)
+end
+
+# `--check`, after `build`: as program.check.
+when check(input, output, want, count):
     folder = private_folder()
-    name = "build-" + sha256.hex("{fs.full_path(".")}\n{output}".bytes()).slice(0, 40)
-    return bring(output, folder, name, input, want, false, count)
+    empty = "{objects_folder(folder)}/check.{program.stamp()}"
+    check_private(empty)
+    r = program.check(output, "{folder}/{plan_name(output)}.plan", fixed(input), options_of(want, objects_folder(folder), count), empty)
+    project.remove_folder(empty)
+    return r
 end

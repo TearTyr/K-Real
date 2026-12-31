@@ -8,11 +8,11 @@ use "../native/lower.kv"
 use "../native/rtsig.kv"
 
 RUNTIME = ["rt_add", "rt_sub", "rt_mul", "rt_div", "rt_mod", "rt_pow", "rt_neg", "rt_eq", "rt_cmp", "rt_truthy", "rt_in",
-    "rt_index", "rt_index_set", "rt_iter", "rt_print_any", "rt_show", "rt_raise", "rt_raise_any", "rt_reraise",
+    "rt_index", "rt_k_index_set", "rt_iter", "rt_print_any", "rt_show", "rt_raise", "rt_raise_any", "rt_reraise",
     "rt_caught", "rt_deep", "rt_len", "rt_type_of", "rt_text_of", "rt_num", "rt_input", "rt_box_int", "rt_box_float",
     "rt_alloc", "rt_k_import", "rt_k_call", "rt_k_call_of", "rt_k_named", "rt_k_method", "rt_k_each", "rt_k_field", "rt_k_field_set",
     "rt_k_list", "rt_k_dict", "rt_k_template", "rt_k_cell", "rt_k_closure", "rt_k_define", "rt_k_range", "rt_k_repeat",
-    "rt_k_no_ref", "rt_k_const", "rt_k_unset", "rt_k_append", "rt_map_set"]
+    "rt_k_no_ref", "rt_k_file", "rt_k_const", "rt_k_unset", "rt_k_append", "rt_map_set"]
 
 # Kinds that have a method, as native/rt/kit.kv adds them up.
 const TEXT = 1
@@ -63,11 +63,17 @@ when function_name(name, count): return "f_{name.replace(".", "_")}_{count}" end
 
 when letters(n): return ["a", "b", "c", "d"].slice(0, n).join(", ") end
 
+when place_of(names, name):
+    i = 0
+    while names[i] != name: i += 1 end
+    return i
+end
+
 # {source, names}
 when make():
     lines = ["use math", "use json", "use sys", "use sys.fs", "use random", "use bit", "use path", "use kit"]
     calls = []
-    names = ["b_range_1", "b_range_2", "bad_count", "handler"]
+    names = ["b_range_1", "b_range_2", "bad_count", "handler", "module_place"]
     when add(name, count, body):
         lines.add("when {name}({letters(count)}): {body} end")
         calls.add("{name}({range(count).map(when(i): return "kit.any(none)" end).join(", ")})")
@@ -103,6 +109,24 @@ when make():
             add(full, n, "return kit.any({name}({letters(n)}))")
         end
     end
+    # Where a function of a module is in the table, for a module that is not known before.
+    # Each is " NAME/COUNT=PLACE".
+    places = ""
+    for each name in FUNCTIONS.keys():
+        for each n in FUNCTIONS[name]: places += " {name}/{n}={place_of(names, function_name(name, n))}" end
+    end
+    lines.add("const PLACES = \"{places} \"")
+    lines.add("when module_place(x, name, n):")
+    lines.add("    m = text(x).replace(\"<module \", \"\").replace(\">\", \"\")")
+    lines.add("    found = PLACES.split(\" \{m\}.\{name\}/\{n\}=\")")
+    lines.add("    if len(found) > 1: return kit.any(num(found[1].split(\" \")[0])) end")
+    lines.add("    found = PLACES.split(\" \{m\}.\{name\}/\")")
+    lines.add("    if len(found) == 1: raise \"\{m\} has no function '\{name\}'\" end")
+    lines.add("    if len(found) > 2: raise \"\{m\}.\{name\} expected 0 or 1 argument(s), got \{n\}\" end")
+    lines.add("    if m != \"bit\": name = m + \".\" + name end")
+    lines.add("    raise \"'\{name\}' expected \{found[1].split(\"=\")[0]\} argument(s), got \{n\}\"")
+    lines.add("end")
+    calls.add("try: module_place(kit.any(none), \"\", 0) catch e: end")
     # Never true, but the compiler cannot know. Some of them do not come back.
     for each c in calls: lines.add("if kit.any(false): {c} end") end
     return {source: lines.join("\n") + "\n", names: names}
