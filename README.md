@@ -103,13 +103,11 @@ kreal run
 kreal test
 ```
 
-Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`, `kreal_wasm.wasm`, `SHA256SUMS.txt`) from [Releases](https://github.com/TearTyr/K-Real/releases), or build from source (Rust 1.88+, edition 2024):
+Download pre-built binaries (`linux-x86_64`, `windows-x86_64.exe`, `macos-arm64`, `kreal_wasm.wasm`, the native compiler as `kn-linux-x86_64` and `kn-linux-arm64`, `SHA256SUMS.txt`) from [Releases](https://github.com/TearTyr/K-Real/releases), or build from source (Rust 1.88+, edition 2024):
 
 ```bash
 cargo build --locked --release
 ```
-
-The 0.4.0 download is older than this page. It has `repl`, `run`, `test`, `build`, `check`, `map`, `dump` and `dis`. Build from source for the native compiler, `otherwise`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `--allow-py` and `kreal.toml`.
 
 | Command | Description |
 |---|---|
@@ -170,7 +168,7 @@ inexactly or recurse too deeply. It takes no `kreal run` flags.
 
 ## Native Compiler
 
-`native/` compiles whole programs (text, lists, maps, models, closures, errors, files, JSON) straight to machine code. From a copy of this repository, build the compiler once:
+`native/` compiles whole programs (text, lists, maps, models, closures, errors, files, JSON) straight to machine code. Download `kn-linux-x86_64` or `kn-linux-arm64` from [Releases](https://github.com/TearTyr/K-Real/releases) as `kn` and run `chmod +x kn`, or build it from a copy of this repository:
 
 ```sh
 kreal run --allow-fs native/build.kr -- native/build.kr -o kn --allow-fs
@@ -268,7 +266,7 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **Language fusion, first round:** `needs`, `fails`, `provide`, `defer`, `raise`, literal `comptime`, `example`.
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
 - [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
-- [x] **Own native compiler:** whole programs to x86-64 and ARM64 without outside tools; it compiles itself.
+- [x] **v0.5, own native compiler:** whole programs to x86-64 and ARM64 without outside tools; it compiles itself.
 - [ ] **Next, in K-Real:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, every VM benchmark at or under 15 ms, and native programs and `use py` tested on a phone in Termux.
 - [ ] **Later, as Varia:** the new name, app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
 

@@ -377,10 +377,11 @@ fn commands_use_the_manifest_entry() {
     std::fs::remove_file(dir.join("src/app.kr")).expect("remove");
     let (ok, text, _) = kreal(&["doctor", "--json"]);
     assert!(!ok && text.contains("\"name\":\"entry\",\"status\":\"error\""));
-    assert!(
-        text.trim_end()
-            .ends_with("\"ok\":false,\"version\":\"0.4.0\"}")
-    );
+    assert!(text.trim_end().ends_with(concat!(
+        "\"ok\":false,\"version\":\"",
+        env!("CARGO_PKG_VERSION"),
+        "\"}"
+    )));
 
     // A broken manifest stops the command and names the line.
     write("kreal.toml", "name = \"demo\"\nentry = app.kr\n");

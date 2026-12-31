@@ -104,12 +104,20 @@ jobs:
           cp "${{ matrix.src }}" "dist/${{ matrix.artifact }}"
           "./dist/${{ matrix.artifact }}" version
           "./dist/${{ matrix.artifact }}" run examples/ticket_system.kr > /dev/null
+          if [ "${{ matrix.os }}" = ubuntu-latest ]; then
+            for t in x64:x86_64 arm64:arm64; do
+              ./dist/kreal-linux-x86_64 run --allow-fs native/build.kr -- native/build.kr \
+                -o "dist/kn-linux-${t#*:}" --target "${t%:*}" --allow-fs
+            done
+            ./dist/kn-linux-x86_64 examples/ticket_system.kr -o ticket
+            ./ticket > /dev/null
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
+          path: dist/*
           retention-days: 7
 
   build-wasm:

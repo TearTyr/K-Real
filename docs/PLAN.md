@@ -118,7 +118,7 @@ Do not rename every internal symbol or file immediately. First establish a singl
 >
 > **Last recorded baseline commit when v1.2 was written:** `b2a93a3` *(updated against December 30, 2026 repository snapshot: 136 files)*
 >
-> **Current Cargo version:** `0.4.0`
+> **Current Cargo version:** `0.5.0`
 >
 > **Last plan update:** December 30, 2026
 >
@@ -207,7 +207,7 @@ https://github.com/TearTyr/K-Real
 
 Current known baseline (December 30, 2026 snapshot, 136 files):
 
-- Cargo version: `0.4.0` across `kreal`, `crates/kreal-wasm`, and `crates/kreal-jit`.
+- Cargo version: `0.5.0` across `kreal`, `crates/kreal-wasm`, and `crates/kreal-jit`.
 - Minimum Rust version: `1.88`, edition `2024`.
 - Build tuning: `.cargo/config.toml` sets `-Cllvm-args=--inline-threshold=75` to keep binary size well under the CI limit.
 - Source files: `.kr`; bytecode files: `.gec` v3 (opcodes `0..=65`).
@@ -980,7 +980,7 @@ K-Real/
 ├── .cargo/config.toml        # Binary size inline-threshold tuning
 ├── .github/workflows/        # ci.yml, nightly.yml, pages.yml, release.yml
 ├── AGENTS.md / SKILL.md      # Contributor & agent rules
-├── Cargo.toml / Cargo.lock   # Zero-dep core manifest (kreal v0.4.0)
+├── Cargo.toml / Cargo.lock   # Zero-dep core manifest (kreal v0.5.0)
 ├── src/                      # 36-module strict DAG (compiler, VM, analysis, backends, CLI)
 ├── compiler/                 # 8-file self-hosted front end & bundler (.kr)
 ├── crates/

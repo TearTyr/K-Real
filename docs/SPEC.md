@@ -1,4 +1,4 @@
-# K-Real (KRL) Language Specification — v0.4
+# K-Real (KRL) Language Specification — v0.5
 
 > ***"How you say it is how you code it."***
 
@@ -79,7 +79,7 @@ Notes:
 - Prints `=> value` when the last statement is a non-`none` expression.
 - Commands: `:help`, `:vars`, `:reset`, `:quit`.
 
-## 8. Limits (v0.4)
+## 8. Limits (v0.5)
 - Source nesting 64 levels; 500 ops per statement; call depth 10,000; callbacks inside `map`/`filter` nest 40 deep; `range` 1,000,000 items.
 - File I/O, `text.replace`, and `list.join` capped at 16 MiB; `fs.list_dir` capped at 10,000 entries; `input()` capped at 64 KiB.
 - `text[i]`, `len(text)` and `text.slice(a, b)` count characters. Long strings build an index once, so later access takes constant time.
