@@ -149,7 +149,13 @@ Do not call Kravo independent of Rust on a system before all of this holds there
 4. `git grep -il "cargo\|rustc"` finds only history, the list of foreign languages and comparisons.
 5. Every command in the README works.
 
-@@PROOF@@
+| | x86-64 | ARM64 | Phone in Termux |
+|---|---|---|---|
+| 1 and 2, builds itself | yes; in a clean clone with none of those tools in reach | the same, in qemu; in CI on a real machine; x86-64 makes the same file for it | open |
+| 3, all tests | yes, in CI | yes, in CI | open |
+| 4 and 5 | yes | 4 yes; for 5, the commands ran in the tests of CI | open |
+
+So Kravo is independent of Rust on Linux; the phone is still to be tried. Checked on 31 December 2026. The machines of CI have a Python and a C compiler, but the build does not use them.
 
 ## After Rust
 
