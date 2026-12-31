@@ -807,7 +807,7 @@ when test_spoken():
     works("build speak", kravo(top, ["build", "tools/speak.kv", "-o", d + "/speak", "--allow-fs"]))
     words = ["--write"]
     files = []
-    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "tests"]:
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "vm", "tests"]:
         fs.mkdir("{d}/new/{at}")
         for each n in fs.list_dir("{top}/{at}"):
             if n.ends_with(".kv"):
