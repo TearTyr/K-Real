@@ -12,7 +12,8 @@ Up to release 0.5.0 the language was called K-Real, and its command `kreal` is w
 | | `kravo` (new, in Kravo) | `kreal` (release 0.5.0, in Rust) |
 |---|---|---|
 | Has | `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `guide` | also `run`, `test`, `check`, `map`, `repl`, `dis`, `dump` |
-| Reads | every spelling, also the [spoken forms](#asking-and-looping) | only the older spelling |
+| Reads | every spelling, also the [spoken forms](#asking-and-looping) | only the older spelling, and only files called `.kr` |
+| Only it has | `sys.run`, `fs.full_path` | `use py` (Python), `use web.dom` (browser) |
 | Permissions | given to `build` | given to `run` |
 
 **Where to look:** writing a program → Part 1. Changing this repository → Part 2. When this page and `docs/SPEC.md` differ, the specification is right.
@@ -24,8 +25,10 @@ Every example below is compiled and run by `tests/cli.kv`; the box after it is w
 ## Start
 
 ```sh
-bash scripts/build.sh          # makes ./kravo in about 20 seconds; no Rust, no C
-kravo new hello && cd hello    # --template app | cli | lib
+bash scripts/build.sh          # makes ./kravo in about 15 seconds; no Rust, no C
+export PATH="$PWD:$PATH"       # now the terminal finds kravo
+cd .. && kravo new hello       # --template app | cli | lib
+cd hello
 kravo build                    # main.kv becomes ./main
 ./main
 ```
@@ -202,7 +205,7 @@ working
 cleaned up
 ```
 
-- `defer` runs when the function ends, also after an error. For more than one line, write `defer:` with a block and `end`.
+- `defer` runs when the block around it ends, also after an error. For more than one line, write `defer:` with a block and `end`.
 - `raise` takes a text that starts with a tag. `fails {tag}` promises which tags leave the function, `needs {fs}` what it reaches: `clock`, `dom`, `env`, `fs`, `io` (also `print`), `rand`, `run`. Write `needs` before `fails`. `kreal check` proves them; building does not.
 - `test` and `example` run only under `kreal test`, never in a built program.
 - `show x` prints the time, line, depth and type beside the value. Use it for debugging, `print` for output.
@@ -216,12 +219,13 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 | `use math` | `PI`, `E`, `abs`, `sqrt`, `floor`, `ceil`, `round`, `min`, `max`, `clamp`, `pow`, `sin`, `cos`, `tan`, `log`, `exp` |
 | `use json` | `parse(text)`, `stringify(value)` |
 | `use random` | `seed(n)`, `int(low, high)`, `float()` |
-| `use bit` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr` |
-| `use sys` | `args()`, `write(text)`, `eprint(text)`, `read_line()`, `time_ms()`, `exit(code)`, `env(name)`, `run(program, args)` |
-| `use sys.fs` | as `fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes`, `make_runnable`, `full_path` |
+| `use bit` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr`, `float_bits`, `float_from_bits` |
+| `use path` | `join(a, b)`, `dirname(p)`, `basename(p)`, `ext(p)`, `normalize(p)` |
+| `use sys` | `args()`, `write(text)`, `eprint(text)`, `read_line()`, `time_ms()`, `monotonic_ms()`, `exit(code)`, `env(name)`, `run(program, args)` |
+| `use sys.fs` | as `fs`: `read`, `read_lines`, `write`, `append`, `read_bytes`, `write_bytes`, `exists`, `is_dir`, `size`, `list_dir`, `mkdir`, `remove`, `make_runnable`, `full_path` |
 | `use "./lib/str.kv" as str` | another file; the path is relative to the file that says `use` |
 
-`sys.run("git", ["status"])` waits and gives `{code, output, error}`. No shell is involved.
+`sys.run("git", ["status"])` waits and gives `{code, output, error}`. No shell is involved. `random` gives the same numbers in every run until you call `seed`. What each function does is in [`docs/SPEC.md`](docs/SPEC.md#6-built-ins--standard-modules).
 
 ## What goes wrong most often
 
@@ -230,11 +234,15 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 - `xs + [4]` does not work on lists. Use `xs.add(4)`.
 - `.sort()` and `.reverse()` change the list and give `none`. `.map()`, `.filter()` and `.slice()` give a new list.
 - `ys = xs` is the same list, not a copy. `xs.slice(0)` copies.
-- A missing map key or an index outside the list is an error. Use `otherwise`, `.get()` or `.has()`.
+- A missing map key or an index outside the list is an error. Use `otherwise`; for a map also `.get(k)` or `.has(k)`. On a list, `.get(9)` is an error too.
+- `==` compares lists and maps by what they hold, but two models are equal only when they are the same one. Compare their fields.
+- Arguments by name work only in a call by plain name: `greet("Ada", greeting: "Hi")`, not `lib.greet(...)` or `player.win(...)`.
+- `lib.count` is what the file had in `count` when it was loaded. For a value that changes, give the file a function. Do not call such a function `len`, `keys`, `values`, `has`, `get` or `remove`.
+- Functions made in a `for each` all see its last value. `items.map(when(item): ...)` gives each its own `item`.
 - `0`, `""`, `[]`, `{}` and `none` count as false. Ask `is none` or `is empty` when you mean that.
 - `and`, `or` give one of the two values: `none or "x"` is `"x"`.
 - In a function, assigning to a name that exists outside changes the outer one. Pick another name for a local.
-- A line ends at its line break, except inside `( )`, `[ ]` and `{ }`.
+- A line ends at its line break, except in a list, a map or the arguments of a call. A long sum cannot go on in the next line, not even in brackets.
 - Words such as `test`, `end`, `match` and `print` are reserved, also as map keys: write `{"end": 1}`.
 - What `catch err` gives is a text beginning with `[line:N] `. Look for the tag with `.contains`.
 - A function without a name is `when(x): return x * 2 end`, with `return`; `to` always needs a name.
@@ -279,10 +287,10 @@ Pick by what changed. Independent ones can run side by side.
 | `cli/`, the parser, the library, this page | `./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo [kreal]` |
 | `compiler/`, with Cargo at hand | `cargo test --locked --release --test selfhost_tests` (same bytes as Rust) |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
-| speed of programs | `benchmarks/ab.sh`; drop the change if the gain is within the noise |
-| the ARM64 part | CI, or `--target arm64` and `qemu-aarch64-static` |
+| speed of programs | `benchmarks/versus/run.sh` with the old and the new `k2` ([how](docs/BENCHMARKS.md#native-programs)), `benchmarks/ab.sh` for two builds of `kreal`; drop the change if the gain is within the noise |
+| the ARM64 part | CI, or `--target arm64` and `qemu-aarch64-static` (`native.py` looks for it under the name `qemu-aarch64`) |
 
-- `native.py` compares with `FILE.kv.out` and `FILE.kv.err`. Only `native.py --save` with the released `kreal` may write those. If your output differs, your change is wrong, not the file.
+- `native.py` compares with `FILE.kv.out` and `FILE.kv.err`. Only `native.py --save` with the reference may write those: the released `kreal`, or one built from this source if the program uses other files (the released one cannot find `.kv` files). If your output differs, your change is wrong, not the file.
 - GitHub Actions decides. `bash scripts/ci-watch.sh` follows a run.
 
 ## Recipes
@@ -328,10 +336,10 @@ Say what changed, what was run, what failed and what was not checked. Do not cal
 | File | Read it for |
 |---|---|
 | `docs/PLAN.md` | the steps, the decisions behind them, the status |
-| `docs/SPEC.md` | the exact meaning of the language, limits, `kravo.toml` |
+| `docs/SPEC.md` | the exact meaning of the language, every function, limits, `kravo.toml` |
 | `docs/NATIVE.md` | the native compiler, its runtime, what it refuses, speed |
 | `docs/GEC.md` | bytecode files |
-| `docs/ARCHITECTURE.md` | the Rust code, file by file |
+| `docs/ARCHITECTURE.md` | which file does what, in the Kravo code and in the old Rust code |
 | `docs/BENCHMARKS.md` | how to measure |
 | `docs/APPS.md`, `docs/PYTHON.md`, `docs/UI.md` | larger programs, `use py`, the UI experiment |
 | `AGENTS.md` | the rules for contributors |

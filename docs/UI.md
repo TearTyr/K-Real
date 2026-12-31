@@ -4,13 +4,14 @@ What the UI kit promises, and how far the prototype is. The prototype is
 `apps/lib/ui.kv`, with an example in `apps/uidemo.kv`:
 
 ```bash
-kreal run apps/uidemo.kv -- play tab enter tab
-kreal run apps/uidemo.kv -- repl
+kravo build apps/uidemo.kv -o uidemo
+./uidemo play tab enter tab
+./uidemo repl
 ```
 
-It is written in Kravo, not Rust. App code will be written in the language, so
-the API has to be tried there, and it runs on a phone without Cargo. A crate
-comes in when something needs one: a GPU, fonts, or an Android surface.
+It is written in Kravo, because app code will be too, so the API has to be tried
+there. Code in another language comes in only when something needs it: a GPU, fonts,
+or an Android surface.
 
 ## Model
 
@@ -74,7 +75,8 @@ A frame runs four steps, and each one skips what did not change:
 
 ## Tests
 
-The tests in `ui.kv` run with `kreal test` and need no display. The main one makes
+The tests in `ui.kv` need no display. `kreal test apps/lib/ui.kv` runs them until `kravo test`
+is there, with a `kreal` built from this source. The main one makes
 120 random edits, resizes and focus moves. After each it checks that the partial
 repaint equals a full repaint, and that the tree equals one built from nothing.
 Any new skip or cache must keep that test passing.
@@ -98,5 +100,5 @@ has been timed on a phone yet, so there are no speed claims.
 
 1. Should `for each` give closures a new variable per turn?
 2. Pixels or density-independent units, and when do sizes stop being whole numbers?
-3. Should a component name the state it uses, so that `kreal check` can verify it?
+3. Should a component name the state it uses, so that `kravo check` can verify it?
 4. Which text shaping approach works on Android without a large dependency?

@@ -1,48 +1,67 @@
-# Kravo Language Specification — v0.5
+# Kravo Language Specification
 
 > ***"How you say it is how you code it."***
 
-- **Extension:** `.kv` (compiled bundle: `.gec` v3, see `docs/GEC.md`). Files were called `.kr` up to release 0.5.0, and those still work.
-- **Comments:** `#` to end of line
-- **Blocks:** `:` to open, `end` to close
-- **Safety:** Zero implicit type coercion (`5 + "hi"` errors cleanly), checked integer math (including `checked_rem`), bounded nesting/calls/memory, `--allow-fs` required for native file access.
+This page describes the language as `kravo build` compiles it, in version 0.6.0-dev. To learn the language, start with [`SKILL.md`](../SKILL.md).
+
+The old command `kreal`, of release 0.5.0, reads the same language without the [spoken forms](#spoken-forms), `sys.run` and `fs.full_path`, and only files called `.kr`. This page says so where the two differ.
+
+- **Files:** `.kv`, in UTF-8. They were called `.kr` up to release 0.5.0, and those still work. Compiled bytecode is `.gec` ([GEC.md](GEC.md)).
+- **Comments:** `#` to the end of the line.
+- **Blocks:** `:` opens a block, `end` closes it. Spaces at the start of a line have no meaning.
+- **Lines:** a line break ends a statement, and so does `;`. A list, a map and the arguments of a call may go on over several lines, and may end with a comma. An expression in brackets, such as `(a + b)`, may not.
+- **Safety:** types are never changed for you (`5 + "hi"` is an error). Whole numbers that grow past 64 bits are an error. Nesting, calls and memory have [limits](#8-limits). A program needs a permission to touch files, environment variables or other programs.
 
 ## 1. Values & Types
 | Type | Example | Methods |
 |---|---|---|
 | `int` | `42`, `-7` | 64-bit signed, overflow-checked |
 | `float` | `3.14`, `0.5` | 64-bit IEEE-754 |
-| `text` | `"hi"`, `"#{id}"` | `.len()`, `.upper()`, `.lower()`, `.contains(s)`, `.split(sep)`, `.trim()`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)`, `.code()`, `.bytes()` |
-| `bool` | `true`, `false` | Truthiness: `false`, `none`, `0`, `0.0`, NaN, `""`, `[]`, `{}` are falsy |
-| `none` | `none` | Absence of value |
+| `text` | `"hi"`, `"Hello, {name}!"` | `.len()`, `.upper()`, `.lower()`, `.contains(s)`, `.split(sep)`, `.trim()`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)`, `.code()`, `.bytes()` |
+| `bool` | `true`, `false` | In a condition, `false`, `none`, `0`, `0.0`, NaN, `""`, `[]` and `{}` count as false, everything else as true |
+| `none` | `none` | Nothing there |
 | `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(i)`, `.clear()`, `.len()`, `.get(i)`, `.join(sep)`, `.reverse()`, `.sort()`, `.slice(start, end?)`, `.map(fn)`, `.filter(fn)` |
-| `map` | `{ id: 1 }` | Insertion-ordered; `.len()`, `.keys()`, `.values()`, `.has(k)`, `.get(k, default?)`, `.remove(k)` |
-| `model` | `model Ticket:` | Lightweight named struct with optional defaults |
-| `function` | `when f(a):` | First-class callable with fresh default params |
-| `module` | `use math` | `math`, `bit`, `json`, `sys`, `fs` (`use sys.fs`), `random`, `dom` (`use web.dom`), or a file: `use "./lib.kv" as lib` |
+| `map` | `{id: 1, "two words": 2}` | Keys are text and keep the order in which they came. `.len()`, `.keys()`, `.values()`, `.has(k)`, `.get(k, default?)`, `.remove(k)` |
+| `model` | `model Ticket:` | Named fields with defaults, and methods |
+| `function` | `to f(a):`, `when(x): return x end` | Can be stored and passed on like any value. Defaults are made anew for each call |
+| `module` | `use math` | One of the [standard modules](#6-built-ins--standard-modules), or a file: `use "./lib.kv" as lib` |
 
 Notes:
-- `slice` is UTF-8 char-safe on `text`, supports negative indices, and clamps to `0..=len`.
-- `list.sort()` mutates in place; allows all numbers (no `NaN`) or all `text`; errors on mixed types.
-- `text.replace(from, to)` rejects an empty `from` pattern and enforces a 16 MiB size cap.
+- Counting starts at 0. A negative index counts from the end: `xs[-1]` is the last one.
+- A place that a list or text does not have is an error, both as `xs[9]` and as `xs.get(9)`. So is a key that a map does not have, as `m.k` and as `m["k"]`. But `m.get(k)` gives `none` then, or the default you pass, and [`xs[9] otherwise 0`](#3-operators-lowest--highest) gives `0`.
+- `slice(start, end?)` leaves out `end`. It counts characters, not bytes, takes negative numbers, and gives less when there is less.
+- `.sort()`, `.reverse()`, `.add(x)` and `.clear()` change the list itself and give `none`. `.sort()` takes a list of numbers (without NaN) or a list of texts, not a mix.
+- `.map(f)`, `.filter(f)` and `.slice(...)` give a new list. `list + list` is an error.
+- `.replace(from, to)` refuses an empty `from`.
+- `.code()` is the number of the one character in a text, and `bit.chr(n)` the way back. `.bytes()` gives the UTF-8 bytes as a list.
+- A second name for a list, map or model is the same one, not a copy: after `b = a`, a change to `b` shows in `a`.
+- `==` compares lists and maps by what they hold, at any depth. Two models are equal only when they are the same one, and so are two functions.
+- `<` and `>` compare numbers with numbers and texts with texts. Anything else is an error.
+- Text can hold `{...}` with any expression inside, and line breaks. Write `\{` for a curly bracket, `\"` for a quote, and `\n`, `\t`, `\r`, `\\`. There are no single quotes.
 
 ## 2. Variables, Constants & Modules
-- `x = 10` (mutable), `const MAX = 100` (immutable).
-- Compound assignment: `+=`, `-=`, `*=`, `/=` (vars, fields, indices).
-- Scope: inside functions, params and new vars are local; assigning to an existing global or enclosing local updates it (closures capture). Loop (`for each`), `catch`, `model`, and `use` names are global at top level and local inside functions.
-- Dotted imports bind the final segment: `use math` → `math`, `use sys.fs` → `fs`, `use web.dom` → `dom`.
-- `use "./lib"` without an ending means `lib.kv`, or `lib.kr` when only that exists.
+- `x = 10` can change later. `const MAX = 100` cannot be set again, but a list in it can still be changed.
+- `+=`, `-=`, `*=` and `/=` work on names, fields and indexes.
+- A name is made of `A`-`Z`, `a`-`z`, `0`-`9` and `_`, and does not start with a digit.
+- These words are reserved: `and`, `assert`, `break`, `catch`, `const`, `continue`, `default`, `each`, `else`, `elseif`, `end`, `false`, `for`, `if`, `in`, `is`, `match`, `model`, `none`, `not`, `or`, `print`, `repeat`, `return`, `show`, `test`, `times`, `true`, `try`, `use`, `when`, `while`. No other word is, `to`, `raise`, `defer` and `otherwise` included.
+- **Scope.** In a function, its parameters and new names belong to that call. Setting a name that already exists outside the function changes the one outside. The names of `for each`, `catch`, `model` and `use` follow the same split: global at the top of a file, local in a function.
+- A function without a name (`when(x): ...`) and one inside another function can use and change the names around them. A `for each` has one variable for all its turns, so functions made in the loop all see the last value.
+- `use math` gives the name `math`, `use sys.fs` the name `fs`, `use web.dom` the name `dom`.
+- `use "./lib.kv" as lib` loads a file of your own, relative to the file that says it. Without `as`, the name comes from the file. A file runs once, however often it is used. Files that use each other in a circle are an error.
+- `use "./lib"` without an ending means `lib.kv`, or in `kravo` also `lib.kr` when only that exists.
+- `lib.name` is what `name` held when the file had finished loading. When the file sets it again later, give the file a function that returns it. `lib.name = 5` does not work in native programs ([what they refuse](NATIVE.md#what-it-refuses)).
+- Do not call a function of a file `len`, `keys`, `values`, `has`, `get` or `remove`. Behind the name of the file, these are the methods of a map.
 
 ## 3. Operators (Lowest → Highest)
-1. `or` (short-circuit)
-2. `and` (short-circuit)
-3. `not` (unary)
+1. `or` (gives the first value that counts as true, else the last one; looks at the right side only if it must)
+2. `and` (gives the first value that counts as false, else the last one; the same)
+3. `not`
 4. `==`, `!=`, `<`, `>`, `<=`, `>=`, `in`, `is none`, `is not none`, and the [spoken forms](#spoken-forms) with `is`
 5. `otherwise`
 6. `+`, `-` (`+` joins two `text` values)
-7. `*`, `/`, `%` (integer `/` returns `int` if exact, else `float`)
-8. unary `-`
-9. `^` (right-associative, so `-2 ^ 2` is `-4`)
+7. `*`, `/`, `%` (`/` between whole numbers gives an `int` if it comes out even, else a `float`: `6 / 2` is `3`, `7 / 2` is `3.5`)
+8. `-` in front of a value
+9. `^` (from the right: `2 ^ 3 ^ 2` is `512`, and `-2 ^ 2` is `-4`)
 10. postfix `.field`, `.method(args)`, `[index]`, `(args)`
 
 `a otherwise b` is `a`, or `b` when there is nothing at `a`: `print user.address.city otherwise "unknown"`.
@@ -51,24 +70,68 @@ Notes:
 - Every other mistake is still an error, such as a field that a model does not have.
 - `otherwise` is not reserved: `otherwise = 5` still names a variable.
 
+Dividing by zero is an error, for `float` too.
+
 ## 4. Output: `print` vs `show`
-- `print expr` → raw, fast output (`text` unquoted).
-- `show expr` → diagnostic output: `[elapsed_ms] [line:N] [depth:D] [type] value` (`text` quoted).
+- `print x` writes the value and a line break. Text has no quotes around it.
+- `show x` is for finding mistakes: `[time since the start] [line] [call depth] [type] value`, such as `[0.022ms] [line:2] [depth:0] [int] 4`. Text has quotes.
+- Both take one value. For several, use a text: `print "{a} {b}"`.
+- `sys.write(x)` writes without a line break.
 
 ## 5. Control Flow, Loops, Functions & Models
-- `if / elseif / else / end`, `match ... -> ... default -> ... end`.
-- `for each` over a list visits the elements the list held when the loop started. Adding, removing or assigning elements in the body changes the list, not the loop. Text yields characters; maps yield keys.
-- `for each item in expr: ... end`, `repeat N times: ... end`, `while cond: ... end`, `break`, `continue`.
-- `when name(a, b = expr): ... return value end` (positional & named args; fresh defaults).
-- `model Name: field; status = "open"; when method(): ... end end` (methods use `self`).
-- `test "name": ... end` runs under `kreal test`.
-- `try: ... catch err: ... end`, `assert cond, "msg"`.
+```ruby
+model Player:
+    name
+    points = 0
+
+    to win(amount = 1):
+        self.points += amount
+    end
+end
+
+to medal(points):
+    match points:
+        0 -> return "nothing yet"
+        1 -> return "bronze"
+        default -> return "gold"
+    end
+end
+
+players = [Player("Ada"), Player(name: "Linus", points: 1)]
+players[0].win(3)
+for each p in players: print "{p.name}: {medal(p.points)}" end
+
+left = 3
+while left is more than 0:
+    left -= 1
+    if left is 1: break end
+end
+repeat 2 times: print "again" end
+
+try:
+    assert left is 5, "left is {left}"
+catch err:
+    print err
+end
+```
+
+- `if ...: ... else if ...: ... else: ... end`.
+- `match value: ... end` has a line `value -> statement` for each case. If none fits, `default` runs, or nothing when there is no `default`.
+- `for each item in xs: ... end`, `for each n from 1 to 10: ... end`, `repeat 3 times: ... end`, `while cond: ... end`. `break` leaves a loop and `continue` starts its next turn.
+- `for each` over a list visits what the list held when the loop started. Adding, removing or setting elements in the body changes the list, not the loop. Over a text it gives the characters, over a map the keys.
+- `to name(a, b = 1): ... return value end`. Arguments go by position, and in a call by plain name also by name: `name(1, b: 5)`. A call with a dot, such as `player.win(3)` or `lib.name(1)`, takes them by position only.
+- A default is worked out anew for each call and can use the parameters before it. Without `return` a function gives `none`.
+- A function must be there before a line at the top of the file calls it. Inside a function you may call one that comes later.
+- `model Name: field; status = "open"; to method(): ... end end`. A field without a default must be given: `Name(1)` or `Name(field: 1)`. Methods reach the fields through `self`.
+- `try: ... catch err: ... end`. `err` is a text that starts with `[line:N] `.
+- `assert cond` or `assert cond, "message"` is an error when `cond` counts as false.
+- `test "name": ... end` holds a test. `kreal test` runs it, and `kravo test` will; a normal run skips it.
 
 ### Spoken forms
 
 These say the same thing as the older spelling beside them, in words you would use
-aloud. Both give the same bytecode. Only `kravo` knows the spoken ones; the old `kreal`
-does not.
+aloud. Both give the same bytecode. New programs use the spoken form. The old `kreal`
+knows only the older spelling.
 
 | Say it | Older spelling |
 |---|---|
@@ -114,42 +177,103 @@ end
 - `tools/speak.kv` rewrites a program from the older spelling.
 
 ## 6. Built-ins & Standard Modules
-- **Built-ins:** `len(x)`, `type_of(x)`, `text(x)`, `num(x)`, `range(end)` / `range(start, end)`, `input(prompt?)`.
-- **`use math`:** `PI`, `E`, `abs`, `sqrt`, `sin`, `cos`, `tan`, `log`, `exp`, `clamp`, `floor`, `ceil`, `round` *(finite & `i64`-checked)*, `min`, `max`, `pow`.
-- **`use bit`:** `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` *(zero-fill)*, `chr`, `float_bits`, `float_from_bits`.
-- **`use json`:** `parse`, `stringify`.
-- **`use sys`:** `args()`, `time_ms()`, `env(key)` (needs `--allow-env`).
-- **`sys.run(program, args)`** (needs `--allow-run`; native programs only): starts another program, waits for its end and gives `{code, output, error}`: `sys.run("git", ["status"]).output`.
+**Built-ins** are always there:
+
+| Function | Gives |
+|---|---|
+| `len(x)` | The number of characters, elements or keys |
+| `type_of(x)` | The type as a text: `"int"`, `"float"`, `"text"`, `"bool"`, `"none"`, `"list"`, `"map"`, `"function"`, `"model"` (the model itself), `"instance"` (one made from it), `"module"` |
+| `text(x)` | The value as `print` shows it |
+| `num(x)` | The number in a text, as `int` or `float`. An error if there is none |
+| `range(end)`, `range(start, end)` | A list of whole numbers from 0 or `start`, without `end` |
+| `input(prompt?)` | The next line of input without its line break, or `none` at the end |
+
+The rest comes with `use`:
+
+**`use math`**
+
+| Function | Gives |
+|---|---|
+| `PI`, `E` | The two constants |
+| `abs(x)`, `min(a, b)`, `max(a, b)`, `clamp(x, low, high)` | The same type as what goes in |
+| `floor(x)`, `ceil(x)`, `round(x)` | An `int`; an error if it does not fit in 64 bits. `round` takes halves away from zero: `2.5` gives 3, `-2.5` gives -3 |
+| `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)` | A `float`. `log` is the natural logarithm |
+| `sin(x)`, `cos(x)`, `tan(x)` | A `float`. Angles are in radians |
+
+**`use bit`** works on the 64 bits of an `int`: `band`, `bor`, `bxor`, `bnot`, `shl(x, n)`, `shr(x, n)` (fills with zeros). `chr(n)` gives the character with that number. `float_bits(x)` and `float_from_bits(n)` go from a `float` to its bits and back.
+
+**`use json`**: `parse(text)` and `stringify(value)`. `null` is `none`, and a model becomes a map of its fields. A value that contains itself, a function, and more than 64 levels of nesting are errors.
+
+**`use random`**: `int(low, high)` with both ends, `float()` from 0 up to but not 1, and `seed(n)` with an `int`. The numbers are the same in every run until you give another seed, for example `random.seed(math.floor(sys.time_ms()))`. They are not fit for passwords.
+
+**`use path`** takes texts apart and does not look at the disk: `join(a, b)` (gives `b` when `b` starts with `/`), `dirname(p)`, `basename(p)`, `ext(p)` (without the dot, `""` if there is none), `normalize(p)` (removes `.` and `..`, turns `\` into `/`).
+
+**`use sys`**
+
+| Function | Does |
+|---|---|
+| `args()` | The arguments of the program, as a list of texts |
+| `read_line()` | Like `input()` |
+| `write(x)`, `eprint(x)` | Writes without a line break; writes a line to standard error |
+| `time_ms()`, `monotonic_ms()` | Milliseconds since 1970; milliseconds since the program started. Both are a `float` |
+| `exit(code?)` | Ends the program, with a code from 0 to 255 |
+| `env(name)` | An environment variable, or `none` (needs `--allow-env`) |
+| `run(program, args)` | Starts another program (needs `--allow-run`; not in `kreal`) |
+
+`sys.run` waits for the end of the program and gives `{code, output, error}`: `sys.run("git", ["status"]).output`.
   - The arguments are a list of texts and arrive as they are; no shell reads them. A name without `/` is looked up in `PATH`.
   - The program gets no input. A program ended by signal N has code 128 + N.
   - It raises an error if the program cannot start, or if its output is not UTF-8 or exceeds 16 MiB. A code other than 0 is not an error.
-- **`use random`:** `seed`, `int`, `float`.
-- **`use sys.fs` (requires `--allow-fs` on CLI; blocked on WASM):** `fs.read(path)`, `fs.write(path, data)`, `fs.append(path, data)`, `fs.exists(path)`, `fs.make_runnable(path)` (whoever may read the file may also run it), `fs.full_path(path)` (from `/`, without links; native programs only), `fs.list_dir(path)`, `fs.read_bytes(path)`, `fs.write_bytes(path, list)` *(ints 0–255)*.
-- **`use web.dom` (browser/WASM host; blocked on CLI):** `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, val)`, `dom.clear(id)`, `dom.alert(msg)`, `dom.on_click(id, fn)`. *(Raw HTML injection is intentionally omitted.)*
 
-## 7. Interactive REPL (`kreal repl [--allow-fs] [--allow-env]`)
+**`use sys.fs`** gives the name `fs` (all of it needs `--allow-fs`; not in the browser)
+
+| Function | Does |
+|---|---|
+| `read(path)`, `read_lines(path)` | The text of a file; its lines without line breaks |
+| `write(path, text)`, `append(path, text)` | Writes a new file or replaces the old one; adds to the end |
+| `read_bytes(path)`, `write_bytes(path, list)` | The same with numbers from 0 to 255 |
+| `exists(path)`, `is_dir(path)`, `size(path)` | Is anything there; is it a folder; how many bytes |
+| `list_dir(path)` | The names in a folder, sorted |
+| `mkdir(path)` | Makes a folder and those above it. One that is there already is fine |
+| `remove(path)` | Removes a file or an empty folder |
+| `make_runnable(path)` | Whoever may read the file may also run it |
+| `full_path(path)` | The path from `/`, without links (not in `kreal`) |
+
+**Only in `kreal` so far:** `use py` calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)). `use web.dom`, in the browser, has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
+
+## 7. Interactive REPL
+
+`kreal repl [--allow-fs] [--allow-env]` runs what you type, line by line. `kravo` does not have it yet.
+
 - Keeps variables, constants, functions, and models across prompts.
-- Auto-continues multi-line blocks until matching `end`.
-- Prints `=> value` when the last statement is a non-`none` expression.
+- Waits for the `end` of a block before it runs it.
+- Prints `=> value` when the last statement is an expression and not `none`.
 - Commands: `:help`, `:vars`, `:reset`, `:quit`.
 
-## 8. Limits (v0.5)
-- Source nesting 64 levels; 500 ops per statement; call depth 10,000; callbacks inside `map`/`filter` nest 40 deep; `range` 1,000,000 items.
-- File I/O, `text.replace`, and `list.join` capped at 16 MiB; `fs.list_dir` capped at 10,000 entries; `input()` capped at 64 KiB.
-- `text[i]`, `len(text)` and `text.slice(a, b)` count characters. Long strings build an index once, so later access takes constant time.
-- Self-referential lists and maps are collected, and printing them is cycle-safe (`[1, [...]]`).
-- Planned work is in `docs/PLAN.md`.
+## 8. Limits
+
+| What | Limit |
+|---|---|
+| Blocks and brackets inside each other | 64 |
+| Operations in one statement | 500 |
+| Local names and intermediate results in one function | 250, so one long sum can add about 250 parts |
+| Calls inside each other | 10,000, and 40 through `map` and `filter` |
+| Elements of a `range` | 1,000,000 |
+| One file, one JSON text, and a text made by `replace` or `join` | 16 MiB |
+| Names that `fs.list_dir` gives | 10,000 |
+| One line of input | 64 KiB. The rest of a longer line comes with the next call |
+| Memory | 1 GB, see [Memory](#memory) |
 
 ## 9. `needs` (capability clauses)
 
-`when load(path) needs {fs}:` declares what a top-level function may reach:
-`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `rand` or `run`
+`to load(path) needs {fs}:` declares what a top-level function may reach:
+`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `py`, `rand` or `run`
 (`sys.run`; `kreal check` does not know this one).
 `needs {}` means no host access. It does not mean the function leaves lists or
 globals unchanged.
 
-`kreal check` enforces it. Running and building do not, and `--allow-fs`,
-`--allow-env` and `--allow-run` remain the runtime sandbox.
+`kreal check` enforces it, and `kravo check` will. Running and building do not. What a
+program may really do is decided by `--allow-fs`, `--allow-env` and `--allow-run`.
 
 A file that uses `needs` must keep every call visible:
 
@@ -158,7 +282,6 @@ A file that uses `needs` must keep every call visible:
 - a `needs` function calls only other `needs` functions, pure built-ins and
   module members, not model methods
 - model field defaults are literals
-
 
 ## 10. `provide` (stand-in services for tests)
 
@@ -174,17 +297,17 @@ outside the test, including the file's top level, still uses the real host.
 falling through, `return`, `break`, `continue` or an error. Several run last
 first. A returned value is computed before cleanup runs. An error raised by
 cleanup replaces the one in flight. Cleanup cannot contain `return`, `break`,
-`continue`, `defer`, `const`, `use`, `model` or `test`. Fuel exhaustion and
-other errors that `try` cannot catch skip cleanup.
+`continue`, `defer`, `const`, `use`, `model` or `test`. Errors that `try` cannot
+catch skip cleanup, such as running out of `kreal run --fuel`.
 
-`raise "message"` (or `raise name`) raises a runtime error that `try` catches.
+`raise "message"` (or `raise name`) raises a runtime error that `try` catches. What
+follows must start with a text or a name: `raise "bad: " + reason`.
 
-Neither word is reserved. Both use the `Raise` instruction, which older binaries
-reject when loading a `.gec` that contains it.
+Neither word is reserved.
 
 ## 12. `fails` (error clauses)
 
-`when f(x) needs {} fails {bad_input}:` lists the tags the function may `raise`.
+`to f(x) needs {} fails {bad_input}:` lists the tags the function may `raise`.
 A tag is the word before `:` in the raised text, as in `raise "bad_input: {x}"`.
 It comes after `needs` when both are present. `kreal check` rejects a tag that
 can escape undeclared; errors caught by `try` do not escape. It tracks `raise`
@@ -198,25 +321,19 @@ There is no `?` operator: errors already propagate to the caller.
 `comptime 60 * 60 * 24` is computed by the compiler. It takes `+ - * %` over
 whole-number literals, must start with a number, and covers the rest of the
 expression. Overflow and `% 0` are compile errors. It cannot call functions or
-read names.
+read names. `print comptime (5 + 1) * 2` is not `comptime`, because it starts with a bracket.
 
 ## 14. `kreal map --caps`
 
-Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
+Not in `kravo` yet. Prints each top-level function's `needs` and `fails` clauses (`?` if absent) and
 the capabilities its own body uses directly. Calls are not followed.
 
 ## 15. `example`
 
-`example double(2) == 4` desugars in the parser to a `test` block containing a
-single `assert`. It is skipped by `kreal run`, executed by `kreal test`, and
-must appear at top level (not inside functions or `defer`). The word `example`
-is not reserved, so `example = 1` and `example()` remain valid.
-
-## Additions: input, output, formatting and Python
-
-- `input(prompt?)` returns the next line, or `none` at end of input.
-- `sys.write(text)` writes without a newline (`io` capability).
-- `kravo fmt [--write | --check] file.kv...` sets the indentation and nothing else.
+`example double(2) is 4` is a short way to write a `test` block with one `assert`.
+`kreal test` runs it, a normal run skips it. It must stand at the top level, not
+inside functions or `defer`. The word `example` is not reserved, so `example = 1`
+and `example()` remain valid.
 
 ## Projects: `kravo.toml`
 
@@ -243,16 +360,22 @@ entry = "src/app.kv"
 - Under `--json`, `check`, `build` and `test` print errors found in the program as
   `{"col", "error", "kind", "line", "ok": false, "path"}` on stdout and exit 1.
   `doctor --json` prints its checks, and fails only on a project it cannot use.
-- `use py` calls Python with `--allow-py` (`py` capability). See [PYTHON.md](PYTHON.md).
+- `kravo fmt [--write | --check] file.kv...` sets the indentation, trailing spaces and the
+  final line break, and nothing else. It leaves a file alone when its blocks or brackets do
+  not balance.
 
 ## Memory
 
-- Values may use 1 GB by default; `--max-memory MB` on `run` and `test` changes it.
-  Going over raises a catchable `Memory limit` error at the next safe point.
-- The limit covers values and map keys, not the interpreter itself or temporary
-  copies, so the process can briefly use more.
-- Map keys stay in memory until the program ends, even after `remove`.
-- `s = s + piece` takes time proportional to `piece` once `s` is 256 bytes long.
-  `map.remove` takes constant time on average.
-- `==` compares structure at any depth, including cyclic data. Two cyclic values
-  are equal when no path through them finds a difference.
+- What is no longer used is freed for you, also lists and maps that contain themselves.
+  Printing those is safe: `[1, [...]]`.
+- The values of a program may use 1 GB. `kreal run` and `kreal test` can change that with
+  `--max-memory MB`; `kravo build` has no such flag yet. Going over raises a
+  `Memory limit` error that `try` can catch.
+- The limit does not count everything, so the process can use more for a short time.
+- `s = s + piece` takes time in proportion to `piece`, not to `s`, once `s` is a few hundred bytes long.
+- `text[i]`, `len(text)` and `text.slice(a, b)` count characters. A long text builds an
+  index once; after that they take the same short time everywhere in the text.
+- `map.remove` takes the same short time on average, however large the map is. In `kreal`,
+  removed keys stay in memory until the program ends.
+- `==` on two values that contain themselves gives true when no path through them finds a
+  difference.

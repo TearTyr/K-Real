@@ -1,73 +1,98 @@
-# Kravo applications (Phase 5)
+# Kravo applications
 
-Real programs written in Kravo. They need no dependencies beyond `kreal`.
-Run them from the repository root, and put `--allow-fs` on any command that
-reads or writes files.
+Real programs written in Kravo, to use and to learn from. Build one from the top folder of the
+repository, then run it:
 
 ```bash
-kreal run --allow-fs apps/<app>.kv -- <command> ...
-kreal test apps/<app>.kv     # built-in tests, in memory
+kravo build apps/textkit.kv --allow-fs -o textkit
+./textkit help
 ```
 
-With no arguments after `--`, an app does nothing. Use `help`.
+What you get is one file that needs nothing else. `--allow-fs` lets it read and write files; `calc`
+and `uidemo` do not need it. Every app but `uidemo` explains itself with `help`, and all print nothing
+when you give them no words at all.
+
+The apps have tests inside. `kravo test` will run them; until then a `kreal` built from this source
+does: `kreal test apps/textkit.kv`.
 
 ## textkit: text processing
 
 ```bash
-kreal run --allow-fs apps/textkit.kv -- count README.md LICENSE
-kreal run --allow-fs apps/textkit.kv -- grep todo notes.txt -i -n
-kreal run --allow-fs apps/textkit.kv -- freq README.md -n 15
-kreal run --allow-fs apps/textkit.kv -- sort data.txt --numeric --reverse --out sorted.txt
+kravo build apps/textkit.kv --allow-fs -o textkit
+./textkit count README.md LICENSE
+./textkit grep todo notes.txt -i -n
+./textkit freq README.md -n 15
+./textkit sort data.txt --numeric --reverse --out sorted.txt
 ```
 
-Also `head`, `tail`, `uniq`, `replace` and `number`. A file name of `-` reads stdin.
+Also `head`, `tail`, `uniq`, `replace` and `number`. A file name of `-` reads the input.
 
-## csvq: CSV queries
+## csvq: questions to CSV files
 
 ```bash
-kreal run --allow-fs apps/csvq.kv -- headers sales.csv
-kreal run --allow-fs apps/csvq.kv -- show sales.csv --where 'total>=100' --sort total --desc --limit 10
-kreal run --allow-fs apps/csvq.kv -- stats sales.csv total
-kreal run --allow-fs apps/csvq.kv -- group sales.csv region --sum total --format json
+kravo build apps/csvq.kv --allow-fs -o csvq
+./csvq headers sales.csv
+./csvq show sales.csv --where 'total>=100' --sort total --desc --limit 10
+./csvq stats sales.csv total
+./csvq group sales.csv region --sum total --format json
 ```
 
-Operators are `= != > >= < <= ~` (contains). Quote conditions so the shell does
-not treat `>` as a redirect. Cells compare as numbers when both sides are numbers.
+The signs are `= != > >= < <= ~` (contains). Put a condition in quotes, or the shell takes `>` for
+the name of a file to write. Cells compare as numbers when both sides are numbers.
 
 ## todo: task list
 
 ```bash
-kreal run --allow-fs apps/todo.kv -- add "Ship v0.5" --due 2027-01-15 --pri high --tag work
-kreal run --allow-fs apps/todo.kv -- list --sort due
-kreal run --allow-fs apps/todo.kv -- done 1
-kreal run --allow-fs apps/todo.kv -- repl
+kravo build apps/todo.kv --allow-fs -o todo
+./todo add "Ship v0.6" --due 2027-01-15 --pri high --tag work
+./todo list --sort due
+./todo done 1
+./todo repl
 ```
 
-Data goes to `todo.json` in the current folder (`--file` changes it). A file that
-cannot be read as a todo file is reported and left untouched. Dates are UTC.
+The list is in `todo.json` in the current folder (`--file` changes it). A file that cannot be read as
+a todo file is reported and left alone. Dates are UTC.
 
 ## calc: calculator
 
 ```bash
-kreal run apps/calc.kv -- eval "2 + 3 * (4 - 1)"
-kreal run apps/calc.kv -- repl
+kravo build apps/calc.kv -o calc
+./calc eval "2 + 3 * (4 - 1)"
+./calc repl
 ```
 
-## devkit: source tree utility
+## devkit: a look at source code
 
 ```bash
-kreal run --allow-fs apps/devkit.kv -- tree . --depth 2
-kreal run --allow-fs apps/devkit.kv -- loc .
-kreal run --allow-fs apps/devkit.kv -- todos src
-kreal run --allow-fs apps/devkit.kv -- find '*.kv' compiler
-kreal run --allow-fs apps/devkit.kv -- big . -n 5
-kreal run --allow-fs apps/devkit.kv -- dupes .
+kravo build apps/devkit.kv --allow-fs -o devkit
+./devkit tree . --depth 2
+./devkit loc .
+./devkit todos src
+./devkit find '*.kv' compiler
+./devkit big . -n 5
+./devkit dupes .
 ```
 
-## ndjson
+## uidemo: the UI prototype
 
-`tools/ndjson.kv` validates, filters, selects and counts JSON lines. Its usage
-is at the top of the file.
+```bash
+kravo build apps/uidemo.kv -o uidemo
+./uidemo show
+./uidemo play tab enter tab
+./uidemo repl
+```
+
+A shopping list drawn with `apps/lib/ui.kv`. See [UI.md](UI.md).
+
+## ndjson: lines of JSON
+
+```bash
+kravo build tools/ndjson.kv --allow-fs -o ndjson
+./ndjson validate log.ndjson
+./ndjson filter log.ndjson level=error --fields time,text
+```
+
+It also selects fields and counts lines. How to use it is at the top of `tools/ndjson.kv`.
 
 ## Shared libraries (`apps/lib/`)
 
@@ -80,13 +105,4 @@ is at the top of the file.
 | `csv.kv` | CSV parse and write |
 | `table.kv` | Aligned text tables |
 | `io.kv` | File or stdin input, output, error text |
-
-## uidemo: the UI prototype
-
-```bash
-kreal run apps/uidemo.kv -- show
-kreal run apps/uidemo.kv -- play tab enter tab
-kreal run apps/uidemo.kv -- repl
-```
-
-A shopping list drawn with `apps/lib/ui.kv`. See [UI.md](UI.md).
+| `ui.kv` | The [UI prototype](UI.md) |

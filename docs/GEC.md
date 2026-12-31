@@ -3,8 +3,17 @@
 This page describes the file format. How GEC builds programs, and how it gets faster, is in the
 [plan](PLAN.md#gec-from-source-to-program-in-no-time).
 
-The Kravo compiler must produce these bytes exactly. All integers are little-endian.
-A `str` is a `u32` byte length followed by UTF-8. Legacy `.krc` files use the same bytes and still load. Source of truth: `src/gec.rs`, `src/regcode.rs`, `src/kir.rs`, `src/verify.rs`, and `src/bundle.rs`.
+A `.gec` file holds a program with all the files it uses, as bytecode. `kravo build --target gec app.kv`
+makes one, and `kreal run app.gec` runs it. The native compiler starts from the same bytecode, but
+keeps it in memory.
+
+Two compilers write this format, and they must give the same bytes for every program that both can
+read: the one in Kravo (`compiler/codegen.kv`, `gec.kv`, `bundler.kv`) and the one in Rust
+(`src/kir.rs`, `gec.rs`, `bundle.rs`, with the instructions in `src/regcode.rs`). Where this page
+differs from them, the Rust code is right as long as it is there.
+
+All integers are little-endian. A `str` is a `u32` byte length followed by UTF-8. Older `.krc` files
+use the same bytes and still load.
 
 ## Header
 `"KRL\x03"`, `u16` version (3), `u32` payload length, `u32` CRC32 (IEEE, reflected,
@@ -202,19 +211,18 @@ To produce identical bytes to Rust, `compiler/codegen.kv` must follow these exac
 
 ## Evaluation: `.gec` v3 vs. potential v4
 
-No `.gec` v4 bump is made in Phase 2 because v3 remains sufficient while the self-hosted
-front end and native/JIT path mature. Concrete reasons to wait until a breaking change is
-justified:
+Version 3 is enough for now, and there is no new bytecode until Rust is gone (`AGENTS.md`). A version 4
+comes only when measurements ask for it: [step G10](PLAN.md#g10-gec-version-4) of the plan. These are
+the candidates:
 
-| Candidate change | Benefit | Cost / blocker | Recommendation |
-|---|---|---|---|
-| Per-function chunk headers | Lazy verification & parallel decoding | Touches `gec.rs`, `verify.rs`, `compiler/gec.kv`, and bootstrap fixtures | Defer to v4 once large bundles justify lazy loading |
-| Fused compare-and-branch opcodes | Smaller bytecode, simpler VM dispatch | Currently solved load-time in `src/fuse.rs` without breaking v3 | Keep in `fuse.rs` for v3; consider for v4 |
-| Field superinstructions | Faster monomorphic field reads/writes | Already covered by per-site `IcState` caches | Re-measure after native/JIT loop work |
-| Serializing `provide` masks | Running `test ... provide {fs, clock}` from `.gec` | `kreal test` currently runs from source only | Include if `.gec` test execution becomes a requirement |
-| Opcode `49` (`Raise`) version bump | Older v3 binaries reject `Raise` by version header instead of unknown-opcode error | Version 3 readers already reject opcode 49 during `verify_program` | Bump version on the next breaking opcode addition |
-| Single generated opcode table | Eliminates manual sync between `regcode.rs` and `codegen.kv` | Parity test (`opcode_table_matches_selfhost_and_bundler`) covers all `0..=65` opcodes today | Implement before adding `.gec` v4 opcodes |
+| Candidate change | Benefit | Today |
+|---|---|---|
+| A header for each function | Check and decode only what is needed, or several at once | Whole files are read at once |
+| One instruction for "compare and jump" | Smaller bytecode, simpler VM | `src/fuse.rs` joins the two when a file is loaded |
+| Instructions for fields | Faster reads and writes of fields in the VM | Each place in the code remembers what it saw last |
+| Storing `provide` masks | Running `test ... provide {fs, clock}` from a `.gec` | `kreal test` runs from source only |
+| A new version number for `Raise` | Older programs refuse the file by its version | They refuse opcode 49 when they check the file |
+| One generated table of opcodes | No second list to keep in step | `scripts/gen_opcodes.py` writes the Kravo list from `src/regcode.rs`, and a test compares all 66 |
 
-Compatibility rule: decoders continue accepting v2 and v3 `.gec` files until v4 is formally
-specified, and any new syntax/opcode must ship simultaneously in `src/` and `compiler/*.kv`
-with byte-identical 3-stage bootstrap (`A == B == C`).
+Compatibility: version 2 and version 3 files stay readable. New syntax does not need a new version: the
+[spoken forms](SPEC.md#spoken-forms) give the bytecode of the older spelling.
