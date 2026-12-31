@@ -12,7 +12,10 @@ use "../native/sha256.kv"
 use "./errors.kv"
 use "./project.kv"
 
-PERMISSIONS = {"--allow-fs": compile.ALLOW_FS, "--allow-env": compile.ALLOW_ENV, "--allow-run": compile.ALLOW_RUN}
+PERMISSIONS = {
+    "--allow-fs": compile.ALLOW_FS, "--allow-env": compile.ALLOW_ENV, "--allow-run": compile.ALLOW_RUN,
+    "--allow-py": compile.ALLOW_PY
+}
 
 # What a build is asked for.
 model Want:

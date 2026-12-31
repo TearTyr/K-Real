@@ -236,6 +236,150 @@ when test_run():
     equal("once", kravo(d, ["clean"]).output, "Nothing to clean.\n")
 end
 
+when test_test():
+    d = folder("test")
+    ask = when(words):
+        all = ["test"]
+        for each w in words: all.add(w) end
+        return kravo(d, all)
+    end
+    fs.write(d + "/main.kv", "use sys
+x = 1
+print \"top\"
+test \"ok\":
+    x += 1
+    assert x == 2
+end
+test \"exit\":
+    try: sys.exit(3)
+    catch e: print e end
+end
+test \"why\":
+    assert x == 5, \"x is \{x\}\"
+end
+example x == 2
+example x is 3
+")
+    r = ask([])
+    equal("failing tests", [r.code, r.output], [1, "top\n2 passed, 3 failed\n"])
+    equal("their report", r.error, "FAIL exit: Exit at line 9:0 — 3\nFAIL why: RuntimeError at line 13:1 — x is 5\nFAIL example line 16: RuntimeError at line 16:1 — Assertion failed\n".replace("x is 5", "x is 2"))
+    r = ask(["--json", "main.kv"])
+    check("as JSON", r.code == 1 and r.output.ends_with(",\"ok\":false,\"passed\":2\}\n") and r.output.contains("[\"exit\",\"Exit at line 9:0 — 3\"]"), r.output)
+    equal("a normal run skips them", kravo(d, ["run", "main.kv"]).output, "top\n")
+
+    fs.write(d + "/files.kv", "use sys
+use sys.fs
+test \"one\" provide \{fs, clock\}:
+    fs.write(\"a/b.txt\", \"hi\\nyou\\r\\n\")
+    fs.append(\"./a/b.txt\", \"!\")
+    assert fs.read_lines(\"a/b.txt\") == [\"hi\", \"you\", \"!\"]
+    assert fs.size(\"a/b.txt\") == 9 and fs.exists(\"a\") and fs.is_dir(\"a/\")
+    assert fs.list_dir(\"a\") == [\"b.txt\"] and fs.list_dir(\".\") == [\"a\"]
+    try: fs.remove(\"a\") catch e: assert e.ends_with(\"Cannot remove directory 'a': not empty\") end
+    fs.write_bytes(\"c\", [1, 255])
+    try: fs.read(\"c\") catch e: assert e.ends_with(\"File 'c' is not valid UTF-8 text\") end
+    assert sys.time_ms() == 1700000000000.0
+end
+test \"two\" provide \{fs\}:
+    assert not fs.exists(\"a/b.txt\")
+    fs.mkdir(\"d\")
+    assert fs.list_dir(\"d\") == []
+    fs.remove(\"d\")
+    try: fs.read(\"d\") catch e: assert e.ends_with(\"Cannot open 'd': not found\") end
+    assert sys.time_ms() > 1700000000001.0
+end
+test \"three\":
+    fs.exists(\"a\")
+end
+")
+    r = ask(["files.kv"])
+    equal("files in memory", [r.output, r.error.contains("FAIL three") and r.error.contains("--allow-fs")], ["2 passed, 1 failed\n", true])
+    equal("real files with permission", ask(["--allow-fs", "files.kv"]).output, "3 passed, 0 failed\n")
+    check("nothing was written", not fs.exists(d + "/a") and not fs.exists(d + "/c"))
+
+    fs.write(d + "/lib.kv", "when val(): return 1 end\ntest \"of the library\": assert val() == 1 end\n")
+    fs.write(d + "/uses.kv", "use \"./lib.kv\"\ntest \"mine\": assert lib.val() == 1 end\n")
+    equal("tests of imported files run too", ask(["uses.kv"]).output, "2 passed, 0 failed\n")
+    fs.write(d + "/none.kv", "print 1\n")
+    equal("no tests", [ask(["none.kv"]).code, ask(["none.kv"]).output], [0, "1\n0 passed, 0 failed\n"])
+
+    fs.write(d + "/stops.kv", "test \"a\": assert true end\nprint 1 / 0\n")
+    fails("an error before the tests", ask(["stops.kv"]), "RuntimeError at line 2:1 — Division by zero")
+    equal("as JSON", ask(["stops.kv", "--json"]).output, "\{\"col\":1,\"error\":\"Division by zero\",\"kind\":\"RuntimeError\",\"line\":2,\"ok\":false,\"path\":\"stops.kv\"\}\n")
+    fs.write(d + "/ends.kv", "use sys\ntest \"a\": assert true end\nsys.exit(0)\n")
+    fails("an exit before the tests", ask(["ends.kv"]), "Exit at line 3:0 — 0")
+    equal("as JSON", ask(["ends.kv", "--json"]).output, "\{\"col\":0,\"error\":\"0\",\"kind\":\"Exit\",\"line\":3,\"ok\":false,\"path\":\"ends.kv\"\}\n")
+    fs.write(d + "/bad.kv", "print (\n")
+    check("a broken program as JSON", ask(["bad.kv", "--json"]).output.contains("\"kind\":\"ParseError\""))
+    check("no file as JSON", ask(["gone.kv", "--json"]).output.contains("\"kind\":\"IoError\""))
+end
+
+# Every program here that has tests: the same report as the reference.
+when test_test_reference():
+    listed = sys.run("git", ["grep", "-lE", "^ *(test \"|example )", "--", "*.kv", ":!tests", ":!bridge", ":!cli", ":!examples/spoken"])
+    for each f in listed.output.split("\n"):
+        if f == "": continue end
+        for each words in [["test", "--allow-fs", f], ["test", "--allow-fs", "--json", f]]:
+            a = sys.run(kravo_path, words)
+            b = sys.run(kreal_path, words)
+            check("test like the reference: {f}", a.code == b.code and a.output == b.output and a.error.trim() == b.error.trim(), a.output + a.error)
+        end
+    end
+end
+
+when test_python():
+    d = folder("python")
+    fs.write(d + "/deny.kv", "use py\nprint py.call(\"math.pi\")\n")
+    fails("use py without permission", kravo(d, ["run", "deny.kv"]), "Python access disabled — pass --allow-py to enable py")
+    has = false
+    try: has = sys.run("python3", ["-V"]).code == 0
+    catch e: has = false end
+    if not has:
+        print "not checked, python3 is not installed: use py"
+        return
+    end
+    ask = when(name, source):
+        fs.write(d + "/{name}.kv", "use py\n" + source)
+        return kravo(d, ["run", "--allow-py", name + ".kv"])
+    end
+    why = "when why(f):\n    try: return f() catch e: return e end\nend\n"
+    r = ask("calls", why + "print py.call(\"math.floor\", [2.5])
+print py.call(\"sorted\", [[1, 3, 2]], \{reverse: true\})
+print py.call(\"print\", [\"noise\"])
+print py.call(\"str\", [\"a\\nb\"])
+print [py.call(\"math.sqrt\", [16]), py.call(\"math.pi\"), py.call(\"type\", [2.0]).type, py.call(\"str\", [2.0])]
+print why(when(): return py.call(\"int\", [\"x\"]) end)
+print why(when(): return py.call(\"float\", [\"inf\"]) end)
+print why(when(): return py.call(\"no.such\") end)
+print why(when(): return py.foo(1) end)
+")
+    equal("calls", r.output, "2\n[3, 2, 1]\nnone\na\nb\n[4.0, 3.141592653589793, \"type\", \"2.0\"]
+[line:10] python: ValueError: invalid literal for int() with base 10: 'x'
+[line:11] python: ValueError: inf cannot cross to Kravo
+[line:12] python: ModuleNotFoundError: No module named 'no'
+[line:13] py has no function 'foo'\n")
+    equal("what Python prints", r.error, "noise\n")
+    r = ask("objects", why + "d = py.call(\"datetime.date\", [2026, 12, 31])
+print [d.type, py.method(d, \"isoformat\"), py.get(d, \"year\")]
+first = py.method(d, \"replace\", [], \{day: 1\})
+print py.call(\"str\", [py.call(\"operator.sub\", [d, first])])
+print py.call(\"str\", [py.call(\"pow\", [2, 100])])
+py.release(d)
+print why(when(): return py.get(d, \"year\") end)
+")
+    equal("objects stay in Python", r.output, "[\"date\", \"2026-12-31\", 2026]\n30 days, 0:00:00\n1267650600228229401496703205376\n[line:11] python: LookupError: this Python object was released\n")
+    r = ask("quiet", why + "print why(when(): return py.call(\"input\") end).contains(\"EOFError\")\npy.call(\"os.system\", [\"echo noise\"])\nprint py.call(\"len\", [\"still fine\"])\n")
+    equal("Python cannot disturb the questions", r.output, "true\n10\n")
+    r = ask("dead", why + "repeat 2 times: print why(when(): return py.call(\"os._exit\", [3]) end) end\n")
+    equal("a dead Python", r.output, "[line:5] The Python process stopped\n[line:5] The Python process stopped\n")
+    r = ask("slow", why + "py.timeout(0.5)\nprint py.call(\"abs\", [-2])\nprint why(when(): return py.call(\"time.sleep\", [60]) end)\n")
+    equal("a timeout", r.output, "2\n[line:7] The Python process stopped\n")
+    fs.write(d + "/tests.kv", "use py\ntest \"a\": assert py.call(\"len\", [\"abc\"]) == 3 end\n")
+    works("in tests", kravo(d, ["test", "--allow-py", "tests.kv"]))
+    works("in a program", kravo(d, ["build", "--allow-py", "calls.kv"]))
+    check("which runs", run_in(d, "./calls", []).output.starts_with("2\n[3, 2, 1]\n"))
+end
+
 when test_build():
     d = folder("build")
     fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
@@ -271,7 +415,7 @@ when test_build():
     equal("can be built while it runs", r.output, "Built again\n")
 
     fs.write(d + "/bad.kv", "x = 1\nprint (\n")
-    fs.write(d + "/no.kv", "use py\nprint py.call(\"math\", \"sqrt\", 4)\n")
+    fs.write(d + "/no.kv", "use web.dom\nprint dom.get_text(\"a\")\n")
     fs.write(d + "/lost.kv", "\nuse \"./gone.kv\"\nprint 1\n")
     for each c in [["bad.kv", "ParseError", 3], ["none.kv", "IoError", 0], ["no.kv", "CompileError", 2], ["lost.kv", "CompileError", 2]]:
         r = kravo(d, ["build", "--json", c[0]])
@@ -673,6 +817,8 @@ TESTS = {
     fmt: test_fmt,
     project: test_project,
     run: test_run,
+    "test": test_test,
+    python: test_python,
     build: test_build,
     endings: test_endings,
     library: test_library,
@@ -682,7 +828,10 @@ TESTS = {
     texts: test_texts,
     docs: test_docs
 }
-if kreal_path is not none: TESTS.reference = test_reference end
+if kreal_path is not none:
+    TESTS.reference = test_reference
+    TESTS.test_reference = test_test_reference
+end
 
 # Each group runs in a program of its own, as many at the same time as there are cores.
 if only is not none:
