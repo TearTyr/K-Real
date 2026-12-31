@@ -1,71 +1,54 @@
 # AGENTS.md
 
-Concise contributor guide for AI coding agents working on **Kravo**. `kravo` is the new command, written in Kravo; `kreal` is the old one, in Rust.
+Concise contributor guide for AI coding agents working on **Kravo**, a language written in itself.
 
 ## Start here
-The current goal is to remove Rust. Read Part 1 and the section GEC of `docs/PLAN.md`, take the first step in "The order" that is not done, and finish it before the next one.
-- The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in Kravo.
-- No new bytecode until Rust is gone. New library functions go into `native/` only. New syntax goes into `compiler/parser.kv` only and must give the bytecode of an older spelling (`docs/PLAN.md`, Spoken syntax).
-- `compiler/`, `native/`, `examples/`, `apps/`, `benchmarks/` and `tools/fmt.kv` must stay readable for the released compiler and for Rust: no spoken forms there yet.
-- You do not need Cargo: `bash scripts/build.sh` gets the released compiler (`bootstrap/seed.txt`) and builds `./kravo` and `./k2` from this source.
+Read `SKILL.md` (the language and this repository on one page) and "Start here" in `docs/PLAN.md`. Take the first step in "The order" that is not done, and finish it before the next one.
 
-## Project Overview
-- Zero-dependency Rust 2024 crate implementing the Kravo (`.kv`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
-- Self-hosted front end in `compiler/*.kv`, checked against Rust by a 3-stage bootstrap (`A == B == C`).
-- Targets native CLI (`src/main.rs`) and embeddable/WASM library (`src/lib.rs`).
-- Trademark principle: *"How you say it is how you code it"* (Python readability + Lua `end` blocks + C#-style clarity). New words, functions and tools must pass it: read the line aloud, and it should be close to what a person would say. Words before symbols, and one way to say each thing.
-
-## Termux & CI Workflow (GitHub-Only Builds)
-Development happens on Android/Termux without local Rust compilation. Push to a dedicated branch and let GitHub Actions run all authoritative checks:
 ```bash
-bash scripts/prepush-check.sh
-git push -u origin HEAD
-bash scripts/ci-watch.sh
+bash scripts/build.sh          # ./k2 (the compiler) and ./kravo (the command) in about 20 seconds
 ```
 
-### Optional Desktop/CI Commands (not run on Termux)
-```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --verbose
-cargo test --locked --release
-cargo test --locked --release --features gc-stress --test integration_tests
-cargo build --release && python3 benchmarks/crossfuzz.py --bin target/release/kreal
-cargo check --locked --lib --target wasm32-unknown-unknown
-```
+This needs `bash`, `curl` and nothing else: `bootstrap/seed.txt` names the released compiler that builds this source. It works on a PC and in Termux.
+
+Trademark principle: *"How you say it is how you code it."* New words, functions and tools must pass it: read the line aloud, and it should be close to what a person would say. Words before symbols, and one way to say each thing.
 
 ## Non-Negotiable Rules
-1. Keep `#![forbid(unsafe_code)]` and zero external dependencies in `Cargo.toml` unless explicitly approved.
-2. Never introduce `unwrap()`, `expect()`, or `panic!()` on untrusted `.kv` input—return `KError` with exact `line:col`. Use `checked_*` integer operations (including `checked_rem`).
-3. Never silently coerce incompatible types (e.g., `5 + "hi"` must raise a runtime error).
-4. Keep `print` raw and fast (zero diagnostic metadata); keep `show` diagnostic (`[elapsed] [line:N] [depth:D] [type] value`).
-5. Preserve `Host` trait portability so `src/lib.rs` continues compiling cleanly on `wasm32-unknown-unknown`.
-6. Use `#` for comments and `end` for blocks in `.kv` specs, tests, and examples, with LF line endings.
-7. Any new recursive parser path must count against the nesting limit in `src/parser.rs`.
-8. While both compilers exist (`src/` and `compiler/*.kv`), they must give identical bytes for what both can read. A fix to one goes into the other. The spoken forms are in `compiler/` only.
-9. The release binary stays within 1,320,000 bytes (CI, x86-64).
-10. Test on `dev`: push there, wait for CI, then fast-forward `main`. No pull request or topic branch is needed. A push to `main` with an untagged version publishes a release. Keep `Cargo.lock` in step with `Cargo.toml`.
-11. A speed change must not change program output. Measure it with `benchmarks/ab.sh`; drop it if the gain is within noise.
+1. **Own work only.** No outside packages, no LLVM, assembler, linker or C library. Other languages are things a program may call, never something Kravo needs.
+2. **Never guess.** What the compiler cannot do, it refuses with the line and the reason. A program in input that is wrong gives an error with its line, never a crash of ours.
+3. **No silent conversion:** `5 + "hi"` is an error. Whole numbers do not wrap silently.
+4. `print` stays raw and fast; `show` gives details: `[elapsed] [line:N] [depth:D] [type] value`.
+5. **Permissions are asked for, never assumed:** files, environment, other programs, Python.
+6. `#` for comments and `end` for blocks, LF line endings, `kravo fmt` for the indentation.
+7. A new recursive path in `compiler/parser.kv` calls `enter()`, and a new operator `count_op()`: nesting has a limit.
+8. Machine code and the small VM do the same, down to the text of an error. A change of behavior goes into both, and into `docs/SPEC.md`.
+9. **The last release must be able to build this source.** `compiler/`, `native/`, and `bridge/read.kv`, `make.kv` and `calls.kv` use only what release 0.5.0 (`bootstrap/seed.txt`) knows: no spoken forms, no newer library functions, and no explicit `none` for a parameter with a default value (that release compiles it wrongly). `cli/`, `check/`, `vm/`, `tests/` and the other files of `bridge/` may use everything.
+10. The command stays within the limit in `.github/workflows/ci.yml`. Lower the limit when the file shrinks.
+11. A speed change must not change what a program prints. Measure it with `tests/speed.kv --old`; drop it if the gain is within the noise.
+12. `FILE.kv.out` and `FILE.kv.err` hold what a program must print. If yours differs, your change is wrong, not the file. Write a new one by hand or read it word by word, and never save a wrong result to get green.
+13. Work on `dev`: push there and wait for CI, then `main` is fast-forwarded when the owner says so. A push to `main` with a new version in `kravo.toml` that does not end in `-dev` publishes a release.
 
-## Key Layout
-- `src/error.rs`, `src/token.rs`, `src/lexer.rs` — Front-end scanning & errors.
-- `src/ast.rs`, `src/parser.rs`, `src/dump.rs` — Grammar, AST & parity dumps.
-- `src/regcode.rs`, `src/kir.rs`, `src/gec.rs`, `src/verify.rs`, `src/bundle.rs` — Bytecode, compiler, `.gec` codec, verifier, bundler.
-- `src/arena.rs`, `src/intern.rs`, `src/shape.rs`, `src/value.rs`, `src/stdlib.rs`, `src/vm.rs` — GC arena, interner, shapes, stdlib, VM.
-- `src/vm/fast.rs` — Fast loop for plain cases; `Vm::step` in `src/vm.rs` handles the rest and defines the behavior.
-- `src/fuse.rs` — Load-time superinstructions. A new one needs a fallback to the original code and a case in `benchmarks/difftest.py`.
-- `src/needs.rs`, `src/provide.rs` — Clause checks and test stand-ins.
-- `src/project.rs` — `kreal.toml` and `kreal doc`.
-- `build.rs` — Leaves unwind tables out of the release binary on glibc Linux.
-- `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
-- `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
-- `compiler/*.kv` — Self-hosted front end.
-- `cli/` — The `kravo` command, in Kravo. Tests: `tests/cli.kv`.
-- `bridge/` — Files of other languages in a Kravo program (`docs/PLAN.md`, Bridge). `read.kv`, `make.kv` and `calls.kv` are inside the compiler. Tests: `tests/bridge/`, `test_bridge` in `tests/cli.kv`.
-- `native/` — Native compiler in Kravo (`docs/NATIVE.md`). It must match the reference or refuse; check with `native/tests/native.py` and `progfuzz.py`.
-- `FILE.kv.out`, `FILE.kv.err` — What the reference prints for `FILE.kv`; `FILE.kv.in` and `FILE.kv.args` are its input and arguments. Only `native.py --save` with the reference writes them. Never save what new code prints.
-- `apps/*.kv`, `apps/lib/ui.kv` — Programs and the UI prototype (`docs/UI.md`), written in Kravo.
-- `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
+## Where things are
+`docs/ARCHITECTURE.md` says which file does what.
+
+| Folder | What |
+|---|---|
+| `compiler/` | Text to bytecode |
+| `native/`, `native/rt/` | Bytecode to machine code; the runtime (`docs/NATIVE.md`) |
+| `cli/`, `check/`, `vm/` | The command; `check` and `map`; the small VM |
+| `bridge/` | Files of other languages in a Kravo program, and `use py` |
+| `tests/`, `native/tests/` | The tests |
+| `examples/`, `apps/`, `benchmarks/` | Programs |
+
+## Tests
+```bash
+bash scripts/prepush-check.sh
+F="--allow-fs --allow-env --allow-run"
+./kravo build tests/programs.kv -o programs $F && ./programs --run "./kravo run" --strict
+./kravo build tests/cli.kv -o cli-tests $F && ./cli-tests ./kravo          # --only GROUP for one part
+./kravo build tests/random.kv -o random-tests $F && ./random-tests ./kravo --count 500
+```
+`SKILL.md` (Checks) says what else to run after which change. GitHub Actions decides; `bash scripts/ci-watch.sh` follows a run.
 
 ## Definition of Done
-`scripts/prepush-check.sh` passes, GitHub Actions CI is green on the branch/PR, new behavior has integration tests in `tests/integration_tests.rs`, and `docs/SPEC.md` matches any changed language behavior.
+CI is green on x86-64 and ARM64, new behavior has a test, `docs/SPEC.md` matches, and `docs/PLAN.md` says so when a step is finished. Say what changed, what was run, what failed and what was not checked.

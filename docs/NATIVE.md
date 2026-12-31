@@ -11,23 +11,15 @@ kravo build app.kv
 ```
 
 The compiler alone, with switches for tests (`--emit ir`, `--stress`, `--check`), is
-`native/build.kv`. `scripts/build.sh` leaves it as `k2`. A `kreal` built from this source can run
-it too (the released one cannot, because it does not know `.kv`):
-
-```bash
-kreal run --allow-fs native/build.kv -- app.kv -o app
-```
-
+`native/build.kv`. `scripts/build.sh` leaves it as `k2`.
 Status: works, and compiles itself. This page is the design. At the end it says [what works](#status),
 [what is refused](#what-it-refuses) and [how fast it is](#speed).
 
 ## Why this shape
 
-- **Written in Kravo.** The plan's goal is a compiler that does not need Rust
-  (PLAN.md, Part 1). Writing it in Rust first would mean writing it twice.
-  The front end was fast enough for that from the start: it compiles its own 5,500 lines
-  in about a quarter of a second on the VM, and in 0.1 s now that it is a native
-  program. It also needs no Cargo, so it can work on a phone.
+- **Written in Kravo,** so nothing but Kravo is needed to build Kravo, also on a phone.
+  The front end was fast enough for that from the start: it compiled its own 5,500 lines
+  in about a quarter of a second on a VM, and in 0.1 s now that it is a native program.
 - **Starts from bytecode, not syntax.** The bytecode has 66 instructions with
   exact meanings, and scoping, closures, modules, defaults and `defer` are
   already worked out. The VM is the reference: each instruction must do the same
@@ -224,7 +216,7 @@ Only runtime functions that a program reaches are compiled into it.
 
 ## Rules
 
-- The same output, errors, line numbers and exit code as `kreal run`. If a
+- The same output, errors, line numbers and exit code as in the small VM (`vm/`). If a
   program uses something not supported yet, the compiler stops with the line and
   the reason. It never guesses.
 - A check may be left out only when it is proven that it cannot fail.
@@ -245,7 +237,7 @@ Only runtime functions that a program reaches are compiled into it.
 | Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.6 MB file, byte for byte |
 | A real phone | not tried yet |
 
-A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository. This makes the whole command for an ARM64 machine:
+A compiler that was compiled carries the runtime's sources, so it is one file that does not need this repository. This makes the whole command for an ARM64 machine:
 
 ```bash
 kravo build --target arm64 cli/kravo.kv --allow-fs --allow-env -o kravo-arm64
@@ -254,26 +246,28 @@ kravo build --target arm64 cli/kravo.kv --allow-fs --allow-env -o kravo-arm64
 Tests:
 
 ```bash
-python3 native/tests/native.py --compiler ./k2                           # programs in native/tests/programs
-python3 native/tests/native.py --kreal target/release/kreal --reference   # the same programs on kreal itself
-python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # random programs
-python3 native/tests/snippets.py --kreal target/release/kreal           # the programs inside tests/*.rs
-python3 native/tests/snippets.py --kreal target/release/kreal --random 300  # those of benchmarks/crossfuzz.py and difftest.py
+./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
+./programs --build "./k2 --check" --strict               # all programs; --check looks at the IR after each step
+./programs --build "./k2 --target arm64" --strict        # for ARM64, with qemu-aarch64 on another machine
+./programs --build ./k2 --stress                         # memory is collected at every allocation (90 s)
+./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
+./random-tests ./kravo --count 1000                      # random programs, against the small VM
+python3 native/tests/check.py --random 1 100             # random IR: machine code against native/interp.kv
+python3 native/tests/mathcheck.py --kravo ./kravo        # `math` against exact arithmetic
 ```
 
-`native.py` compares with files beside each program: `.out` and `.err` hold what the reference printed (`show`'s
-time as `[time]`), `.in` and `.args` its input and arguments. For a new program, `--save` writes them with the
-reference: `bash scripts/get-seed.sh kreal kreal-linux-x86_64`, then `native.py --kreal ./kreal --save FILE.kv`.
-The released `kreal` cannot follow a `use "./other.kv"` and would save that error. For such a program, build
-`kreal` from this source. The other scripts make their programs as they go and run them on the VM too.
+`tests/programs.kv` compares with files beside each program: `.out` and `.err` hold what it must print (`show`'s
+time as `[time]`), `.in` and `.args` its input and arguments. Most were written by the command of release 0.5.0,
+which was another implementation. For a new program `--save` writes them with this one: read them before you keep them.
+The last two tests need Python and do not run in CI.
 
-All programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` build and match the reference.
+All programs in `native/tests/programs`, `benchmarks/suite`, `examples` and `apps` build and print what they must.
 
-`math` functions such as `sin` and `exp` round correctly. The VM uses the system's math library, which is off in the last digit for about 1 in 1,000 inputs, so that digit can differ.
+`math` functions such as `sin` and `exp` round correctly. The math library of a system is off in the last digit for about 1 in 1,000 inputs, so another language can differ there.
 
 ### What it refuses
 
-A program that uses one of these stops with the line and the reason; `kreal` runs it. What is refused must
+A program that uses one of these stops with the line and the reason. What is refused must
 never be compiled wrongly instead.
 
 | In the source | Do this until then |
@@ -282,12 +276,13 @@ never be compiled wrongly instead.
 | An imported file as a value: `print lib`, `lib["name"]`, `lib.keys()`, `for each name in lib` | Name what you need: `lib.name` |
 | Setting a name of an imported file: `lib.count = 5` | Give the file a function that sets it and one that returns it |
 | Calling a name of an imported file that is set more than once | Give the file one function that chooses |
-| A function of an imported file called `len`, `keys`, `values`, `has`, `get` or `remove` | Another name. `kreal` takes these for the methods of a map |
+| A function of an imported file called `len`, `keys`, `values`, `has`, `get` or `remove` | Another name |
 | A `model` inside a function or loop whose defaults are worked out: `size = 2 * n` | Move the model to the top of the file, or use plain values as defaults |
 
 ### Speed
 
-31 December 2026, x86-64, least CPU time in ms. Run it with `bash benchmarks/versus/run.sh`.
+31 December 2026, x86-64, least CPU time in ms. Run it with `bash benchmarks/versus/run.sh`. The VM is that of
+release 0.5.0, written in Rust.
 
 | Program | VM | Native | Blood 0.0.28 | C (Clang -O3) |
 |---|---:|---:|---:|---:|

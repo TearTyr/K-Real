@@ -12,8 +12,7 @@ What you get is one file that needs nothing else. `--allow-fs` lets it read and 
 and `uidemo` do not need it. Every app but `uidemo` explains itself with `help`, and all print nothing
 when you give them no words at all.
 
-The apps have tests inside. `kravo test` will run them; until then a `kreal` built from this source
-does: `kravo test apps/textkit.kv`.
+The apps have tests inside. Run them with `kravo test apps/textkit.kv`.
 
 ## textkit: text processing
 

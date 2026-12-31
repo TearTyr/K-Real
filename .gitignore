@@ -1,11 +1,10 @@
-/target
 /kn
 /k1
 /k2
 /k3
+/k4
 /kravo
 /kravo2
-/kreal
 /cli-tests
 /programs
 /random-tests
@@ -14,9 +13,7 @@
 /scale
 /stages
 .kravo/
-/crates/*/target
 __pycache__/
 *.wasm
 .DS_Store
 /.ci-artifacts
-crates/kreal-wasm/Cargo.lock

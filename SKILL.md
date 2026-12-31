@@ -1,20 +1,13 @@
 ---
 name: kravo
-description: Write, build, test and debug programs in Kravo (.kv files), and work on the Kravo compiler, runtime, standard library and `kravo` command in this repository. Use it for any .kv file, kravo.toml, .gec file, the kravo or kreal command, or a change in compiler/, native/, cli/ or docs/PLAN.md.
+description: Write, build, test and debug programs in Kravo (.kv files), and work on the Kravo compiler, runtime, standard library and `kravo` command in this repository. Use it for any .kv file, kravo.toml, .gec file, the kravo command, or a change in compiler/, native/, cli/, check/, vm/ or docs/PLAN.md.
 ---
 
 # Kravo
 
 Kravo is a small dynamic language: *"How you say it is how you code it."* A program is a `.kv` file. `kravo` turns it into one executable for Linux on x86-64 or ARM64 that needs nothing else. The compiler, the runtime and the `kravo` command are written in Kravo and build themselves.
 
-Up to release 0.5.0 the language was called K-Real, and its command `kreal` is written in Rust. The current goal is to remove Rust. Until then there are two commands:
-
-| | `kravo` (new, in Kravo) | `kreal` (release 0.5.0, in Rust) |
-|---|---|---|
-| Has | `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `guide` | also `run`, `test`, `check`, `map`, `repl`, `dis`, `dump` |
-| Reads | every spelling, also the [spoken forms](#asking-and-looping) | only the older spelling, and only files called `.kr` |
-| Only it has | `sys.run`, `fs.full_path` | `use web.dom` (browser) |
-| Permissions | given to `build` | given to `run` |
+Up to release 0.5.0 the language was called K-Real, its command `kreal` and its files `.kr`. That command was another program, written in Rust; it is gone.
 
 **Where to look:** writing a program → Part 1. Changing this repository → Part 2. When this page and `docs/SPEC.md` differ, the specification is right.
 
@@ -25,7 +18,7 @@ Every example below is compiled and run by `tests/cli.kv`; the box after it is w
 ## Start
 
 ```sh
-bash scripts/build.sh          # makes ./kravo in about 15 seconds; no Rust, no C
+bash scripts/build.sh          # makes ./kravo in about 20 seconds
 export PATH="$PWD:$PATH"       # now the terminal finds kravo
 cd .. && kravo new hello       # --template app | cli | lib
 cd hello
@@ -33,7 +26,7 @@ kravo build                    # main.kv becomes ./main
 ./main
 ```
 
-`kravo build app.kv -o out` builds one file. `--target arm64` builds for phones and `--target gec` gives bytecode. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
+`kravo run app.kv` runs a file at once. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones and `--target gec` gives bytecode. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
 
 ## The language in one program
 
@@ -206,7 +199,7 @@ cleaned up
 ```
 
 - `defer` runs when the block around it ends, also after an error. For more than one line, write `defer:` with a block and `end`.
-- `raise` takes a text that starts with a tag. `fails {tag}` promises which tags leave the function, `needs {fs}` what it reaches: `clock`, `dom`, `env`, `fs`, `io` (also `print`), `rand`, `run`. Write `needs` before `fails`. `kreal check` proves them; building does not.
+- `raise` takes a text that starts with a tag. `fails {tag}` promises which tags leave the function, `needs {fs}` what it reaches: `clock`, `dom`, `env`, `fs`, `io` (also `print`), `rand`, `run`. Write `needs` before `fails`. `kravo check` proves them; building does not.
 - `test` and `example` run only under `kravo test`, never in a built program.
 - `show x` prints the time, line, depth and type beside the value. Use it for debugging, `print` for output.
 
@@ -264,16 +257,16 @@ app.kv ─► compiler/lexer ─► parser ─► codegen ─► bytecode ─►
 
 | Folder | What | May use new syntax and library functions? |
 |---|---|---|
-| `compiler/` | Lexer, parser, bytecode (`docs/GEC.md`), imports | No: the released compiler and `kreal` must read it |
+| `compiler/` | Lexer, parser, bytecode (`docs/GEC.md`), imports | No: the released compiler must read it |
 | `native/` | Machine code and the runtime (`docs/NATIVE.md`) | No, the same |
-| `cli/` | The `kravo` command | New library functions yes. Older spelling until release 0.6.0 |
-| `tests/cli.kv` | Tests of the command, the library and the spoken forms | Yes |
-| `apps/`, `examples/`, `benchmarks/`, `tools/fmt.kv` | Programs that `kreal` runs too | No, except `examples/spoken/` |
-| `src/`, `crates/`, `tests/*.rs` | The old Rust implementation | Frozen: only fixes for wrong results |
+| `cli/`, `check/`, `vm/` | The `kravo` command; `check` and `map`; the small VM | Yes |
+| `bridge/` | Files of other languages, `use py`, the runner of tests | `read.kv`, `make.kv` and `calls.kv` no, the rest yes |
+| `tests/` | `cli.kv` the command, library and spoken forms; `programs.kv` runs programs; `compiler.kv` the bytecode; `random.kv` random programs; `speed.kv` | Yes |
+| `apps/`, `examples/`, `benchmarks/`, `tools/` | Programs | Yes; most have the older spelling still |
 
 ### Which spelling where
 
-If `kreal` or the released compiler must read a file, use the older spelling. `tools/speak.kv` rewrites a program into the spoken forms; the whole repository gets that when Rust is gone.
+Where the released compiler must read a file, use the older spelling; everywhere else the spoken forms. `tools/speak.kv` rewrites a program into them. `compiler/` and `native/` get that when the next release is the seed.
 
 ## Checks
 
@@ -282,20 +275,22 @@ Pick by what changed. Independent ones can run side by side.
 | Changed | Run |
 |---|---|
 | anything | `bash scripts/prepush-check.sh` |
-| `compiler/`, `native/` | `bash scripts/build.sh`, then `python3 native/tests/native.py --compiler ./k2 --strict` and the same with `--stress` (collects memory at every allocation) |
+| `compiler/`, `native/` | `bash scripts/build.sh`, then `./programs --build "./k2 --check" --strict`, the same with `--build ./k2 --stress` (collects memory at every allocation), `./random-tests ./kravo --count 1000` and `./kravo run --allow-fs tests/compiler.kv` |
 | the compiler's own output | `./k2 native/build.kv -o k3 --allow-fs; ./k3 native/build.kv -o k4 --allow-fs; cmp k3 k4` must find no difference |
-| `cli/`, the parser, the library, this page | `./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run && ./cli-tests ./kravo [kreal]` |
-| `compiler/`, with Cargo at hand | `cargo test --locked --release --test selfhost_tests` (same bytes as Rust) |
+| `cli/`, `check/`, the parser, the library, this page | `./cli-tests ./kravo`, or one part with `--only GROUP` |
+| `vm/` | `./random-tests ./kravo --count 1000` and `./cli-tests ./kravo` |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
-| speed of programs | `benchmarks/versus/run.sh` with the old and the new `k2` ([how](docs/BENCHMARKS.md#native-programs)), `benchmarks/ab.sh` for two builds of `kreal`; drop the change if the gain is within the noise |
-| the ARM64 part | CI, or `--target arm64` and `qemu-aarch64-static` (`native.py` looks for it under the name `qemu-aarch64`) |
+| speed of programs | `./speed ./kravo --old OLD_KRAVO` ([how](docs/BENCHMARKS.md)); drop the change if the gain is within the noise |
+| the ARM64 part | CI, or `./programs --build "./k2 --target arm64"` with `qemu-aarch64` |
 
-- `native.py` compares with `FILE.kv.out` and `FILE.kv.err`. Only `native.py --save` with the reference may write those: the released `kreal`, or one built from this source if the program uses other files (the released one cannot find `.kv` files). If your output differs, your change is wrong, not the file.
+Build the test programs first: `for t in programs cli:cli-tests random:random-tests speed; do ./kravo build tests/${t%:*}.kv -o ${t#*:} --allow-fs --allow-env --allow-run; done`
+
+- `tests/programs.kv` compares with `FILE.kv.out` and `FILE.kv.err`. If your output differs, your change is wrong, not the file. For a new program `--save` writes them; read them before you keep them.
 - GitHub Actions decides. `bash scripts/ci-watch.sh` follows a run.
 
 ## Recipes
 
-**A spoken form** (no new bytecode until Rust is gone):
+**A spoken form:**
 
 1. Read it aloud. If nobody would say it, or a spoken form for it exists, stop.
 2. In `compiler/parser.kv`, build the tree that the older spelling gives. Compare the word with `at_word`; do not reserve it. Every new recursion needs `enter()`, every operator `count_op()`.
@@ -310,7 +305,7 @@ Pick by what changed. Independent ones can run side by side.
 4. A new kind of access to the system needs a permission of its own: `ALLOW_...` in `native/compile.kv` and a flag in `cli/build.kv`.
 5. Add a test to `tests/cli.kv` and a line to `docs/SPEC.md`. Try it on both processors.
 
-**A command or flag:** `cli/kravo.kv` chooses the command and holds the help. Use the words, output and exit codes of `kreal`, and `--json` where it has one. Add a case to `tests/cli.kv`.
+**A command or flag:** `cli/kravo.kv` chooses the command and holds the help. A failure is one line on stderr and exit code 1, or JSON with `--json`. Add a case to `tests/cli.kv`.
 
 **Finishing a step of the plan:** wait for green CI on `dev`, then mark it in `docs/PLAN.md` (heading, Start here, Status) in a commit of its own.
 
@@ -321,15 +316,14 @@ Pick by what changed. Independent ones can run side by side.
 - Files in `native/rt/` are read as text: each function needs its `end` alone on a line, so no functions on one line. They work with raw memory, and only the types in `rtsig.kv` protect you.
 - An object that is used after an allocation must be known to the collector. `--stress` finds the ones that are not.
 - What the native compiler cannot do, it must refuse with the line and the reason. Wrong output is worse than a refusal.
-- `cli/fmt.kv` and `tools/fmt.kv` hold the same rules. Change both.
 - `native/rtfiles.kv` is replaced while compiling; what is in the file is only a stand-in.
 - `compiler/` and `native/` may use only what release 0.5.0 knows; the seed must be able to build them.
-- Rust side: no `unsafe` in `src/`, no `unwrap`, `expect` or `panic!` on program input, no outside packages, at most 1,320,000 bytes, `Cargo.lock` in step with `Cargo.toml`.
-- On a phone (Termux) do not run `cargo`; push to `dev` and read CI.
+- Give no explicit `none` to a parameter with a default value in `compiler/` and `native/`: release 0.5.0 compiles that wrongly.
+- What a program does must be the same in machine code and in `vm/`. Change both.
 
 ## Reporting
 
-Say what changed, what was run, what failed and what was not checked. Do not call Kravo independent of Rust before the proof in `docs/PLAN.md` holds, and do not claim that native programs run on a phone before someone has tried it.
+Say what changed, what was run, what failed and what was not checked. Do not claim that Kravo runs on a phone before someone has tried it.
 
 ## Documents
 
@@ -339,7 +333,7 @@ Say what changed, what was run, what failed and what was not checked. Do not cal
 | `docs/SPEC.md` | the exact meaning of the language, every function, limits, `kravo.toml` |
 | `docs/NATIVE.md` | the native compiler, its runtime, what it refuses, speed |
 | `docs/GEC.md` | bytecode files |
-| `docs/ARCHITECTURE.md` | which file does what, in the Kravo code and in the old Rust code |
+| `docs/ARCHITECTURE.md` | which file does what |
 | `docs/BENCHMARKS.md` | how to measure |
 | `docs/APPS.md`, `docs/PYTHON.md`, `docs/UI.md` | larger programs, `use py`, the UI experiment |
 | `AGENTS.md` | the rules for contributors |

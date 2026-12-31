@@ -1,5 +1,7 @@
 name: Release
 
+# A push to main publishes the version in kravo.toml, unless it is out already or ends
+# in "-dev".
 on:
   push:
     branches: [ "main" ]
@@ -26,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve release tag and check if it exists
+      - name: Find the version and whether it is out
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,48 +37,48 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "$REF_TYPE" = "tag" ]; then
-            tag="$REF_NAME"
-          else
-            version="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
-            if [ -z "$version" ]; then
-              echo "Could not read version from Cargo.toml" >&2
-              exit 1
-            fi
-            tag="v${version}"
+          version="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' kravo.toml)"
+          if [ -z "$version" ]; then
+            echo "kravo.toml has no version" >&2
+            exit 1
+          fi
+          tag="v${version}"
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "$tag" ]; then
+            echo "The tag is ${REF_NAME}, but kravo.toml says ${version}" >&2
+            exit 1
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-dev ]]; then
+            echo "${version} is not for a release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           status=0
           out="$(gh release view "$tag" 2>&1)" || status=$?
           if [ "$status" -eq 0 ]; then
-            echo "Release ${tag} already exists — skipping."
+            echo "Release ${tag} is out already."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           elif grep -qi "release not found" <<< "$out"; then
-            echo "Release ${tag} not found — building and publishing."
+            echo "Release ${tag} will be made."
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
             echo "$out" >&2
             exit 1
           fi
 
-  build-native:
+  build:
     needs: [ check ]
     if: needs.check.outputs.should_release == 'true'
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            artifact: kreal-linux-x86_64
-            src: target/release/kreal
-          - os: windows-latest
-            artifact: kreal-windows-x86_64.exe
-            src: target/release/kreal.exe
-          - os: macos-latest
-            artifact: kreal-macos-arm64
-            src: target/release/kreal
+            name: kravo-linux-x86_64
+          - os: ubuntu-24.04-arm
+            name: kravo-linux-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -84,95 +86,43 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run release test gate and build binary
-        shell: bash
+      - name: Build and test
         run: |
           set -euo pipefail
-          cargo test --locked --release
-          cargo build --locked --release
+          bash scripts/build.sh
+          ./kravo build -o kravo2 --allow-fs --allow-env --allow-run
+          cmp kravo kravo2
+          ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
+          ./programs --run "./kravo run" --strict
+          ./kravo build tests/cli.kv -o cli-tests --allow-fs --allow-env --allow-run
+          ./cli-tests ./kravo
+          version="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' kravo.toml)"
+          [ "$(./kravo version)" = "Kravo v${version}" ]
+          mkdir dist
+          cp kravo "dist/${{ matrix.name }}"
 
-      - name: Stage and smoke-test artifact
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp "${{ matrix.src }}" "dist/${{ matrix.artifact }}"
-          "./dist/${{ matrix.artifact }}" version
-          "./dist/${{ matrix.artifact }}" run examples/ticket_system.kv > /dev/null
-          if [ "${{ matrix.os }}" = ubuntu-latest ]; then
-            for t in x64:x86_64 arm64:arm64; do
-              ./dist/kreal-linux-x86_64 run --allow-fs native/build.kv -- native/build.kv \
-                -o "dist/kn-linux-${t#*:}" --target "${t%:*}" --allow-fs
-              ./dist/kn-linux-x86_64 cli/kravo.kv \
-                -o "dist/kravo-linux-${t#*:}" --target "${t%:*}" --allow-fs --allow-env --allow-run
-            done
-            ./dist/kravo-linux-x86_64 version
-            ./dist/kn-linux-x86_64 examples/ticket_system.kv -o ticket
-            ./ticket > /dev/null
-          fi
-
-      - name: Upload artifact
+      - name: Upload it
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ matrix.name }}
           path: dist/*
           retention-days: 7
 
-  build-wasm:
-    needs: [ check ]
-    if: needs.check.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build and verify WASM artifact
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cargo build --manifest-path crates/kreal-wasm/Cargo.toml --target wasm32-unknown-unknown --release
-          cp crates/kreal-wasm/target/wasm32-unknown-unknown/release/kreal_wasm.wasm dist/kreal_wasm.wasm
-          test -s dist/kreal_wasm.wasm
-
-      - name: Upload WASM artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: kreal_wasm.wasm
-          path: dist/kreal_wasm.wasm
-          retention-days: 7
-
   publish:
-    needs: [ check, build-native, build-wasm ]
+    needs: [ check, build ]
     if: success() && needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download artifacts
+      - name: Download the files
         uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      - name: Generate checksums
+      - name: Write down their hashes
         run: |
           set -euo pipefail
           cd dist
@@ -180,7 +130,7 @@ jobs:
           mv ../SHA256SUMS.txt .
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

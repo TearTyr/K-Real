@@ -11,12 +11,12 @@ been done since then is marked.
 3. **Braces in any string interpolate**, including a `test` description. This broke
    one integration test (`{fs}` in its name) with a confusing parse error. Write
    `\{` for the sign itself.
-4. **Importing a file also collects its tests.** `kreal test app.kv` reruns every
+4. **Importing a file also collects its tests.** `kravo test app.kv` reruns every
    library test. Harmless, but it inflates counts.
 5. **`needs` cannot be checked with file imports**, so none of these apps can declare
    capabilities. This is the largest gap against the capability-first goal. Open.
 6. **Scripts have no `main` guard.** Each app checks `len(sys.args()) > 0` so that
-   `kreal test` does not run the program. Open.
+   `kravo test` does not run the program. Open.
 
 ## Standard library candidates
 
@@ -34,4 +34,4 @@ None of these is in the library yet; the stand-ins are.
 
 No app here needed other programs or the network. Since then `sys.run` starts other
 programs ([SPEC.md](SPEC.md#6-built-ins--standard-modules)). There is no `http` module
-yet. `kreal` reaches Python through [`use py`](PYTHON.md).
+yet. `kravo` reaches Python through [`use py`](PYTHON.md).

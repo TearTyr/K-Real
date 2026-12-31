@@ -339,7 +339,7 @@ when doctor(args, version):
         if is_file(file): note("ok", "entry", file) else: note("error", "entry", "'{file}' does not exist") end
         for each u in m.unknown: note("info", "project", "line {u[1]}: '{u[0]}' is not used") end
     end
-    for each tool in ["git", "python3", "pip3", "cargo", "node", "ffmpeg"]:
+    for each tool in ["git", "python3", "pip3", "node", "rustc", "ffmpeg"]:
         place = find_on_path(tool)
         if place is none: note("missing", tool, "not found on PATH") else: note("ok", tool, place) end
     end
