@@ -1,0 +1,10 @@
+# sys.exit ends the program at once, past `defer` and `catch`.
+use sys
+print "out"
+sys.eprint("err")
+try:
+    defer print "skip"
+    sys.exit(7)
+catch e:
+    print "caught"
+end

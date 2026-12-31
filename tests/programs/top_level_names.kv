@@ -1,0 +1,17 @@
+# Names that a loop or `catch` sets at the top are seen by functions.
+n = 100
+when peek():
+    return n
+end
+for each n in [1, 2]:
+    print peek()
+end
+
+when last_error():
+    return err
+end
+try:
+    assert false, "boom"
+catch err:
+    print last_error()
+end

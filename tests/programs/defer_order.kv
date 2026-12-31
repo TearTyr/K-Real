@@ -1,0 +1,39 @@
+# `defer` runs on every way out, the last one first.
+when f(x):
+    defer print "first"
+    defer print "second"
+    if x:
+        return "early"
+    end
+    print "fell"
+end
+print f(true)
+print f(false)
+for each i in range(3):
+    defer print "end {i}"
+    if i == 0:
+        continue
+    end
+    if i == 1:
+        break
+    end
+end
+
+try:
+    x = 1 / 0
+catch e:
+    print e
+end
+try:
+    defer print "a"
+    defer print "b"
+    x = 1 / 0
+catch e:
+    print e
+end
+when kept():
+    v = 1
+    defer v = 2
+    return v
+end
+print kept()

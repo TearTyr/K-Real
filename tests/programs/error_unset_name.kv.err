@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 3:1 — Undefined variable 'nothing'
+     3 | c = a + nothing
+       | ^
+  in <script> (line 3)

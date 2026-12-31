@@ -1,0 +1,64 @@
+# Lists that grow in loops, ranges, and a `range` of the program itself.
+items = []
+repeat 3 times:
+    items.add("a")
+end
+print len(items)
+print items[0] == "a"
+print items[0] == "b"
+
+use math
+
+model Counter:
+    n = 0
+    when bump(by):
+        self.n += by
+        return self.n
+    end
+end
+
+when first():
+    c = Counter()
+    m = { a: 1 }
+    total = 0
+    for each i in range(10):
+        total += i % 3
+    end
+    print total
+    print c.bump(2)
+    print c.bump(3)
+    print m.get("a")
+    print m.get("zz", 9)
+    print m.has("a")
+    print m.has("zz")
+    print math.floor(2.5)
+    print -7 % 3
+end
+first()
+
+when run():
+    total = 0
+    for each i in range(2, 6):
+        for each j in range(i):
+            if j == 3:
+                break
+            end
+            total += 1
+        end
+    end
+    print total
+    for each i in range(0):
+        print "never"
+    end
+    n = -12
+    print "n={n}"
+    print "abc".contains("b")
+end
+run()
+
+when range(n):
+    return [n, n]
+end
+for each v in range(7):
+    print v
+end
