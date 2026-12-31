@@ -223,6 +223,7 @@ SIGS = {
     rt_kit_become: ["iii", "i"],    # (program, any arguments, line) an error below 0, or it does not return
     rt_kit_move: ["iii", "i"],      # (path, path, line) 0 or an error below 0
     rt_kit_private_folder: ["ii", "i"],     # (path, line) 1 when only this user may use it
+    rt_kit_env: ["ii", "i"],        # (name, line)
     rt_kit_testing: ["i", "-"],     # (path for errors as JSON, or an empty text)
     rt_kit_provide: ["i", "-"],     # (which stand-ins the next test has, or -1)
     # As the rt_fs functions, for programs that run tests
@@ -279,7 +280,7 @@ const INFO_GLOBALS = 3      # address of the global variables in the state area 
 const INFO_NGLOBALS = 4     # ... and how many words; roots, scanned like the stack
 const INFO_LINES = 5        # address of [line, text object address] pairs, by line, for the
 const INFO_NLINES = 6       # ... source line in an error report; a line may be missing
-const INFO_FLAGS = 7        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run
+const INFO_FLAGS = 7        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run, 16 --allow-py
 const INFO_MEMORY = 8       # memory limit in bytes
 const INFO_WORDS = 9
 

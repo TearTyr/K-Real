@@ -13,7 +13,7 @@ Up to release 0.5.0 the language was called K-Real, and its command `kreal` is w
 |---|---|---|
 | Has | `build`, `new`, `init`, `fmt`, `doc`, `clean`, `doctor`, `explain`, `guide` | also `run`, `test`, `check`, `map`, `repl`, `dis`, `dump` |
 | Reads | every spelling, also the [spoken forms](#asking-and-looping) | only the older spelling, and only files called `.kr` |
-| Only it has | `sys.run`, `fs.full_path` | `use py` (Python), `use web.dom` (browser) |
+| Only it has | `sys.run`, `fs.full_path` | `use web.dom` (browser) |
 | Permissions | given to `build` | given to `run` |
 
 **Where to look:** writing a program → Part 1. Changing this repository → Part 2. When this page and `docs/SPEC.md` differ, the specification is right.

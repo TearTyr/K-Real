@@ -239,7 +239,9 @@ The rest comes with `use`:
 | `make_runnable(path)` | Whoever may read the file may also run it |
 | `full_path(path)` | The path from `/`, without links (not in `kreal`) |
 
-**Only in `kreal` so far:** `use py` calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)). `use web.dom`, in the browser, has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
+**`use py`** calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)).
+
+**Only in the browser**, `use web.dom` has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
 
 ## 7. Interactive REPL
 

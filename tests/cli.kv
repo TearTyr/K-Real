@@ -327,6 +327,59 @@ when test_test_reference():
     end
 end
 
+when test_python():
+    d = folder("python")
+    fs.write(d + "/deny.kv", "use py\nprint py.call(\"math.pi\")\n")
+    fails("use py without permission", kravo(d, ["run", "deny.kv"]), "Python access disabled — pass --allow-py to enable py")
+    has = false
+    try: has = sys.run("python3", ["-V"]).code == 0
+    catch e: has = false end
+    if not has:
+        print "not checked, python3 is not installed: use py"
+        return
+    end
+    ask = when(name, source):
+        fs.write(d + "/{name}.kv", "use py\n" + source)
+        return kravo(d, ["run", "--allow-py", name + ".kv"])
+    end
+    why = "when why(f):\n    try: return f() catch e: return e end\nend\n"
+    r = ask("calls", why + "print py.call(\"math.floor\", [2.5])
+print py.call(\"sorted\", [[1, 3, 2]], \{reverse: true\})
+print py.call(\"print\", [\"noise\"])
+print py.call(\"str\", [\"a\\nb\"])
+print [py.call(\"math.sqrt\", [16]), py.call(\"math.pi\"), py.call(\"type\", [2.0]).type, py.call(\"str\", [2.0])]
+print why(when(): return py.call(\"int\", [\"x\"]) end)
+print why(when(): return py.call(\"float\", [\"inf\"]) end)
+print why(when(): return py.call(\"no.such\") end)
+print why(when(): return py.foo(1) end)
+")
+    equal("calls", r.output, "2\n[3, 2, 1]\nnone\na\nb\n[4.0, 3.141592653589793, \"type\", \"2.0\"]
+[line:10] python: ValueError: invalid literal for int() with base 10: 'x'
+[line:11] python: ValueError: inf cannot cross to Kravo
+[line:12] python: ModuleNotFoundError: No module named 'no'
+[line:13] py has no function 'foo'\n")
+    equal("what Python prints", r.error, "noise\n")
+    r = ask("objects", why + "d = py.call(\"datetime.date\", [2026, 12, 31])
+print [d.type, py.method(d, \"isoformat\"), py.get(d, \"year\")]
+first = py.method(d, \"replace\", [], \{day: 1\})
+print py.call(\"str\", [py.call(\"operator.sub\", [d, first])])
+print py.call(\"str\", [py.call(\"pow\", [2, 100])])
+py.release(d)
+print why(when(): return py.get(d, \"year\") end)
+")
+    equal("objects stay in Python", r.output, "[\"date\", \"2026-12-31\", 2026]\n30 days, 0:00:00\n1267650600228229401496703205376\n[line:11] python: LookupError: this Python object was released\n")
+    r = ask("quiet", why + "print why(when(): return py.call(\"input\") end).contains(\"EOFError\")\npy.call(\"os.system\", [\"echo noise\"])\nprint py.call(\"len\", [\"still fine\"])\n")
+    equal("Python cannot disturb the questions", r.output, "true\n10\n")
+    r = ask("dead", why + "repeat 2 times: print why(when(): return py.call(\"os._exit\", [3]) end) end\n")
+    equal("a dead Python", r.output, "[line:5] The Python process stopped\n[line:5] The Python process stopped\n")
+    r = ask("slow", why + "py.timeout(0.5)\nprint py.call(\"abs\", [-2])\nprint why(when(): return py.call(\"time.sleep\", [60]) end)\n")
+    equal("a timeout", r.output, "2\n[line:7] The Python process stopped\n")
+    fs.write(d + "/tests.kv", "use py\ntest \"a\": assert py.call(\"len\", [\"abc\"]) == 3 end\n")
+    works("in tests", kravo(d, ["test", "--allow-py", "tests.kv"]))
+    works("in a program", kravo(d, ["build", "--allow-py", "calls.kv"]))
+    check("which runs", run_in(d, "./calls", []).output.starts_with("2\n[3, 2, 1]\n"))
+end
+
 when test_build():
     d = folder("build")
     fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
@@ -362,7 +415,7 @@ when test_build():
     equal("can be built while it runs", r.output, "Built again\n")
 
     fs.write(d + "/bad.kv", "x = 1\nprint (\n")
-    fs.write(d + "/no.kv", "use py\nprint py.call(\"math\", \"sqrt\", 4)\n")
+    fs.write(d + "/no.kv", "use web.dom\nprint dom.get_text(\"a\")\n")
     fs.write(d + "/lost.kv", "\nuse \"./gone.kv\"\nprint 1\n")
     for each c in [["bad.kv", "ParseError", 3], ["none.kv", "IoError", 0], ["no.kv", "CompileError", 2], ["lost.kv", "CompileError", 2]]:
         r = kravo(d, ["build", "--json", c[0]])
@@ -656,6 +709,7 @@ TESTS = {
     project: test_project,
     run: test_run,
     "test": test_test,
+    python: test_python,
     build: test_build,
     endings: test_endings,
     library: test_library,

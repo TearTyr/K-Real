@@ -1,0 +1,62 @@
+# `use py`: calls Python's own modules. One python3 runs beside the program from the
+# first call on. A line of JSON goes each way; what cannot be written as JSON stays in
+# Python, and the program gets a map that stands for it (bridge/py.py).
+use sys
+use json
+use kit
+
+const MAY_PY = 16           # as compile.ALLOW_PY
+
+# Stands for an argument that is not given.
+OMIT = when(): return none end
+
+model Python:
+    id = 0                  # 0: not started
+    gone = false
+end
+
+PYTHON = Python()
+
+when call(target, args = OMIT, kwargs = OMIT): return ask(["call", target, args, kwargs]) end
+
+when method(object, name, args = OMIT, kwargs = OMIT): return ask(["method", object, name, args, kwargs]) end
+
+when get(object, name): return ask(["get", object, name]) end
+
+when release(object): return ask(["release", object]) end
+
+when timeout(seconds): return ask(["timeout", seconds]) end
+
+when ask(question):
+    while question[-1] == OMIT: question.pop() end
+    line = kit.line(question)
+    if not kit.may(MAY_PY): raise "Python access disabled — pass --allow-py to enable py" end
+    if PYTHON.gone: raise "The Python process stopped" end
+    if PYTHON.id == 0: PYTHON.id = start() end
+    reply = none
+    # One that ended is noticed when the answer does not come.
+    try: sys.send(PYTHON.id, line + "\n")
+    catch e: PYTHON.gone = true end
+    if not PYTHON.gone: reply = sys.receive(PYTHON.id) end
+    if reply is none:
+        PYTHON.gone = true
+        sys.stop(PYTHON.id)
+        raise "The Python process stopped"
+    end
+    r = json.parse(reply)
+    if r.has("err"): raise "python: {r.err}" end
+    return r.ok
+end
+
+when start():
+    names = ["python3", "python"]
+    for each name in ["KREAL_PYTHON", "KRAVO_PYTHON"]:
+        chosen = kit.env(name)
+        if chosen is not none: names = [chosen] end
+    end
+    for each name in names:
+        id = kit.open(name, ["-X", "utf8", "-c", CODE])
+        if id > 0: return id end
+    end
+    raise "Python was not found (set KRAVO_PYTHON)"
+end
