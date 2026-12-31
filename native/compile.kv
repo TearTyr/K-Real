@@ -169,6 +169,16 @@ when module_of(source, path, opts):
         return read_program(p)
         end, outer, {py: "kravo:py"})
     if r.error is not none: raise "{REFUSED}{r.error}" end
+    if opts.get("table") is not none:
+        # The part of a quick build that is always the same (kit/base.kv).
+        i = 0
+        for each f in r.program.funcs:
+            r.program.quiet["{i}"] = true
+            for each s in f.spans: s.line = bundler.HIDDEN_LINE end
+            i += 1
+        end
+        source = ""
+    end
     opts.source = source
     opts.uses = {}
     m = none
@@ -210,6 +220,13 @@ when executable(source, path, opts):
     rawlower.finish(m)
     if not opts.get("small", false): return elf.write(m, opts.arch) end
     return smaller(m, opts.arch)
+end
+
+# The base image of the quick build, for kit/base.kv: `names` go into its table.
+when base_image(source, names, arch):
+    m = module_of(source, "library.kv", {arch: arch, table: names})
+    rawlower.finish(m)
+    return elf.image(m, arch, false)
 end
 
 # The packed program, or the usual one where that is smaller.

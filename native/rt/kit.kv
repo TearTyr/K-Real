@@ -1,0 +1,848 @@
+# What programs of the quick build need (`kravo build --quick`, docs/NATIVE.md): their
+# files as objects that are found, started and linked while the program runs, calls of
+# values that nobody knows before, and the lines and names in their traces.
+#
+# Values are tagged words (`any`) and stand in a stack of their own. A call has a window
+# there: its arguments, with the callee before them, and nothing in use after them.
+use raw
+
+const KT_STACK = raw.state("kit stack", 8)        # the stack of values: first byte ...
+const KT_STACK_END = raw.state("kit stack end", 8)
+const KT_AREA = raw.state("kit area", 8)          # the index, with the objects after it
+const KT_LIBRARY = raw.state("kit library", 8)
+const KT_RECORDS = raw.state("kit records", 8)    # per model number: its record, or 0
+const KT_BUILTINS = raw.state("kit builtins", 96)
+const KT_LINE = raw.state("kit line", 48)         # a text object for one line of the source
+
+const KT_WINDOW = 4096                            # bytes above a base that may be in use
+
+# In the table of data item "kit" (kit/library.kv).
+const KIT_RANGE_1 = 0
+const KIT_RANGE_2 = 1
+const KIT_BAD_COUNT = 2
+const KIT_HANDLER = 3
+
+# The index: words, then KI_ENTRY words per object. Places count from the index.
+const KI_OBJECTS = 1
+const KI_FLAGS = 2
+const KI_MEMORY = 3
+const KI_ENTER = 4       # code that goes from the runtime to a quick function
+const KI_BYTES = 5       # of the index and all objects
+const KI_FAR = 6         # an object's state lies so far after its code
+const KI_MODELS = 7
+const KI_SOURCE = 8      # the main file's text, for reports; 0: not there
+const KI_SOURCE_BYTES = 9
+const KI_FRAME = 10      # what KI_ENTER keeps on the stack
+const KI_FIRST = 16
+const KI_ENTRY = 8
+const KE_CODE = 0
+const KE_FUNCTIONS = 1   # number of its first function, model; its own as a module
+const KE_MODELS = 2
+const KE_MODULE = 3
+const KE_IMPORTS = 4     # numbers of the objects it imports
+
+# An object: words, then code and tables. Places count from the object, or from its state.
+const KO_BYTES = 0
+const KO_ENTRY = 1
+const KO_ROOTS = 3
+const KO_TEXTS = 4       # number and place, like those that follow
+const KO_FUNCTIONS = 6
+const KO_MODELS = 8
+const KO_EXPORTS = 10
+const KO_SNAPS = 12
+const KO_REFS = 13
+const KO_LINES = 15
+const KO_GLOBALS = 17
+const KO_NUMBERS = 19
+
+# Its state.
+const KS_RUNNING = 0     # 0 not started, 1 running, 2 done
+const KS_BASE = 1
+const KS_ENTRY = 2       # its entry in the index
+const KS_LABEL = 8       # from here on the collector looks for objects
+const KS_GLOBALS = 9
+
+const KM_FIELDS = 8      # a model's record
+
+when rt_k_start(args, info, library):
+    KT_LIBRARY[0] = library
+    d = raw.data("kit area")
+    area = d + d[0]
+    KT_AREA[0] = area
+    if area[0] != 1: rt_fatal(raw.text("This program was not finished; build it again")) end
+    info[INFO_FLAGS] = area[KI_FLAGS]
+    info[INFO_MEMORY] = area[KI_MEMORY]
+    rt_start(args, info, raw.faddr("rt_k_main"))
+end
+
+when rt_k_main():
+    area = KT_AREA[0]
+    # Room for the deepest recursion with the largest windows.
+    bytes = (FRAMES_MAX + 300) * KT_WINDOW
+    p = rt_map(bytes)
+    if p == 0: rt_fatal(raw.text("Cannot reserve memory for the stack")) end
+    KT_STACK[0] = p
+    KT_STACK_END[0] = p + bytes - KT_WINDOW
+    t = raw.data("kit")
+    t[KIT_HANDLER] = HANDLER
+    KIT_FRAME[0] = raw.faddr("rt_k_frame")
+    KIT_MARK[0] = raw.faddr("rt_k_mark")
+    KIT_SOURCE[0] = raw.faddr("rt_k_source")
+    info = INFO[0]
+    old = info[INFO_NMODELS]
+    n = old + area[KI_MODELS]
+    t = rt_map(16 * n + 16)
+    if t == 0: rt_fatal(raw.text("Cannot reserve memory for the models")) end
+    raw.copy(t, info[INFO_MODELS], 8 * old)
+    info[INFO_MODELS] = t
+    KT_RECORDS[0] = t + 8 * n
+    i = 0
+    while i < 6:
+        KT_BUILTINS[2 * i] = K_BUILTIN
+        KT_BUILTINS[2 * i + 1] = i
+        i += 1
+    end
+    raw.calli(KT_LIBRARY[0])
+    e = area + 8 * KI_FIRST
+    rt_k_init(e)
+    s = area + e[KE_CODE] + area[KI_FAR]
+    s[KS_RUNNING] = 1
+    o = s[KS_BASE]
+    rt_k_enter(p, 0, o + o[KO_ENTRY])
+end
+
+when rt_k_enter(window, fn, code):
+    area = KT_AREA[0]
+    return raw.calli(area + area[KI_ENTER], window, fn, raw.data("kit"), code)
+end
+
+# --- an object starts ---
+
+when rt_k_low(x):
+    return raw.band(x, 4294967295)
+end
+
+when rt_k_init(e):
+    area = KT_AREA[0]
+    o = area + e[KE_CODE]
+    s = o + area[KI_FAR]
+    s[KS_BASE] = o
+    s[KS_ENTRY] = e
+    n = o[KO_TEXTS]
+    t = o + o[KO_TEXTS + 1]
+    while n > 0:
+        w = t[0]
+        p = s + rt_k_low(w)
+        p[0] = K_TEXT
+        p[1] = raw.shr(w, 32)
+        p[2] = -1
+        p[4] = o + t[1]
+        t += 16
+        n -= 1
+    end
+    n = o[KO_FUNCTIONS]
+    t = o + o[KO_FUNCTIONS + 1]
+    h = raw.shl(e[KE_FUNCTIONS], 32) + K_FN
+    while n > 0:
+        at = raw.shr(t[1], 32)
+        if at != 0:
+            p = s + at
+            p[0] = h
+            p[1] = o + t[0]
+        end
+        h += 4294967296
+        t += 16
+        n -= 1
+    end
+    n = o[KO_NUMBERS]
+    t = o + o[KO_NUMBERS + 1]
+    while n > 0:
+        w = t[0]
+        p = s + rt_k_low(w)
+        p[0] = raw.shr(w, 32)
+        p[1] = t[1]
+        t += 16
+        n -= 1
+    end
+    n = o[KO_MODELS]
+    t = o + o[KO_MODELS + 1]
+    id = INFO[0][INFO_NMODELS] + e[KE_MODELS]
+    while n > 0:
+        rt_k_init_model(o + t[0], s, id)
+        id += 1
+        t += 8
+        n -= 1
+    end
+    i = 0
+    while i < 6:
+        s[KS_GLOBALS + i] = KT_BUILTINS + 16 * i
+        i += 1
+    end
+    if e[KE_MODULE] == 0:
+        s[KS_LABEL] = raw.text("<script>")
+    else:
+        rt_sb_begin()
+        rt_sb_text(raw.text("<module#"))
+        rt_sb_int(e[KE_MODULE])
+        rt_sb_text(raw.text(">"))
+        # From here on the collector looks at it.
+        s[KS_RUNNING] = 1
+        s[KS_LABEL] = rt_sb_end()
+    end
+end
+
+# A model's record: its place, name, number of fields, places of its model info, of the
+# model itself and of its defaults, number of methods, 0, then its fields as the parameters
+# of a function, then name and function of each method.
+when rt_k_init_model(r, s, id):
+    raw.storex(INFO[0][INFO_MODELS], id, s + r[3])
+    raw.storex(KT_RECORDS[0], id, r)
+    info = s + r[3]
+    info[MODEL_NAME] = s + r[1]
+    n = r[2]
+    info[MODEL_NFIELDS] = n
+    i = 0
+    while i < n:
+        info[MODEL_FIELDS + 2 * i] = s + rt_k_low(r[KM_FIELDS + i])
+        i += 1
+    end
+    raw.store(s + r[4], 0, raw.shl(id, 32) + K_MODEL_DEF)
+end
+
+# `use "./x.kv"`: runs the file if this is the first time, then takes the names that this
+# object wants from it. `window` is free.
+when rt_k_import(window, s, k, line):
+    area = KT_AREA[0]
+    e = s[KS_ENTRY]
+    to = area + 8 * (KI_FIRST + KI_ENTRY * raw.loadx(area + e[KE_IMPORTS], k))
+    from = area + to[KE_CODE]
+    f = from + area[KI_FAR]
+    if f[KS_RUNNING] == 1: rt_raise(raw.text("Circular import detected"), line) end
+    if f[KS_RUNNING] == 0:
+        rt_k_init(to)
+        rt_k_enter(window, 0, from + from[KO_ENTRY])
+        n = from[KO_EXPORTS]
+        t = from + from[KO_EXPORTS + 1]
+        p = f + from[KO_SNAPS]
+        while n > 0:
+            p[0] = raw.loadx(f + t[2], 0)
+            p += 8
+            t += 24
+            n -= 1
+        end
+        f[KS_RUNNING] = 2
+    end
+    o = s[KS_BASE]
+    n = o[KO_REFS]
+    t = o + o[KO_REFS + 1]
+    while n > 0:
+        if rt_k_low(t[2]) == k:
+            p = s + raw.shr(t[2], 32)
+            p[0] = rt_k_export(from, f, t[0], s + rt_k_low(t[1]))
+        end
+        t += 24
+        n -= 1
+    end
+end
+
+# The value of a name of an imported file, or 0. The names are in the order of their hashes.
+when rt_k_export(o, s, hash, name):
+    t = o + o[KO_EXPORTS + 1]
+    n = o[KO_EXPORTS]
+    low = 0
+    high = n
+    while low < high:
+        mid = raw.shr(low + high, 1)
+        if t[3 * mid] < hash: low = mid + 1 else: high = mid end
+    end
+    while low < n:
+        if t[3 * low] != hash: return 0 end
+        if rt_text_eq(s + t[3 * low + 1], name): return raw.loadx(s + o[KO_SNAPS], low) end
+        low += 1
+    end
+    return 0
+end
+
+# --- calls ---
+# In front of a function's code stands a word: its parameters, and in bits 32-63 how far
+# before the code its record is: place, number, name, parameters again, then per parameter
+# its name and in bit 32 whether it has a default value.
+
+when rt_k_record(code):
+    return code - raw.shr(raw.load(code, -8), 32)
+end
+
+when rt_k_call(window, n, line):
+    f = window[0]
+    k = rt_kind(f)
+    if k == K_FN:
+        code = f[1]
+        if raw.band(raw.load(code, -8), 65535) != n: rt_k_fill(rt_k_record(code), window + 8, n, line) end
+        return rt_k_enter(window + 8, f, code)
+    end
+    if k == K_MODEL_DEF: return rt_k_new(f, window, n, line) end
+    if k == K_BUILTIN: return rt_k_builtin(f[1], window, n, line) end
+    rt_err_call(f, line)
+    return 0
+end
+
+# The same for a name of an imported file.
+when rt_k_call_of(window, n, name, line):
+    k = rt_kind(window[0])
+    if k != K_FN and k != K_MODEL_DEF and k != K_BUILTIN: rt_k_no_ref(name, 1, line) end
+    return rt_k_call(window, n, line)
+end
+
+# Marks the parameters that have no argument.
+when rt_k_fill(r, window, n, line):
+    s = r - r[0] + raw.load(KT_AREA[0], 8 * KI_FAR)
+    many = r[3]
+    if n > many: rt_raise("Too many arguments for function '{s + r[2]}'", line) end
+    while n < many:
+        w = r[4 + n]
+        if raw.shr(w, 32) == 0: rt_raise("Missing required argument '{s + rt_k_low(w)}' for '{s + r[2]}'", line) end
+        window[n] = T_UNSET
+        n += 1
+    end
+end
+
+when rt_k_new(f, window, n, line):
+    id = raw.shr(f[0], 32)
+    r = raw.loadx(KT_RECORDS[0], id)
+    s = r - r[0] + raw.load(KT_AREA[0], 8 * KI_FAR)
+    many = r[2]
+    if n > many: rt_raise("Too many arguments for model '{s + r[1]}'", line) end
+    i = n
+    while i < many:
+        w = r[KM_FIELDS + i]
+        if raw.shr(w, 32) == 0: rt_raise("Missing required field '{s + rt_k_low(w)}' for model '{s + r[1]}'", line) end
+        window[1 + i] = T_UNSET
+        i += 1
+    end
+    return rt_k_made(r, s, id, window, n, line)
+end
+
+# A new instance. A field whose word is T_UNSET, from field n on, gets its default.
+when rt_k_made(r, s, id, window, n, line):
+    many = r[2]
+    while n < many:
+        if window[1 + n] == T_UNSET:
+            v = raw.loadx(s + r[5], n)
+            if raw.band(v, 7) == 0: v = rt_clone(v, line) end
+            window[1 + n] = v
+        end
+        n += 1
+    end
+    p = rt_alloc(8 + 8 * many, raw.shl(id, 32) + K_MODEL)
+    i = 1
+    while i <= many:
+        p[i] = window[i]
+        i += 1
+    end
+    return p
+end
+
+# `f(1, b = 2)`. `names` has their number, then per argument the place of its name, or 0.
+when rt_k_named(window, names, s, line):
+    f = window[0]
+    n = names[0]
+    k = rt_kind(f)
+    if k == K_BUILTIN:
+        rt_raise("Built-in '{rt_k_builtin_name(f[1])}' does not accept named arguments", line)
+    end
+    if k != K_FN and k != K_MODEL_DEF: rt_err_call(f, line) end
+    if k == K_FN:
+        r = rt_k_record(f[1])
+        name = r[2]
+        many = r[3]
+        fields = r + 32
+    else:
+        r = raw.loadx(KT_RECORDS[0], raw.shr(f[0], 32))
+        name = r[1]
+        many = r[2]
+        fields = r + 8 * KM_FIELDS
+    end
+    # The arguments in the order of the parameters, in a window after this one.
+    own = r - r[0] + raw.load(KT_AREA[0], 8 * KI_FAR)
+    name += own
+    to = window + 8 * (n + 1)
+    to[0] = f
+    i = 1
+    while i <= many:
+        to[i] = T_UNSET
+        i += 1
+    end
+    at = 0
+    i = 0
+    while i < n:
+        wanted = names[1 + i]
+        if wanted == 0:
+            j = at
+            at += 1
+            if j >= many:
+                if k == K_FN: rt_raise("Too many arguments for function '{name}'", line) end
+                rt_raise("Too many arguments for model '{name}'", line)
+            end
+        else:
+            wanted += s
+            j = 0
+            while j < many:
+                if rt_text_eq(own + rt_k_low(fields[j]), wanted): break end
+                j += 1
+            end
+            if j == many:
+                if k == K_FN: rt_raise("Function '{name}' has no parameter '{wanted}'", line) end
+                rt_raise("Model '{name}' has no field '{wanted}'", line)
+            end
+        end
+        if to[1 + j] != T_UNSET:
+            wanted = own + rt_k_low(fields[j])
+            if k == K_FN: rt_raise("Duplicate argument '{wanted}' for '{name}'", line) end
+            rt_raise("Duplicate argument '{wanted}' for model '{name}'", line)
+        end
+        to[1 + j] = window[1 + i]
+        i += 1
+    end
+    j = 0
+    while j < many:
+        if to[1 + j] == T_UNSET and raw.shr(fields[j], 32) == 0:
+            wanted = own + rt_k_low(fields[j])
+            if k == K_FN: rt_raise("Missing required argument '{wanted}' for '{name}'", line) end
+            rt_raise("Missing required field '{wanted}' for model '{name}'", line)
+        end
+        j += 1
+    end
+    if k == K_FN: return rt_k_enter(to + 8, f, f[1]) end
+    return rt_k_made(r, own, raw.shr(f[0], 32), to, 0, line)
+end
+
+when rt_k_builtin_name(id):
+    if id == 0: return raw.text("len") end
+    if id == 1: return raw.text("type_of") end
+    if id == 2: return raw.text("text") end
+    if id == 3: return raw.text("num") end
+    if id == 4: return raw.text("range") end
+    return raw.text("input")
+end
+
+when rt_k_builtin(id, window, n, line):
+    if id == 4:
+        if n < 1 or n > 2: rt_raise_count(raw.text("range() expected 1 or 2 arguments, got "), n, line) end
+        t = raw.data("kit")
+        if n == 1: return raw.calli(t[KIT_RANGE_1], window[1]) end
+        return raw.calli(t[KIT_RANGE_2], window[1], window[2])
+    end
+    if id == 5:
+        if n > 1: rt_raise_count(raw.text("input() expected 0 or 1 argument(s), got "), n, line) end
+        v = T_UNSET
+        if n == 1: v = window[1] end
+        return rt_input(v, line)
+    end
+    if n != 1:
+        name = rt_k_builtin_name(id)
+        rt_raise_count("'{name}' expected 1 argument(s), got ", n, line)
+    end
+    v = window[1]
+    if id == 0: return rt_box_int(rt_len(v, line)) end
+    if id == 1: return rt_type_of(v) end
+    if id == 2: return rt_text_of(v) end
+    return rt_num(v, line)
+end
+
+when rt_raise_count(t, n, line):
+    a = rt_text_int(n)
+    rt_raise("{t}{a}", line)
+end
+
+# x.name(...): `what` has the number of arguments and from bit 8 on the kinds that have a
+# built-in method of this name (1 text, 2 list, 4 map). `library` is that method's place in
+# the table, or 0 when no kind takes so many arguments. `kept` remembers what was found:
+# a header, and the code for it.
+when rt_k_method(window, what, name, kept, library):
+    line = HIDDEN_LINE
+    x = window[0]
+    n = raw.band(what, 255)
+    k = rt_kind(x)
+    if k == K_MODEL:
+        r = raw.loadx(KT_RECORDS[0], raw.shr(x[0], 32))
+        o = r - r[0]
+        s = o + raw.load(KT_AREA[0], 8 * KI_FAR)
+        m = r + 8 * (KM_FIELDS + r[2])
+        i = r[6]
+        while i > 0:
+            if rt_text_eq(s + m[0], name):
+                code = o + raw.load(o + o[KO_FUNCTIONS + 1] + 16 * m[1], 0)
+                if raw.band(raw.load(code, -8), 65535) == n + 1:
+                    kept[0] = x[0]
+                    kept[1] = code
+                else:
+                    rt_k_fill(rt_k_record(code), window, n + 1, line)
+                end
+                return rt_k_enter(window, 0, code)
+            end
+            m += 16
+            i -= 1
+        end
+        rt_err_method(x, name, line)
+    end
+    own = 0
+    if k == K_TEXT: own = 1 end
+    if k == K_LIST: own = 2 end
+    if k == K_MAP: own = 4 end
+    if raw.band(raw.shr(what, 8), own) != 0:
+        t = raw.data("kit")
+        if library == 0: raw.calli(t[KIT_BAD_COUNT], x, name, n) end
+        f = t[library]
+        if n == 0: return raw.calli(f, x) end
+        if n == 1: return raw.calli(f, x, window[1]) end
+        return raw.calli(f, x, window[1], window[2])
+    end
+    if k == K_MAP:
+        # A function that is stored in the map.
+        v = rt_map_get(x, name)
+        if v != T_UNSET:
+            k = rt_kind(v)
+            if k == K_FN or k == K_BUILTIN or k == K_MODEL_DEF:
+                window[0] = v
+                return rt_k_call(window, n, line)
+            end
+        end
+    end
+    rt_err_method(x, name, line)
+    return 0
+end
+
+# list.map(f) and list.filter(f); other values than lists go the usual way.
+when rt_k_each(window, is_filter, name, kept, line):
+    x = window[0]
+    if rt_kind(x) != K_LIST: return rt_k_method(window, 513, name, kept, 0) end
+    f = window[1]
+    k = rt_kind(f)
+    src = rt_list_copy(x)
+    n = src[1]
+    dst = rt_list_new(ANY, n)
+    # Both are in use to the end.
+    window[0] = src
+    window[1] = dst
+    i = 0
+    while i < n:
+        rt_cb_enter(line)
+        if k != K_FN and k != K_BUILTIN: rt_err_call(f, line) end
+        item = raw.loadx(src[3], i)
+        window[2] = f
+        window[3] = item
+        v = rt_k_call(window + 16, 1, line)
+        rt_cb_leave()
+        if is_filter:
+            if rt_truthy(v): rt_k_append(dst, item) end
+        else:
+            rt_k_append(dst, v)
+        end
+        i += 1
+    end
+    return dst
+end
+
+when rt_k_append(l, v):
+    n = l[1]
+    if n >= l[2]: rt_list_grow(l) end
+    raw.storex(l[3], n, v)
+    l[1] = n + 1
+end
+
+# --- fields ---
+
+when rt_k_field(x, name, kept):
+    if rt_kind(x) == K_MODEL:
+        i = rt_field_at(x, name)
+        if i >= 0:
+            kept[0] = x[0]
+            kept[1] = 8 + 8 * i
+            return x[1 + i]
+        end
+    end
+    return rt_field(x, name, HIDDEN_LINE)
+end
+
+when rt_k_field_set(x, name, v, kept):
+    if rt_kind(x) == K_MODEL:
+        i = rt_field_at(x, name)
+        if i >= 0:
+            kept[0] = x[0]
+            kept[1] = 8 + 8 * i
+            x[1 + i] = v
+            return
+        end
+    end
+    rt_field_set(x, name, v, HIDDEN_LINE)
+end
+
+# --- making values ---
+
+when rt_k_list(window, n):
+    l = rt_list_new(ANY, n)
+    if n > 0: raw.copy(l[3], window, 8 * n) end
+    l[1] = n
+    return l
+end
+
+when rt_k_dict(window, n):
+    m = rt_map_new(n)
+    while n > 0:
+        rt_map_set(m, window[0], window[1])
+        window += 16
+        n -= 1
+    end
+    return m
+end
+
+when rt_k_template(window, n):
+    rt_sb_begin()
+    while n > 0:
+        rt_sb_any(window[0])
+        window += 8
+        n -= 1
+    end
+    return rt_sb_end()
+end
+
+when rt_k_cell(v):
+    p = rt_alloc(16, K_CELL)
+    p[1] = v
+    return p
+end
+
+# A function with n captured cells, which the caller fills in; `like` has its header.
+when rt_k_closure(like, n):
+    p = rt_alloc(24 + 8 * n, like[0])
+    p[1] = like[1]
+    p[2] = n
+    i = 0
+    while i < n:
+        p[3 + i] = 1
+        i += 1
+    end
+    return p
+end
+
+# Model i of the object: keeps the default values, which stand in registers of `window`.
+when rt_k_define(window, s, i):
+    o = s[KS_BASE]
+    r = o + raw.loadx(o + o[KO_MODELS + 1], i)
+    to = s + r[5]
+    n = r[2]
+    i = 0
+    while i < n:
+        w = raw.shr(r[KM_FIELDS + i], 32)
+        if w != 0: to[i] = window[w - 1] end
+        i += 1
+    end
+    return s + r[4]
+end
+
+# --- loops ---
+
+# `for each i in range(...)`: the first number and the one to stop at go to `to`.
+when rt_k_range(window, n, to, line):
+    a = 0
+    b = window[0]
+    if rt_kind(b) != K_INT: rt_err_expect(raw.text("range"), raw.text("int"), b, line) end
+    b = rt_int(b)
+    if n == 2:
+        a = b
+        b = window[1]
+        if rt_kind(b) != K_INT: rt_err_expect(raw.text("range"), raw.text("int"), b, line) end
+        b = rt_int(b)
+    end
+    if b > a and raw.ult(1000000, b - a): rt_raise(raw.text("range() size limit (1,000,000) exceeded"), line) end
+    to[0] = a
+    to[1] = b
+end
+
+when rt_k_repeat(v, line):
+    if rt_kind(v) != K_INT: rt_err_type(raw.text("repeat count must be int, got "), v, line) end
+    v = rt_int(v)
+    if v < 0: rt_raise(raw.text("repeat count cannot be negative"), line) end
+    return v
+end
+
+# --- names that are not there ---
+
+when rt_k_no_ref(name, is_call, line):
+    if is_call: rt_raise("map has no method '{name}'", line) end
+    rt_raise("Map has no key '{name}'", line)
+end
+
+# "Cannot reassign constant" and its like. `slot` counts the object's global names.
+when rt_k_const(s, slot, again, line):
+    name = rt_k_global_name(s, slot)
+    if again: rt_raise("Constant '{name}' is already defined", line) end
+    rt_raise("Cannot reassign constant '{name}'", line)
+end
+
+when rt_k_global_name(s, slot):
+    o = s[KS_BASE]
+    name = s + raw.loadx(o + o[KO_GLOBALS + 1], slot)
+    n = raw.load(s[KS_ENTRY], 8 * KE_MODULE)
+    if n == 0 or slot < 6: return name end
+    a = rt_text_int(n)
+    return "mod#{a}.{name}"
+end
+
+# A global that is not set. The closest name of the main file that is set now is told too.
+when rt_k_unset(s, slot, line):
+    name = rt_k_global_name(s, slot)
+    area = KT_AREA[0]
+    o = area + raw.load(area + 8 * KI_FIRST, 8 * KE_CODE)
+    s = o + area[KI_FAR]
+    names = o + o[KO_GLOBALS + 1]
+    n = o[KO_GLOBALS]
+    best = 0
+    least = 4
+    i = 0
+    while i < n:
+        if s[KS_GLOBALS + i] != 0:
+            other = s + names[i]
+            d = rt_k_distance(name, other)
+            if d > 0 and d < least:
+                least = d
+                best = other
+            end
+        end
+        i += 1
+    end
+    if best == 0: rt_raise("Undefined variable '{name}'", line) end
+    rt_raise("Undefined variable '{name}' (Did you mean '{best}'?)", line)
+end
+
+# How many letters differ, or 9 when that is too many for names of their length.
+when rt_k_distance(a, b):
+    n = a[1]
+    m = b[1]
+    long = n
+    if m > n: long = m end
+    limit = 1
+    if long >= 6: limit = 2 end
+    if long >= 9: limit = 3 end
+    if n - m > limit or m - n > limit or m > 1000: return 9 end
+    row = rt_alloc(16 * m + 32, K_BUF)
+    row[1] = 16 * m + 16
+    row += 16
+    j = 0
+    while j <= m:
+        row[j] = j
+        j += 1
+    end
+    i = 0
+    while i < n:
+        c = raw.loadx8(a[4], i)
+        corner = row[0]
+        row[0] = i + 1
+        j = 0
+        while j < m:
+            d = corner
+            if c != raw.loadx8(b[4], j): d += 1 end
+            corner = row[j + 1]
+            if row[j] + 1 < d: d = row[j] + 1 end
+            if corner + 1 < d: d = corner + 1 end
+            row[j + 1] = d
+            j += 1
+        end
+        i += 1
+    end
+    if row[m] > limit: return 9 end
+    return row[m]
+end
+
+# --- for the collector and for traces ---
+
+# The highest word on the stack that lies in the stack of values is at least the base of
+# the innermost quick function: that is in a register it had to save, or is saved already.
+when rt_k_mark(sp, top):
+    low = KT_STACK[0]
+    size = KT_STACK_END[0] - low
+    end_ = STACK_TOP[0]
+    high = 0
+    while sp < end_:
+        w = sp[0] - low
+        if raw.ult(w, size) and w > high: high = w end
+        sp += 8
+    end
+    top = rt_mark_range(low, raw.shr(high + KT_WINDOW, 3), top)
+    area = KT_AREA[0]
+    n = area[KI_OBJECTS]
+    e = area + 8 * KI_FIRST
+    while n > 0:
+        o = area + e[KE_CODE]
+        s = o + area[KI_FAR]
+        if s[KS_RUNNING] != 0: top = rt_mark_range(s + 8 * KS_LABEL, o[KO_ROOTS], top) end
+        e += 8 * KI_ENTRY
+        n -= 1
+    end
+    return top
+end
+
+# As rt_frame, for the code of the objects; 0 for other code.
+when rt_k_frame(ret):
+    area = KT_AREA[0]
+    at = ret - area
+    if not raw.ult(at, area[KI_BYTES]): return 0 end
+    n = area[KI_OBJECTS]
+    e = area + 8 * KI_FIRST
+    while true:
+        # Before the objects there is only KI_ENTER.
+        if n == 0:
+            KIT_LABEL[0] = 0
+            return area[KI_FRAME] + raw.shl(LABELLED, 20)
+        end
+        o = area + e[KE_CODE]
+        if raw.ult(ret - o, o[KO_BYTES]): break end
+        e += 8 * KI_ENTRY
+        n -= 1
+    end
+    at = ret - o
+    t = o + o[KO_LINES + 1]
+    low = 0
+    high = o[KO_LINES]
+    while low < high:
+        mid = raw.shr(low + high, 1)
+        if raw.shr(t[mid], 32) < at: low = mid + 1 else: high = mid end
+    end
+    w = t[low]
+    f = o + o[KO_FUNCTIONS + 1]
+    low = 0
+    high = o[KO_FUNCTIONS]
+    while low + 1 < high:
+        mid = raw.shr(low + high, 1)
+        if f[2 * mid] <= at: low = mid else: high = mid end
+    end
+    s = o + area[KI_FAR]
+    if f[2 * low] == o[KO_ENTRY]:
+        KIT_LABEL[0] = s[KS_LABEL]
+    else:
+        KIT_LABEL[0] = s + raw.load(rt_k_record(o + f[2 * low]), 16)
+    end
+    return raw.band(w, 511) * 16 + raw.arch() * 8 + raw.shl(LABELLED, 20) + raw.shl(raw.band(raw.shr(w, 9), 8388607), 40)
+end
+
+# The line of the main file's text, as a text object, or 0.
+when rt_k_source(line):
+    area = KT_AREA[0]
+    if area[KI_SOURCE] == 0 or line < 1: return 0 end
+    p = area + area[KI_SOURCE]
+    end_ = p + area[KI_SOURCE_BYTES]
+    while line > 1:
+        while p < end_ and raw.load8(p, 0) != 10: p += 1 end
+        if p >= end_: return 0 end
+        p += 1
+        line -= 1
+    end
+    q = p
+    while q < end_ and raw.load8(q, 0) != 10: q += 1 end
+    if q > p:
+        if raw.load8(q, -1) == 13: q -= 1 end
+    end
+    KT_LINE[1] = q - p
+    KT_LINE[4] = p
+    return KT_LINE
+end

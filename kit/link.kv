@@ -1,0 +1,233 @@
+# The quick build's linker (docs/NATIVE.md). A program is the base image, which is the same
+# for all programs, then the area: an index, and the object of each file in a room of its
+# own. The index is all that ties them together, so a file that changed is one object to
+# put in place, and nothing else moves.
+#
+#   base(arch)          the base image: the runtime and kit/library.kv
+#   write(path, ...)    a whole program
+#   change(path, ...)   only what is new in it
+use bit
+use kit
+use "../native/compile.kv"
+use "./library.kv"
+use "./quick.kv"
+
+const PAGE = 4096
+const PART = 65536          # as native/elf.kv: segments start this far apart
+
+# Words of the index, as native/rt/kit.kv has them.
+const KI_FIRST = 16
+const KI_ENTRY = 8
+const KI_FRAME = 10
+const KI_STAMP = 12         # tells one build from another
+const MAGIC = 5571021374810853715
+
+model Base:
+    words            # the start of the file, up to the area
+    area             # where the area is in the file ...
+    address          # ... and in memory
+    headers          # where the program headers are in the file
+end
+
+when up(x, n): return bit.band(x + n - 1, -n) end
+
+when to_words(bytes):
+    out = []
+    v = 0
+    at = 0
+    for each b in bytes:
+        v = bit.bor(v, bit.shl(b, at))
+        at += 8
+        if at == 64:
+            out.add(v)
+            v = 0
+            at = 0
+        end
+    end
+    if at > 0: out.add(v) end
+    return out
+end
+
+# The headers and the area's place come into it here; the size of the area later.
+when base(arch):
+    lib = library.make()
+    image = compile.base_image(lib.source, lib.names, arch)
+    words = to_words(image.bytes)
+    headers = up(len(image.bytes), 16)
+    area = up(headers + 5 * 56, PART)
+    address = up(image.total, PART)
+    # The data starts at the second segment's place in the file.
+    offset = words[8 + 7 + 1]
+    i = bit.shr(offset, 3)
+    while words[i] != MAGIC: i += 1 end
+    words[i] = address - (words[8 + 7 + 2] + 8 * i - offset)
+    # The two segments of the base, then one for the area and one for the state.
+    table = words.slice(8, 8 + 14)
+    words[4] = headers
+    words[7] = bit.bor(bit.band(words[7], bit.bnot(65535)), 5)
+    while len(words) < bit.shr(headers, 3): words.add(0) end
+    for each w in table: words.add(w) end
+    for each w in [1 + bit.shl(5, 32), area, address, address, 0, 0, PART]: words.add(w) end
+    state = address + quick.FAR
+    for each w in [1 + bit.shl(6, 32), area, state, state, 0, 0, PART]: words.add(w) end
+    for each w in [1685382481 + bit.shl(6, 32), 0, 0, 0, 0, 0, 16]: words.add(w) end
+    while len(words) < bit.shr(area, 3): words.add(0) end
+    return Base(words, area, address, headers)
+end
+
+# Code from the runtime to a function of an object: (window, function object, table, code).
+when enter_code(arch):
+    if arch == "x64":
+        # push rbx, rbp, r12, r13, r14; sub rsp, 48; movsd [rsp + ...], xmm8 to xmm13;
+        # mov rbx, rdi; lea r14, [rdx + 128]; mov rax, rsi; call rcx; and back
+        return [88, [83, 85, 65, 84, 65, 85, 65, 86, 72, 131, 236, 48,
+            242, 68, 15, 17, 4, 36, 242, 68, 15, 17, 76, 36, 8, 242, 68, 15, 17, 84, 36, 16,
+            242, 68, 15, 17, 92, 36, 24, 242, 68, 15, 17, 100, 36, 32, 242, 68, 15, 17, 108, 36, 40,
+            72, 137, 251, 76, 141, 178, 128, 0, 0, 0, 72, 137, 240, 255, 209,
+            242, 68, 15, 16, 4, 36, 242, 68, 15, 16, 76, 36, 8, 242, 68, 15, 16, 84, 36, 16,
+            242, 68, 15, 16, 92, 36, 24, 242, 68, 15, 16, 100, 36, 32, 242, 68, 15, 16, 108, 36, 40,
+            72, 131, 196, 48, 65, 94, 65, 93, 65, 92, 93, 91, 195]]
+    end
+    code = [3506603007]                             # sub sp, sp, 160
+    pairs = [[19, 20], [21, 22], [23, 24], [25, 26], [27, 29]]
+    when both(ints, floats):
+        i = 0
+        while i < 5:
+            code.add(ints + bit.shl(i * 2, 15) + bit.shl(pairs[i][1], 10) + 992 + pairs[i][0])
+            i += 1
+        end
+        i = 0
+        while i < 4:
+            code.add(floats + bit.shl(10 + i * 2, 15) + bit.shl(9 + 2 * i, 10) + 992 + 8 + 2 * i)
+            i += 1
+        end
+    end
+    both(2835349504, 1828716544)
+    # str x30, [sp, 152]; mov x19, x0; mov x20, x2; mov x0, x1; blr x3
+    for each w in [4177547262, 2852127731, 2852258804, 2852193248, 3594453088]: code.add(w) end
+    both(2839543808, 1832910848)
+    # ldr x30, [sp, 152]; add sp, sp, 160; ret
+    for each w in [4181741566, 2432861183, 3596551104]: code.add(w) end
+    bytes = []
+    for each w in code:
+        for each i in range(4): bytes.add(bit.band(bit.shr(w, 8 * i), 255)) end
+    end
+    return [152, bytes]
+end
+
+when room_for(f):
+    n = f.bytes
+    if f.state > n: n = f.state end
+    return up(n, PAGE)
+end
+
+# The words of the index for files in the order of their module numbers, the main one
+# first. `bytes` is the size of the area.
+when index(files, bytes, opts):
+    n = len(files)
+    words = []
+    count = KI_FIRST + KI_ENTRY * n
+    repeat count times: words.add(0) end
+    lists = []
+    for each f in files:
+        lists.add(8 * len(words))
+        for each u in f.numbers: words.add(u) end
+    end
+    enter = enter_code(opts.arch)
+    words[4] = 8 * len(words)
+    words[KI_FRAME] = enter[0]
+    for each w in to_words(enter[1]): words.add(w) end
+    functions = 0
+    models = 0
+    i = 0
+    for each f in files:
+        e = KI_FIRST + KI_ENTRY * i
+        words[e] = f.place
+        words[e + 1] = functions
+        words[e + 2] = models
+        words[e + 3] = i
+        words[e + 4] = lists[i]
+        functions += f.functions
+        models += f.models
+        i += 1
+    end
+    words[1] = n
+    words[2] = opts.flags
+    words[3] = opts.memory
+    words[5] = bytes
+    words[6] = quick.FAR
+    words[7] = models
+    words[8] = files[0].place + files[0].source_at
+    words[9] = files[0].source_bytes
+    words[KI_STAMP] = opts.stamp
+    return words
+end
+
+# Bytes that an index of so many files needs; more than that is left free.
+when index_room(files):
+    n = 8 * (KI_FIRST + KI_ENTRY * len(files)) + 512
+    for each f in files: n += 8 * len(f.numbers) end
+    return up(n + bit.shr(n, 2), PAGE)
+end
+
+# The whole file anew. `load(f, to, at)` puts a file's object into the
+# file `to` from byte `at` on.
+when write(path, b, files, opts, load):
+    at = index_room(files)
+    for each f in files:
+        f.place = at
+        f.room = room_for(f)
+        at += f.room
+    end
+    head = b.words.slice(0)
+    i = bit.shr(b.headers, 3) + 14
+    head[i + 4] = at
+    head[i + 5] = at
+    head[i + 7 + 5] = at
+    kit.put(path, 0, head)
+    # The last page is whole.
+    kit.put(path, b.area + at - 8, [0])
+    for each f in files: load(f, path, b.area + f.place) end
+    words = index(files, at, opts)
+    words[0] = 1
+    kit.put(path, b.area, words)
+    return at
+end
+
+# Puts what is new into a file that `write` made: the objects of the files in `new`, and
+# the index. `old` has {bytes, stamp, room}: the size of the area, its stamp and the room of the
+# index. Gives the new size, or 0 when the whole file has to be written.
+when change(path, b, files, new, old, opts, load):
+    if index_room(files) > old.room + bit.shr(old.room, 2): return 0 end
+    have = kit.words(path, b.area, KI_FIRST)
+    if len(have) != KI_FIRST: return 0 end
+    if have[0] != 1 or have[KI_STAMP] != old.stamp or have[5] != old.bytes: return 0 end
+    at = old.bytes
+    used = 0
+    for each f in files:
+        if f.place == 0 or room_for(f) > f.room:
+            f.place = at
+            f.room = room_for(f)
+            at += f.room
+        end
+        used += f.room
+    end
+    words = index(files, at, opts)
+    # Files that are gone, or grew, leave holes.
+    if 8 * len(words) > old.room or at > 2 * used + old.room: return 0 end
+    kit.put(path, b.area, [0])
+    if at > old.bytes: kit.put(path, b.area + at - 8, [0]) end
+    for each f in new: load(f, path, b.area + f.place) end
+    i = b.headers + 8 * 14
+    kit.put(path, i + 32, [at, at])
+    kit.put(path, i + 56 + 40, [at])
+    kit.put(path, b.area + 8, words.slice(1))
+    kit.put(path, b.area, [1])
+    return at
+end
+
+when stamp_of(path, b):
+    have = kit.words(path, b.area + 8 * KI_STAMP, 1)
+    if len(have) == 0: return 0 end
+    return have[0]
+end

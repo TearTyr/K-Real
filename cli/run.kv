@@ -1,18 +1,28 @@
 # `kravo run`: compiles a program, keeps the result and becomes it. The second start
 # costs no compile time. A .gec file and a program with --fuel run in the VM.
+#
+# A program of more than a few hundred lines gets the quick build. When it is started again
+# and nothing changed, it stays as it is, so the best build is made in the background and
+# is what runs from then on.
 use sys
 use sys.fs
 use kit
-use "../bridge/build.kv" as workers
+use "../kit/program.kv"
 use "../native/sha256.kv"
 use "../vm/gec.kv"
 use "./build.kv"
 use "./errors.kv"
 use "./project.kv"
+use "./quick.kv"
 use "./vm.kv"
+use "./watch.kv"
 
 # So many programs are kept; one more, and all of them are made again when needed.
 const MOST = 500
+
+# Up to so many bytes of source the best build takes less than about 40 ms, so there is no
+# need for another one.
+const SMALL = 8000
 
 # {path, want, words, fuel}: what `run` and `test` get. `known` has the other flags of the
 # command, and collects those that are there.
@@ -49,8 +59,14 @@ when options(args, known):
 end
 
 when command(args):
-    o = options(args, {})
+    more = {"--watch": false, "--quick": false}
+    o = options(args, more)
     bytes = vm.gec_bytes(o.path)
+    if more["--watch"]:
+        if bytes is not none or o.fuel is not none: errors.stop(errors.io("'--watch' needs a .kv file and no '--fuel'")) end
+        watch.start(o)
+        return
+    end
     if bytes is not none:
         read = gec.decode(bytes)
         if read.error is not none: errors.stop(read.error) end
@@ -66,41 +82,62 @@ when command(args):
         vm.start(made.program, source, o)
         return
     end
-    start(o, source, "run", errors.stop)
+    start(o, source, "run", errors.stop, more["--quick"])
 end
 
 # Goes on as the compiled program. `kind` keeps the programs of different commands apart;
-# `fail` tells what is wrong with the program.
-when start(o, source, kind, fail):
-    folder = private_folder()
+# `fail` tells what is wrong with the program; with `fast` it is the quick build.
+when start(o, source, kind, fail, fast = false):
+    folder = quick.private_folder()
     # The same words mean another file elsewhere.
     name = sha256.hex("{kind} {o.want.flags} {o.want.memory} {o.want.tests}\n{o.path}\n{fs.full_path(o.path)}".bytes())
     key = build.key_of(source, o.path, o.want)
-    if build.load(folder, name, key) is none:
-        made = build.make(source, o.path, o.want)
-        if made.error is not none: fail(made.error) end
-        make_room(folder)
-        if not build.keep(folder, name, key, made): errors.stop(errors.io("Could not write to '{folder}'")) end
+    if fast or not build.is_kept(folder, name, key):
+        if fast or kind == "run" and not program.is_small(o.path, source, SMALL):
+            file = "{folder}/{name}.quick"
+            make_room(folder)
+            r = quick.bring(file, folder, name, o.path, o.want, true)
+            if r.error is none:
+                if not r.changed and not fast: improve(o, source, folder, name, key, r.stamp) end
+                become(file, o.words)
+            end
+        end
+        make_best(o, source, folder, name, key, fail)
     end
-    file = "{folder}/{name}.out"
-    code = kit.become(file, o.words)
+    become("{folder}/{name}.out", o.words)
+end
+
+when make_best(o, source, folder, name, key, fail):
+    made = build.make(source, o.path, o.want)
+    if made.error is not none: fail(made.error) end
+    make_room(folder)
+    if not build.keep(folder, name, key, made): errors.stop(errors.io("Could not write to '{folder}'")) end
+end
+
+when become(file, words):
+    code = kit.become(file, words)
     errors.stop(errors.io("Could not start '{file}' (os error {-code})"))
 end
 
-# A folder that only this user may look into: what lies there gets started.
-when private_folder():
-    folder = project.run_folder()
-    try: fs.mkdir(workers.cache_folder())
-    catch e:
-        # no home, or one that cannot be written to
-        folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-run-{sys.env("USER") otherwise "me"}"
+# Makes the best build while the quick one runs. Once for each build: if it fails, or takes
+# long, starting the program again does not start it again.
+when improve(o, source, folder, name, key, stamp):
+    mark = "{folder}/{name}.best"
+    try:
+        if fs.exists(mark) and fs.read(mark) == "{stamp}": return end
+        fs.write(mark, "{stamp}")
+    catch e: return end
+    if kit.apart():
+        # Nobody hears about an error.
+        make_best(o, source, folder, name, key, when(message): sys.exit(1) end)
+        sys.exit(0)
     end
-    if not kit.private_folder(folder): errors.stop(errors.io("'{folder}' must be a folder that only you can use")) end
-    return folder
 end
 
 when make_room(folder):
     names = fs.list_dir(folder)
-    if len(names) < 2 * MOST: return end
-    for each name in names: fs.remove("{folder}/{name}") end
+    if len(names) < 5 * MOST: return end
+    for each name in names:
+        try: fs.remove("{folder}/{name}") catch e: end
+    end
 end

@@ -18,75 +18,67 @@ model Part:
     is_expr = false
 end
 
+# Works on the bytes of the text: b[size] is a 0 that no loop runs past. `back` is what a
+# byte's place has to be moved by to give its column, and `extra` counts the bytes so far
+# that continue a character, because positions in a text count characters.
 model Lexer:
     src
+    b
     size
-    pos = 0
-    line = 1
-    col = 1
+    pos
+    extra
+    line
+    back
     error = none
-
-    when peek(ahead = 0):
-        at = self.pos + ahead
-        if at >= self.size:
-            return ""
-        end
-        return self.src[at]
-    end
-
-    when advance():
-        c = self.peek()
-        if c == "":
-            return c
-        end
-        self.pos += 1
-        if c == "\n":
-            self.line += 1
-            self.col = 1
-        else:
-            self.col += 1
-        end
-        return c
-    end
-
-    when take(expected):
-        if self.peek() == expected:
-            self.advance()
-            return true
-        end
-        return false
-    end
 
     when fail(message, line, col):
         self.error = "LexError at line {line}:{col} — {message}"
         return none
     end
 
-    # Digits and `_` separators; returns the digits only.
-    when digits():
-        out = ""
-        while true:
-            c = self.peek()
-            if is_digit(c):
-                out += c
-                self.advance()
-            elseif c == "_":
-                self.advance()
-            else:
-                return out
+    when col(): return self.pos - self.back end
+
+    # The text from byte `from` to `to`, when `extra` was the count at `from`.
+    when piece(from, extra, to): return self.src.slice(from - extra, to - self.extra) end
+
+    # Goes one character on, and gives its first byte, or -1 at the end.
+    when advance():
+        i = self.pos
+        if i >= self.size:
+            return -1
+        end
+        b = self.b
+        c = b[i]
+        i += 1
+        if c == 10:
+            self.line += 1
+            self.back = i - 1
+        elseif c > 127:
+            while b[i] > 127 and b[i] < 192:
+                i += 1
+                self.extra += 1
+                self.back += 1
             end
         end
+        self.pos = i
+        return c
     end
 
+    # A number with `_` or a fraction, or one that may be too large.
     when number():
         line = self.line
-        col = self.col
-        text = self.digits()
-        if self.peek() == "." and is_digit(self.peek(1)):
-            self.advance()
-            text = text + "." + self.digits()
+        col = self.col()
+        b = self.b
+        from = self.pos
+        i = self.after_digits(from)
+        if b[i] == 46 and b[i + 1] >= 48 and b[i + 1] <= 57:
+            i = self.after_digits(i + 1)
+            self.pos = i
+            text = self.piece(from, self.extra, i).replace("_", "")
             return Tok(line, col, "Float", bit.float_bits(num(text)))
         end
+        self.pos = i
+        text = self.piece(from, self.extra, i).replace("_", "")
         # Drop leading zeros so the range check can compare text.
         start = 0
         while start < len(text) - 1 and text[start] == "0":
@@ -102,53 +94,42 @@ model Lexer:
         return Tok(line, col, "Int", num(trimmed))
     end
 
-    when word():
-        line = self.line
-        col = self.col
-        start = self.pos
-        while is_alpha(self.peek()) or is_digit(self.peek()):
-            self.advance()
+    when after_digits(i):
+        b = self.b
+        while b[i] >= 48 and b[i] <= 57 or b[i] == 95:
+            i += 1
         end
-        text = self.src.slice(start, self.pos)
-        if KEYWORDS.has(text):
-            return Tok(line, col, KEYWORDS[text])
-        end
-        return Tok(line, col, "Ident", text)
+        return i
     end
 
     # The source inside `{...}` of a string, up to the matching brace.
     when interpolation():
         line = self.line
-        col = self.col
-        out = ""
+        col = self.col()
+        from = self.pos
+        extra = self.extra
         depth = 1
         in_string = false
-        while true:
+        while depth > 0:
             c = self.advance()
-            if c == "":
+            if c < 0:
                 return self.fail("Unterminated '\{...}' string interpolation", line, col)
             end
             if in_string:
-                out += c
-                if c == "\\":
-                    out += self.advance()
-                elseif c == "\"":
+                if c == 92:
+                    self.advance()
+                elseif c == 34:
                     in_string = false
                 end
-                continue
-            end
-            if c == "\"":
+            elseif c == 34:
                 in_string = true
-            elseif c == "\{":
+            elseif c == 123:
                 depth += 1
-            elseif c == "}":
+            elseif c == 125:
                 depth -= 1
-                if depth == 0:
-                    break
-                end
             end
-            out += c
         end
+        out = self.piece(from, extra, self.pos - 1)
         if out.trim() == "":
             return self.fail("Empty '\{}' interpolation", line, col)
         end
@@ -157,17 +138,27 @@ model Lexer:
 
     when text_literal():
         line = self.line
-        col = self.col
+        col = self.col()
         self.advance()
         parts = []
         buf = ""
         has_interp = false
+        b = self.b
         while true:
+            # What stands for itself comes in one piece.
+            from = self.pos
+            extra = self.extra
+            while b[self.pos] != 34 and b[self.pos] != 92 and b[self.pos] != 123 and self.pos < self.size:
+                self.advance()
+            end
+            if self.pos > from:
+                buf += self.piece(from, extra, self.pos)
+            end
             c = self.advance()
-            if c == "":
+            if c < 0:
                 return self.fail("Unterminated text literal", line, col)
             end
-            if c == "\"":
+            if c == 34:
                 if not has_interp:
                     return Tok(line, col, "Text", buf)
                 end
@@ -175,17 +166,19 @@ model Lexer:
                     parts.add(Part(buf))
                 end
                 return Tok(line, col, "Template", parts)
-            elseif c == "\\":
-                e = self.advance()
-                if e == "":
-                    return self.fail("Unterminated escape sequence", self.line, self.col)
+            elseif c == 92:
+                from = self.pos
+                extra = self.extra
+                if self.advance() < 0:
+                    return self.fail("Unterminated escape sequence", self.line, self.col())
                 end
+                e = self.piece(from, extra, self.pos)
                 if ESCAPES.has(e):
                     buf += ESCAPES[e]
                 else:
-                    return self.fail("Unknown escape '\\{e}'", self.line, self.col)
+                    return self.fail("Unknown escape '\\{e}'", self.line, self.col())
                 end
-            elseif c == "\{":
+            else:
                 has_interp = true
                 if buf != "":
                     parts.add(Part(buf))
@@ -196,40 +189,8 @@ model Lexer:
                     return none
                 end
                 parts.add(part)
-            else:
-                buf += c
             end
         end
-    end
-
-    when punct():
-        line = self.line
-        col = self.col
-        c = self.advance()
-        if c == "-":
-            if self.take("="):
-                return Tok(line, col, "MinusEq")
-            elseif self.take(">"):
-                return Tok(line, col, "Arrow")
-            end
-            return Tok(line, col, "Minus")
-        end
-        if c == "!":
-            if self.take("="):
-                return Tok(line, col, "NotEq")
-            end
-            return self.fail("Unexpected '!'; use 'not' or '!='", line, col)
-        end
-        if PAIRS.has(c):
-            if self.take("="):
-                return Tok(line, col, PAIRS[c][1])
-            end
-            return Tok(line, col, PAIRS[c][0])
-        end
-        if SINGLES.has(c):
-            return Tok(line, col, SINGLES[c])
-        end
-        return self.fail("Unexpected character '{c}'", line, col)
     end
 end
 
@@ -245,65 +206,157 @@ KEYWORDS = {
 ESCAPES = {
     "n": "\n", "r": "\r", "t": "\t", "\\": "\\", "\"": "\"", "\{": "\{", "}": "}"
 }
-PAIRS = {
-    "+": ["Plus", "PlusEq"], "*": ["Star", "StarEq"], "/": ["Slash", "SlashEq"],
-    "=": ["Eq", "EqEq"], "<": ["Lt", "LtEq"], ">": ["Gt", "GtEq"]
-}
-SINGLES = {
-    "%": "Percent", "^": "Caret", "(": "LParen", ")": "RParen", "[": "LBracket",
-    "]": "RBracket", "\{": "LBrace", "}": "RBrace", ",": "Comma", ":": "Colon",
-    ".": "Dot", ";": "Semicolon"
-}
+# By the number of the character: what it is alone, and with a "=" after it.
+SINGLES = []
+PAIRS = []
+# 1 for what a name can have, 2 for digits
+WORD = []
 
-when is_alpha(c):
-    if c == "":
-        return false
+when fill():
+    repeat 256 times:
+        SINGLES.add("")
+        PAIRS.add("")
+        WORD.add(0)
     end
-    k = c.code()
-    return (k >= 97 and k <= 122) or (k >= 65 and k <= 90) or k == 95
+    for each x in [["+", "Plus", "PlusEq"], ["*", "Star", "StarEq"], ["/", "Slash", "SlashEq"], ["-", "Minus", "MinusEq"],
+        ["=", "Eq", "EqEq"], ["<", "Lt", "LtEq"], [">", "Gt", "GtEq"], ["!", "", "NotEq"],
+        ["%", "Percent", ""], ["^", "Caret", ""], ["(", "LParen", ""], [")", "RParen", ""], ["[", "LBracket", ""],
+        ["]", "RBracket", ""], ["\{", "LBrace", ""], ["}", "RBrace", ""], [",", "Comma", ""], [":", "Colon", ""],
+        [".", "Dot", ""], [";", "Semicolon", ""]]:
+        SINGLES[x[0].code()] = x[1]
+        PAIRS[x[0].code()] = x[2]
+    end
+    for each c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".bytes(): WORD[c] = 1 end
+    for each c in "0123456789".bytes(): WORD[c] = 2 end
 end
 
-when is_digit(c):
-    return c != "" and c >= "0" and c <= "9"
-end
+fill()
 
 # Returns \{tokens, error}. `error` is none on success.
 when tokenize(src, line = 1, col = 1):
-    lx = Lexer(src, len(src), 0, line, col)
+    b = src.bytes()
+    size = len(b)
+    b.add(0)
+    b.add(0)
+    word = WORD
     out = []
-    while lx.pos < lx.size and lx.error is none:
-        c = lx.peek()
-        if c == " " or c == "\t" or c == "\r":
-            lx.advance()
-        elseif c == "#":
-            while lx.peek() != "" and lx.peek() != "\n":
-                lx.advance()
-            end
-        elseif c == "\n":
-            at_line = lx.line
-            at_col = lx.col
-            lx.advance()
-            if len(out) > 0 and out[-1].kind != "Newline":
-                out.add(Tok(at_line, at_col, "Newline"))
-            end
-        else:
-            tok = none
-            if c == "\"":
-                tok = lx.text_literal()
-            elseif is_digit(c):
-                tok = lx.number()
-            elseif is_alpha(c):
-                tok = lx.word()
+    i = 0
+    extra = 0
+    back = 0 - col          # as in Lexer
+    line_done = true        # the last token ends a line, or there is none
+    error = none
+    while i < size:
+        c = b[i]
+        if c == 32 or c == 13 or c == 9:
+            i += 1
+            continue
+        end
+        if word[c] == 1:
+            from = i
+            i += 1
+            while word[b[i]] != 0: i += 1 end
+            text = src.slice(from - extra, i - extra)
+            kind = none
+            if i - from < 9: kind = KEYWORDS.get(text) end
+            if kind is none:
+                out.add(Tok(line, from - back, "Ident", text))
             else:
-                tok = lx.punct()
+                out.add(Tok(line, from - back, kind))
             end
-            if tok is not none:
-                out.add(tok)
+            line_done = false
+            continue
+        end
+        if c == 10:
+            if not line_done: out.add(Tok(line, i - back, "Newline")) end
+            line_done = true
+            line += 1
+            back = i
+            i += 1
+            continue
+        end
+        if c == 35:
+            while c != 10 and i < size:
+                if c > 127 and c < 192:
+                    extra += 1
+                    back += 1
+                end
+                i += 1
+                c = b[i]
+            end
+            continue
+        end
+        line_done = false
+        if c == 34:
+            # Most texts have nothing special in them.
+            from = i
+            i += 1
+            c = b[i]
+            while c != 34 and c != 92 and c != 123 and c != 10 and c < 128 and i < size:
+                i += 1
+                c = b[i]
+            end
+            if c == 34:
+                i += 1
+                out.add(Tok(line, from - back, "Text", src.slice(from + 1 - extra, i - 1 - extra)))
+                continue
+            end
+            i = from
+        elseif word[c] == 2:
+            from = i
+            v = 0
+            while word[b[i]] == 2 and i - from < 18:
+                v = v * 10 + b[i] - 48
+                i += 1
+            end
+            if word[b[i]] != 2 and b[i] != 95 and (b[i] != 46 or word[b[i + 1]] != 2):
+                out.add(Tok(line, from - back, "Int", v))
+                continue
+            end
+            i = from
+        else:
+            kind = ""
+            both = 1
+            if c == 45 and b[i + 1] == 62:
+                kind = "Arrow"
+                both = 2
+            elseif b[i + 1] == 61 and PAIRS[c] != "":
+                kind = PAIRS[c]
+                both = 2
+            else:
+                kind = SINGLES[c]
+            end
+            if kind != "":
+                out.add(Tok(line, i - back, kind))
+                i += both
+                continue
             end
         end
+        # What is left is rare, or wrong.
+        lx = Lexer(src, b, size, i, extra, line, back)
+        tok = none
+        if c == 34 or b[i] == 34:
+            tok = lx.text_literal()
+        elseif word[c] == 2:
+            tok = lx.number()
+        else:
+            at = lx.col()
+            lx.advance()
+            if c == 33:
+                lx.fail("Unexpected '!'; use 'not' or '!='", line, at)
+            else:
+                lx.fail("Unexpected character '{lx.piece(i, extra, lx.pos)}'", line, at)
+            end
+        end
+        i = lx.pos
+        extra = lx.extra
+        line = lx.line
+        back = lx.back
+        error = lx.error
+        if error is not none: break end
+        out.add(tok)
     end
-    out.add(Tok(lx.line, lx.col, "Eof"))
-    return {tokens: out, error: lx.error}
+    out.add(Tok(line, i - back, "Eof"))
+    return {tokens: out, error: error}
 end
 
 # The same text as `kravo dump --tokens`.

@@ -1,0 +1,103 @@
+# `kravo run --watch`: starts a program, and starts it again when one of its files is saved.
+use sys
+use sys.fs
+use kit
+use path
+use "../kit/program.kv"
+use "../native/sha256.kv"
+use "./build.kv"
+use "./errors.kv"
+use "./quick.kv"
+
+# How long to wait for a change before looking whether the program has ended, in ms. The
+# second is for systems that cannot tell of changes.
+const PAUSE = 100
+const LOOK = 250
+
+# A file is emptied before it is written, so nothing may have happened for this long.
+const QUIET = 5
+
+when start(o):
+    if not fs.exists(o.path): errors.stop(errors.io("Could not read '{o.path}'")) end
+    folder = quick.private_folder()
+    name = "watch-" + sha256.hex("{o.want.flags} {o.want.memory}\n{o.path}\n{fs.full_path(".")}".bytes()).slice(0, 40)
+    main = quick.fixed(o.path)
+    folders = []
+    watcher = -1
+    while true:
+        time = program.now()
+        problem = none
+        file = "{folder}/{name}.quick"
+        r = quick.bring(file, folder, name, o.path, o.want, true)
+        if r.error is none:
+            files = program.files_of("{folder}/{name}.plan")
+        else:
+            files = program.guess_files(main, time)
+            file = "{folder}/{name}.out"
+            problem = usual_build(o, file)
+        end
+        child = 0
+        if problem is none:
+            child = kit.begin(file, o.words)
+            if child < 0: errors.stop(errors.io("Could not start '{file}' (os error {-child})")) end
+        else:
+            sys.eprint(problem)
+        end
+        all = []
+        for each f in files:
+            at = path.dirname(f[0])
+            if at == "": at = "." end
+            if not at in all: all.add(at) end
+        end
+        if all != folders:
+            folders = all
+            watcher = kit.watch(folders)
+        end
+        child = wait(files, watcher, child)
+        if child > 0: kit.over(child, 1) end
+    end
+end
+
+# For what the quick build cannot do. Gives what is wrong with the program, or none.
+when usual_build(o, file):
+    source = ""
+    try: source = fs.read(o.path)
+    catch e: return errors.io("Could not read '{o.path}': {errors.reason(e)}") end
+    made = build.make(source, o.path, o.want)
+    if made.error is none: build.write(file, made.bytes, o.want.target) end
+    return made.error
+end
+
+when is_changed(files):
+    for each f in files:
+        if kit.changed(f[0]) != f[1]: return true end
+    end
+    return false
+end
+
+# Until a file changes. Tells when the program ends; gives its process, or 0.
+when wait(files, watcher, child):
+    look = true
+    while true:
+        if look and is_changed(files):
+            rounds = 0
+            while kit.changes(watcher, QUIET) and rounds < 100: rounds += 1 end
+            return child
+        end
+        if watcher < 0:
+            kit.changes(-1, LOOK)
+            look = true
+        elseif child > 0:
+            look = kit.changes(watcher, PAUSE)
+        else:
+            look = kit.changes(watcher, 3600000)
+        end
+        if child > 0:
+            code = kit.over(child, 0)
+            if code >= 0:
+                child = 0
+                if code > 0: sys.eprint("[ended with exit code {code}; waiting for a change]") else: sys.eprint("[ended; waiting for a change]") end
+            end
+        end
+    end
+end

@@ -7,6 +7,11 @@ const CALLBACKS = raw.state("callbacks", 328)  # how many are active, then where
 
 const HIDDEN_LINE = 8388607
 
+# These are 0 except in a program of the quick build (native/rt/kit.kv).
+const KIT_FRAME = raw.state("kit frame", 8)   # as rt_frame, for code that is not in its table
+const KIT_LABEL = raw.state("kit label", 8)   # the name of the function that it found last
+const KIT_SOURCE = raw.state("kit source", 8) # the text of a line, or 0
+
 # The hidden line stands for the innermost one that is not in a part the compiler added.
 when rt_raise(t, line):
     if line == HIDDEN_LINE: line = rt_line(raw.retslot()) end
@@ -63,9 +68,14 @@ end
 # `a` is the address of the word that holds a return address (docs/NATIVE.md).
 
 const SITES = 524288      # function numbers from here on are places in "sites"
+const LABELLED = 524287   # KIT_LABEL has the name
 
 # size + func * 2^20 + line * 2^40 for a return address; 0 when it is not known.
 when rt_frame(ret):
+    if KIT_FRAME[0] != 0:
+        e = raw.calli(KIT_FRAME[0], ret)
+        if e != 0: return e end
+    end
     t = raw.data("frames")
     ret -= t + t[1]
     n = t[0]
@@ -102,6 +112,7 @@ end
 when rt_label(e):
     f = raw.band(raw.shr(e, 20), 1048575)
     if f >= SITES: return raw.data("sites")[3 * (f - SITES)] end
+    if f == LABELLED: return KIT_LABEL[0] end
     return raw.data("labels")[f]
 end
 
@@ -198,19 +209,27 @@ when rt_show_source(line):
     n = INFO[0][INFO_NLINES]
     while n > 0:
         if p[0] == line:
-            w = line
-            while w < 1000:
-                rt_out_byte(32)
-                w = w * 10
-            end
-            rt_say(raw.text("  "))
-            rt_out_int(line)
-            rt_say(raw.text(" | "))
-            rt_say(p[1])
-            rt_say(raw.text("\n       | ^\n"))
-            n = 1
+            rt_show_line(line, p[1])
+            return
         end
         p += 16
         n -= 1
     end
+    if KIT_SOURCE[0] != 0:
+        p = raw.calli(KIT_SOURCE[0], line)
+        if p != 0: rt_show_line(line, p) end
+    end
+end
+
+when rt_show_line(line, t):
+    w = line
+    while w < 1000:
+        rt_out_byte(32)
+        w = w * 10
+    end
+    rt_say(raw.text("  "))
+    rt_out_int(line)
+    rt_say(raw.text(" | "))
+    rt_say(t)
+    rt_say(raw.text("\n       | ^\n"))
 end

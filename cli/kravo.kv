@@ -22,10 +22,10 @@ const HELP = "
 Usage:
   kravo new [--template app|cli|lib] <dir>
   kravo init
-  kravo run [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [file.kv|file.gec] [-- args...]
+  kravo run [--watch] [--quick] [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [file.kv|file.gec] [-- args...]
   kravo test [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [--json] [--mutate] [file.kv]
   kravo repl [--allow-fs] [--allow-env] [--allow-run]
-  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--small] [--cache dir] [--changed] [--json] [file.kv] [-o out]
+  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--small] [--quick [--workers N]] [--cache dir] [--changed] [--json] [file.kv] [-o out]
   kravo check [--json] [file.kv]
   kravo map --sig|--own|--caps <file.kv>
   kravo map --diff <old.kv> <new.kv>
@@ -41,7 +41,10 @@ Usage:
   kravo help
 
 build makes an executable that needs nothing else. It may only do what an --allow flag permits.
-run keeps the executable for the next time (~/.cache/kravo) and starts it.
+--quick compiles only what changed since the last time; the program is slower than usual.
+run keeps the executable for the next time (~/.cache/kravo) and starts it. A long program
+gets the quick build first, and the best one when you run it again.
+--watch starts it again each time you save one of its files.
 test runs the program and then its 'test' and 'example' lines.
 --mutate also changes one operator or true/false at a time and tells what no test notices.
 --fuel N stops after N calls and rounds of loops. With it, with --mutate, in the repl and
@@ -65,8 +68,8 @@ Models:  model M: field; status = \"open\"; to m(): self.field end end
 Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs)
 Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
-CLI:     new(--template) init run(--fuel) test(--json|--mutate|--fuel) repl fmt
-         build(--target|--cache|--changed|--json) check(--json) map(--sig|--own|--caps|--diff)
+CLI:     new(--template) init run(--watch|--quick|--fuel) test(--json|--mutate|--fuel) repl fmt
+         build(--target|--quick|--small|--cache|--changed|--json) check(--json) map(--sig|--own|--caps|--diff)
          dis dump(--tokens|--ast) doc clean doctor(--json) explain version help guide
 "
 

@@ -31,3 +31,4 @@ jobs:
           set -euo pipefail
           ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
           ./random-tests ./kravo --count 10000 --seed "$((GITHUB_RUN_NUMBER * 10000))"
+          ./random-tests ./kravo --quick --count 10000 --seed "$((GITHUB_RUN_NUMBER * 10000))"

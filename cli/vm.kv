@@ -97,7 +97,7 @@ when run_tests(o, source, mutating, as_json, fail):
             files = bundler.Bundler(when(path):
                 if not texts.has(path): texts[path] = read_source(path) end
                 return texts[path]
-                end, [], [entry], {})
+                end, {}, [entry], {})
             return files.link(prog, 0, len(prog.funcs), entry)
             end), as_json)
         return

@@ -76,7 +76,7 @@ You need Linux on an x86-64 or ARM64 machine, with `git`, `bash` and `curl`. You
    kravo build                 # makes the program ./main, which needs nothing else
    ```
 
-Change `main.kv`, run it again, and you are programming. `kravo guide` shows the language on one screen and `kravo help` lists the commands. [`SKILL.md`](SKILL.md) teaches the whole language on one page.
+Change `main.kv`, run it again, and you are programming. `kravo run --watch` does that by itself each time you save. `kravo guide` shows the language on one screen and `kravo help` lists the commands. [`SKILL.md`](SKILL.md) teaches the whole language on one page.
 
 ## What is special
 

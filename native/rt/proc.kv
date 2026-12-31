@@ -164,6 +164,7 @@ end
 #   how 0  input is empty, output and errors go to the two pipes (sys.run)
 #   how 1  input comes from the first, output goes to the second (sys.start)
 #   how 2  they are the files 3 and 4; input and output stay (kit.open)
+#   how 3  nothing of that: input and output stay (kit.begin)
 when rt_become(how):
     argv = NEW[2]
     env = NEW[3]
@@ -178,6 +179,8 @@ when rt_become(how):
         rt_no_input()
         rt_dup(one, 1)
         rt_dup(two, 2)
+    elseif how == 3:
+        rt_die_with_parent()
     else:
         one = rt_dup_away(rt_read_end(FDS + 8))
         two = rt_dup_away(rt_write_end(FDS + 16))
@@ -354,6 +357,98 @@ when rt_kit_become(program, args, line):
     r = rt_exec(argv[0], argv, NEW[3])
     rt_unmap(NEW[0], NEW[1])
     return r
+end
+
+# kit.begin: a program that has the input and output of this one, beside it, and ends
+# when it ends. The number of its process, or an error below 0.
+when rt_kit_begin(program, args, line):
+    rt_prepare(raw.text("kit.begin"), program, args, 0, line)
+    pid = rt_launch(3)
+    rt_unmap(NEW[0], NEW[1])
+    if pid > 0:
+        rt_close(rt_write_end(FDS + 8))
+        rt_close(rt_read_end(FDS + 16))
+    end
+    return pid
+end
+
+# kit.over: the exit code of a program that kit.begin started, or -1 while it runs. With
+# `now` it is ended first.
+when rt_kit_over(pid, now):
+    if now:
+        rt_kill(pid)
+        return rt_end_code(rt_wait(pid))
+    end
+    FDS[6] = 0
+    if raw.arch() == 0:
+        r = raw.syscall(61, pid, FDS + 48, 1, 0)
+    else:
+        r = raw.syscall(260, pid, FDS + 48, 1, 0)
+    end
+    if r <= 0: return -1 end
+    return rt_end_code(raw.band(FDS[6], 65535))
+end
+
+# kit.apart: a copy of this program that nobody waits for: it gives way to everything else,
+# says nothing, and goes on when this one ends. 1 in the copy, 0 here.
+when rt_kit_apart():
+    rt_flush()
+    pid = rt_fork()
+    if pid != 0:
+        if pid > 0: rt_wait(pid) end
+        return 0
+    end
+    if raw.arch() == 0: raw.syscall(112) else: raw.syscall(157) end
+    pid = rt_fork()
+    if pid != 0: rt_end_now(0) end
+    if raw.arch() == 0: raw.syscall(141, 0, 0, 19) else: raw.syscall(140, 0, 0, 19) end
+    rt_no_input()
+    raw.copy(PATH, raw.text("/dev/null") + 48, 10)
+    fd = rt_open(1)
+    if fd >= 0:
+        rt_dup(fd, 1)
+        rt_dup(fd, 2)
+        if fd > 2: rt_close(fd) end
+    end
+    OUT_TTY[0] = 2
+    AT_END[0] = 0
+    return 1
+end
+
+# kit.watch: a number for kit.changes, which tells when a file in one of the folders was
+# written, made, renamed or removed. Below 0 where the system cannot tell that.
+when rt_kit_watch(folders, line):
+    if raw.arch() == 0: fd = raw.syscall(294, 526336) else: fd = raw.syscall(26, 526336) end
+    if fd < 0: return fd end
+    i = 0
+    n = folders[1]
+    while i < n:
+        r = rt_path_set(rt_to_any(rt_list_get(folders, i), rt_list_kind(folders)))
+        if r == 0:
+            if raw.arch() == 0: r = raw.syscall(254, fd, PATH, 968) else: r = raw.syscall(27, fd, PATH, 968) end
+        end
+        if r < 0:
+            rt_close(fd)
+            return r
+        end
+        i += 1
+    end
+    return fd
+end
+
+# Waits up to `ms` for a change: 1 if there was one.
+when rt_kit_changes(fd, ms):
+    rt_flush()
+    if fd < 0:
+        # only the time
+        POLL[0] = 4294967295
+        rt_poll(1, ms * 1000000)
+        return 0
+    end
+    POLL[0] = fd + 4294967296
+    if rt_poll(1, ms * 1000000) <= 0: return 0 end
+    while rt_read_fd(fd, POLL + 16, 2000) > 0: ms = 0 end
+    return 1
 end
 
 # --- talking with a program that runs ---

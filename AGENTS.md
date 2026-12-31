@@ -22,7 +22,7 @@ Trademark principle: *"How you say it is how you code it."* New words, functions
 6. `#` for comments and `end` for blocks, LF line endings, `kravo fmt` for the indentation.
 7. A new recursive path in `compiler/parser.kv` calls `enter()`, and a new operator `count_op()`: nesting has a limit.
 8. Machine code and the small VM do the same, down to the text of an error. A change of behavior goes into both, and into `docs/SPEC.md`.
-9. **The last release must be able to build this source.** `compiler/`, `native/`, and `bridge/read.kv`, `make.kv` and `calls.kv` use only what release 0.5.0 (`bootstrap/seed.txt`) knows: no spoken forms, no newer library functions, and no explicit `none` for a parameter with a default value (that release compiles it wrongly). `cli/`, `check/`, `vm/`, `tests/` and the other files of `bridge/` may use everything.
+9. **The last release must be able to build this source.** `compiler/`, `native/`, and `bridge/read.kv`, `make.kv` and `calls.kv` use only what release 0.5.0 (`bootstrap/seed.txt`) knows: no spoken forms, no newer library functions, and no explicit `none` for a parameter with a default value (that release compiles it wrongly). `cli/`, `check/`, `kit/`, `vm/`, `tests/` and the other files of `bridge/` may use everything.
 10. The command stays within the limit in `.github/workflows/ci.yml`. Lower the limit when the file shrinks.
 11. A speed change must not change what a program prints. Measure it with `tests/speed.kv --old`; drop it if the gain is within the noise.
 12. `FILE.kv.out` and `FILE.kv.err` hold what a program must print. If yours differs, your change is wrong, not the file. Write a new one by hand or read it word by word, and never save a wrong result to get green.
@@ -36,6 +36,7 @@ Trademark principle: *"How you say it is how you code it."* New words, functions
 | `compiler/` | Text to bytecode |
 | `native/`, `native/rt/` | Bytecode to machine code; the runtime (`docs/NATIVE.md`) |
 | `cli/`, `check/`, `vm/` | The command; `check` and `map`; the small VM |
+| `kit/` | The quick build: `kravo run`, `build --quick` |
 | `bridge/` | Files of other languages in a Kravo program, and `use py` |
 | `tests/`, `native/tests/` | The tests |
 | `examples/`, `apps/`, `benchmarks/` | Programs |

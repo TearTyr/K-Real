@@ -16,7 +16,7 @@ concurrency:
 
 env:
   # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
-  KRAVO_MOST_BYTES: 4800000
+  KRAVO_MOST_BYTES: 5250000
 
 jobs:
   # The released compiler builds this source, and the result builds and tests everything.
@@ -68,6 +68,9 @@ jobs:
           # Once from the source, once from what the first time kept.
           ./programs --run "./kravo run" --strict
           ./programs --run "./kravo run" --strict
+          # The quick build must do the same.
+          ./programs --build "./kravo build --quick" --strict
+          ./programs --build "./kravo build --quick" --stress --strict
 
       - name: The compiler gives the stored tokens, trees, bytecode and errors
         run: ./kravo run --allow-fs tests/compiler.kv
@@ -83,6 +86,14 @@ jobs:
           set -euo pipefail
           ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
           ./random-tests ./kravo --count 1000
+          ./random-tests ./kravo --quick --count 1000
+
+      - name: A program of 1,000 files is changed, and only what changed is compiled
+        run: |
+          set -euo pipefail
+          ./kravo build tests/keep.kv -o keep-tests --allow-fs --allow-env --allow-run
+          ./keep-tests ./kravo
+          ./keep-tests ./kravo --speed | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Tests that stand in the files of this repository
         run: |

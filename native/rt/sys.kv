@@ -217,6 +217,7 @@ const FILE_MAX = 16777216
 const READ_FLAGS = 524288                   # all with "close on exec"
 const WRITE_FLAGS = 524865                  # write only, make it, empty it
 const APPEND_FLAGS = 525377                 # write only, make it, at the end
+const PUT_FLAGS = 524353                    # write only, make it
 
 # "before 'path': message (os error N)" for the result -N of a system call.
 when rt_os_error(before, path, n):
@@ -577,6 +578,118 @@ when rt_fs_full_path(t, line):
         if n > 0: return rt_text_c(PATH) end
     end
     rt_raise(rt_os_error(raw.text("Cannot find"), t, n), line)
+end
+
+# kit.put: writes whole numbers as 8 bytes each into the file, from byte `at` on. What the
+# file has elsewhere stays; it is made if it is not there.
+when rt_kit_put(t, at, list, line):
+    n = rt_path(raw.text("kit.put"), t, line)
+    list = rt_int_list(list, line)
+    if n == 0: n = rt_open(PUT_FLAGS) end
+    if n >= 0:
+        fd = n
+        n = 0
+        p = list[3]
+        left = 8 * list[1]
+        while left > 0 and n >= 0:
+            if raw.arch() == 0: n = raw.syscall(18, fd, p, left, at) else: n = raw.syscall(68, fd, p, left, at) end
+            if n > 0:
+                p += n
+                at += n
+                left -= n
+            elseif n == -4:
+                n = 0
+            end
+        end
+        rt_close(fd)
+        raw.keep(list)
+    end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot write"), t, n), line) end
+end
+
+# kit.join: the first `bytes` bytes of the file `from` go into the file from byte `at` on.
+# The kernel copies them, so they do not come into this program.
+when rt_kit_join(t, at, from, bytes, line):
+    n = rt_path(raw.text("kit.join"), from, line)
+    if n == 0: n = rt_open(0) end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot read"), from, n), line) end
+    source = n
+    n = rt_path(raw.text("kit.join"), t, line)
+    if n == 0: n = rt_open(PUT_FLAGS) end
+    if n >= 0:
+        fd = n
+        if raw.arch() == 0: n = raw.syscall(8, fd, at, 0) else: n = raw.syscall(62, fd, at, 0) end
+        while bytes > 0 and n >= 0:
+            if raw.arch() == 0: n = raw.syscall(40, fd, source, 0, bytes) else: n = raw.syscall(71, fd, source, 0, bytes) end
+            if n > 0:
+                bytes -= n
+            elseif n == -4:
+                n = 0
+            elseif n == 0:
+                # shorter than it should be
+                n = -5
+            end
+        end
+        rt_close(fd)
+    end
+    rt_close(source)
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot write"), t, n), line) end
+end
+
+# The list itself when it holds plain numbers, or a copy that does.
+when rt_int_list(list, line):
+    if rt_kind(list) == K_LIST:
+        if raw.band(raw.shr(list[0], 8), 255) == INT: return list end
+        if raw.band(raw.shr(list[0], 8), 255) == ANY:
+            n = list[1]
+            r = rt_list_new(INT, n)
+            i = 0
+            while i < n:
+                v = raw.loadx(list[3], i)
+                if rt_kind(v) != K_INT: break end
+                raw.storex(r[3], i, rt_int(v))
+                i += 1
+            end
+            r[1] = n
+            if i == n: return r end
+        end
+    end
+    rt_raise(raw.text("kit.put needs a list of ints"), line)
+    return 0
+end
+
+# kit.words: up to `count` numbers that kit.put wrote, from byte `at` on.
+when rt_kit_words(t, at, count, line):
+    n = rt_path(raw.text("kit.words"), t, line)
+    if n == 0: n = rt_open(READ_FLAGS) end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot open"), t, n), line) end
+    fd = n
+    r = rt_list_new(INT, count)
+    p = r[3]
+    left = 8 * count
+    n = 1
+    while left > 0 and n > 0:
+        if raw.arch() == 0: n = raw.syscall(17, fd, p, left, at) else: n = raw.syscall(67, fd, p, left, at) end
+        if n > 0:
+            p += n
+            at += n
+            left -= n
+        elseif n == -4:
+            n = 1
+        end
+    end
+    rt_close(fd)
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot read"), t, n), line) end
+    r[1] = raw.shr(8 * count - left, 3)
+    return r
+end
+
+# kit.changed: when the file changed last, in nanoseconds since 1970; 0 if there is none.
+# This is the time that no program can set, so it is another one after every change.
+when rt_kit_changed(t, line):
+    if rt_path(raw.text("kit.changed"), t, line) != 0: return 0 end
+    if rt_stat() != 0: return 0 end
+    return STAT[13] * 1000000000 + STAT[14]
 end
 
 const PATH_2 = raw.state("path 2", 4352)

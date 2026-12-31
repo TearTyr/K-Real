@@ -1,0 +1,109 @@
+# What the code of a quick build calls: the table behind data item "kit" (docs/NATIVE.md).
+# It has functions of the runtime, and one function for each built-in method and each
+# function of a built-in module with each number of arguments it takes. Those are written
+# in Kravo and compiled like any program, so they do what the best build does.
+use bit
+use "../native/infer.kv"
+use "../native/lower.kv"
+use "../native/rtsig.kv"
+
+RUNTIME = ["rt_add", "rt_sub", "rt_mul", "rt_div", "rt_mod", "rt_pow", "rt_neg", "rt_eq", "rt_cmp", "rt_truthy", "rt_in",
+    "rt_index", "rt_index_set", "rt_iter", "rt_print_any", "rt_show", "rt_raise", "rt_raise_any", "rt_reraise",
+    "rt_caught", "rt_deep", "rt_len", "rt_type_of", "rt_text_of", "rt_num", "rt_input", "rt_box_int", "rt_box_float",
+    "rt_alloc", "rt_k_import", "rt_k_call", "rt_k_call_of", "rt_k_named", "rt_k_method", "rt_k_each", "rt_k_field", "rt_k_field_set",
+    "rt_k_list", "rt_k_dict", "rt_k_template", "rt_k_cell", "rt_k_closure", "rt_k_define", "rt_k_range", "rt_k_repeat",
+    "rt_k_no_ref", "rt_k_const", "rt_k_unset", "rt_k_append", "rt_map_set"]
+
+# Kinds that have a method, as native/rt/kit.kv adds them up.
+const TEXT = 1
+const LIST = 2
+const MAP = 4
+
+# method -> [kinds, the numbers of arguments that one of them takes]
+METHODS = {}
+# module function -> numbers of arguments
+FUNCTIONS = {}
+
+when note(kind, name, count):
+    if not METHODS.has(name): METHODS[name] = [0, []] end
+    m = METHODS[name]
+    m[0] = bit.bor(m[0], kind)
+    if not count in m[1]: m[1].add(count) end
+end
+
+when fill():
+    for each name in lower.TEXT_RT.keys(): note(TEXT, name, len(lower.TEXT_RT[name][1])) end
+    for each name in lower.LIST_ARGS.keys(): note(LIST, name, lower.LIST_ARGS[name]) end
+    for each name in lower.MAP_ARGS.keys(): note(MAP, name, lower.MAP_ARGS[name]) end
+    for each n in [1, 2]:
+        note(TEXT, "slice", n)
+        note(LIST, "slice", n)
+        note(MAP, "get", n)
+    end
+    for each table in [lower.MATH_RT, lower.SYS_RT, lower.FS_RT]:
+        for each name in table.keys(): FUNCTIONS[name] = [len(table[name][1])] end
+    end
+    for each name in infer.MODULE_FNS.keys():
+        if FUNCTIONS.has(name) or name == "kit.any": continue end
+        n = 1
+        if name.starts_with("bit.") and not name in ["bit.bnot", "bit.float_bits", "bit.float_from_bits"]: n = 2 end
+        if name in ["math.min", "math.max", "kit.fail"]: n = 2 end
+        if name == "math.clamp": n = 3 end
+        FUNCTIONS[name] = [n]
+    end
+    FUNCTIONS["sys.exit"] = [0, 1]
+end
+
+fill()
+
+# The name in the table of a method or function with this number of arguments.
+when method_name(name, count): return "m_{name}_{count}" end
+
+when function_name(name, count): return "f_{name.replace(".", "_")}_{count}" end
+
+when letters(n): return ["a", "b", "c", "d"].slice(0, n).join(", ") end
+
+# {source, names}
+when make():
+    lines = ["use math", "use json", "use sys", "use sys.fs", "use random", "use bit", "use path", "use kit"]
+    calls = []
+    names = ["b_range_1", "b_range_2", "bad_count", "handler"]
+    when add(name, count, body):
+        lines.add("when {name}({letters(count)}): {body} end")
+        calls.add("{name}({range(count).map(when(i): return "kit.any(none)" end).join(", ")})")
+    end
+    add("b_range_1", 1, "return kit.any(range(a))")
+    add("b_range_2", 2, "return kit.any(range(a, b))")
+    wants = []
+    for each table in [["list", lower.LIST_ARGS], ["map", lower.MAP_ARGS]]:
+        wants.add("{table[0]}: \{{table[1].keys().map(when(k): return "{k}: {table[1][k]}" end).join(", ")}\}")
+    end
+    counts = lower.TEXT_RT.keys().map(when(k): return "{k}: {len(lower.TEXT_RT[k][1])}" end)
+    wants.add("text: \{{counts.join(", ")}\}")
+    lines.add("const WANTS = \{{wants.join(", ")}\}")
+    lines.add("when bad_count(x, name, n):")
+    lines.add("    k = type_of(x)")
+    lines.add("    if name == \"slice\" or name == \"get\" and k == \"map\": raise \"'\{name\}' expected 1 or 2 argument(s), got \{n\}\" end")
+    lines.add("    raise \"'\{name\}' expected \{WANTS[k][name]\} argument(s), got \{n\}\"")
+    lines.add("end")
+    calls.add("try: bad_count(kit.any(none), \"\", 0) catch e: end")
+    for each name in RUNTIME: names.add(name) end
+    for each name in METHODS.keys():
+        if name == "map" or name == "filter": continue end
+        for each n in METHODS[name][1]:
+            full = method_name(name, n)
+            names.add(full)
+            add(full, n + 1, "return kit.any(a.{name}({["b", "c"].slice(0, n).join(", ")}))")
+        end
+    end
+    for each name in FUNCTIONS.keys():
+        for each n in FUNCTIONS[name]:
+            full = function_name(name, n)
+            names.add(full)
+            add(full, n, "return kit.any({name}({letters(n)}))")
+        end
+    end
+    # Never true, but the compiler cannot know. Some of them do not come back.
+    for each c in calls: lines.add("if kit.any(false): {c} end") end
+    return {source: lines.join("\n") + "\n", names: names}
+end

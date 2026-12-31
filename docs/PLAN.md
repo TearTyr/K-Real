@@ -1,7 +1,7 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Next: make building instant ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)), then finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
+> **Now:** Rust is gone ([Part 1](#part-1-removing-rust)). Building is instant now ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)). Next: large programs (G6), and finish the [Bridge](#bridge-every-language-in-one-program). [The order](#the-order) says what comes next.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0, which was written in Rust. A web and registry search found no other Kravo; no lawyer has checked the name.
@@ -123,7 +123,7 @@ bash scripts/build.sh                     # gets the released compiler, checks i
 ### 8. CI and releases without Cargo *(done 31 December 2026)*
 
 - `ci.yml`, `nightly.yml` and `release.yml` build from the seed and use neither Rust nor Python; only the test of `use py` starts a Python. The version comes from `kravo.toml`; one that ends in `-dev` is never released.
-- `kravo` has at most 4,800,000 bytes (4,611,096 now, 5,373,936 when Rust went). The planned 3,500,000 was too low: the compiler with the bridge has 3 MB, the other commands brought 1.3 MB and the VM another 1 MB. Smaller machine code is part of [GEC](#the-goal-in-numbers), whose goal is under 1 MB. Lower the limit whenever the file shrinks.
+- `kravo` has at most 5,250,000 bytes (5,180,000 now, 5,373,936 when Rust went). The quick build ([KIT](#kit-kept-in-time)) brought 0.46 MB; the limit was 4,800,000 before it. The planned 3,500,000 was too low: the compiler with the bridge has 3 MB, the other commands brought 1.3 MB and the VM another 1 MB. Smaller machine code is part of [GEC](#the-goal-in-numbers), whose goal is under 1 MB. Lower the limit whenever the file shrinks.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
 
 ### 9. Remove Rust *(done 31 December 2026; the release is open)*
@@ -183,7 +183,7 @@ So Kravo is independent of Rust on Linux; the phone is still to be tried. Checke
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G4 (of steps 0 and 7, the run on a phone is open) |
+| Current step | G6 (of steps 0 and 7, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -311,8 +311,8 @@ What stands in the way of large programs, apart from speed:
 
 | | Today | Goal |
 |---|---:|---:|
-| Change one file and start again, a program of any size | everything again | **50 ms** on a PC, 150 ms on a phone |
-| Nothing changed | hashes every file | 10 ms, and 1 s for 1 GB |
+| Change one file and start again, a program of any size | 25 ms with 1,000 files and 191,000 lines, 32 ms with `--watch`; phone not measured | **50 ms** on a PC, 150 ms on a phone |
+| Nothing changed | 5 ms to know that, for the same program | 10 ms, and 1 s for 1 GB |
 | "Hello", from nothing | 1.8 ms | 5 ms |
 | 1 GB of source from nothing, quick build | impossible | **20 s on a PC with 16 cores** |
 | The `kravo` file | 4.7 MB, 0.7 MB with `--small` | under 1 MB |
@@ -337,7 +337,7 @@ These numbers come from the projects themselves and were not checked here.
 ## The design
 
 1. **Two builds, one meaning.** The *quick* build is for `kravo run` and daily work; the *best* build is what exists today. Both print the same, and the tests compare them.
-2. **Files are the unit.** Each file becomes an *object*: machine code, the names it offers, the names it needs, and hashes. Objects are kept in `.kravo/cache` by the SHA-256 of what went in. Their format is private and may change with each version, so it does not need the frozen Rust code.
+2. **Files are the unit.** Each file becomes an *object*: machine code, the names it offers, the names it needs, and hashes. Objects are kept in `~/.cache/kravo/objects` by the SHA-256 of what went in. Their format is private and may change with each version, so it does not need the frozen Rust code.
 3. **Stop early.** A file is compiled again only if its text changed, or something that it *uses* from another file did. A changed function body changes nothing for others.
 4. **All cores.** Workers are separate processes that get files and give objects back. The runtime needs no threads for that.
 5. **The runtime is ready-made.** It is compiled once and copied in, not read and optimized for every program.
@@ -346,7 +346,7 @@ These numbers come from the projects themselves and were not checked here.
 
 ### KIT: Kept In Time
 
-The name for how Kravo programs are run: neither JIT nor AOT. A piece is compiled when it is first needed, **kept** by the hash of what went in, compiled again only when that changed, and replaced by the best build when that is ready in the background. No memory is ever writable and executable at once, so it works on Android. It is not a separate project; these steps are it:
+The name for how Kravo programs are run: neither JIT nor AOT. A piece is compiled when it is first needed, **kept** by the hash of what went in, compiled again only when that changed, and replaced by the best build when that is ready in the background. No memory is ever writable and executable at once, so it works on Android. It is not a separate project; these steps are it, and all of them are done ([how it works](NATIVE.md#the-quick-build)):
 
 | Part of KIT | Step |
 |---|---|
@@ -385,26 +385,32 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 **Done when** "hello" takes at most 5 ms, and all programs print the same.
 
-### G3. Keep each file
+### G3. Keep each file *(done 31 December 2026)*
 
 - Objects per file with hashes, early stop as described above, `kravo build --quick`. Shares its cache with `kravo run` (step 2).
 - A test changes one file of 1,000 in many ways (a body, a name, a constant, an import, a deleted file) and compares with a build from nothing.
 
+- That test is `tests/keep.kv`: 23 changes, all the same as from nothing. A change in one of 1,000 files (5.5 MB, 191,000 lines) is built in 13 ms.
+
 **Done when** a change in one file of a 3.6 MB program is built in at most 100 ms.
 
-### G4. The quick build
+### G4. The quick build *(done 31 December 2026)*
 
 - Measured after G2, for the compiler itself (6.0 s): reading 0.8 s, types and lowering 1.5 s, optimizer 2.1 s, machine code 1.6 s. Leaving out only the optimizer does not do: `apps/todo.kv` would still take two thirds of the time. The quick build needs its own way from bytecode to machine code.
 - It comes before G3. Today the types of a function depend on the whole program, so a file has no object that could be kept. In the quick build each function stands for itself.
 - What G2 made can be used: the ready-made runtime, and its form for a finished function (code, places to patch, names), which is also the form for a kept one.
 - Bytecode to machine code in one pass, function by function, with the types known inside the function and calls to the runtime for the rest. No whole-program inference, no optimizer.
-- No object per token or tree node: flat lists of numbers.
+- Measured: 180,000 lines per second on one core with everything, from reading to the finished file. The lexer works on bytes now and is seven times as fast. Flat lists instead of an object per token were not needed for that.
+- It runs 27 times as fast as the old VM on average over the 12 programs of `benchmarks/suite` that had a number. **One stays behind:** `float_math` is as fast as the old VM (31 ms, 27 before), because each float gets a cell of its own in memory. The next slowest, `nbody`, is 4.8 times as fast. The best build needs 1.2 ms for `float_math`.
+- The same on all test programs on both machines, also with memory collected at every allocation, and on thousands of random ones. Two test programs use a module as a value and get the usual build; so do `use py`, `use dom` and files of other languages.
 
 **Done when** it compiles 100,000 lines per second on one core, runs at least three times as fast as the old VM, and prints the same on every test program and 1,000 random ones.
 
-### G5. All cores
+### G5. All cores *(done 31 December 2026)*
 
 - `sys.start(program, args)` gives a running program that can be written to, read from and waited for (done with the Bridge). The build uses as many workers as there are cores, and fewer when memory is short.
+- Measured on a PC with four cores, 191,000 lines from nothing: 1,000 to 1,300 ms with one worker, 560 with two, 325 to 350 with four. That is 3.1 to 4 times as fast.
+- Only the quick build does this. The best build looks at the whole program and uses one core.
 
 **Done when** four cores are at least three times as fast as one on the 3.6 MB program.
 
@@ -414,9 +420,11 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 **Done when** a generated program of 1 GB builds with at most 1 GB per worker. Write the time into the table above, whatever it is.
 
-### G7. Change it in place
+### G7. Change it in place *(done 31 December 2026; a phone was not measured)*
 
 - Our linker leaves room behind functions and replaces only the changed ones in the finished file. `kravo run --watch` builds and starts again when a file is saved.
+- Each file has room behind its object, not each function: an object is written in much less than a millisecond, so there is nothing to win.
+- `kravo run` gives a program of more than 8 KB the quick build. When it is started again unchanged, the best build is made in the background and used from then on.
 
 **Done when** the first row of the goals holds.
 
@@ -445,7 +453,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 ## The order
 
-G1, G2 and steps 1 to 9 of Part 1 are done. The owner wants [KIT](#kit-kept-in-time) first. Next: G4, G3, G5 and G7, then G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
+G1, G2 and steps 1 to 9 of Part 1 are done. So is [KIT](#kit-kept-in-time): G3, G4, G5 and G7. Next: G6, B1 (what is left), B2, B3 and G8 to G10. Steps 10 and 11 come when Windows or the browser is needed.
 
 **A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
 
