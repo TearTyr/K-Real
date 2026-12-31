@@ -1,4 +1,4 @@
-# K-Real lexer, written in K-Real. It must match src/lexer.rs exactly.
+# Kravo lexer, written in Kravo. It must match src/lexer.rs exactly.
 # `value` holds: the name for Ident, the content for Text, the number for Int,
 # the bit pattern for Float, and a list of parts for Template.
 

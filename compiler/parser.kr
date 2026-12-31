@@ -1,4 +1,4 @@
-# K-Real parser, written in K-Real (part of GEC — Get Compiled).
+# Kravo parser, written in Kravo (part of GEC — Get Compiled).
 # Must match src/parser.rs and src/dump.rs exactly.
 
 use bit

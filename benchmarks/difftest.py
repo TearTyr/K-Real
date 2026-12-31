@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run random K-Real programs on two builds and report any difference.
+"""Run random Kravo programs on two builds and report any difference.
 
 Usage: python3 benchmarks/difftest.py OLD_BINARY NEW_BINARY [COUNT]
 """

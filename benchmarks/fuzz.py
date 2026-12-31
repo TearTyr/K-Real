@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed-budget seeded mutation fuzzer for K-Real source and .gec inputs.
+"""Fixed-budget seeded mutation fuzzer for Kravo source and .gec inputs.
 
 Fails only on crashes (signals / exit codes outside 0..=1) or timeouts.
 Usage: python3 benchmarks/fuzz.py --bin ./target/release/kreal [--count 400] [--seed 42]

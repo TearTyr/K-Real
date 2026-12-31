@@ -1,7 +1,7 @@
 # The native compiler
 
-`native/` turns K-Real programs into standalone executables. It is written in
-K-Real and uses no outside tool: no Clang, C compiler, assembler, linker or C
+`native/` turns Kravo programs into standalone executables. It is written in
+Kravo and uses no outside tool: no Clang, C compiler, assembler, linker or C
 library. It needs `kreal` once, to compile itself. After that it runs on its own:
 
 ```bash
@@ -20,7 +20,7 @@ Status: works, and compiles itself. This page is the design; the table at the en
 
 ## Why this shape
 
-- **Written in K-Real.** The plan's goal is a compiler that does not need Rust
+- **Written in Kravo.** The plan's goal is a compiler that does not need Rust
   (PLAN.md, Part 1). Writing it in Rust first would mean writing it twice.
   The self-hosted front end compiles its own 5,080 lines in 0.33 s on the VM, so
   the speed is good enough, and it gets faster once it compiles itself. It also
@@ -40,7 +40,7 @@ Status: works, and compiles itself. This page is the design; the table at the en
 | Optimize, the runtime's functions too | `native/opt.kr` | IR → IR |
 | Machine code | `native/regalloc.kr`, `native/x64.kr`, `native/arm64.kr` | IR → bytes and fixups |
 | Write | `native/elf.kr` | bytes → executable |
-| Runtime | `native/rt/*.kr`, `native/rawlower.kr` | K-Real with `raw` → IR |
+| Runtime | `native/rt/*.kr`, `native/rawlower.kr` | Kravo with `raw` → IR |
 | Test oracle | `native/interp.kr` | runs IR with simulated memory |
 | Command | `native/build.kr` | ties it together |
 
@@ -205,9 +205,9 @@ form):
 Rules: accesses with two different classes, both not 0, never touch the same byte.
 Two accesses with the same class from 1 to 15 and different offsets do not either.
 
-## Runtime in K-Real
+## Runtime in Kravo
 
-`native/rt/*.kr` is ordinary K-Real syntax in a small subset: whole numbers,
+`native/rt/*.kr` is ordinary Kravo syntax in a small subset: whole numbers,
 `if`, `while`, `return`, calls to other runtime functions, top-level `const`.
 Every value is one word, `+ - *` wrap, comparisons are signed, and there are no
 texts, lists or maps. `use raw` gives the low-level operations, one per IR op:

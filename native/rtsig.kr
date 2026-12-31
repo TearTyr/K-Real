@@ -90,7 +90,7 @@ SIGS = {
     rt_print_bool: ["i", "-"],
     rt_print_text: ["i", "-"],
     rt_print_any: ["i", "-"],
-    rt_show: ["ii", "-"],           # (any, line); depth = K-Real functions on the stack, less the script
+    rt_show: ["ii", "-"],           # (any, line); depth = Kravo functions on the stack, less the script
     rt_write: ["i", "-"],           # (any) sys.write
     rt_eprint: ["i", "-"],          # (any) sys.eprint
 

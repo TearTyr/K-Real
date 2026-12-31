@@ -27,7 +27,7 @@ kreal run --allow-py script.kr
 
 ## Packages
 
-Install packages yourself with `pip`; K-Real never runs it. `KREAL_PYTHON` picks
+Install packages yourself with `pip`; Kravo never runs it. `KREAL_PYTHON` picks
 the interpreter, which is how you use a virtual environment that is not active:
 
 ```bash
@@ -41,7 +41,7 @@ Tried so far on x86-64 Linux: `tabulate`, `Markdown`, `python-dateutil` and
 
 None, bool, float, text, lists and text-keyed maps are copied, and so are
 integers that fit in 64 bits. Tuples become lists. Everything else (objects,
-bytes, big integers, maps with other keys) stays in Python, and K-Real gets a
+bytes, big integers, maps with other keys) stays in Python, and Kravo gets a
 map such as `{__py__: 1, type: "date"}` to pass back. `inf` and `nan` are errors.
 
 Useful calls on objects: `py.call("str", [x])`, `py.call("list", [x])`,

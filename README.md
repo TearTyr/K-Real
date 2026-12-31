@@ -1,12 +1,12 @@
 <div align="center">
 
-# K-Real (KRL)
+# Kravo
 
 ***"How you say it is how you code it."***
 
-A fast, readable, safe dynamic programming language with a register bytecode VM in zero-dependency Rust, its own native compiler written in K-Real, and a WebAssembly browser playground.
+A fast, readable, safe dynamic programming language with a register bytecode VM in zero-dependency Rust, its own native compiler written in Kravo, and a WebAssembly browser playground.
 
-[![K-Real CI](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml/badge.svg)](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml)
+[![Kravo CI](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml/badge.svg)](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TearTyr/K-Real)](https://github.com/TearTyr/K-Real/releases)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -17,9 +17,9 @@ A fast, readable, safe dynamic programming language with a register bytecode VM 
 
 ---
 
-K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-style `model` clarity** for both software and the web. It is designed to be learnable in a week as a focused, portable alternative—not a replacement for established industry ecosystems.
+Kravo (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-style `model` clarity** for both software and the web. It is designed to be learnable in a week as a focused, portable alternative—not a replacement for established industry ecosystems.
 
-> **Status:** K-Real is in active development, and the language, its speed and its tools come first. It is planned to become **Varia** later, with app screens and Android support. Until then the name, the `kreal` command and the `.kr` and `.gec` files stay as they are.
+> **Status:** Kravo is in active development, and the language, its speed and its tools come first. App screens and Android support come later. **Kravo was called K-Real up to release 0.5.0**, so the command of that release is still `kreal`. The new command, `kravo`, is written in Kravo itself.
 
 ## Highlights
 
@@ -29,12 +29,12 @@ K-Real (`.kr`) blends **Python readability**, **Lua `end` blocks**, and **C#-sty
 - **Checked clauses:** `needs {fs}` says what a function can reach and `fails {tag}` what it can raise. `kreal check` enforces both.
 - **Cleanup and errors:** `defer`, `raise` and `try`/`catch`; `provide {fs, clock}` gives a test an in-memory filesystem and a stopped clock.
 - **`otherwise`:** `user.address.city otherwise "unknown"` gives a value to use when there is nothing at any step of the path.
-- **Own native compiler:** [`native/`](docs/NATIVE.md) turns programs into small standalone executables for Linux on x86-64 and ARM64 (Android phones in Termux are the main target, not tested yet). It is written in K-Real, compiles itself, and needs no Clang, C, LLVM, assembler or linker.
+- **Own native compiler:** [`native/`](docs/NATIVE.md) turns programs into small standalone executables for Linux on x86-64 and ARM64 (Android phones in Termux are the main target, not tested yet). It is written in Kravo, compiles itself, and needs no Clang, C, LLVM, assembler or linker.
 - **Fast register VM:** Hidden shapes, field/map/method inline caches, load-time superinstructions (`src/fuse.rs`), 31-byte inline strings (`InlineText`), pure `map`/`filter` kernels, `.gec` v3 bundles (with IEEE CRC32), and an iterative cycle-collecting mark-sweep GC.
 - **Zero-dependency & portable:** No external crates in core `Cargo.toml`. Built around a swappable `Host` trait targeting Linux, macOS, Windows, Android/Termux, iOS, and WebAssembly (`wasm32-unknown-unknown`).
-- **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in K-Real (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
+- **Self-hosted front end:** Lexer, parser, bytecode compiler, `.gec` writer, and bundler written in Kravo (`compiler/*.kr`), verified byte-identical to Rust via a 3-stage bootstrap (`A == B == C`) in CI.
 
-> **Honest tradeoffs:** K-Real has a small ecosystem (no package registry or C-extension stack). The native compiler is new: it is not a `kreal` command yet, it does not support `use py` and `use web.dom`, and its garbage collector stops the program while it works. The WebAssembly back end covers pure integer code only.
+> **Honest tradeoffs:** Kravo has a small ecosystem (no package registry or C-extension stack). The native compiler is new: it is not a `kreal` command yet, it does not support `use py` and `use web.dom`, and its garbage collector stops the program while it works. The WebAssembly back end covers pure integer code only.
 
 ---
 
@@ -144,7 +144,7 @@ entry = "src/app.kr"
 
 ### Formatting
 
-The formatter is written in K-Real. It changes only indentation, trailing
+The formatter is written in Kravo. It changes only indentation, trailing
 spaces and the final newline, and leaves a file alone if its blocks or
 brackets do not balance:
 
@@ -185,7 +185,7 @@ A native program prints what `kreal run` prints, with the same errors and line n
 
 | | Speed against the VM | "Hello" program |
 |---|---:|---:|
-| **K-Real native** | **17x** | **6.3 KB** |
+| **Kravo native** | **17x** | **6.3 KB** |
 | Blood 0.0.28 | 14x | 82.6 KB |
 | C (Clang -O3) | 13x | 14.5 KB |
 
@@ -193,7 +193,7 @@ Blood is still faster on `quicksort`, `map_ops`, `sieve` and `fib`.
 
 ## Self-Hosted Compiler
 
-`compiler/*.kr` (`lexer.kr`, `parser.kr`, `codegen.kr`, `gec.kr`, `bundler.kr`, `build.kr`) implements the entire front end in K-Real and emits `.gec` v3 bundles byte-identical to Rust. Run the 3-stage bootstrap yourself:
+`compiler/*.kr` (`lexer.kr`, `parser.kr`, `codegen.kr`, `gec.kr`, `bundler.kr`, `build.kr`) implements the entire front end in Kravo and emits `.gec` v3 bundles byte-identical to Rust. Run the 3-stage bootstrap yourself:
 
 ```bash
 kreal build compiler/build.kr -o gec_a.gec
@@ -251,8 +251,8 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 ```
 
 - `src/` — Zero-dependency `#![forbid(unsafe_code)]` Rust compiler, verifier, `.gec` codec, bundler, GC, and register VM.
-- `compiler/` — Self-hosted K-Real front end matching Rust byte-for-byte.
-- `native/` — Native compiler and its runtime, written in K-Real: bytecode → IR → optimizer → x86-64 or ARM64 → ELF file.
+- `compiler/` — Self-hosted Kravo front end matching Rust byte-for-byte.
+- `native/` — Native compiler and its runtime, written in Kravo: bytecode → IR → optimizer → x86-64 or ARM64 → ELF file.
 - `crates/kreal-wasm/` — Thin isolated FFI shim keeping core `kreal` safe.
 - `web/index.html` — Browser playground deployed via [`.github/workflows/pages.yml`](.github/workflows/pages.yml) (enable **Settings → Pages → Source: GitHub Actions** once on GitHub).
 - `benchmarks/` — Suite, A/B runner (`ab.sh`), differential tester (`difftest.py`), and seeded mutation fuzzer (`fuzz.py`).
@@ -267,9 +267,9 @@ Host (Native / Test / WASM) ◄── Register VM (vm.rs + fuse.rs + GC) ◄─�
 - [x] **Tooling & checks:** provable `kreal check` lints, `test --mutate`, `map --diff`, `build --cache`, `explain`, per-benchmark budgets, `CallSelf1` for `fib`.
 - [x] **Projects and apps:** `kreal.toml`, `fmt`, `doc`, `clean`, `build --changed`, heap limits, real programs in [`apps/`](docs/APPS.md), and Python through `use py`.
 - [x] **v0.5, own native compiler:** whole programs to x86-64 and ARM64 without outside tools; it compiles itself.
-- [ ] **Next, no more Rust:** the compiler is already written in K-Real and builds itself. The `kreal` command, tests and releases follow ([steps](docs/PLAN.md#steps)).
-- [ ] **Then, in K-Real:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, and native programs and `use py` tested on a phone in Termux.
-- [ ] **Later, as Varia:** the new name, app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
+- [ ] **Next, no more Rust:** the compiler is already written in Kravo and builds itself. The `kreal` command, tests and releases follow ([steps](docs/PLAN.md#steps)).
+- [ ] **Then, in Kravo:** as fast as Blood on every program, shorter garbage collector pauses, a larger language and standard library, and native programs and `use py` tested on a phone in Termux.
+- [ ] **Later:** app screens (there is an early [UI experiment](docs/UI.md)) and Android apps.
 
 Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 
@@ -280,7 +280,7 @@ Full detail is in [`docs/PLAN.md`](docs/PLAN.md).
 - [`docs/SPEC.md`](docs/SPEC.md): language specification and limits
 - [`docs/PLAN.md`](docs/PLAN.md): master plan and current status
 - [`docs/NATIVE.md`](docs/NATIVE.md): native compiler, its design, status and speed
-- [`docs/UI.md`](docs/UI.md): early UI experiment, meant for Varia
+- [`docs/UI.md`](docs/UI.md): early UI experiment
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): file-by-file contributor guide
 - [`docs/GEC.md`](docs/GEC.md): `.gec` v3 format and opcodes
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): suite and measurement rules

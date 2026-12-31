@@ -1,4 +1,4 @@
-# Self-hosted K-Real compiler CLI (matches `kreal build`):
+# Self-hosted Kravo compiler CLI (matches `kreal build`):
 #   kreal run --allow-fs compiler/build.kr -- input.kr [-o out.gec]
 use sys
 use sys.fs

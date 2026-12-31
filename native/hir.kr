@@ -1,4 +1,4 @@
-# Bytecode to SSA over K-Real operations (the high-level IR of the native compiler).
+# Bytecode to SSA over Kravo operations (the high-level IR of the native compiler).
 #
 # Each bytecode function becomes one HFunc. Values are numbered; `op`, `args`, `x`
 # and `line` are parallel lists. Block parameters replace phi nodes. Loops, `try`

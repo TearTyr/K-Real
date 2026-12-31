@@ -1,6 +1,6 @@
-# K-Real applications (Phase 5)
+# Kravo applications (Phase 5)
 
-Real programs written in K-Real. They need no dependencies beyond `kreal`.
+Real programs written in Kravo. They need no dependencies beyond `kreal`.
 Run them from the repository root, and put `--allow-fs` on any command that
 reads or writes files.
 

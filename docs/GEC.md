@@ -1,6 +1,6 @@
 # GEC (Get Compiled) `.gec` format, version 3
 
-The K-Real compiler must produce these bytes exactly. All integers are little-endian.
+The Kravo compiler must produce these bytes exactly. All integers are little-endian.
 A `str` is a `u32` byte length followed by UTF-8. Legacy `.krc` files use the same bytes and still load. Source of truth: `src/gec.rs`, `src/regcode.rs`, `src/kir.rs`, `src/verify.rs`, and `src/bundle.rs`.
 
 ## Header

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds K-Real programs with the native compiler and compares what they do with
+"""Builds Kravo programs with the native compiler and compares what they do with
 what the reference did: output, error text and exit code.
 
   python3 native/tests/native.py --compiler ./kn [--target arm64] [FILE.kr ...]

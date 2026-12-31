@@ -1,4 +1,4 @@
-# apps/lib/coll.kr — sets, queues, heaps and grouping written in K-Real.
+# apps/lib/coll.kr — sets, queues, heaps and grouping written in Kravo.
 # Candidates for a future `collections` standard module.
 
 # ---- sets (a map from text(item) to item) ----

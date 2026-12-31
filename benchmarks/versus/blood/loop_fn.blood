@@ -8,7 +8,7 @@ fn run(n: i64) -> i64 {
     acc
 }
 
-/// The size is how many times to run the million-step loop, as in the scaled K-Real program.
+/// The size is how many times to run the million-step loop, as in the scaled Kravo program.
 fn solve(rounds: u64) -> i64 {
     let total: i64 = 0
     for _ in 0..rounds { total += run(1_000_000) }

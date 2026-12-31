@@ -5,7 +5,7 @@ local function run(n)
   end
   return acc
 end
--- The size is how many times to run the million-step loop, as in the scaled K-Real program.
+-- The size is how many times to run the million-step loop, as in the scaled Kravo program.
 local total = 0
 for _ = 1, tonumber(arg[1]) or 1 do total = total + run(1000000) end
 print(string.format("%.0f", total))

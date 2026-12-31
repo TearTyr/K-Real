@@ -1,15 +1,15 @@
 # AGENTS.md
 
-Concise contributor guide for AI coding agents working on **K-Real (`kreal`)**.
+Concise contributor guide for AI coding agents working on **Kravo (`kreal`)**.
 
 ## Start here
 The current goal is to remove Rust. Read Part 1 of `docs/PLAN.md`, take the first step that is not done, and do that one only.
-- The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in K-Real.
+- The Rust code (`src/`, `crates/`) is frozen: only fixes for wrong results. New work is written in Kravo.
 - No new syntax or bytecode until Rust is gone. New library functions go into `native/` only.
 - You do not need Cargo: `bash scripts/get-seed.sh kn` gets the released compiler for this machine (`bootstrap/seed.txt`).
 
 ## Project Overview
-- Zero-dependency Rust 2024 crate implementing the K-Real (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
+- Zero-dependency Rust 2024 crate implementing the Kravo (`.kr`) dynamic language: Lexer → Parser → register bytecode compiler (`src/kir.rs`) → register VM (`src/vm.rs`), with `.gec` v3 bundles. Status and roadmap: `docs/PLAN.md`.
 - Self-hosted front end in `compiler/*.kr`, checked against Rust by a 3-stage bootstrap (`A == B == C`).
 - Targets native CLI (`src/main.rs`) and embeddable/WASM library (`src/lib.rs`).
 - Trademark principle: *"How you say it is how you code it"* (Python readability + Lua `end` blocks + C#-style clarity). New words, functions and tools must pass it: read the line aloud, and it should be close to what a person would say. Words before symbols, and one way to say each thing.
@@ -59,9 +59,9 @@ cargo check --locked --lib --target wasm32-unknown-unknown
 - `src/store.rs`, `src/cache.rs`, `src/ownership.rs`, `src/testkit.rs` — Hashing, cache, ownership analysis, test kit.
 - `src/ssa.rs`, `src/lir.rs`, `src/wasm_emit.rs`, `src/emit_*.rs` — SSA, register allocation, WASM and native backends.
 - `compiler/*.kr` — Self-hosted front end.
-- `native/` — Native compiler in K-Real (`docs/NATIVE.md`). It must match the reference or refuse; check with `native/tests/native.py` and `progfuzz.py`.
+- `native/` — Native compiler in Kravo (`docs/NATIVE.md`). It must match the reference or refuse; check with `native/tests/native.py` and `progfuzz.py`.
 - `FILE.kr.out`, `FILE.kr.err` — What the reference prints for `FILE.kr`; `FILE.kr.in` and `FILE.kr.args` are its input and arguments. Only `native.py --save` with the reference writes them. Never save what new code prints.
-- `apps/*.kr`, `apps/lib/ui.kr` — Programs and the UI prototype (`docs/UI.md`), written in K-Real.
+- `apps/*.kr`, `apps/lib/ui.kr` — Programs and the UI prototype (`docs/UI.md`), written in Kravo.
 - `tests/integration_tests.rs`, `tests/selfhost_tests.rs` — End-to-end and parity tests.
 
 ## Definition of Done

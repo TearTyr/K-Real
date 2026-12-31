@@ -1,4 +1,4 @@
-# GEC (Get Compiled) .gec v3 binary writer, written in K-Real.
+# GEC (Get Compiled) .gec v3 binary writer, written in Kravo.
 # Must match src/gec.rs byte for byte. All integers are little-endian.
 #
 # Expected program shape (map or model matching src/regcode.rs):

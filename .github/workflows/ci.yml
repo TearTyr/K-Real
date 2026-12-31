@@ -1,4 +1,4 @@
-name: K-Real CI
+name: Kravo CI
 
 on:
   push:

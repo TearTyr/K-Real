@@ -1,4 +1,4 @@
-# Lowers the runtime (native/rt/*.kr) to IR. The files are ordinary K-Real syntax
+# Lowers the runtime (native/rt/*.kr) to IR. The files are ordinary Kravo syntax
 # in the small `raw` subset of docs/NATIVE.md; the self-hosted front end turns
 # them into bytecode, and this file turns that into IR.
 #
@@ -123,7 +123,7 @@ when find(lib, table, name):
     return table.has(name)
 end
 
-# `traced`: its functions show up in call traces, as K-Real functions do (tests).
+# `traced`: its functions show up in call traces, as Kravo functions do (tests).
 when add_file(lib, file, source, traced = false, known = false):
     lexed = lexer.tokenize(source)
     if lexed.error is not none: raise "{file}: {lexed.error}" end

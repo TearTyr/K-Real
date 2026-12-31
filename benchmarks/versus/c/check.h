@@ -1,6 +1,6 @@
-// Helpers for the C versions. K-Real and Blood stop on integer overflow and on an index outside
+// Helpers for the C versions. Kravo and Blood stop on integer overflow and on an index outside
 // a list, so these programs check the same things: plain C would skip work the others must do.
-// Not checked here: call depth (K-Real checks it) and use after free.
+// Not checked here: call depth (Kravo checks it) and use after free.
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>

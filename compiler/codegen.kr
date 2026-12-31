@@ -1,4 +1,4 @@
-# K-Real bytecode compiler (complete, Slices 1-4), written in K-Real.
+# Kravo bytecode compiler (complete, Slices 1-4), written in Kravo.
 # Must match src/kir.rs byte for byte when serialized by compiler/gec.kr.
 #
 # Slice 1 scope (top-level expressions & statements):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate/verify K-Real opcode constants from src/regcode.rs into compiler/codegen.kr.
+"""Generate/verify Kravo opcode constants from src/regcode.rs into compiler/codegen.kr.
 
 Usage:
   python3 scripts/gen_opcodes.py --write

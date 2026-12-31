@@ -1,6 +1,6 @@
-# K-Real (`kreal`) Agent Skill
+# Kravo (`kreal`) Agent Skill
 
-Concise operating guide aligned with `AGENTS.md` and the Master Plan (`docs/PLAN.md`). The current goal is to remove Rust: the Rust code is frozen, and new work is written in K-Real (Part 1 of the plan).
+Concise operating guide aligned with `AGENTS.md` and the Master Plan (`docs/PLAN.md`). The current goal is to remove Rust: the Rust code is frozen, and new work is written in Kravo (Part 1 of the plan).
 
 ## Non-Negotiable Rules
 1. Core `Cargo.toml` stays zero-dependency with `#![forbid(unsafe_code)]`. `unsafe` lives only in `crates/kreal-wasm` and `crates/kreal-jit`.

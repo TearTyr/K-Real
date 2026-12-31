@@ -1,4 +1,4 @@
-# K-Real (KRL) Language Specification — v0.5
+# Kravo Language Specification — v0.5
 
 > ***"How you say it is how you code it."***
 
@@ -26,7 +26,7 @@ Notes:
 - `list.sort()` mutates in place; allows all numbers (no `NaN`) or all `text`; errors on mixed types.
 - `text.replace(from, to)` rejects an empty `from` pattern and enforces a 16 MiB size cap.
 
-## 2. Variables, Constants & Modules
+## 2. Kravobles, Constants & Modules
 - `x = 10` (mutable), `const MAX = 100` (immutable).
 - Compound assignment: `+=`, `-=`, `*=`, `/=` (vars, fields, indices).
 - Scope: inside functions, params and new vars are local; assigning to an existing global or enclosing local updates it (closures capture). Loop (`for each`), `catch`, `model`, and `use` names are global at top level and local inside functions.

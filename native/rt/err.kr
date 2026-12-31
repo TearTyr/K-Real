@@ -79,7 +79,7 @@ when rt_frame(ret):
     return 0
 end
 
-# The line of the innermost K-Real function above `a`.
+# The line of the innermost Kravo function above `a`.
 when rt_line(a):
     while true:
         e = rt_frame(a[0])
@@ -104,7 +104,7 @@ when rt_outer(e):
     return raw.shl(s[1], 40) + raw.shl(s[2], 20)
 end
 
-# K-Real functions on the stack above `a`.
+# Kravo functions on the stack above `a`.
 when rt_count_frames(a):
     n = 0
     while true:

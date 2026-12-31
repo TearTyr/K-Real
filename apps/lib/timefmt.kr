@@ -1,4 +1,4 @@
-# apps/lib/timefmt.kr — UTC dates and durations in pure K-Real.
+# apps/lib/timefmt.kr — UTC dates and durations in pure Kravo.
 # Candidates for a future `time` standard module. Dates are counted in days
 # since 1970-01-01 using the proleptic Gregorian calendar.
 

@@ -8,7 +8,7 @@ kreal run apps/uidemo.kr -- play tab enter tab
 kreal run apps/uidemo.kr -- repl
 ```
 
-It is written in K-Real, not Rust. App code will be written in the language, so
+It is written in Kravo, not Rust. App code will be written in the language, so
 the API has to be tried there, and it runs on a phone without Cargo. A crate
 comes in when something needs one: a GPU, fonts, or an Android surface.
 

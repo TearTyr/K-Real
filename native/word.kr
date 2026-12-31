@@ -1,4 +1,4 @@
-# Arithmetic on 64-bit words exactly as the machine does it. K-Real's own `+`
+# Arithmetic on 64-bit words exactly as the machine does it. Kravo's own `+`
 # stops at an overflow and `/` gives a float, so the interpreter and the
 # optimizer need these.
 
@@ -102,7 +102,7 @@ when div(a, b):
     return (a - a % b) / b
 end
 
-# x / 0.0 is an error in K-Real, but not in the IR.
+# x / 0.0 is an error in Kravo, but not in the IR.
 when float_div(a, b):
     if b != 0.0: return a / b end
     if a != a or a == 0.0: return bit.float_from_bits(-2251799813685248) end

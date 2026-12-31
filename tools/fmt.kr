@@ -1,4 +1,4 @@
-# Formats K-Real source: four-space indents, no trailing spaces, one final
+# Formats Kravo source: four-space indents, no trailing spaces, one final
 # newline. Only whitespace outside strings ever changes.
 #
 #   kreal run --allow-fs tools/fmt.kr -- [--write | --check] file.kr...

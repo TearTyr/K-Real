@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the K-Real programs that stand in the Rust tests, and random ones from
+"""Runs the Kravo programs that stand in the Rust tests, and random ones from
 benchmarks/, as native programs and compares them with the VM.
 
   python3 native/tests/snippets.py --kreal PATH [--compiler NATIVE_BUILD] [--target arm64]

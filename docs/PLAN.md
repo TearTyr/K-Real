@@ -1,10 +1,10 @@
-# K-Real and Varia: Master Plan v3.0
+# Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
 > **Now:** remove Rust. [Part 1](#part-1-removing-rust) is the work to do, in order.
-> **Later:** the move to the name Varia, app screens and Android apps ([Part 2](#part-2-the-language-and-varia)).
+> **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
 > **Repository:** https://github.com/TearTyr/K-Real
-> **Names:** the code, commands and files say K-Real (`kreal`, `.kr`, `.gec`). Varia is a working name that has not been cleared. Nothing is renamed during Part 1.
+> **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and files stay `.kr` and `.gec`. `kreal` now means only the old command, built from Rust. The frozen Rust code keeps its names until step 9 deletes it. A web and registry search found no other Kravo; no lawyer has checked the name.
 
 Version 3.0 (31 December 2026) replaces v2.2. Sections about the old Rust layout and finished work are gone, so some section numbers in Part 2 are missing. The full v2.2 text: `git show e2c2704:docs/PLAN.md`.
 
@@ -36,7 +36,7 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 
 **The compiler is done. The `kreal` command is not.** Tested on 31 December 2026, from a clean copy without Rust, Cargo, a linker or any other program in reach: the compiler builds itself, the result builds itself again, and both are the same file, byte for byte.
 
-| Part | Rust | K-Real | State |
+| Part | Rust | Kravo | State |
 |---|---|---|---|
 | Read a program, make bytecode | `src/lexer.rs`, `parser.rs`, `kir.rs`, `bundle.rs`, `gec.rs` | `compiler/*.kr` | **Done.** Both give the same bytes |
 | Make an executable | | `native/*.kr` | **Done** for Linux x86-64 and ARM64 |
@@ -52,19 +52,19 @@ The same release has the Rust-built `kreal` (`bash scripts/get-seed.sh kreal kre
 | Windows programs | `kreal-windows-x86_64.exe` | | Missing |
 | 184 tests, CI, releases | `tests/*.rs`, Cargo | programs in `native/tests/` | Missing |
 
-There are 25,700 lines of Rust and 5,800 lines of Rust tests, against 31,200 lines of K-Real in `compiler/` and `native/`. Much of the Rust has no successor to write: `ssa.rs`, `lir.rs`, `emit_*.rs`, `wasm_emit.rs`, `kreal-jit`, `fuse.rs` and `vm/fast.rs` are replaced by `native/`.
+There are 25,700 lines of Rust and 5,800 lines of Rust tests, against 31,200 lines of Kravo in `compiler/` and `native/`. Much of the Rust has no successor to write: `ssa.rs`, `lir.rs`, `emit_*.rs`, `wasm_emit.rs`, `kreal-jit`, `fuse.rs` and `vm/fast.rs` are replaced by `native/`.
 
 Time to compile and start a program with the native compiler, on x86-64: "hello" 9 ms, `examples/` 19 to 34 ms, `apps/` 85 to 156 ms. The Rust VM starts "hello" in 2 ms. Step 2 closes that gap with a cache.
 
 ## Decisions
 
-1. **`kreal` becomes a K-Real program**, compiled by our own compiler into one file. `kn` goes away: `kreal build` does its work.
-2. **`kreal run` compiles to machine code, keeps the result and starts it.** The second start costs no compile time.
-3. **A small VM in K-Real stays** for `repl`, `--fuel`, `--mutate`, `.gec` files and the playground. It runs the bytecode of `compiler/`. It uses K-Real's own lists, maps, texts and collector, so it is far smaller than the Rust one, and it does not have to be fast. It is also the second opinion: native code and VM must print the same.
-4. **The Rust code is frozen.** Only fixes for wrong results go in. No new syntax or bytecode until step 9 is done, because it would have to be written twice. New library functions go into `native/` only.
+1. **The new command, `kravo`, is a Kravo program**, compiled by our own compiler into one file. `kn` goes away: `kravo build` does its work.
+2. **`kravo run` compiles to machine code, keeps the result and starts it.** The second start costs no compile time.
+3. **A small VM in Kravo stays** for `repl`, `--fuel`, `--mutate`, `.gec` files and the playground. It runs the bytecode of `compiler/`. It uses Kravo's own lists, maps, texts and collector, so it is far smaller than the Rust one, and it does not have to be fast. It is also the second opinion: native code and VM must print the same.
+4. **The Rust code is frozen.** Only fixes for wrong results go in. No new bytecode until step 9 is done, because it would have to be written twice. New library functions go into `native/` only. New syntax goes into `compiler/` only, and must give the same bytecode as a spelling that Rust knows (see [Spoken syntax](#spoken-syntax)).
 5. **One compiler builds the next.** Each release carries the compiler as a file. The source must always build with the last release's compiler (the *seed*). So `compiler/` and `native/` may use a new language feature or library function only one release after it was added. `cli/`, `check/` and `vm/` are compiled by the new compiler and may use it at once.
 6. **Windows and the playground do not hold up the removal.** Both keep the files of release 0.5.0 until steps 10 and 11. The playground works as it does today. macOS gets no new versions; Apple systems are not a target (section J).
-7. **Python may stay as a test tool** until step 8. K-Real itself never needs it, except for `use py`.
+7. **Python may stay as a test tool** until step 8. Kravo itself never needs it, except for `use py`.
 
 ## Steps
 
@@ -80,7 +80,7 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 
 **Done when** the new CI job passes on x86-64 and ARM64.
 
-### 1. The `kreal` command in K-Real
+### 1. The `kravo` command
 
 - `cli/kreal.kr`, compiled by the compiler that `native/build.kr` gives: `version`, `help`, `guide`, `build` (executable, and `.gec` through `compiler/`), `fmt`, `new`, `init`, `clean`, `doc`, `doctor`, `explain`, and reading `kreal.toml`. Same words, output and exit codes as the reference, with `--json` where it exists now.
 - `build` makes an executable by default. `--target gec` gives the old result.
@@ -88,22 +88,22 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 
 **Done when** the cases of `tests/cli_tests.rs` for these commands pass on the new `kreal`.
 
-### 2. `kreal run`
+### 2. `kravo run`
 
 - Compile, store under the user's cache folder, start it, pass on input, arguments, exit code and signals.
-- The cache key is the SHA-256 of every source file, the permissions and the compiler's version. The folder is private to the user. A stored file that does not match is made again. `kreal clean` empties it.
+- The cache key is the SHA-256 of every source file, the permissions and the compiler's version. The folder is private to the user. A stored file that does not match is made again. `kravo clean` empties it.
 - `--max-memory`, `--allow-fs`, `--allow-env` work as now. `--fuel` waits for step 5.
 - Close what the compiler still refuses, or list it in `NATIVE.md`: using an imported file as a value, map keys not known to be text, a model with computed defaults inside a function or loop.
 
 **Done when** all `apps/`, `examples/` and `benchmarks/suite` print the same as the stored files, and starting a stored "hello" takes at most 5 ms.
 
-### 3. `kreal test`
+### 3. `kravo test`
 
 - `test` blocks and `example` lines, with a failing one not stopping the others; `--json`; `provide {fs, clock}` stand-ins.
 
-**Done when** `kreal test` gives the reference's report on every file in the repository that has tests.
+**Done when** `kravo test` gives the reference's report on every file in the repository that has tests.
 
-### 4. `kreal check` and `kreal map`
+### 4. `kravo check` and `kravo map`
 
 - One pass that collects facts, then the checks: `needs` and `fails` clauses, the lints, ownership. Then `map --sig`, `--own`, `--caps`, `--diff`.
 - Rule for lints: a check that cannot prove its finding stays quiet. It comes with a program it must flag and a nearly identical one it must accept.
@@ -120,7 +120,7 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 
 ### 6. The tests
 
-- Move the programs inside `tests/*.rs` to `.kr` files with their expected output or error beside them, and run them with a test runner in K-Real. Keep every case. Those that test the inside of a Rust module go only with that module; list them in the commit.
+- Move the programs inside `tests/*.rs` to `.kr` files with their expected output or error beside them, and run them with a test runner in Kravo. Keep every case. Those that test the inside of a Rust module go only with that module; list them in the commit.
 - Memory: the `--stress` build (collect at every allocation) runs in CI.
 
 **Done when** each of the 184 tests has a successor or a reason in the commit message.
@@ -133,9 +133,9 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 
 ### 8. CI and releases without Cargo
 
-- `ci.yml`, `nightly.yml` and `release.yml` build from the seed. The version comes from `kreal.toml`.
-- Limits: `kreal` at most 3,500,000 bytes at first (the compiler alone is 2.4 MB). Lower the limit whenever the file shrinks. Speed budgets as in `benchmarks/budgets-*.tsv`, measured on native code.
-- Port `fuzz.py`, `crossfuzz.py`, `difftest.py`, `native/tests/*.py` and `gen_opcodes.py` to K-Real, the ones CI uses first.
+- `ci.yml`, `nightly.yml` and `release.yml` build from the seed. The version comes from `kravo.toml`.
+- Limits: `kravo` at most 3,500,000 bytes at first (the compiler alone is 2.4 MB). Lower the limit whenever the file shrinks. Speed budgets as in `benchmarks/budgets-*.tsv`, measured on native code.
+- Port `fuzz.py`, `crossfuzz.py`, `difftest.py`, `native/tests/*.py` and `gen_opcodes.py` to Kravo, the ones CI uses first.
 
 **Done when** no job of `ci.yml` or `release.yml` uses Rust or Python, except the job that tests `use py`.
 
@@ -157,21 +157,21 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 
 ## Proof that Rust is gone
 
-Do not call K-Real independent of Rust before all of this holds, on Linux x86-64, Linux ARM64 and a phone in Termux:
+Do not call Kravo independent of Rust before all of this holds, on Linux x86-64, Linux ARM64 and a phone in Termux:
 
-1. A clean machine without Rust, Cargo, Clang, a linker or Python gets this repository and the seed, and builds `kreal`.
-2. That `kreal` builds itself again, and the two files are the same.
+1. A clean machine without Rust, Cargo, Clang, a linker or Python gets this repository and the seed, and builds `kravo`.
+2. That `kravo` builds itself again, and the two files are the same.
 3. All tests pass with it.
 4. `git grep -il "cargo\|rustc"` finds only history, the list of foreign languages and comparisons.
 5. Every command in the README works.
 
 ## After Rust
 
-1. **Speed:** level with [Blood](https://github.com/anomalyco/blood) on each of the 12 programs. On average K-Real is ahead (17x its VM, Blood 14x, C 13x; [table](NATIVE.md#speed)). Gaps: `quicksort` 1.3x, `map_ops` 1.2x, `sieve` 1.1x.
+1. **Speed:** level with [Blood](https://github.com/anomalyco/blood) on each of the 12 programs. On average Kravo is ahead (17x its VM, Blood 14x, C 13x; [table](NATIVE.md#speed)). Gaps: `quicksort` 1.3x, `map_ops` 1.2x, `sieve` 1.1x.
 2. **Memory:** shorter collector pauses. Measure them on a phone, then choose between collecting in small steps and freeing at once what provably has one owner. Hidden pauses are ruled out.
-3. **Language and library:** compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In K-Real only, once.
+3. **Language and library:** compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In Kravo only, once.
 4. **Compiler:** faster on its own source (5 s), a smaller file, and a rebuild that only redoes what changed.
-5. **Varia:** the name, screens and Android, in Part 2.
+5. **Platform:** app screens and Android, in Part 2.
 
 ## Rules
 
@@ -198,46 +198,43 @@ Do not call K-Real independent of Rust before all of this holds, on Linux x86-64
 
 ---
 
-# Part 2: The language and Varia
+# Part 2: The language
 
-What K-Real should become. These sections say what is wanted, not what exists. Where they disagree with Part 1, Part 1 wins.
+What Kravo should become. These sections say what is wanted, not what exists. Where they disagree with Part 1, Part 1 wins.
 
 ## Direction
 
 1. **Mobile-first, not Android-only.** Android is the primary development and validation environment because the project is already developed from an ARM64 Android phone using Termux. Windows, Linux, Android, WebAssembly/browser, and practical ARM devices are first-class targets. Apple platforms are explicitly outside the product's supported-target commitment; do not spend roadmap effort on iOS/macOS application SDKs.
 2. **Phone-only development is a product requirement.** A developer must be able to create, edit, test, debug, build, package, and manage a real project using only an Android phone. Desktop access may improve convenience but must not be required for the ordinary workflow.
-3. **Varia is a language plus platform.** The ambition is a practical, dynamic, approachable systems-and-application language combining Python-like speed of expression with Rust-inspired safety, predictable performance, and tooling. It is not a promise to replace Rust or Python in every workload.
-4. **Integrations are a core feature.** Varia should interoperate with existing ecosystems rather than require developers to rewrite everything: Python/PyPI, .NET (C#/F#/CLR), C ABI, Rust libraries as foreign libraries, Java/Kotlin Android APIs, JavaScript/TypeScript and Web APIs, native system libraries, assembly/machine-level interfaces, databases, cloud services, and sandboxed plugins.
+3. **Kravo is a language plus platform.** The ambition is a practical, dynamic, approachable systems-and-application language combining Python-like speed of expression with Rust-inspired safety, predictable performance, and tooling. It is not a promise to replace Rust or Python in every workload.
+4. **Integrations are a core feature.** Kravo should interoperate with existing ecosystems rather than require developers to rewrite everything: Python/PyPI, .NET (C#/F#/CLR), C ABI, Rust libraries as foreign libraries, Java/Kotlin Android APIs, JavaScript/TypeScript and Web APIs, native system libraries, assembly/machine-level interfaces, databases, cloud services, and sandboxed plugins.
 5. **UI and rendering are independent platform layers.** A first-class declarative, reactive, retained UI framework and portable renderer are required for polished native applications. They must not be placed inside the compiler's zero-dependency core.
 6. **Self-reliant.** Compiler, runtime, standard library and tools are written in the language itself and build themselves. Part 1 removes the last Rust.
-7. **Own the language paradigm.** Varia must not be defined as an object-oriented language or as a functional-language clone. Design an original, coherent programming model that supports dynamic, direct expression while retaining explicit safety, concurrency, and low-level escape hatches. Do not prematurely force a paradigm label before its semantics are specified and tested.
-8. **Read and interoperate broadly.** Varia should be able to parse, inspect, call, embed, or exchange data with other languages and formats through explicit adapters. Assembly and machine-code access are advanced backend capabilities, not a shortcut around verification or a requirement for ordinary users.
+7. **Own the language paradigm.** Kravo must not be defined as an object-oriented language or as a functional-language clone. Design an original, coherent programming model that supports dynamic, direct expression while retaining explicit safety, concurrency, and low-level escape hatches. Do not prematurely force a paradigm label before its semantics are specified and tested.
+8. **Read and interoperate broadly.** Kravo should be able to parse, inspect, call, embed, or exchange data with other languages and formats through explicit adapters. Assembly and machine-code access are advanced backend capabilities, not a shortcut around verification or a requirement for ordinary users.
 9. **Measure claims.** Performance, “better than GPUI,” broad device support, and ecosystem compatibility are goals to prove with reproducible benchmarks and real-device tests—not marketing claims made in advance.
 
-### Brand and naming system (provisional)
+### Names
 
-- **Varia** — language and ecosystem.
-- **Varia Language** — syntax, compiler, type/effect/capability model.
-- **Varia Runtime** — native execution, GC, small VM and verifier.
-- **Varia SDK** — application and integration APIs.
-- **Varia UI** — declarative/reactive interface framework.
-- **Varia Render** — portable 2D rendering and text pipeline.
-- **Varia Pocket** — first Android reference application and phone-based development companion.
-- **Varia Studio** — later full development environment.
-- **Varia Package** — package manager and registry.
-- **Varia Bridge** — foreign-language and system interoperability.
-- **Varia `.vr`** — proposed future source extension, only after compatibility and migration tooling exist.
-- **`.kr` / `.gec` / `.krc`** — retain as supported legacy formats; `.gec` remains the current bytecode format until a justified format revision.
-
-Do not rename every internal symbol or file immediately. First establish a single public brand, compatibility aliases, release metadata, documentation, and a migration tool. The repository URL and command names may remain `K-Real`/`kreal` during the transition.
+- **Kravo** — language and ecosystem.
+- **Kravo Language** — syntax, compiler, type/effect/capability model.
+- **Kravo Runtime** — native execution, GC, small VM and verifier.
+- **Kravo SDK** — application and integration APIs.
+- **Kravo UI** — declarative/reactive interface framework.
+- **Kravo Render** — portable 2D rendering and text pipeline.
+- **Kravo Pocket** — first Android reference application and phone-based development companion.
+- **Kravo Studio** — later full development environment.
+- **Kravo Package** — package manager and registry.
+- **Kravo Bridge** — foreign-language and system interoperability.
+- **`.kr` / `.gec`** — source and bytecode files. Old `.krc` files stay readable.
 
 # 1. Project Vision
 
-K-Real is the current implementation baseline for the planned Varia general-purpose programming language and software development ecosystem. Its compiler is written in K-Real and builds itself; the rest follows in Part 1.
+Kravo is a general-purpose programming language with its own tools. Its compiler is written in Kravo and builds itself; the rest follows in Part 1.
 
 The goal is not simply to create another programming language or a wrapper around an existing language.
 
-K-Real should eventually become a language that can be used to build actual software, including:
+Kravo should eventually become a language that can be used to build actual software, including:
 
 - Command-line applications.
 - Desktop applications.
@@ -253,7 +250,7 @@ K-Real should eventually become a language that can be used to build actual soft
 
 The long-term goal is to provide a coherent development environment where developers can write, test, debug, build, package, and distribute software without assembling an unnecessarily complicated collection of external tools.
 
-K-Real should remain:
+Kravo should remain:
 
 - Lightweight.
 - Understandable.
@@ -281,14 +278,14 @@ Its identity should come from combining useful ideas into a consistent language 
 8. Build a reliable standard library.
 9. Establish a package and dependency ecosystem.
 10. Integrate with existing Python and PyPI packages.
-11. Make K-Real capable of compiling and distributing real applications.
-12. Progressively make K-Real capable of developing and maintaining its own ecosystem.
+11. Make Kravo capable of compiling and distributing real applications.
+12. Progressively make Kravo capable of developing and maintaining its own ecosystem.
 13. Preserve the self-hosted compiler and bootstrap guarantees.
 14. Maintain excellent performance without making the language unnecessarily difficult to use.
 
 # 4. Language Design Philosophy
 
-K-Real should have a recognizable identity. Its design should prioritize practical programming rather than theoretical complexity.
+Kravo should have a recognizable identity. Its design should prioritize practical programming rather than theoretical complexity.
 
 ## 4.1 Readability
 
@@ -323,7 +320,7 @@ Beginners should be able to write simple programs. Advanced developers should ha
 
 The language should provide good performance through:
 
-- Native code from K-Real's own compiler.
+- Native code from Kravo's own compiler.
 - Types worked out by the compiler, so numbers and lists are not wrapped.
 - Fewer allocations and shorter collector pauses.
 - Small files that start quickly.
@@ -341,19 +338,19 @@ Developers should understand:
 - How programs are compiled.
 - How applications are packaged.
 
-# 5. Making K-Real Distinctive
+# 5. Making Kravo Distinctive
 
-K-Real should have a clear identity instead of merely reproducing Rust, Go, Zig, or another language.
+Kravo should have a clear identity instead of merely reproducing Rust, Go, Zig, or another language.
 
 ## 5.1 Capability-first development
 
-Capabilities (`needs`, `fails`, `provide`, `kreal map --caps`, `kreal map --diff`) are already a defining trait of K-Real.
+Capabilities (`needs`, `fails`, `provide`, `kravo map --caps`, `kravo map --diff`) are already a defining trait of Kravo.
 
 Potential next improvements:
 
 - Inter-procedural capability tracking across modules and bundled files.
 - Optional runtime capability masks per call.
-- Capability visualization and explanations (`kreal explain capability`).
+- Capability visualization and explanations (`kravo explain capability`).
 - Capability-aware packages and plugin permissions.
 
 ## 5.2 Readable contracts
@@ -385,8 +382,8 @@ One language for several systems, each with its own thin layer under the runtime
 
 The same program, without changes:
 
-- `kreal repl` and `kreal run` while you write it.
-- `kreal build` for one file that runs on its own.
+- `kravo repl` and `kravo run` while you write it.
+- `kravo build` for one file that runs on its own.
 - Later: a compiler that uses measurements from real runs.
 
 ## 5.6 Integrated testing
@@ -395,7 +392,7 @@ Testing is built into the language and CLI:
 
 - Built-in `test` blocks and `example` assertions.
 - Stand-in test services (`provide {fs, clock}`).
-- AST mutation testing (`kreal test --mutate`).
+- AST mutation testing (`kravo test --mutate`).
 - Repeatable runs: a stand-in clock, files and random numbers, and shrinking of failing cases.
 - Random programs, compared between native code and the VM.
 - Future property-based tests and lightweight model checking.
@@ -426,7 +423,7 @@ A programming language cannot become practical without a useful standard library
 | `text` | Formatting, regex-lite/pattern matching, path-safe string helpers | Initial |
 | `fs` / `path` | Path joining/normalization, mkdir, remove, stat, file metadata | Initial |
 | `time` | Monotonic clocks, durations, sleep, ISO date/time formatting | Initial |
-| `log` | Structured logging built on K-Real formatting | Initial |
+| `log` | Structured logging built on Kravo formatting | Initial |
 | `testing` | Assertions, property generators, test fixtures | Initial |
 | `process` | Running other programs: exit codes, output (capability-gated) | First; Part 1, step 1 |
 | `net` / `http` | TCP/UDP sockets, HTTP client and lightweight server (capability-gated) | Medium |
@@ -447,15 +444,15 @@ The standard library should:
 
 ## Core Objective
 
-K-Real should eventually be able to access and use existing Python packages installed through `pip`.
+Kravo should eventually be able to access and use existing Python packages installed through `pip`.
 
-Python has a massive ecosystem for data processing, automation, machine learning, scientific computing, image/audio processing, networking, web development, database access, mathematics, AI, and developer utilities. K-Real should not require developers to recreate every Python library before they can use its functionality.
+Python has a massive ecosystem for data processing, automation, machine learning, scientific computing, image/audio processing, networking, web development, database access, mathematics, AI, and developer utilities. Kravo should not require developers to recreate every Python library before they can use its functionality.
 
 ## 9.1 What works
 
-`use py` starts `python3` as its own process and exchanges JSON lines: calls, objects, exceptions and timeouts, behind `--allow-py` and `needs {py}` ([PYTHON.md](PYTHON.md)). A separate process keeps K-Real small, keeps a Python crash away from it, and works with any virtual environment and with Termux. Part 1, step 7 brings it to native programs.
+`use py` starts `python3` as its own process and exchanges JSON lines: calls, objects, exceptions and timeouts, behind `--allow-py` and `needs {py}` ([PYTHON.md](PYTHON.md)). A separate process keeps Kravo small, keeps a Python crash away from it, and works with any virtual environment and with Termux. Part 1, step 7 brings it to native programs.
 
-Python inside the K-Real process stays an option for later, as an add-on, if the process bridge proves too slow.
+Python inside the Kravo process stays an option for later, as an add-on, if the process bridge proves too slow.
 
 ## 9.4 Package compatibility
 
@@ -468,7 +465,7 @@ Distinguish clearly between:
 
 ## 9.5 Python value interoperability
 
-| Python | K-Real |
+| Python | Kravo |
 |---|---|
 | `None` | `none` |
 | `bool` | `bool` |
@@ -480,32 +477,32 @@ Distinguish clearly between:
 | `dict` | `map` (text keys) |
 | `bytes` | Byte list / future `bytes` buffer |
 | Python function | Callable wrapper |
-| Python exception | K-Real runtime error |
+| Python exception | Kravo runtime error |
 
 Handle large integers, circular/recursive objects, mutable objects, iterators, and ownership explicitly without silent lossy conversions.
 
 ## 9.6 Python object handling
 
-Investigate opaque foreign-object handles allowing K-Real to hold references to Python instances without copying entire object graphs (method calls, attribute read/write, passing back to Python, explicit/GC release, type inspection).
+Investigate opaque foreign-object handles allowing Kravo to hold references to Python instances without copying entire object graphs (method calls, attribute read/write, passing back to Python, explicit/GC release, type inspection).
 
 ## 9.7 Python error handling
 
-Convert Python exceptions into catchable K-Real runtime errors preserving exception type, message, traceback summary, and module/operation context. A Python exception never crashes the K-Real program.
+Convert Python exceptions into catchable Kravo runtime errors preserving exception type, message, traceback summary, and module/operation context. A Python exception never crashes the Kravo program.
 
 ## 9.8 Python package discovery
 
-Support active virtual environments (`VIRTUAL_ENV`), `PATH` discovery, Termux `$PREFIX` locations, user site-packages, and explicit project configuration in `kreal.toml`. (`kreal doctor` already checks for `python3` and `pip3` on `PATH`.)
+Support active virtual environments (`VIRTUAL_ENV`), `PATH` discovery, Termux `$PREFIX` locations, user site-packages, and explicit project configuration in `kravo.toml`. (`kravo doctor` already checks for `python3` and `pip3` on `PATH`.)
 
 ## 9.9 Python package installation
 
 Keep installation explicit and auditable. Later investigate commands such as:
 
 ```bash
-kreal py detect
-kreal py list
-kreal py install requests
-kreal py check
-kreal py doctor
+kravo py detect
+kravo py list
+kravo py install requests
+kravo py check
+kravo py doctor
 ```
 
 Never silently run `pip install` behind the user's back.
@@ -520,19 +517,19 @@ Account for Termux ARM64 realities:
 
 ## 9.11 Python security
 
-Python code imported by K-Real must not silently bypass K-Real's sandbox (`--allow-fs`, `--allow-env`, `--allow-py`). Document filesystem, network, and subprocess risks clearly.
+Python code imported by Kravo must not silently bypass Kravo's sandbox (`--allow-fs`, `--allow-env`, `--allow-py`). Document filesystem, network, and subprocess risks clearly.
 
 ## 9.12 Next
 
 1. Test on Termux ARM64, with common pure Python packages.
 2. Packages with native code: say clearly which ones work where.
-3. `kreal py detect`, `list` and `check`.
+3. `kravo py detect`, `list` and `check`.
 
 # 10. Complete Developer Toolchain
 
 ## 10.1 Commands
 
-All of these exist in release 0.5.0, built with Rust. Part 1 moves them to K-Real.
+All of these exist in release 0.5.0 as `kreal`, built with Rust. Part 1 moves them to `kravo`.
 
 | Command | What it does | Step |
 |---|---|---|
@@ -545,9 +542,9 @@ All of these exist in release 0.5.0, built with Rust. Part 1 moves them to K-Rea
 | `repl`, `dis`, `dump` | try things out; look inside | 5 |
 | `add`, `remove`, `update`, `publish` | packages (section 14) | later |
 
-## 10.2 Project configuration (`kreal.toml`)
+## 10.2 Project configuration (`kravo.toml`)
 
-`kreal new` and `kreal init` already generate a minimal `kreal.toml`:
+`kravo new` and `kravo init` generate a minimal `kravo.toml`:
 
 ```toml
 name = "my-app"
@@ -555,7 +552,7 @@ version = "0.1.0"
 entry = "main.kr"
 ```
 
-`kreal run`, `test`, `check`, `build` and `doc` read `entry`. Next: targets, declared capabilities and Python requirements. The manifest may ask for permissions but must never grant them; that stays with command-line flags.
+`kravo run`, `test`, `check`, `build` and `doc` read `entry`. Next: targets, declared capabilities and Python requirements. The manifest may ask for permissions but must never grant them; that stays with command-line flags.
 
 ## 10.3 Build system
 
@@ -565,7 +562,7 @@ entry = "main.kr"
 
 # 11. Desktop Application Development
 
-K-Real should eventually be capable of building real desktop software (editors, utilities, developer tools, system monitors, lightweight creative apps).
+Kravo should eventually be capable of building real desktop software (editors, utilities, developer tools, system monitors, lightweight creative apps).
 
 ## Desktop development requirements
 
@@ -588,13 +585,13 @@ Android support is a major long-term goal: building installable Android apps (`.
 ## Potential architecture
 
 ```text
-K-Real Source (.kr)
+Kravo Source (.kr)
       |
       v
-K-Real Compiler
+Kravo Compiler
       |
       v
-Android Native Library (libkreal_app.so, ARM64)
+Android Native Library (libkravo_app.so, ARM64)
       |
       v
 JNI / Native Bridge
@@ -619,7 +616,7 @@ The compiler writes ARM64 programs for Linux and Termux today. An app needs a sh
 
 Termux Python is **not** available inside a separate sandboxed Android APK. Any Python interoperability inside packaged Android APKs must be evaluated separately (embedded distribution size, NDK ABI, APK permissions).
 
-# 13. K-Real Studio and IDE
+# 13. Kravo Studio and IDE
 
 Provide a lightweight, focused development environment built on top of the official compiler rather than a separate parser/typechecker.
 
@@ -627,20 +624,20 @@ Provide a lightweight, focused development environment built on top of the offic
 
 Before building a custom GUI IDE:
 
-1. Build an official K-Real LSP in K-Real, on `compiler/lexer.kr`, `compiler/parser.kr` and the checks of Part 1, step 4.
+1. Build an official Kravo LSP in Kravo, on `compiler/lexer.kr`, `compiler/parser.kr` and the checks of Part 1, step 4.
 2. Support diagnostics, completion, hover (signature and `explain`), go-to-definition, document symbols (`map --sig`), and formatting (`tools/fmt.kr`).
 3. Verify integration in VS Code, Neovim, and Termux-friendly editors.
-4. Then build **K-Real Studio** (editor, integrated terminal, build/test runner, debugger with breakpoints/step/variable inspection) communicating with the LSP and compiler.
+4. Then build **Kravo Studio** (editor, integrated terminal, build/test runner, debugger with breakpoints/step/variable inspection) communicating with the LSP and compiler.
 
 # 14. Package Manager and Ecosystem
 
 ## Goals
 
-- `kreal.toml` dependency declarations and lockfiles.
+- `kravo.toml` dependency declarations and lockfiles.
 - Local path dependencies first, followed by remote Git/registry packages.
 - Content-addressed integrity verification (SHA-256).
 - Capability-based package permissions (users can inspect `map --caps` / `map --diff` on dependency updates).
-- Explicit co-existence with Python dependencies (`pip` / isolated environments) without forcing Python and K-Real packages into the same binary format.
+- Explicit co-existence with Python dependencies (`pip` / isolated environments) without forcing Python and Kravo packages into the same binary format.
 - Never execute arbitrary untrusted code silently during package installation.
 
 # 15. Plugin and Extension System
@@ -659,7 +656,7 @@ Continue disciplined study of reference languages (Rust, Zig, Go, Swift, Kotlin,
 For every researched feature:
 
 1. Identify the original problem and study reference solutions.
-2. Weigh advantages, disadvantages, and simpler K-Real-native alternatives.
+2. Weigh advantages, disadvantages, and simpler Kravo-native alternatives.
 3. Prototype and benchmark (`benchmarks/`, `tests/`).
 4. Document the decision and implement only when there is a clear net benefit.
 
@@ -668,7 +665,7 @@ For every researched feature:
 Candidates for incremental research (not automatic commitments):
 
 - **Structured concurrency**: Simple task ownership, predictable cancellation, `parallel` / `race` / `timeout` semantics.
-- **Property-based testing & lightweight model checking**: Build on the stand-ins and shrinking of `kreal test`.
+- **Property-based testing & lightweight model checking**: Build on the stand-ins and shrinking of `kravo test`.
 - **Advanced contracts**: `expect` / `promise` preconditions/postconditions and `within N steps` bounds.
 - **Metaprogramming**: Function-level `comptime` with step limits, `@derive`, controlled code generation.
 - **Linear resources**: Explicit ownership transfer for file handles, locks, and sockets compatible with the ownership checks and `defer`.
@@ -686,32 +683,32 @@ Candidates for incremental research (not automatic commitments):
 
 ## Supply chain & Python integration security
 
-- Reproducible builds, SHA-256 verification, lockfiles, and capability diffs (`kreal map --diff`) on upgrades.
+- Reproducible builds, SHA-256 verification, lockfiles, and capability diffs (`kravo map --diff`) on upgrades.
 - Explicit Python environment visibility and opt-in package installation.
 - Treat external Python packages as untrusted until authorized by user/project capabilities.
 
-# Varia: the platform
+# Kravo: the platform
 
 ## A. Product architecture: Language → Runtime → Platform → Ecosystem
 
 ```text
-                         VARIA ECOSYSTEM
+                         KRAVO ECOSYSTEM
                                 |
               +-----------------+------------------+
               |                 |                  |
-         VARIA LANGUAGE    VARIA RUNTIME      VARIA TOOLCHAIN
+         KRAVO LANGUAGE    KRAVO RUNTIME      KRAVO TOOLCHAIN
          syntax + checks   native + GC + VM   CLI + LSP + build
               |                 |                  |
               +-----------------+------------------+
                                 |
-                         VARIA SDK / HOST
+                         KRAVO SDK / HOST
                                 |
           +---------------------+-----------------------+
           |                     |                       |
-       VARIA UI             VARIA BRIDGE            SYSTEM SDK
+       KRAVO UI             KRAVO BRIDGE            SYSTEM SDK
    state/layout/input     Python/C/Rust/JS/etc.   fs/net/process/db
           |                     |                       |
-       VARIA RENDER              +-----------+-----------+
+       KRAVO RENDER              +-----------+-----------+
    text/images/GPU/CPU                       |
           |                         APP / SERVICE TARGETS
    +------+------+------+            +------+------+------+
@@ -719,13 +716,13 @@ Candidates for incremental research (not automatic commitments):
  Android       Desktop Web/WASM     CLI   Android Desktop Web
  (primary)   Win/Linux/browser       |
    |
- Varia Pocket — first reference app
+ Kravo Pocket — first reference app
 ```
 
 **Layer boundaries**
-- The compiler, its runtime and the `kreal` command stay small and need nothing from outside. User interface, Android, graphics and network code live outside them.
+- The compiler, its runtime and the `kravo` command stay small and need nothing from outside. User interface, Android, graphics and network code live outside them.
 - What depends on the operating system stays in one place (`native/rt/sys.kr` today), so the rest does not know about Android, Windows or the browser.
-- Platform layers, foreign runtimes, renderers and packages are libraries in K-Real, each in a folder of its own.
+- Platform layers, foreign runtimes, renderers and packages are libraries in Kravo, each in a folder of its own.
 - The SDK puts these together. Nobody needs to know the inside of the compiler to write an app.
 - Each new public function has a permission, tests and an example.
 
@@ -733,9 +730,9 @@ Candidates for incremental research (not automatic commitments):
 
 A developer using only an Android phone should be able to:
 
-1. Install Varia Pocket and/or the Termux CLI.
+1. Install Kravo Pocket and/or the Termux CLI.
 2. Create a project from a template.
-3. Edit `.kr` (and later `.vr`) files with syntax highlighting, completion, diagnostics, formatting, and project navigation.
+3. Edit `.kr` files with syntax highlighting, completion, diagnostics, formatting, and project navigation.
 4. Add packages and integrations with a clear permissions review.
 5. Run tests and the app in an on-device preview/runtime.
 6. Build a native Android APK, with local ARM64 builds when the toolchain/device permits and reproducible remote CI builds as a fallback.
@@ -750,7 +747,7 @@ A developer using only an Android phone should be able to:
 - Support offline editing, local diagnostics, cached dependencies, and queued builds where practical.
 - Make remote CI an optional acceleration/fallback, not a hidden requirement for basic editing and testing.
 
-## C. Varia UI — declarative, reactive, retained, and mobile-native
+## C. Kravo UI — declarative, reactive, retained, and mobile-native
 
 The UI framework should take inspiration from GPUI, Flutter, Jetpack Compose, and SwiftUI without cloning their APIs or internal architecture. Its differentiator is a language-native, capability-aware, mobile-first application model with portable rendering and integrations.
 
@@ -767,17 +764,17 @@ The UI framework should take inspiration from GPUI, Flutter, Jetpack Compose, an
 - UI code must remain testable without a physical display through deterministic layout/input/render test hosts.
 
 **Framework subsystems**
-1. `varia-ui-core`: widget tree, component model, reactive state, events, focus, accessibility tree.
-2. `varia-layout`: constraints, flex, grid, intrinsic sizing, scrolling, virtualization, adaptive breakpoints.
-3. `varia-text`: shaping, bidi, font fallback, emoji, text selection, IME composition, accessibility text metrics.
-4. `varia-animation`: timeline, spring/easing curves, gesture-driven transitions, interruptible animations, reduced-motion policy.
-5. `varia-render`: display lists, clipping, layers, transforms, images, glyphs, batching, dirty regions.
-6. `varia-platform`: lifecycle, windows/surfaces, input, clipboard, file pickers, notifications, permissions.
-7. `varia-ui-test`: snapshot, interaction, accessibility, deterministic-clock and fake-platform testing.
+1. `kravo-ui-core`: widget tree, component model, reactive state, events, focus, accessibility tree.
+2. `kravo-layout`: constraints, flex, grid, intrinsic sizing, scrolling, virtualization, adaptive breakpoints.
+3. `kravo-text`: shaping, bidi, font fallback, emoji, text selection, IME composition, accessibility text metrics.
+4. `kravo-animation`: timeline, spring/easing curves, gesture-driven transitions, interruptible animations, reduced-motion policy.
+5. `kravo-render`: display lists, clipping, layers, transforms, images, glyphs, batching, dirty regions.
+6. `kravo-platform`: lifecycle, windows/surfaces, input, clipboard, file pickers, notifications, permissions.
+7. `kravo-ui-test`: snapshot, interaction, accessibility, deterministic-clock and fake-platform testing.
 
 **Rendering pipeline**
 ```text
-Varia app source
+Kravo app source
   -> component tree + reactive state
   -> layout / constraints / text measurement
   -> display list + dirty-region analysis
@@ -799,21 +796,21 @@ Start with a correct CPU renderer and a single practical accelerated backend. Op
 
 **Scope control:** do not build a giant widget catalogue before the core is stable. First ship layout, text, scrolling, buttons, text fields, lists, navigation, images, dialogs/sheets, accessibility, and theming.
 
-## D. Varia SDK and native application model
+## D. Kravo SDK and native application model
 
-The SDK must make it possible to write the application logic and UI in Varia while using a thin native host only where platform integration requires it.
+The SDK must make it possible to write the application logic and UI in Kravo while using a thin native host only where platform integration requires it.
 
 ```text
-Varia application (.kr / future .vr)
+Kravo application (.kr)
         |
         v
-Varia project manifest + dependency graph
+Kravo project manifest + dependency graph
         |
         v
 Compiler
         |
         v
-Varia Runtime + Varia UI
+Kravo Runtime + Kravo UI
         |
         v
 Platform adapter + FFI boundary
@@ -824,13 +821,13 @@ Platform adapter + FFI boundary
         +--> WebAssembly/browser host
 ```
 
-- Keep Kotlin/Java as a small Android lifecycle and platform adapter; business logic, application state, and most UI should be Varia.
+- Keep Kotlin/Java as a small Android lifecycle and platform adapter; business logic, application state, and most UI should be Kravo.
 - Do not promise that every Android API is directly callable from day one. Provide a generated/curated Android API bridge, typed wrappers, permission declarations, and safe fallbacks.
 - Provide native application packaging, signing configuration, versioning, assets, icons, permissions, deep links, and release-channel metadata.
 - The Android target must support APK first. Add AAB/Play publishing after reproducible APK packaging, signing, and device validation are stable.
 - Desktop application SDKs should target Windows and Linux first. Browser/WASM remains a distinct host. Apple application SDKs are not in scope.
 
-## E. Varia Bridge — broad integration strategy
+## E. Kravo Bridge — broad integration strategy
 
 The ecosystem must be useful on day one by connecting to mature libraries rather than rebuilding every capability.
 
@@ -855,7 +852,7 @@ Preserve the original Python interoperability objective and expand it into a fir
 - Detect Python executable/version, virtual environments, site-packages, and Termux `$PREFIX` paths.
 - Resolve installed modules without silently installing packages.
 - Support calls, keyword arguments, primitive/list/map conversion, byte buffers, exceptions, and foreign-object handles.
-- Provide streaming/async bridging without blocking the Varia event loop.
+- Provide streaming/async bridging without blocking the Kravo event loop.
 - Preserve Python reference lifetimes safely and expose explicit close/release behavior.
 - Keep the bridge a separate process (section 9.1). Evaluate embedded Python only as an optional adapter with explicit ABI, binary-size, GIL, packaging, and security costs.
 - Test pure-Python packages first; native extension wheels require per-platform ABI validation and must be reported as unsupported when incompatible.
@@ -890,19 +887,19 @@ Prioritize:
 
 Do not add features solely to imitate Rust or Python. Every feature must be justified by a concrete use case, teachability, compatibility, implementation cost, and test plan.
 
-## G. Varia Pocket — first Android reference application
+## G. Kravo Pocket — first Android reference application
 
-**Varia Pocket is the first flagship app built with the platform.** It is both a real developer utility and the proving ground for the Android SDK, UI framework, renderer, package manager, diagnostics, and phone-only workflow.
+**Kravo Pocket is the first flagship app built with the platform.** It is both a real developer utility and the proving ground for the Android SDK, UI framework, renderer, package manager, diagnostics, and phone-only workflow.
 
 ### Product purpose
 
-A mobile-first development environment for creating and managing Varia projects directly on Android. It should feel like a polished native Android application—not a desktop IDE squeezed onto a phone.
+A mobile-first development environment for creating and managing Kravo projects directly on Android. It should feel like a polished native Android application—not a desktop IDE squeezed onto a phone.
 
 ### Initial screens
 1. **Home/dashboard:** recent projects, create/import, build status, quick actions, offline/online state.
 2. **Project browser:** files, modules, assets, dependencies, search, Git status.
 3. **Editor:** syntax highlighting, diagnostics, completion, symbol navigation, formatter, minimap optional, accessible selection, undo/redo.
-4. **Mobile symbol keyboard:** optional row/panel for indentation, brackets, quotes, operators, common Varia keywords; must not fight the Android IME.
+4. **Mobile symbol keyboard:** optional row/panel for indentation, brackets, quotes, operators, common Kravo keywords; must not fight the Android IME.
 5. **Run/test console:** streaming output, structured errors, test results, filters, copy/share logs.
 6. **Build center:** local/remote build selection, target configuration, progress, artifact retrieval, signing status.
 7. **Preview/device panel:** run app preview, rotate/responsive-size simulation, touch inspection, accessibility tree.
@@ -919,13 +916,13 @@ A mobile-first development environment for creating and managing Varia projects 
 - Keep the first version focused: project management, editor, run/test, diagnostics, Git, and build artifacts. Do not attempt a full desktop IDE on the first release.
 
 ### Suggested implementation split
-- Varia app logic and UI: written in Varia as soon as the UI runtime supports the required subset.
+- Kravo app logic and UI: written in Kravo as soon as the UI runtime supports the required subset.
 - Android shell: small Kotlin host for lifecycle, permissions, content URIs, notifications, package install handoff, and platform-specific APIs.
 - Compiler/build service: on-device ARM64 when practical; GitHub Actions or a self-hostable remote runner for expensive or unsupported builds.
-- Editor engine: reuse the Varia parser/LSP and existing syntax model; do not create a second parser.
+- Editor engine: reuse the Kravo parser/LSP and existing syntax model; do not create a second parser.
 - Git: integrate through a maintained native/CLI bridge with safe credential storage; never store tokens in project files or logs.
 
-### Varia Pocket acceptance gates
+### Kravo Pocket acceptance gates
 - Can create, open, edit, save, search, and navigate a multi-file project on a phone.
 - Can run examples and tests, show diagnostics with source locations, and format code.
 - Can build a reproducible Android APK using a phone-controlled workflow.
@@ -937,7 +934,7 @@ A mobile-first development environment for creating and managing Varia projects 
 
 ## H. Build, package, and release architecture
 
-Extend `kreal.toml` compatibly into a project manifest (future `varia.toml`, with migration support):
+Extend `kravo.toml` compatibly into a project manifest:
 - Project identity, version, entry point, modules, targets, features, assets, build profiles.
 - Dependencies with source, version constraints, checksum, and optional platform conditions.
 - Required capabilities and permission rationale.
@@ -960,27 +957,27 @@ Do not put signing keys or credentials in the manifest. Use OS-backed secure sto
 
 Proposed public CLI (not implemented until shipped):
 ```bash
-varia new my_app
-varia doctor
-varia run
-varia test
-varia check
-varia fmt
-varia add <package>
-varia remove <package>
-varia update
-varia doc
-varia clean
-varia lsp
-varia ui dev
-varia android doctor
-varia android build
-varia android install
-varia android logs
-varia package
+kravo new my_app
+kravo doctor
+kravo run
+kravo test
+kravo check
+kravo fmt
+kravo add <package>
+kravo remove <package>
+kravo update
+kravo doc
+kravo clean
+kravo lsp
+kravo ui dev
+kravo android doctor
+kravo android build
+kravo android install
+kravo android logs
+kravo package
 ```
 
-During transition, `kreal` remains a fully supported compatibility alias. Every command needs `--json` output where useful, actionable diagnostics, stable exit codes, and automated CLI tests.
+Every command needs `--json` output where useful, actionable diagnostics, stable exit codes, and automated CLI tests.
 
 ## J. Platform support policy
 
@@ -1000,19 +997,19 @@ A target only moves to Tier 1 after real-device or real-OS testing, reproducible
 After Part 1:
 
 ```text
-K-Real/
+Kravo/
 ├── bootstrap/    # which released compiler builds this source
-├── cli/          # the kreal command
+├── cli/          # the kravo command
 ├── compiler/     # source to bytecode
 ├── native/       # bytecode to machine code, and the runtime in native/rt
 ├── vm/           # the small VM and the verifier
-├── check/        # kreal check and map
+├── check/        # kravo check and map
 ├── tools/        # formatter; later LSP, inspector, profiler
-├── apps/         # programs; later apps/varia-pocket
+├── apps/         # programs; later apps/kravo-pocket
 ├── examples/  tests/  benchmarks/  web/  docs/
 ```
 
-Later, as Varia, add folders for platform layers, UI, layout, text, animation, render, bridges and plugins when the first real code for them exists. Do not create folders to mirror the plan.
+Later, add folders for platform layers, UI, layout, text, animation, render, bridges and plugins when the first real code for them exists. Do not create folders to mirror the plan.
 
 ## L. Expanded verification matrix
 
@@ -1031,24 +1028,21 @@ Add dedicated suites as the relevant subsystem exists:
 
 All performance numbers must be measured on named devices and checked into versioned benchmark reports. Do not compare GPUI, Flutter, Compose, or native apps without equivalent workloads, hardware, compiler modes, and measurement methodology.
 
-## M. Rebrand migration plan
+## M. From K-Real to Kravo
 
-1. Reserve the Varia name only after trademark, domain, GitHub, package-registry, and search collision checks.
-2. Add a public rebrand notice and compatibility table to README/docs.
-3. Introduce `varia` command as a new binary/alias while keeping `kreal`.
-4. Support both `kreal.toml` and future `varia.toml`; provide a migration command and never silently rewrite projects.
-5. Keep `.kr` source and `.gec` bytecode readable; introduce `.vr` only with explicit compiler support, editor support, and migration tooling.
-6. Rename package IDs, CI artifacts, docs, badges, and release assets in separate reviewable changes.
-7. Rename the GitHub repository only after old links redirect and release automation is tested.
-8. Remove legacy aliases only at a major version with a published deprecation schedule. No breaking rename should be mixed with compiler correctness or runtime safety work.
+1. *(Done)* Documentation, plan and comments say Kravo. The new command is `kravo`.
+2. `kravo` reads `kravo.toml`, and `kreal.toml` where a project still has only that. It never rewrites either.
+3. `.kr` and `.gec` stay. There is no new file extension.
+4. The files of release 0.5.0 keep their names (`kreal-*`, `kn-*`). From 0.6.0 on they are `kravo-*`.
+5. The Rust code is not renamed. It goes in step 9, and the name `kreal` with it.
+6. Before 1.0: have the name checked by someone who knows trademark law, and reserve it on npm, crates.io and PyPI.
 
 ## N. Revised roadmap and critical path
 
 Deliverables—not calendar estimates—determine completion.
 
-### Phase 0 — Name
-- Run Varia name clearance checks before any public rebrand.
-- Do not alter syntax, bytecode or core architecture during the rename.
+### Phase 0 — Name *(done, except the legal check)*
+- Section M.
 
 ### Phase 1 — Remove Rust *(now)*
 - Part 1 of this plan. No other phase starts before step 9 is done.
@@ -1060,7 +1054,7 @@ Deliverables—not calendar estimates—determine completion.
 - Validate pure Python package calls, then document native-wheel limitations.
 - Establish API generation for C headers and Android/Kotlin bindings.
 
-### Phase 3 — UI and renderer proof of concept *(started, paused until the move to Varia)*
+### Phase 3 — UI and renderer proof of concept *(started, paused until Rust is gone)*
 - *(Built)* Specification ([UI.md](UI.md)) and prototype in `apps/lib/ui.kr`: tree, state, layout, focus, taps. Try it on a phone in Termux.
 - Text fields, scrolling and theming.
 - Build CPU renderer and a single Android accelerated backend.
@@ -1069,11 +1063,11 @@ Deliverables—not calendar estimates—determine completion.
 
 ### Phase 4 — Android SDK vertical slice
 - Build minimal native host and lifecycle adapter.
-- Display a Varia-rendered screen and handle touch, text input, rotation, pause/resume, and process recreation.
+- Display a Kravo-rendered screen and handle touch, text input, rotation, pause/resume, and process recreation.
 - Implement permissions, content URIs, app-private storage, network capability, and notifications through explicit platform APIs.
 - Package, sign, install, update, and uninstall a reproducible APK.
 
-### Phase 5 — Varia Pocket alpha
+### Phase 5 — Kravo Pocket alpha
 - Project browser/editor, formatter, diagnostics, run/test console, Git, build center, artifact retrieval.
 - On-device preview and UI inspector.
 - Phone-controlled remote CI workflow.
@@ -1091,7 +1085,7 @@ Deliverables—not calendar estimates—determine completion.
 
 ### Phase 8 — Studio and ecosystem maturity
 - LSP, debugger, profiler, UI inspector, package search, project templates.
-- Varia Studio may share components with Varia Pocket but must remain usable on desktop and phone form factors.
+- Kravo Studio may share components with Kravo Pocket but must remain usable on desktop and phone form factors.
 - Expand self-hosted tooling where the language/runtime are mature.
 
 ### Phase 9 — 1.0 stabilization
@@ -1101,7 +1095,7 @@ Deliverables—not calendar estimates—determine completion.
 
 ## P. Guarantees
 
-The rules of Part 1 hold for Varia too. In addition:
+The rules of Part 1 hold here too. In addition:
 
 - No app or plugin silently gets network, files, processes, environment, sensors or passwords.
 - No claim of support for a platform before packaging and tests pass on the real thing.
@@ -1114,7 +1108,7 @@ This section is a design target. It says what the language should guarantee; Par
 
 ### Q2. “How you speak it is how you code it” — language identity
 
-Varia should prioritize readable, direct, low-boilerplate code. Syntax should be easy to learn and predictable to read, while the compiler supplies strong inference, optimization, and safety checks behind the scenes.
+Kravo should prioritize readable, direct, low-boilerplate code. Syntax should be easy to learn and predictable to read, while the compiler supplies strong inference, optimization, and safety checks behind the scenes.
 
 The default experience should be:
 - Beginners can write straightforward code without manually annotating every type or tuning every allocation.
@@ -1139,11 +1133,11 @@ Adopt a staged type model rather than choosing between “everything dynamic” 
 
 Dynamic operations must remain well-defined and safe. A dynamic value should never turn into unchecked memory access. Runtime type checks, bounds checks, null/option checks, and conversion errors must be deterministic and diagnosable.
 
-### Q4. Memory-safety model for Varia programs
+### Q4. Memory-safety model for Kravo programs
 
 Choose and document a memory model before adding more native execution features. The target is memory safety by default, including when users write ordinary dynamic code.
 
-- Managed Varia objects are allocated and reclaimed by the runtime; no raw pointer arithmetic is exposed in safe Varia code.
+- Managed Kravo objects are allocated and reclaimed by the runtime; no raw pointer arithmetic is exposed in safe Kravo code.
 - The current GC design remains the starting point. Benchmark tracing/collection pauses, heap growth, allocation rate, and object lifetime patterns before deciding whether to add generational, incremental, or concurrent collection.
 - Use stack allocation and scalar replacement for proven short-lived values where escape analysis makes it safe.
 - Use value types/inline storage for small predictable data where semantics are clear.
@@ -1164,7 +1158,7 @@ Built, and described in [`NATIVE.md`](NATIVE.md): source → tokens → tree →
 
 ### Q6. Execution strategy: fast by default
 
-1. **Native code for everything that runs:** `kreal run` and `kreal build` use the same compiler.
+1. **Native code for everything that runs:** `kravo run` and `kravo build` use the same compiler.
 2. **A small VM** where starting at once, limits or a missing backend matter: `repl`, `--fuel`, `.gec` files, the browser. It behaves the same as native code, and the tests compare the two.
 3. **Later, if measurements ask for it:** builds that use measurements from real runs.
 
@@ -1177,7 +1171,7 @@ Potential optimization work, prioritized by evidence:
 - Reduce FFI boundary crossings and batch calls where possible.
 - Optimize startup, code size, and memory footprint as well as peak throughput—especially on Android.
 
-Do not promise that “bad code always beats Python, Lua, JavaScript, or C.” No language can guarantee that across all algorithms, libraries, runtimes, hardware, and workloads. A realistic product goal is that idiomatic Varia code is competitive and often substantially faster than comparable dynamic-language implementations, while beginner code gets good optimization without requiring manual micro-optimization. Publish benchmark suites covering cold start, warm throughput, allocation-heavy code, numeric loops, strings, collections, concurrency, I/O, FFI, and real applications. Compare equivalent algorithms and library behavior on the same hardware.
+Do not promise that “bad code always beats Python, Lua, JavaScript, or C.” No language can guarantee that across all algorithms, libraries, runtimes, hardware, and workloads. A realistic product goal is that idiomatic Kravo code is competitive and often substantially faster than comparable dynamic-language implementations, while beginner code gets good optimization without requiring manual micro-optimization. Publish benchmark suites covering cold start, warm throughput, allocation-heavy code, numeric loops, strings, collections, concurrency, I/O, FFI, and real applications. Compare equivalent algorithms and library behavior on the same hardware.
 
 ### Q7. Standard-library performance contract
 
@@ -1189,7 +1183,7 @@ The standard library is part of the performance promise. It should provide:
 - Stable APIs with optimized internal implementations and safe defaults.
 - Optional low-level APIs for users who need explicit control, without making those APIs necessary for ordinary programs.
 
-The library is written in K-Real, or is a stable, documented door to the platform.
+The library is written in Kravo, or is a stable, documented door to the platform.
 
 ### Q8. Validation gates before claiming “always fast”
 
@@ -1199,14 +1193,14 @@ Before making a public performance claim, require:
 - Same machine, algorithm, input sizes, build modes, warmup, and dependency choices.
 - Both startup/latency and throughput/memory measurements.
 - Real ARM64 Android measurements, not only desktop benchmarks.
-- Results for idiomatic beginner-level Varia code, not only hand-tuned examples.
+- Results for idiomatic beginner-level Kravo code, not only hand-tuned examples.
 - Regression thresholds in CI for stable microbenchmarks, with noisy hardware tests reported separately.
 
-The aspiration is “fast without demanding that beginners become performance engineers.” The guarantee is that safe Varia code follows specified semantics and that compiler optimizations preserve those semantics—not that every source program beats every competitor.
+The aspiration is “fast without demanding that beginners become performance engineers.” The guarantee is that safe Kravo code follows specified semantics and that compiler optimizations preserve those semantics—not that every source program beats every competitor.
 
 ### Q9. Originality and differentiation from Blood and other languages
 
-Treat Blood as a performance inspiration, not a specification to copy. Varia needs its own coherent identity:
+Treat Blood as a performance inspiration, not a specification to copy. Kravo needs its own coherent identity:
 - **Readable-first syntax:** natural, compact expression with minimal ceremony.
 - **Inference-first safety:** strong checks and safe runtime behavior without forcing beginners to annotate everything.
 - **Tiered execution:** quick iteration plus optimized native release builds.
@@ -1215,13 +1209,13 @@ Treat Blood as a performance inspiration, not a specification to copy. Varia nee
 - **One language across scripts and applications:** the same core language model scales from command-line automation to native UI and services.
 - **Portable UI and rendering:** first-class mobile interfaces without tying the language to a single OS toolkit.
 
-Before finalizing syntax or runtime choices, create a “Varia design principles” document that compares candidate features against the goals above. Every unique feature should solve a real developer problem, not exist only to appear different.
+Before finalizing syntax or runtime choices, create a “Kravo design principles” document that compares candidate features against the goals above. Every unique feature should solve a real developer problem, not exist only to appear different.
 
-## Q.3 — Varia's original programming model (not OOP or a functional clone)
+## Q.3 — Kravo's original programming model (not OOP or a functional clone)
 
 ### Q.3.1 Design position
 
-Varia must not be designed by taking conventional class-based OOP and renaming classes, nor by requiring developers to adopt a purely functional model. It should define its own programming model from first principles. The exact paradigm name is intentionally open until semantics, examples, and usability tests establish a better description.
+Kravo must not be designed by taking conventional class-based OOP and renaming classes, nor by requiring developers to adopt a purely functional model. It should define its own programming model from first principles. The exact paradigm name is intentionally open until semantics, examples, and usability tests establish a better description.
 
 The design target is a **direct, dynamic, intent-and-flow-oriented language**: developers express data, transformations, actions, relationships, and effects directly, without mandatory class hierarchies, ceremony-heavy declarations, or a requirement to make everything immutable or compose everything as pure functions.
 
@@ -1250,7 +1244,7 @@ Do not implement every proposed concept at once. Create small executable languag
 
 ## Q.4 — Dynamic language and universal interoperability
 
-“Dynamic as possible” should mean flexible at the language boundary and highly interoperable—not untyped, unverifiable, or permissionless internally. Varia should be able to work with other languages at several distinct levels:
+“Dynamic as possible” should mean flexible at the language boundary and highly interoperable—not untyped, unverifiable, or permissionless internally. Kravo should be able to work with other languages at several distinct levels:
 
 1. **Parse/read:** inspect source files, syntax trees, metadata, schemas, configuration, and generated code from other ecosystems.
 2. **Import/bind:** generate or consume declarations for foreign libraries and APIs.
@@ -1259,20 +1253,20 @@ Do not implement every proposed concept at once. Create small executable languag
 5. **Exchange:** communicate through files, pipes, sockets, RPC, HTTP, WebSocket, database protocols, and standard data formats.
 6. **Compile/link:** link native libraries or use supported compiler backends without pretending every foreign language has the same ABI or runtime model.
 
-These are different capabilities. Being able to parse C# source does not automatically mean Varia can execute .NET assemblies; being able to call a C ABI does not automatically make arbitrary C++ classes safe to use. Documentation and tooling must identify the exact integration mode and supported versions.
+These are different capabilities. Being able to parse C# source does not automatically mean Kravo can execute .NET assemblies; being able to call a C ABI does not automatically make arbitrary C++ classes safe to use. Documentation and tooling must identify the exact integration mode and supported versions.
 
 ### Q.4.1 .NET and CLR integration
 
 .NET must be a planned first-class ecosystem integration, not an afterthought. Evaluate:
-- Calling .NET libraries from Varia through a supported CLR hosting/embedding interface or a separately hosted bridge process.
-- Exposing Varia functions to .NET through a stable C ABI or generated interop layer.
+- Calling .NET libraries from Kravo through a supported CLR hosting/embedding interface or a separately hosted bridge process.
+- Exposing Kravo functions to .NET through a stable C ABI or generated interop layer.
 - Mapping strings, arrays, spans/buffers, numeric types, exceptions, async tasks, callbacks, and object handles.
 - Explicit ownership and lifetime handling for managed/unmanaged objects; prevent callbacks after disposal and define thread-affinity rules.
 - Runtime version selection, assembly loading, package restore, trimming/AOT constraints, and platform availability.
 - Windows first for broad desktop CLR coverage, with Linux and Android evaluated separately against the actual .NET runtime support and packaging constraints.
-- C#, F#, and other CLR languages as ecosystem targets, while avoiding a promise that all CLR features can be represented directly in Varia.
+- C#, F#, and other CLR languages as ecosystem targets, while avoiding a promise that all CLR features can be represented directly in Kravo.
 
-Prefer a stable, documented bridge with generated bindings over coupling Varia's core semantics to undocumented CLR internals. Measure startup, memory, binary size, call overhead, and deployment complexity before choosing in-process hosting versus out-of-process IPC.
+Prefer a stable, documented bridge with generated bindings over coupling Kravo's core semantics to undocumented CLR internals. Measure startup, memory, binary size, call overhead, and deployment complexity before choosing in-process hosting versus out-of-process IPC.
 
 ### Q.4.2 Other language and platform adapters
 
@@ -1282,14 +1276,14 @@ Maintain separate adapters for Python, C, C++, Rust, Java/Kotlin, JavaScript/Typ
 
 **ASM** commonly means *assembly language*: a human-readable representation of CPU instructions. **Machine code** is the encoded instruction bytes that a processor actually executes. Assembly is close to the machine, but it is not identical to raw machine-code bytes. The CPU executes machine instructions; lower-level implementation details such as microcode are generally hardware-internal and are not a portable application programming interface. Instruction sets differ (AArch64/ARM64, x86-64, and others), as do calling conventions, object formats, relocation rules, and operating-system ABIs.
 
-Varia should provide a principled low-level path for systems programmers without requiring ordinary developers to write assembly.
+Kravo should provide a principled low-level path for systems programmers without requiring ordinary developers to write assembly.
 
 ### Q.5.1 Proposed low-level layers
 
 - **Portable intrinsics:** expose common operations (atomics, SIMD, bit operations, crypto primitives where appropriate) through typed, target-aware APIs.
 - **Inline assembly:** permit constrained, target-specific assembly in explicitly marked low-level modules, with declared inputs, outputs, clobbers, and safety contracts.
 - **External assembly modules:** assemble `.s`/`.S` sources using the platform toolchain and link through documented calling conventions.
-- **Native ABI/FFI:** call C-compatible functions and expose Varia functions through stable C ABI shims where supported.
+- **Native ABI/FFI:** call C-compatible functions and expose Kravo functions through stable C ABI shims where supported.
 - **Backend extensions:** let compiler backends emit target-specific instructions while preserving the language's defined semantics.
 - **Raw machine-code buffers:** allow expert tooling to inspect or load code bytes only through a highly restricted executable-memory API, with verification, W^X policy, signing/trust boundaries, and platform-specific permissions.
 
@@ -1304,11 +1298,11 @@ Raw machine-code execution must never be a casual escape hatch that silently dis
 - Run untrusted machine code only in a sandboxed process or similarly isolated environment; never claim a bytecode verifier can prove arbitrary native machine code safe.
 - Keep a portable fallback for code that does not require target-specific instructions.
 
-The goal is to let Varia reach the machine when necessary—not to make raw opcodes the normal way to write applications. The best dynamic language should combine a high-level everyday experience with an honest, explicit route down to native code.
+The goal is to let Kravo reach the machine when necessary—not to make raw opcodes the normal way to write applications. The best dynamic language should combine a high-level everyday experience with an honest, explicit route down to native code.
 
 ## R. Final direction
 
-Varia should become an original, highly dynamic, non-OOP-by-default general-purpose language and software platform. It should let developers move from a quick script to a packaged application or low-level system component without abandoning the language. Its identity must come from its own programming model, not from copying an existing paradigm, and from a compiler and runtime that build themselves, broad interop (including .NET), safe access to native capabilities, and a deliberate path from high-level code to assembly and machine-level execution.
+Kravo should become an original, highly dynamic, non-OOP-by-default general-purpose language and software platform. It should let developers move from a quick script to a packaged application or low-level system component without abandoning the language. Its identity must come from its own programming model, not from copying an existing paradigm, and from a compiler and runtime that build themselves, broad interop (including .NET), safe access to native capabilities, and a deliberate path from high-level code to assembly and machine-level execution.
 
 It is approachable and dynamic without becoming untyped or unsafe by default. Android is the first proving ground; Windows, Linux and Web are the wider platform family. Apple application targets are not part of the commitment.
 

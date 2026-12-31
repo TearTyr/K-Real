@@ -1,4 +1,4 @@
-# The native compiler: turns a K-Real program into an executable of its own.
+# The native compiler: turns a Kravo program into an executable of its own.
 #
 #   kreal run --allow-fs native/build.kr -- app.kr -o app
 #

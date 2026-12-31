@@ -199,14 +199,14 @@ def compare(opt, names, tmp):
     cpus = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
     kreal = find("KREAL", "./target/release/kreal", "kreal")
     if not kreal:
-        sys.exit("K-Real is needed: cargo build --release, or set KREAL")
+        sys.exit("Kravo is needed: cargo build --release, or set KREAL")
     python = os.path.abspath(sys.executable)
     lua, luajit = find("LUA", "lua5.4", "lua"), find("LUAJIT", "luajit")
     blood, cc = find("BLOOD", "blood"), find("CC", "clang", "gcc", "cc")
     if blood:  # keep Blood's store and caches out of the user's home, and make every run start equal
         os.environ["BLOOD_CACHE_DIR"] = str(tmp / "blood-cache")
 
-    # Programs: (name, "small" or "large") -> K-Real and Python files, size argument.
+    # Programs: (name, "small" or "large") -> Kravo and Python files, size argument.
     cases = {("startup", "small"): (SUITE / "startup.kr", SUITE / "startup.py", [])}
     for n in names:
         cases[n, "small"] = (SUITE / f"{n}.kr", SUITE / f"{n}.py", [])
@@ -229,7 +229,7 @@ def compare(opt, names, tmp):
         return [w.replace("{out}", str(out)).replace("{}", str(kr)) for w in words]
 
     native = HERE.parents[1] / "native" / "build.kr"
-    if native.exists() and not opt.build:  # K-Real's own native compiler, written in K-Real
+    if native.exists() and not opt.build:  # Kravo's own native compiler, written in Kravo
         opt.build = [f"native={shlex.join([kreal, 'run', '--allow-fs', str(native), '--', '{}', '-o', '{out}'])}"]
     runs_with, builds_with = extras(opt.run), extras(opt.build)
     compilers = {c: (lambda n, kr, out, w=w: fill(w, kr, out)) for c, w in builds_with.items()}
@@ -250,16 +250,16 @@ def compare(opt, names, tmp):
             why = (done.stderr or done.stdout).strip().splitlines()
             print(f"note: {column} cannot build {n} ({size}): {why[0] if why else 'no output'}", file=sys.stderr)
             return None, took
-        out.chmod(0o755)  # a compiler written in K-Real cannot set this itself
+        out.chmod(0o755)  # a compiler written in Kravo cannot set this itself
         return out, took
 
     # Compile time: hello with nothing cached (best of 3), the other programs, then no change.
     built, compile_ms, hello_size = {}, {}, {}
     hello = SUITE / "startup.kr"
-    compilers = {"K-Real": lambda n, kr, out: [kreal, "build", str(kr), "-o", f"{out}.gec"], **compilers}
+    compilers = {"Kravo": lambda n, kr, out: [kreal, "build", str(kr), "-o", f"{out}.gec"], **compilers}
     for column in compilers:
         firsts, took = [], []
-        if column == "K-Real":  # bytecode: only for its size and compile time
+        if column == "Kravo":  # bytecode: only for its size and compile time
             for (n, size), (kr, _, _) in cases.items():
                 if size == "small":
                     ms = min(once(compilers[column](n, kr, tmp / f"{n}.small"))[0] for _ in range(3))
@@ -290,12 +290,12 @@ def compare(opt, names, tmp):
         special = HERE / "lua" / f"{n}.jit.lua"
         return str(special if jit and special.exists() else HERE / "lua" / f"{n}.lua")
 
-    columns = ["K-Real", *runs_with, *builds_with, "Python"]
+    columns = ["Kravo", *runs_with, *builds_with, "Python"]
     columns += [c for c, there in (("Lua", lua), ("LuaJIT", luajit), ("Blood", blood), ("C", cc)) if there]
     commands, wrong = {}, []
     for (n, size), (kr, py, arg) in cases.items():
         want = output([python, str(py)])
-        row = {"K-Real": [kreal, "run", str(kr)], "Python": [python, str(py)]}
+        row = {"Kravo": [kreal, "run", str(kr)], "Python": [python, str(py)]}
         row.update({c: fill(w, kr) for c, w in runs_with.items()})
         if lua:
             row["Lua"] = [lua, lua_file(n, False), *arg]
@@ -352,12 +352,12 @@ def compare(opt, names, tmp):
     wall = {k: min(s[0] for s in v) for k, v in samples.items()}
 
     def faster(n, size, c, less_start=False):
-        """How many times faster than K-Real: the median over rounds of K-Real's time / this time.
+        """How many times faster than Kravo: the median over rounds of Kravo's time / this time.
         Both times come from the same round, so a change in clock speed hits both."""
-        mine, base = samples.get((n, size, c)), samples.get((n, size, "K-Real"))
+        mine, base = samples.get((n, size, c)), samples.get((n, size, "Kravo"))
         if not mine or not base:
             return None
-        cut, base_cut = (best["startup", "small", x] if less_start else 0 for x in (c, "K-Real"))
+        cut, base_cut = (best["startup", "small", x] if less_start else 0 for x in (c, "Kravo"))
         return statistics.median((b[1] - base_cut) / max(m[1] - cut, 0.01) for m, b in zip(mine, base))
 
     # ---- report
@@ -368,7 +368,7 @@ def compare(opt, names, tmp):
     machine = next((r.split(":")[1].strip() for r in open("/proc/cpuinfo") if r.startswith("model name")), os.uname().machine)
     print(f"{time.strftime('%Y-%m-%d')}, {machine}, core {cpu} of {os.cpu_count()}, "
           f"load {load_before[0]:.1f} before and {load_after[0]:.1f} after, {opt.runs} runs (large) and {opt.runs * 3} (small).")
-    tools = {"K-Real": (kreal, "version"), "Python": (python, "-V"), "Lua": (lua, "-v"), "LuaJIT": (luajit, "-v"),
+    tools = {"Kravo": (kreal, "version"), "Python": (python, "-V"), "Lua": (lua, "-v"), "LuaJIT": (luajit, "-v"),
              "Blood": (blood, "--version"), "C": (cc, "--version")}
     print("; ".join(f"{c}: {version(*tools[c])}" for c in columns if c in tools) + ".\n")
 
@@ -385,10 +385,10 @@ def compare(opt, names, tmp):
             return "WRONG" if any(w.startswith(f"{c} printed") and f"for {n} ({size})" in w for w in wrong) else "n/a"
         mark = "~" if median[n, size, c] > 1.2 * t else ""
         ratio = faster(n, size, c)
-        return f"{t:.1f}{mark}" if c == "K-Real" or ratio is None else f"{t:.1f}{mark} ({times(ratio)})"
+        return f"{t:.1f}{mark}" if c == "Kravo" or ratio is None else f"{t:.1f}{mark} ({times(ratio)})"
 
     def mean(size, c, less_start=False):
-        """Geometric mean of how many times faster than K-Real, and over how many programs."""
+        """Geometric mean of how many times faster than Kravo, and over how many programs."""
         ratios = [faster(n, size, c, less_start) for n in names]
         logs = [math.log(x) for x in ratios if x]
         return times(math.exp(statistics.mean(logs))) + ("" if len(logs) == len(names) else f" ({len(logs)} of {len(names)})") if logs else "n/a"
@@ -400,7 +400,7 @@ def compare(opt, names, tmp):
     rows.append(["**Mean, small**"] + [mean("small", c) for c in columns])
     rows.append(["**Mean, large**"] + [mean("large", c) for c in columns])
     rows.append(["**Mean, large, start-up removed**"] + [mean("large", c, True) for c in columns])
-    print("Least CPU time in ms. In brackets: how many times faster than K-Real (below 1 is slower), the median over "
+    print("Least CPU time in ms. In brackets: how many times faster than Kravo (below 1 is slower), the median over "
           "rounds.\n`~`: the median time is over 20% above the best.\n")
     table(["Program and size", *columns], rows)
 
@@ -409,19 +409,19 @@ def compare(opt, names, tmp):
         for n in names:
             row = [n]
             for c in columns:
-                pair = [counts[n, "small", x] - counts["startup", "small", x] if (n, "small", x) in counts and ("startup", "small", x) in counts else None for x in (c, "K-Real")]
+                pair = [counts[n, "small", x] - counts["startup", "small", x] if (n, "small", x) in counts and ("startup", "small", x) in counts else None for x in (c, "Kravo")]
                 if None in pair:
                     row.append("-")
                     continue
                 logs[c].append(math.log(pair[1] / pair[0]))
-                row.append(f"{pair[0] / 1e6:.2f}" + ("" if c == "K-Real" else f" ({times(pair[1] / pair[0])})"))
+                row.append(f"{pair[0] / 1e6:.2f}" + ("" if c == "Kravo" else f" ({times(pair[1] / pair[0])})"))
             rows.append(row)
         rows.append(["**Mean**"] + [times(math.exp(statistics.mean(v))) if v else "-" for v in logs.values()])
-        print("Millions of instructions, small sizes, start-up removed. In brackets: how many times fewer than K-Real.\n")
+        print("Millions of instructions, small sizes, start-up removed. In brackets: how many times fewer than Kravo.\n")
         table(["Program", *columns], rows)
 
     found = packages()
-    paths = {"K-Real": kreal, "Python": python, "Lua": lua, "LuaJIT": luajit, "Blood": blood, "C": cc,
+    paths = {"Kravo": kreal, "Python": python, "Lua": lua, "LuaJIT": luajit, "Blood": blood, "C": cc,
              **{c: w[0] for c, w in {**runs_with, **builds_with}.items()}}
     # A compiler run as a script also needs its .kr sources and the front end in compiler/.
     scripts = {c: [Path(w).resolve().parent for w in words if w.endswith(".kr") and "{" not in w] for c, words in builds_with.items()}

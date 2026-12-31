@@ -7,7 +7,7 @@ static int64_t run(int64_t n) {
     }
     return acc;
 }
-// The size is how many times to run the million-step loop, as in the scaled K-Real program.
+// The size is how many times to run the million-step loop, as in the scaled Kravo program.
 int64_t solve(int64_t rounds) {
     int64_t total = 0;
     for (int64_t r = 0; r < rounds; r++) total = add(total, run(1000000));

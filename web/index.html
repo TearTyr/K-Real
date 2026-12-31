@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>K-Real Playground (v0.5)</title>
+  <title>Kravo Playground (v0.5)</title>
   <style>
     :root {
       color-scheme: dark;
@@ -104,7 +104,7 @@
 <body>
   <header>
     <div>
-      <h1>K-Real (KRL) v0.5 Playground</h1>
+      <h1>Kravo v0.5 Playground</h1>
       <div class="sub">"How you say it is how you code it." — Running pure WASM locally in your browser.</div>
     </div>
     <div class="controls">
@@ -168,7 +168,7 @@ show t`,
 
       dom: `use web.dom
 
-dom.create("dom-stage", "h3", "title", "Hello from K-Real!")
+dom.create("dom-stage", "h3", "title", "Hello from Kravo!")
 dom.set_style("title", "color", "#4f9cf9")
 dom.create("dom-stage", "p", "note", "Rendered safely via batched web.dom ops.")
 print "Current title: " + dom.get_text("title")`,
@@ -178,7 +178,7 @@ use random
 
 random.seed(42)
 payload = {
-    lang: "K-Real",
+    lang: "Kravo",
     roll: random.int(1, 100),
     tags: ["fast", "safe", "readable"]
 }

@@ -200,7 +200,7 @@ class Harness:
             if a[0] == 0 and a[1] != b[1]:
                 return f"output of {flag} differs"
             if a[0] == 1:
-                # The K-Real dump scripts print the error and exit 0.
+                # The Kravo dump scripts print the error and exit 0.
                 want, got = a[2].decode().strip(), b[1].decode().strip()
                 if want != got:
                     return f"error from {flag} differs: rust {want!r} / self {got!r}"

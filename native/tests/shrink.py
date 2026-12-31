@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes a K-Real program that the native build gets wrong smaller, line by line.
+"""Makes a Kravo program that the native build gets wrong smaller, line by line.
 
   python3 native/tests/shrink.py --kreal target/release/kreal [--target arm64] [--stress] bad.kr
 """

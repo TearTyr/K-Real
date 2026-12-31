@@ -1,4 +1,4 @@
-# Multi-file bundler for GEC (Get Compiled), written in K-Real.
+# Multi-file bundler for GEC (Get Compiled), written in Kravo.
 # Must match src/bundle.rs byte for byte (same module numbering & "bundle:N" rewrite).
 
 use bit

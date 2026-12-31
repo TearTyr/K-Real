@@ -1,5 +1,5 @@
 # Writes native/rt/unicode.kr: upper and lower case beyond ASCII, taken from
-# `upper` and `lower` of the K-Real that runs this.
+# `upper` and `lower` of the Kravo that runs this.
 #
 #   kreal run native/unicode.kr > native/rt/unicode.kr
 use bit

@@ -1,7 +1,7 @@
-# K-Real v0.5 Feature Tour
+# Kravo v0.5 Feature Tour
 use math
 
-const APP = "K-Real"
+const APP = "Kravo"
 print "Welcome to {APP} v0.5!"
 show math.sqrt(16)
 
