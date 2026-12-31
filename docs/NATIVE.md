@@ -6,14 +6,14 @@ library. It needs `kreal` once, to compile itself. After that it runs on its own
 
 ```bash
 kreal run --allow-fs native/build.kr -- native/build.kr -o kn --allow-fs
-chmod +x kn && ./kn app.kr -o app
+./kn app.kr -o app
 ```
 
 Without that step, `kreal` can run it directly:
 
 ```bash
 kreal run --allow-fs native/build.kr -- app.kr -o app
-chmod +x app && ./app
+./app
 ```
 
 Status: being built. This page is the design; the table at the end says what works.
@@ -159,7 +159,7 @@ flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
 |---|---|
 | 1 float box, 2 int box | 8: value |
 | 3 text | 8: bytes, 16: characters (-1 not counted), 24: hash (0 not computed), 32: address of the bytes, 40: owner buffer or 0 |
-| 4 list | 8: length, 16: capacity, 24: address of the elements |
+| 4 list | 8: length, 16: capacity, 24: address of the elements (8 bytes each, 1 byte for BOOL) |
 | 5 map | 8: live entries, the rest belongs to the runtime |
 | 6 model | 8: fields in order |
 | 7 function | 8: code address, 16: number of captured cells, 24: cells |
@@ -233,14 +233,23 @@ Only runtime functions that a program reaches are compiled into it.
 | IR, text form, checker | works (`kreal test native/ir.kr`) |
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
-| `json`, `sys`, `sys.fs`, `random` | work |
-| `path`, `py`, `dom` | refused for now |
+| `json`, `sys`, `sys.fs`, `random`, `path` | work |
+| `py`, `dom` | refused for now |
 | Optimizer | not started |
-| Compiling itself | works on x86-64: the result compiles itself again to the same 1.9 MB file, byte for byte |
+| Compiling itself | works on x86-64 and ARM64 (tested under qemu): the result compiles itself again to the same 2 MB file, byte for byte |
+
+A compiler that was compiled carries the runtime's sources, so it is one file that needs neither `kreal` nor this repository:
+
+```bash
+kreal run --allow-fs native/build.kr -- native/build.kr -o knative --target arm64 --allow-fs
+./knative app.kr -o app     # on the phone
+```
 
 ```bash
 python3 native/tests/native.py --kreal target/release/kreal             # programs in native/tests/programs
 python3 native/tests/progfuzz.py --kreal target/release/kreal --count 200   # random programs
+python3 native/tests/snippets.py --kreal target/release/kreal           # the programs inside tests/*.rs
+python3 native/tests/snippets.py --kreal target/release/kreal --random 300  # those of benchmarks/crossfuzz.py and difftest.py
 ```
 
 All 25 programs in `benchmarks/suite` build and match the VM.

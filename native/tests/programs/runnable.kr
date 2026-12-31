@@ -1,0 +1,9 @@
+# needs: --allow-fs
+use sys.fs
+name = "/tmp/kreal-runnable-test"
+fs.write(name, "x")
+print fs.make_runnable(name)
+fs.remove(name)
+try: fs.make_runnable(name)
+catch e: print e end
+fs.make_runnable("")

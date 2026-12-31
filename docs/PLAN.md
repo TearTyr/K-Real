@@ -55,9 +55,9 @@ K-Real already won on size and compile time. Speed was the gap, and a faster VM 
 1. **Own native compiler** ([NATIVE.md](NATIVE.md)): written in K-Real, straight to machine code, with no Clang, C, assembler or linker.
    1. *(Done)* A real number program (functions, `if`, `while`, `print`) runs on x86-64 with the VM's exact output.
    2. *(Done in CI)* The same on ARM64, tested in CI and then on a phone in Termux. Phones are the main target, so this comes before more language features.
-   3. *(Done, except `path`, `py` and `dom`)* Floats, lists and models. Then text, maps, closures and errors.
+   3. *(Done, except `py` and `dom`)* Floats, lists and models. Then text, maps, closures and errors.
    4. The optimizer. On average the first builds are already within 1.2x of Blood. Target: level with it on every one of the 12 programs. Largest gaps: `sieve` 3.7x, `objects` 2.2x, `loop_fn` 1.8x.
-   5. *(Compiles itself since 31 December, on x86-64)* The compiler compiles itself, and Rust is no longer needed (section Q.2). Still in Rust: the `kreal` command with its VM, tests, formatter and package tools.
+   5. *(Compiles itself since 31 December, on x86-64 and ARM64)* The compiler compiles itself, and Rust is no longer needed (section Q.2). Still in Rust: the `kreal` command with its VM, tests, formatter and package tools.
 2. **Speed of the VM.** It stays the reference and runs scripts and the compiler. Target: level with Lua, and 15 ms or less on the benchmark suite. Not ahead of item 1.
 3. **Memory:** cheaper allocation, for the VM and the native runtime. Section S rules out hidden collector pauses, and the first native collector stops the program while it works. Measure those pauses on a phone, then choose between collecting in small steps and freeing at once what provably has one owner.
 4. **Language and library growth.** Compare with Blood, Zig, Bun and others, and add what passes the say-it-aloud test. In `std/*.kr` where possible.
@@ -587,7 +587,7 @@ A programming language cannot become practical without a useful standard library
 | `bit` | Built | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr`, `float_bits`, `float_from_bits` |
 | `json` | Built | `parse`, `stringify` (depth 64, cycle-safe, 16 MiB cap) |
 | `sys` | Built | `args`, `time_ms`, gated `env` (`--allow-env`) |
-| `sys.fs` | Built | Gated `--allow-fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes` |
+| `sys.fs` | Built | Gated `--allow-fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes`, `make_runnable` and more |
 | `random` | Built | Seedable deterministic PRNG: `seed`, `int`, `float` |
 | `web.dom` | Built | Browser/WASM bridge: `set_text`, `get_text`, `create`, `set_style`, `clear`, `alert`, `on_click` |
 

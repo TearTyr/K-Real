@@ -1,0 +1,25 @@
+# A captured variable set from a global, and a global set from it.
+g = 7
+when f(p):
+    p = g
+    add = when(q): return q + p end
+    p -= 1
+    g = p
+    return add(10)
+end
+print f(1)
+print g
+when h(n):
+    total = 0
+    for each i in range(n):
+        keep = when(): return i * 2 end
+        total += keep()
+    end
+    xs = [total, n, total + 1]
+    for each x in xs:
+        keep = when(): return x end
+        total += keep()
+    end
+    return [total, xs, max(total, n)]
+end
+print h(4)

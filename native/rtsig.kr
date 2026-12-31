@@ -211,8 +211,14 @@ SIGS = {
     rt_fs_is_dir: ["ii", "i"],
     rt_fs_list_dir: ["ii", "i"],    # list of PTR
     rt_fs_size: ["ii", "i"],
+    rt_fs_make_runnable: ["ii", "-"],
     rt_fs_mkdir: ["ii", "-"],
-    rt_fs_remove: ["ii", "-"]
+    rt_fs_remove: ["ii", "-"],
+    rt_path_normalize: ["i", "i"],
+    rt_path_join: ["ii", "i"],
+    rt_path_dirname: ["i", "i"],
+    rt_path_basename: ["i", "i"],
+    rt_path_ext: ["i", "i"]
 }
 
 # These never come back: what follows a call to one of them is dead.

@@ -58,7 +58,8 @@ MODULE_FNS = {
     "sys.write": "n", "sys.read_line": "tn", "sys.exit": "",
     "fs.read": "t", "fs.read_bytes": "Li", "fs.write_bytes": "n", "fs.write": "n", "fs.append": "n",
     "fs.exists": "b", "fs.list_dir": "Lt", "fs.read_lines": "Lt", "fs.is_dir": "b", "fs.size": "i",
-    "fs.mkdir": "n", "fs.remove": "n",
+    "fs.mkdir": "n", "fs.make_runnable": "n", "fs.remove": "n",
+    "path.normalize": "t", "path.join": "t", "path.dirname": "t", "path.basename": "t", "path.ext": "t",
     "random.seed": "n", "random.float": "f", "random.int": "i",
     "bit.band": "i", "bit.bor": "i", "bit.bxor": "i", "bit.shl": "i", "bit.shr": "i", "bit.bnot": "i",
     "bit.chr": "t", "bit.float_bits": "i", "bit.float_from_bits": "f"
@@ -1188,7 +1189,7 @@ when method_type(w, c, v, t, name, vs):
                 else:
                     r = letters(w, c, v, code)
                 end
-            elseif MODULES[id] == "path" or MODULES[id] == "dom" or MODULES[id] == "py":
+            elseif MODULES[id] == "dom" or MODULES[id] == "py":
                 refuse(w, "'{full}'")
             end
         end
@@ -1572,6 +1573,9 @@ when find_unset(w, entry):
                     if not is_set[h.x[v]]: w.gunset[h.x[v]] = true end
                 elseif o == hir.H_GLOBAL_SET or o == hir.H_CONST_SET:
                     if sure: is_set[h.x[v]] = true end
+                elseif o == hir.H_TRY:
+                    # The rest of this block may be left for the catch block.
+                    sure = false
                 elseif o == hir.H_IMPORT_FILE:
                     k = "{h.x[v]}"
                     if sure and not imported.has(k):

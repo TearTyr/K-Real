@@ -181,18 +181,17 @@ jobs:
           python3 native/tests/progfuzz.py --kreal "$BIN" --target "$target" --count 200
 
       - name: Native compiler compiles itself
-        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           T="$RUNNER_TEMP"
-          target/release/kreal run --allow-fs native/build.kr -- native/build.kr -o "$T/k1" --allow-fs
-          chmod +x "$T/k1"
+          case "$(uname -m)" in aarch64) target=arm64 ;; *) target=x64 ;; esac
+          target/release/kreal run --allow-fs native/build.kr -- native/build.kr -o "$T/k1" --target "$target" --allow-fs
           "$T/k1" native/build.kr -o "$T/k2" --allow-fs
           cmp "$T/k1" "$T/k2"
-          chmod +x "$T/k2"
           "$T/k2" benchmarks/suite/fib.kr -o "$T/fib"
-          chmod +x "$T/fib"
           [ "$("$T/fib")" = "$(target/release/kreal run benchmarks/suite/fib.kr)" ]
+          python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target"
+          python3 native/tests/snippets.py --kreal target/release/kreal --compiler "$T/k2" --target "$target" --random 500
 
       - name: Verify token and AST parity
         run: |

@@ -93,10 +93,20 @@ end
 
 when keep_line(l, line): l.s.lines["{line}"] = line end
 
+# Runtime functions that never ask for memory, so they cannot fail. (Nor can those
+# that give a float.)
+NEVER_FAIL = {}
+for each name in "print_any print_int print_float print_bool print_text print_none newline text_eq text_cmp text_has text_len map_get map_has map_remove list_has list_has_word list_has_text eq truthy cb_leave list_reverse list_remove caught".split(" "):
+    NEVER_FAIL["rt_" + name] = true
+end
+
+# A call of the runtime. The line is for error traces; without one it is the line
+# that is being compiled.
 when rt(l, name, args, line = 0):
     if not l.s.uses.has(name): l.s.uses[name] = infer.place(l.w) end
     fi = add_need(l.m, name)
     pos = 0
+    if line == 0 and l.w.at > 0 and rtsig.result(name) != "f" and not NEVER_FAIL.has(name): line = l.w.at end
     if line > 0:
         keep_line(l, line)
         pos = line * 1024 + 1
@@ -931,6 +941,7 @@ when read_elem(l, list, i, cls):
     k = infer.rep(t)
     e = op(l, "load", [list], 24, AT_LIST)
     if k == FLOAT: return op(l, "loadxf", [e, i], 0, AT_ELEM + k) end
+    if k == BOOL: return op(l, "loadx8", [e, i], 0, AT_ELEM + k) end
     return op(l, "loadx", [e, i], 0, AT_ELEM + k)
 end
 
@@ -938,6 +949,8 @@ when write_elem(l, list, i, x, k):
     e = op(l, "load", [list], 24, AT_LIST)
     if k == FLOAT:
         op(l, "storexf", [e, i, x], 0, AT_ELEM + k)
+    elseif k == BOOL:
+        op(l, "storex8", [e, i, x], 0, AT_ELEM + k)
     else:
         op(l, "storex", [e, i, x], 0, AT_ELEM + k)
     end
@@ -1131,7 +1144,11 @@ FS_RT = {
     "fs.append": ["rt_fs_append", "tt", true, "n"], "fs.exists": ["rt_fs_exists", "t", true, "b"],
     "fs.list_dir": ["rt_fs_list_dir", "t", true, "Lt"], "fs.read_lines": ["rt_fs_read_lines", "t", true, "Lt"],
     "fs.is_dir": ["rt_fs_is_dir", "t", true, "b"], "fs.size": ["rt_fs_size", "t", true, "i"],
-    "fs.mkdir": ["rt_fs_mkdir", "t", true, "n"], "fs.remove": ["rt_fs_remove", "t", true, "n"]
+    "fs.make_runnable": ["rt_fs_make_runnable", "t", true, "n"],
+    "fs.mkdir": ["rt_fs_mkdir", "t", true, "n"], "fs.remove": ["rt_fs_remove", "t", true, "n"],
+    "path.normalize": ["rt_path_normalize", "t", false, "t"], "path.join": ["rt_path_join", "tt", false, "t"],
+    "path.dirname": ["rt_path_dirname", "t", false, "t"], "path.basename": ["rt_path_basename", "t", false, "t"],
+    "path.ext": ["rt_path_ext", "t", false, "t"]
 }
 
 # A call of one of these tables. `first` is the receiver, or -1.
@@ -1832,7 +1849,11 @@ when build_list(l, v):
         e = op(l, "load", [p], 24, AT_LIST)
         i = 0
         for each x in xs:
-            store_at(l, e, 8 * i, x, k, AT_ELEM + k)
+            if k == BOOL:
+                op(l, "store8", [e, x], i, AT_ELEM + k)
+            else:
+                store_at(l, e, 8 * i, x, k, AT_ELEM + k)
+            end
             i += 1
         end
         op(l, "store", [p, int(l, len(vs))], 8, AT_LIST)
@@ -2495,6 +2516,7 @@ when lower_copy(s, c):
             end
         end
     end
+    if c.id == w.live[0]: set_builtins(l) end
     for each b in h.order:
         if not c.reach[b]: continue end
         l.cur = l.blk[b]
@@ -2507,6 +2529,20 @@ when lower_copy(s, c):
             end
         end
         if l.cur >= 0: finish_block(l, b) end
+    end
+end
+
+# `len`, `range` and the like are set from the start, also when the program
+# gives the name another value later.
+when set_builtins(l):
+    l.cur = l.blk[l.h.order[0]]
+    k = 0
+    while k < 6:
+        t = global_type(l, k)
+        if t != 0 and not is_unit(l, t) and l.w.gknown[k] is none:
+            store_at(l, place(l, l.s.globals + 8 * k), 0, unit_value(l, infer.atom_type(l.w, infer.A_BUILTIN, k)), infer.rep(t), AT_GLOBAL)
+        end
+        k += 1
     end
 end
 

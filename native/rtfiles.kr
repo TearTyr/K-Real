@@ -1,0 +1,8 @@
+# The runtime's source text, and the machine this compiler was built for.
+#
+# Empty here: the files are then read from native/rt. When native/build.kr is
+# compiled to a program of its own it puts the real values in place of this
+# file, so that the program works anywhere, with no other files.
+
+const HOST = ""
+FILES = []          # [path, source] pairs

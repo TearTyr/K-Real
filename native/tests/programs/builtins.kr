@@ -1,0 +1,12 @@
+when run():
+    for each i in range(2, 6): print i end
+    print len([1, 2])
+end
+run()
+print range(3)
+when range(n): return [n, n] end
+print range(3)
+run2 = len
+when len(x): return 5 end
+print len([1])
+print run2([1])

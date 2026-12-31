@@ -3,11 +3,16 @@
 #   kreal run --allow-fs native/build.kr -- app.kr -o app
 #
 #   -o FILE            where to write (default: the program's name without .kr)
-#   --target NAME      x64 (default) or arm64
+#   --target NAME      x64 or arm64 (default: x64, or what this compiler itself runs on)
 #   --emit ir          print the intermediate form instead
+#   --emit sizes       print where each function is in the file, its bytes and its name
 #   --allow-fs         the program may read and write files
 #   --allow-env        the program may read environment variables
 #   --stress           for tests: the program collects at every allocation
+#
+# It compiles itself, and the result needs neither kreal nor any other file:
+#
+#   kreal run --allow-fs native/build.kr -- native/build.kr -o knative --target arm64 --allow-fs
 
 use sys
 use sys.fs
@@ -16,15 +21,38 @@ use "./infer.kr"
 use "./ir.kr"
 use "./lower.kr"
 use "./rawlower.kr"
+use "./rtfiles.kr"
 use "./elf.kr"
 
 # Starts the errors that say: this program cannot be compiled.
 const REFUSED = "refused: "
-const USAGE = "usage: kreal run --allow-fs native/build.kr -- FILE.kr [-o OUT] [--target x64|arm64] [--emit ir] [--allow-fs] [--allow-env]"
+const USAGE = "usage: build FILE.kr [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env]"
 
 when read_source(path):
     try: return {source: fs.read(path), error: none}
     catch e: return {source: none, error: "Cannot read '{path}'"} end
+end
+
+# The runtime's files: the ones inside this program, or those of the folder.
+when runtime_files():
+    if len(rtfiles.FILES) > 0: return rtfiles.FILES end
+    try: return rawlower.read_files("native/rt")
+    catch e: raise "{REFUSED}cannot find the runtime; run this from the folder that holds native/rt" end
+end
+
+# native/rtfiles.kr for a compiler that is a program of its own.
+when packed_files(arch):
+    items = runtime_files().map(when(f):
+        # Comments go, their lines stay: errors name lines.
+        lines = f[1].split("\n").map(when(line):
+            if line.trim().starts_with("#"): return "" end
+            return line
+        end)
+        body = lines.join("\n").replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{").replace("\n", "\\n")
+        return "    [\"{f[0]}\", \"{body}\"]"
+    end)
+    all = items.join(",\n")
+    return "const HOST = \"{arch}\"\nFILES = [\n{all}\n]\n"
 end
 
 when fail(message):
@@ -40,7 +68,10 @@ end
 
 # The module of a program with everything it needs from the runtime.
 when compile(source, path, opts):
-    r = bundler.compile_bundle(source, path, read_source)
+    r = bundler.compile_bundle(source, path, when(p):
+        if p.ends_with("native/rtfiles.kr"): return {source: packed_files(opts.arch), error: none} end
+        return read_source(p)
+    end)
     if r.error is not none: raise "{REFUSED}{r.error}" end
     opts.uses = {}
     m = none
@@ -49,7 +80,7 @@ when compile(source, path, opts):
         if e.ends_with(infer.NO_SUPPORT): raise "{REFUSED}{plain(e)}" end
         raise "internal error: {e}"
     end
-    lib = rawlower.read_library("native/rt")
+    lib = rawlower.lazy_library(runtime_files())
     needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)
     for each name in needed:
         try: rawlower.add_functions(lib, m, [name])
@@ -63,7 +94,8 @@ when main():
     out = none
     emit = "elf"
     flags = 0
-    arch = "x64"
+    arch = rtfiles.HOST
+    if arch == "": arch = "x64" end
     args = sys.args()
     i = 0
     while i < len(args):
@@ -90,7 +122,7 @@ when main():
         end
         i += 1
     end
-    if path is none or arch != "x64" and arch != "arm64" or emit != "elf" and emit != "ir": fail(USAGE) end
+    if path is none or arch != "x64" and arch != "arm64" or not emit in ["elf", "ir", "sizes"]: fail(USAGE) end
     if out is none:
         out = path.replace(".kr", "")
         if out == path: out = path + ".out" end
@@ -109,7 +141,12 @@ when main():
         return
     end
     rawlower.finish(m)
+    if emit == "sizes":
+        sys.write(elf.sizes(m, arch))
+        return
+    end
     fs.write_bytes(out, elf.write(m, arch))
+    fs.make_runnable(out)
 end
 
 main()

@@ -516,11 +516,20 @@ when expand(u, fid):
         end
         return r
     end
+    # Like `rd`, for operands of which there can be many.
+    when rd_any(r):
+        if r < max_regs and cell[r]:
+            v = 100000 + len(b.rop)
+            put(b, H_CELL_GET, v, [r], r, line)
+            return v
+        end
+        return r
+    end
     when window(first, count):
         out = []
         r = first
         repeat count times:
-            out.add(r)
+            out.add(rd_any(r))
             r += 1
         end
         return out
@@ -554,13 +563,6 @@ when expand(u, fid):
         ip = b.ip
         trys = b.trys
         loops = b.loops
-        if b.handler >= 0:
-            # The caught text goes into the slot the PushHandler named.
-            h = handlers[b.handler]
-            line = spans[ip].line
-            put(b, H_CAUGHT, slot_reg(h.is_global, h.slot), [], 0, line)
-            slot_done(h.is_global, h.slot)
-        end
         open = true
         while open:
             w = code[ip]
@@ -622,23 +624,26 @@ when expand(u, fid):
                 done(a)
             elseif op == 2:
                 if script and u.promoted[bx] >= 0:
-                    put(b, H_CHECK_SET, a, [u.promoted[bx]], bx, line)
+                    put(b, H_CHECK_SET, wr(a), [u.promoted[bx]], bx, line)
                 else:
-                    put(b, H_GLOBAL_GET, a, [], bx, line)
+                    put(b, H_GLOBAL_GET, wr(a), [], bx, line)
                 end
+                done(a)
             elseif op == 3:
+                x = rd(a)
                 if script and u.promoted[bx] >= 0:
-                    put(b, 5, u.promoted[bx], [a], 0, line)
+                    put(b, 5, u.promoted[bx], [x], 0, line)
                 else:
-                    put(b, H_GLOBAL_SET, -1, [a], bx, line)
+                    put(b, H_GLOBAL_SET, -1, [x], bx, line)
                 end
             elseif op == 4:
+                x = rd(a)
                 if script and u.promoted[bx] >= 0:
-                    put(b, 5, u.promoted[bx], [a], 0, line)
+                    put(b, 5, u.promoted[bx], [x], 0, line)
                 elseif u.simple_const[bx]:
-                    put(b, H_GLOBAL_SET, -1, [a], bx, line)
+                    put(b, H_GLOBAL_SET, -1, [x], bx, line)
                 else:
-                    put(b, H_CONST_SET, -1, [a], bx, line)
+                    put(b, H_CONST_SET, -1, [x], bx, line)
                 end
             elseif op == 57:
                 x = rd(rb)
@@ -737,7 +742,7 @@ when expand(u, fid):
                 m = u.model_ids[fid] + code[ip + 1]
                 xs = []
                 for each fd in u.models[m].fields:
-                    if fd.default_reg is not none: xs.add(fd.default_reg) end
+                    if fd.default_reg is not none: xs.add(rd_any(fd.default_reg)) end
                 end
                 put(b, H_DEFINE_MODEL, slot_reg(a, bx), xs, m, line)
                 slot_done(a, bx)
@@ -766,13 +771,9 @@ when expand(u, fid):
                 d = loop_base + len(loops) * 3
                 loops = with_item(loops, KIND_RANGE)
                 if len(loops) > max_loop: max_loop = len(loops) end
-                if rb == 1:
-                    put(b, H_RANGE_START, d, [a + 1], 0, line)
-                    put(b, H_RANGE_END, d + 1, [d, a + 1], 0, line)
-                else:
-                    put(b, H_RANGE_START, d, [a + 1, a + 2], 0, line)
-                    put(b, H_RANGE_END, d + 1, [d, a + 2], 0, line)
-                end
+                xs = window(a + 1, rb)
+                put(b, H_RANGE_START, d, xs, 0, line)
+                put(b, H_RANGE_END, d + 1, [d, xs[rb - 1]], 0, line)
                 b.term = T_JMP
                 b.to = [target(code[ip + 1], trys, loops)]
                 open = false
@@ -838,9 +839,22 @@ when expand(u, fid):
             elseif op == 56:
                 at = code[ip + 1]
                 h = len(handlers)
-                hb = target(at, trys, loops)
-                blocks[hb].handler = h
-                handlers.add({block: hb, is_global: a, slot: bx})
+                # A block of its own takes the caught text. When the catch block is
+                # empty, the code there is also where the way without error goes on.
+                try_block = b
+                try_line = line
+                line = spans[at].line
+                b = new_rblock(at, trys, loops)
+                b.handler = h
+                b.line = line
+                handlers.add(len(blocks))
+                blocks.add(b)
+                put(b, H_CAUGHT, slot_reg(a, bx), [], 0, line)
+                slot_done(a, bx)
+                b.term = T_JMP
+                b.to = [target(at, trys, loops)]
+                b = try_block
+                line = try_line
                 trys = with_item(trys, h)
                 put(b, H_TRY, -1, [], h, line)
             elseif op == 35:
@@ -901,7 +915,7 @@ when expand(u, fid):
         i += 1
     end
     return {
-        blocks: blocks, handlers: handlers.map(when(h): return h.block end),
+        blocks: blocks, handlers: handlers,
         nregs: loop_base + max_loop * 3, max_regs: max_regs, script: script
     }
 end
@@ -958,13 +972,15 @@ when liveness(blocks, handlers, nregs, order):
     use_ = []
     def_ = []
     live = []
-    exc = []    # handlers whose catch block can be reached from the block
+    exc = []    # handlers whose catch block can be reached from the block, outer ones first
+    before = [] # for those the block opens itself: what it wrote before that
     zero = []
     repeat words times: zero.add(0) end
     for each b in blocks:
         us = zero.slice(0)
         ds = zero.slice(0)
         hs = b.trys.slice(0)
+        bs = []
         i = 0
         cnt = len(b.rop)
         while i < cnt:
@@ -992,7 +1008,10 @@ when liveness(blocks, handlers, nregs, order):
                 end
                 ds[w] = bit.bor(ds[w], bit.shl(1, k))
             end
-            if b.rop[i] == H_TRY: hs.add(b.rx[i]) end
+            if b.rop[i] == H_TRY:
+                hs.add(b.rx[i])
+                bs.add(ds.slice(0))
+            end
             i += 1
         end
         r = b.cond
@@ -1010,6 +1029,7 @@ when liveness(blocks, handlers, nregs, order):
         def_.add(ds)
         live.add(us.slice(0))
         exc.add(hs)
+        before.add(bs)
     end
     changed = true
     while changed:
@@ -1024,15 +1044,14 @@ when liveness(blocks, handlers, nregs, order):
                 o = 0
                 for each s in b.to: o = bit.bor(o, live[s][w]) end
                 v = bit.bor(use_[bi][w], bit.band(o, bit.bnot(def_[bi][w])))
+                k = 0 - len(b.trys)
                 for each h in exc[bi]:
-                    # Conservative: live at the catch means live before the block,
-                    # unless the block itself opens the handler (then values saved
-                    # at the H_TRY matter, and those may be defined in the block).
-                    if has_int(b.trys, h):
-                        v = bit.bor(v, live[handlers[h]][w])
-                    else:
-                        v = bit.bor(v, bit.band(live[handlers[h]][w], bit.bnot(def_[bi][w])))
-                    end
+                    # Live at the catch means live before the block. If the block
+                    # itself opens the handler, what it wrote before that is not.
+                    o = live[handlers[h]][w]
+                    if k >= 0: o = bit.band(o, bit.bnot(before[bi][k][w])) end
+                    v = bit.bor(v, o)
+                    k += 1
                 end
                 if v != lv[w]:
                     lv[w] = v

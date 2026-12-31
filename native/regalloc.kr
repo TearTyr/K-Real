@@ -46,6 +46,7 @@ model Work:
     calls            # per value: true when it destroys every register not `saved`
     aff              # per value: none or [value or -1 - register, weight, ...]
     tuse             # per block: values its terminator reads
+    pairs = []       # [a, b, ...]: an instruction that overwrites a to make b
     # results
     loc
     save             # per call: [register, frame word, ...] to keep around it, or none
@@ -684,6 +685,20 @@ when allocate(w, t):
         boss.add(v)
         v += 1
     end
+    # Gives y the place of x, both heads of their groups, when they are never alive together.
+    when joined(x, y):
+        if overlap(ranges[x], ranges[y]): return false end
+        ranges[x] = merged(ranges[x], ranges[y])
+        ranges[y] = none
+        cost[x] += cost[y]
+        boss[y] = x
+        if aff[x] is none:
+            aff[x] = aff[y]
+        elseif aff[y] is not none:
+            for each z in aff[y]: aff[x].add(z) end
+        end
+        return true
+    end
     edges = []
     for each b in order:
         if len(f.blocks[b].then_args) > 0: edges.add(w.freq[b] * 1048576 + b) end
@@ -699,28 +714,26 @@ when allocate(w, t):
         for each a in k.then_args:
             p = ps[q]
             q += 1
-            if kind[a] != 1 and ranges[p] is not none and ranges[a] is not none:
-                x = find(boss, p)
-                y = find(boss, a)
-                if x != y:
-                    if kind[a] == 0 and not overlap(ranges[x], ranges[y]):
-                        ranges[x] = merged(ranges[x], ranges[y])
-                        ranges[y] = none
-                        cost[x] += cost[y]
-                        boss[y] = x
-                        if aff[x] is none:
-                            aff[x] = aff[y]
-                        elseif aff[y] is not none:
-                            for each z in aff[y]: aff[x].add(z) end
-                        end
-                    else:
-                        link(aff, x, a, fr)
-                        link(aff, y, p, fr)
-                    end
+            x = find(boss, p)
+            y = find(boss, a)
+            if x != y and kind[a] != 1 and ranges[x] is not none and ranges[y] is not none:
+                if kind[a] != 0 or not joined(x, y):
+                    link(aff, x, a, fr)
+                    link(aff, y, p, fr)
                 end
             end
         end
         i -= 1
+    end
+    # The same for an instruction that overwrites its operand.
+    pairs = w.pairs
+    i = 0
+    n = len(pairs)
+    while i < n:
+        x = find(boss, pairs[i])
+        y = find(boss, pairs[i + 1])
+        i += 2
+        if x != y and kind[x] == 0 and kind[y] == 0 and ranges[x] is not none and ranges[y] is not none: joined(x, y) end
     end
 
     # Most used per unit of time first.

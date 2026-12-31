@@ -1,0 +1,40 @@
+# Empty and nested catch blocks.
+b4 = [-5, 10]
+when f(p):
+    try:
+        try:
+            raise "no"
+        catch e1:
+            print b4.filter(when(q): return q > p end).len()
+            try:
+            catch e2: print e2 end
+        end
+    catch e3:
+    end
+    return p
+end
+print f(3)
+when g(n):
+    x = 1
+    try:
+        x = 2
+        try:
+            x = 3
+            y = 10 / n
+            x = 4
+        catch e:
+        end
+    catch e:
+    end
+    return x
+end
+print g(0)
+print g(1)
+for each i in range(3):
+    try:
+        if i == 1: continue end
+        z = 6 % i
+        print z
+    catch e:
+    end
+end

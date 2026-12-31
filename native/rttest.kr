@@ -12,7 +12,7 @@ use "./rtsig.kr"
 use "./rawlower.kr"
 use "./interp.kr"
 
-LIBRARY = rawlower.read_library("native/rt")
+LIBRARY = rawlower.lazy_library(rawlower.read_files("native/rt"))
 OWN = {funcs: 0}
 
 # A module that runs `script`. `globals` words of the state area count as variables.

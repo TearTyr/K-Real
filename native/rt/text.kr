@@ -42,28 +42,77 @@ when rt_sb_bytes(p, n):
 end
 
 when rt_sb_byte(c):
-    b = rt_sb_need(1)
-    raw.storex8(b, b[1], 16, c)
-    b[1] += 1
+    b = ROOTS[ROOT_SB]
+    n = b[1]
+    if n >= SB_ROOM[0]: b = rt_sb_need(1) end
+    raw.storex8(b, n, 16, c)
+    b[1] = n + 1
 end
 
 when rt_sb_text(t):
+    n = t[1]
+    b = ROOTS[ROOT_SB]
+    at = b[1]
+    if n <= 16 and at + 16 <= SB_ROOM[0]:
+        # Whole words: what they hold beyond the text is written over next.
+        p = t[4]
+        out = b + 16 + at
+        out[0] = p[0]
+        if n > 8: out[1] = p[1] end
+        b[1] = at + n
+        return
+    end
     # t is used last, so that a collection for a larger buffer finds it in use
-    b = rt_sb_need(t[1])
-    raw.copy(b + 16 + b[1], t[4], t[1])
+    b = rt_sb_need(n)
+    raw.copy(b + 16 + b[1], t[4], n)
     b[1] += t[1]
 end
 
 when rt_sb_int(v):
-    stop = NUMBUF + 32
-    p = rt_itoa(v, stop)
-    rt_sb_bytes(p, stop - p)
+    b = rt_sb_need(20)
+    p = b + 16 + b[1]
+    if not raw.ult(v, 100):
+        m = v
+        if v < 0:
+            m = 0 - v
+            raw.store8(p, 0, 45)
+            p += 1
+        end
+        if raw.ult(m, 100000):
+            n = 1 + (m > 9) + (m > 99) + (m > 999) + (m > 9999)
+        else:
+            n = 5
+            q = m / 100000
+            if m < 0: q = raw.shr(m, 5) / 3125 end
+            while q > 0:
+                q = q / 10
+                n += 1
+            end
+        end
+        rt_itoa(m, p + n)
+        b[1] = p + n - b - 16
+        return
+    end
+    n = 1
+    if v < 10:
+        raw.store8(p, 0, 48 + v)
+    else:
+        rt_itoa(v, p + 2)
+        n = 2
+    end
+    b[1] += n
 end
 
 when rt_sb_end():
     n = ROOTS[ROOT_SB][1]
     t = rt_text_new(n)
-    raw.copy(t + 48, ROOTS[ROOT_SB] + 16, n)
+    b = ROOTS[ROOT_SB]
+    if n <= 16:
+        if n > 0: t[6] = b[2] end
+        if n > 8: t[7] = b[3] end
+        return t
+    end
+    raw.copy(t + 48, b + 16, n)
     if n > 65536: ROOTS[ROOT_SB] = 0 end
     return t
 end
@@ -95,7 +144,16 @@ when rt_text_piece(t, from, to):
         if c < 128: return rt_char(c) end
     end
     r = rt_text_new(n)
-    raw.copy(r + 48, t[4] + from, n)
+    p = t[4] + from
+    if n <= 16:
+        # whole words: a block has room for them
+        r[6] = p[0]
+        if n > 8: r[7] = p[1] end
+        raw.keep(t)
+        return r
+    end
+    raw.copy(r + 48, p, n)
+    raw.keep(t)
     return r
 end
 
@@ -141,10 +199,9 @@ when rt_text_len(t):
         p += 8
         left -= 8
     end
-    while left > 0:
-        if raw.band(raw.load8(p, 0), 192) == 128: n -= 1 end
-        p += 1
-        left -= 1
+    if left > 0:
+        w = raw.shl(p[0], 64 - 8 * left)
+        if raw.band(w, TOPS) != 0: n -= rt_inner(w) end
     end
     t[2] = n
     return n
@@ -308,18 +365,15 @@ when rt_find(p, stop, q, k):
     stop -= k - 1        # a match starts before this
     first = raw.load8(q, 0) * ONES
     while p < stop:
-        if p + 8 <= stop:
-            w = raw.bxor(p[0], first)
-            w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
-            if w == 0:
-                p += 8
-                continue
-            end
-            p += raw.shr(raw.ctz(w), 3)
-        elseif raw.load8(p, 0) != raw.band(first, 255):
-            p += 1
+        # Eight bytes at once; those after the end do no harm.
+        w = raw.bxor(p[0], first)
+        w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
+        if w == 0:
+            p += 8
             continue
         end
+        p += raw.shr(raw.ctz(w), 3)
+        if p >= stop: return 0 end
         if k == 1: return p end
         if raw.loadx8(p, k - 1) == raw.loadx8(q, k - 1):
             if rt_same_bytes(p, q, k): return p end
@@ -369,9 +423,11 @@ when rt_text_replace(t, from, to, line):
     p = t[4]
     stop = p + t[1]
     count = 0
+    next = 0
     while true:
         p = rt_find(p, stop, from[4], from[1])
         if p == 0: break end
+        if count == 0: next = p end
         count += 1
         p += from[1]
     end
@@ -382,7 +438,9 @@ when rt_text_replace(t, from, to, line):
     out = r + 48
     p = t[4]
     while count > 0:
-        q = rt_find(p, stop, from[4], from[1])
+        q = next
+        if q == 0: q = rt_find(p, stop, from[4], from[1]) end
+        next = 0
         raw.copy(out, p, q - p)
         out += q - p
         raw.copy(out, to[4], to[1])

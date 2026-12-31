@@ -1,0 +1,30 @@
+# A `try` that ends early leaves later variables unset.
+when f(a): return a end
+when g(): 
+    v = 1
+    try:
+        raise "a"
+        v = 2
+    catch e:
+        w = when(): return [v, e] end
+        print w()
+    end
+    try:
+        k = when(): return v end
+        u = f(none > 1)
+        v = 3
+    catch e:
+        print e
+    end
+    print v
+end
+g()
+try:
+    z = f(none >= num("nan"))
+    q = 1
+catch err:
+    print err
+end
+try: print z
+catch err: print err end
+print q

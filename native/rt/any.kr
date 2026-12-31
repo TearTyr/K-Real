@@ -312,7 +312,7 @@ when rt_fmt_parts(v, k):
         i = 0
         while i < n and FMT_CUT[0] == 0:
             if i > 0: rt_fmt_part(raw.text(", ")) end
-            rt_fmt_word(raw.loadx(v[3], i), kind)
+            rt_fmt_word(rt_list_get(v, i), kind)
             i += 1
         end
     elseif shape != 0:
@@ -715,13 +715,13 @@ when rt_eq_parts(x, y):
         i = 0
         if j == k and (j == INT or j == BOOL):
             while i < n:
-                if raw.loadx(x[3], i) != raw.loadx(y[3], i): return 0 end
+                if rt_list_get(x, i) != rt_list_get(y, i): return 0 end
                 i += 1
             end
             return 1
         end
         while i < n:
-            if rt_eq_part(rt_to_any(raw.loadx(x[3], i), j), rt_to_any(raw.loadx(y[3], i), k)) == 0: return 0 end
+            if rt_eq_part(rt_to_any(rt_list_get(x, i), j), rt_to_any(rt_list_get(y, i), k)) == 0: return 0 end
             i += 1
         end
         return 1

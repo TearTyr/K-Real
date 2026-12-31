@@ -1,6 +1,7 @@
 # Lists: [header, length, capacity, address of the elements]. Bits 8-15 of the
 # header are the element kind. The elements stand in a K_BUF block that starts 16
-# bytes before their address; the address is 0 while there is no block.
+# bytes before their address; the address is 0 while there is no block. A BOOL
+# element takes one byte, all others take eight.
 use raw
 
 const JOIN_MAX = 16777216
@@ -9,6 +10,25 @@ const MIN_WORD = -9223372036854775808
 
 when rt_list_kind(l):
     return raw.band(raw.shr(l[0], 8), 255)
+end
+
+# An element is 1 shifted left by this many bytes long.
+when rt_list_shift(l):
+    if rt_list_kind(l) == BOOL: return 0 end
+    return 3
+end
+
+when rt_list_get(l, i):
+    if rt_list_kind(l) == BOOL: return raw.loadx8(l[3], i) end
+    return raw.loadx(l[3], i)
+end
+
+when rt_list_put(l, i, x):
+    if rt_list_kind(l) == BOOL:
+        raw.storex8(l[3], i, x)
+    else:
+        raw.storex(l[3], i, x)
+    end
 end
 
 when rt_list_new(kind, n):
@@ -22,11 +42,15 @@ end
 
 # Moves the elements to a block for at least n of them.
 when rt_list_room(l, n):
-    room = rt_room(16 + 8 * n)
-    b = rt_alloc(room, K_BUF)
+    size = rt_list_shift(l)
+    room = rt_room(16 + raw.shl(n, size))
+    b = l[3] - 16
+    if room <= SMALL_MAX or raw.shl(l[2], size) <= SMALL_MAX or rt_extend(b, room) == 0:
+        b = rt_alloc(room, K_BUF)
+        if l[1] > 0: raw.copy(b + 16, l[3], raw.shl(l[1], size)) end
+    end
     b[1] = room - 16
-    if l[1] > 0: raw.copy(b + 16, l[3], 8 * l[1]) end
-    l[2] = raw.shr(room - 16, 3)
+    l[2] = raw.shr(room - 16, size)
     l[3] = b + 16
 end
 
@@ -43,7 +67,8 @@ end
 # A new list with the n elements from position `at` on.
 when rt_list_part(l, at, n):
     r = rt_list_new(rt_list_kind(l), n)
-    if n > 0: raw.copy(r[3], l[3] + 8 * at, 8 * n) end
+    size = rt_list_shift(l)
+    if n > 0: raw.copy(r[3], l[3] + raw.shl(at, size), raw.shl(n, size)) end
     r[1] = n
     return r
 end
@@ -75,17 +100,18 @@ when rt_list_as(l, kind):
     i = 0
     if old == ANY or old == PTR:
         # nothing is allocated here, so the collector never sees a mixed list
+        l[0] = K_LIST + raw.shl(kind, 8)
+        if kind == BOOL: l[2] = l[2] * 8 end
         while i < n:
-            p[i] = rt_from_any(p[i], kind)
+            rt_list_put(l, i, rt_from_any(p[i], kind))
             i += 1
         end
-        l[0] = K_LIST + raw.shl(kind, 8)
         return l
     end
     r = rt_list_new(kind, n)
     while i < n:
-        v = rt_to_any(raw.loadx(l[3], i), old)
-        raw.storex(r[3], i, v)
+        v = rt_to_any(rt_list_get(l, i), old)
+        rt_list_put(r, i, v)
         i += 1
         r[1] = i
     end
@@ -94,15 +120,26 @@ end
 
 when rt_list_remove(l, at):
     n = l[1] - 1
-    p = l[3]
     while at < n:
-        p[at] = raw.loadx(p, at, 8)
+        rt_list_put(l, at, rt_list_get(l, at + 1))
         at += 1
     end
     l[1] = n
 end
 
 when rt_list_reverse(l):
+    if rt_list_kind(l) == BOOL:
+        i = 0
+        k = l[1] - 1
+        while i < k:
+            x = rt_list_get(l, i)
+            rt_list_put(l, i, rt_list_get(l, k))
+            rt_list_put(l, k, x)
+            i += 1
+            k -= 1
+        end
+        return
+    end
     p = l[3]
     q = p + 8 * l[1] - 8
     while p < q:
@@ -134,6 +171,14 @@ end
 # --- searching ---
 
 when rt_list_has_word(l, w):
+    if rt_list_kind(l) == BOOL:
+        i = 0
+        while i < l[1]:
+            if rt_list_get(l, i) == w: return 1 end
+            i += 1
+        end
+        return 0
+    end
     p = l[3]
     stop = p + 8 * l[1]
     while p < stop:
@@ -156,7 +201,7 @@ when rt_list_has(l, v):
     kind = rt_list_kind(l)
     i = 0
     while i < l[1]:
-        if rt_eq(rt_to_any(raw.loadx(l[3], i), kind), v): return 1 end
+        if rt_eq(rt_to_any(rt_list_get(l, i), kind), v): return 1 end
         i += 1
     end
     return 0
@@ -190,7 +235,7 @@ when rt_list_join(l, sep, line):
     i = 0
     while i < l[1]:
         if i > 0: rt_sb_text(sep) end
-        rt_sb_any(rt_to_any(raw.loadx(l[3], i), kind))
+        rt_sb_any(rt_to_any(rt_list_get(l, i), kind))
         rt_join_check(0, line)
         i += 1
     end

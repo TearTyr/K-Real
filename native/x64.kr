@@ -738,10 +738,25 @@ when plan_two(v, swaps, load_op):
     USES[v] = u
     if not is_const(a): tie(v, a) end
     if swaps and not is_const(b): tie(v, b) end
+    if not is_const(a) and HOME[a] == here and KIND[a] != 1:
+        W.pairs.add(a)
+        W.pairs.add(v)
+    end
 end
 
 when plan_int(v): plan_two(v, true, "load") end
 when plan_sub(v): plan_two(v, false, "load") end
+
+when plan_band(v):
+    if low_half(ARG[v][0]) and not is_const(ARG[v][1]): ARG[v] = [ARG[v][1], ARG[v][0]] end
+    if low_half(ARG[v][1]):
+        KIND[ARG[v][1]] = 1
+        USES[v] = needs([ARG[v][0]])
+        return none
+    end
+    plan_int(v)
+end
+
 when plan_float(v): plan_two(v, true, "loadf") end
 when plan_fsub(v): plan_two(v, false, "loadf") end
 
@@ -1011,7 +1026,7 @@ PLAN = {
     iconst: plan_none, fconst: plan_none, saddr: plan_none, daddr: plan_none, faddr: plan_none,
     add: plan_int, sub: plan_sub, mul: plan_int, mulhu: plan_mulhu,
     addc: plan_int, subc: plan_sub, mulc: plan_int, sdiv: plan_div, srem: plan_div,
-    band: plan_int, bor: plan_int, bxor: plan_int, shl: plan_shift, shr: plan_shift, sar: plan_shift,
+    band: plan_band, bor: plan_int, bxor: plan_int, shl: plan_shift, shr: plan_shift, sar: plan_shift,
     clz: plan_scan, ctz: plan_scan,
     eq: plan_setcc, ne: plan_setcc, lt: plan_setcc, le: plan_setcc, gt: plan_setcc, ge: plan_setcc,
     ult: plan_setcc, ule: plan_setcc, feq: plan_setcc, fne: plan_setcc, flt: plan_setcc,
@@ -1203,8 +1218,37 @@ when emit_add(v):
     return none
 end
 
-when emit_sub(v): two(v, 43, 5, false) end
-when emit_band(v): two(v, 35, 4, true) end
+when emit_sub(v):
+    a = ARG[v][0]
+    b = ARG[v][1]
+    d = LOC[v]
+    la = LOC[a]
+    if d >= 0 and d < 32 and la >= 0 and la < 32 and la != d and imm32(b) and IMM[b] != -2147483648:
+        lea(d, la, -1, 0, -IMM[b])
+        return none
+    end
+    two(v, 43, 5, false)
+    return none
+end
+when emit_band(v):
+    if not low_half(ARG[v][1]):
+        two(v, 35, 4, true)
+        return none
+    end
+    # mov d32, s32 clears the upper half
+    d = result_reg(v, R10)
+    s = in_reg(ARG[v][0], R10)
+    rex = bit.shr(d, 3) * 4 + bit.shr(s, 3)
+    if rex > 0: buf.add(64 + rex) end
+    buf.add(139)
+    buf.add(192 + bit.band(d, 7) * 8 + bit.band(s, 7))
+    finish(v, d)
+    return none
+end
+
+when low_half(v):
+    return OP[v] == "iconst" and IMM[v] == 4294967295
+end
 when emit_bor(v): two(v, 11, 1, true) end
 when emit_bxor(v): two(v, 51, 6, true) end
 

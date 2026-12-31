@@ -33,7 +33,7 @@ when rt_index(x, i, line):
     if k == K_LIST:
         if rt_kind(i) != K_INT: rt_err_type(raw.text("Cannot index list with "), i, line) end
         i = rt_position(rt_int(i), x[1], line)
-        return rt_to_any(raw.loadx(x[3], i), raw.band(raw.shr(x[0], 8), 255))
+        return rt_to_any(rt_list_get(x, i), raw.band(raw.shr(x[0], 8), 255))
     end
     if k == K_TEXT:
         if rt_kind(i) != K_INT: rt_err_type(raw.text("Cannot index text with "), i, line) end
@@ -58,7 +58,7 @@ when rt_index_set(x, i, v, line):
     if k == K_LIST:
         if rt_kind(i) == K_INT:
             i = rt_position(rt_int(i), x[1], line)
-            raw.storex(x[3], i, rt_from_any(v, raw.band(raw.shr(x[0], 8), 255)))
+            rt_list_put(x, i, rt_from_any(v, raw.band(raw.shr(x[0], 8), 255)))
             return
         end
     end

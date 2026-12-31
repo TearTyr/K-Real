@@ -436,7 +436,7 @@ when rt_js_put_list(v):
     i = 0
     while i < v[1]:
         if i > 0: rt_sb_byte(44) end
-        rt_js_put(raw.loadx(v[3], i), kind)
+        rt_js_put(rt_list_get(v, i), kind)
         i += 1
     end
     rt_sb_byte(93)

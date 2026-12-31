@@ -516,6 +516,20 @@ when rt_make_dirs(n):
     return r
 end
 
+# Whoever may read the file may also run it.
+when rt_fs_make_runnable(t, line):
+    n = rt_path(raw.text("fs.make_runnable"), t, line)
+    if n == 0: n = rt_stat() end
+    if n == 0:
+        mode = STAT[3]
+        if raw.arch() == 1: mode = STAT[2] end
+        mode = raw.band(mode, 4095)
+        mode = raw.bor(mode, raw.shr(raw.band(mode, 292), 2))
+        if raw.arch() == 0: n = raw.syscall(90, PATH, mode) else: n = raw.syscall(53, -100, PATH, mode) end
+    end
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot make runnable"), t, n), line) end
+end
+
 when rt_fs_mkdir(t, line):
     n = rt_path(raw.text("fs.mkdir"), t, line)
     if n == 0: n = rt_make_dirs(t[1]) end

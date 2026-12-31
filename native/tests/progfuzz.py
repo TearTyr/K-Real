@@ -57,6 +57,8 @@ class Gen:
         b, kind = r.choice(self.boxes)
         if kind == "map":
             return r.choice([f"{b}.get({self.key()}, {self.num(names, d + 1)})", f"len({b})", f"{b}[{self.key()}]"])
+        if kind == "flags":
+            return f"len({b})"
         if kind == "grid":
             return r.choice([f"{b}[{r.randint(-2, 2)}][{r.randint(-2, 2)}]", f"len({b}[0])"])
         at = r.choice(["0", "-1", "1", f"({self.num(names, d + 1)}) % 3"])
@@ -68,11 +70,13 @@ class Gen:
 
     def box(self, pad, names):
         r = self.r
-        kind = r.choice(["list", "list", "map", "grid"])
+        kind = r.choice(["list", "list", "map", "grid", "flags"])
         b = self.name("b")
         nums = lambda n: ", ".join(self.num(names, 1) for _ in range(n))
         if kind == "list":
             self.put(pad, f"{b} = [{nums(r.randint(0, 5))}]")
+        elif kind == "flags":
+            self.put(pad, f"{b} = [{', '.join(self.cond(names, 1) for _ in range(r.randint(0, 9)))}]")
         elif kind == "grid":
             self.put(pad, f"{b} = [[{nums(3)}], [{nums(2)}]]")
         else:
@@ -90,6 +94,12 @@ class Gen:
                 f"print {self.key()} in {b}", f"print {b}", f"for each q in {b}.keys(): print q end",
                 f"for each q in {b}: print {b}[q] end", f"for each q in range(20): {b}[\"k{{q}}\"] = q end",
                 f"print {b}.values()"]))
+        elif kind == "flags":
+            self.put(pad, r.choice([
+                f"{b}.add({self.cond(names)})", f"{b}[{r.randint(-3, 3)}] = {self.cond(names)}", f"print {b}.pop()",
+                f"print {b}", f"{b}.reverse()", f"{b}.remove({r.randint(-2, 2)})", f"print {b}.slice(1, {n()})",
+                f"for each q in {b}: if q: print len({b}) end end", f"print {b}[{r.randint(-3, 3)}]",
+                f"for each q in range(40): {b}.add(q % 3 == 0) end", f"print {b}.map(when(q): return not q end)"]))
         elif kind == "grid":
             self.put(pad, r.choice([
                 f"{b}.add([{n()}])", f"{b}[0].add({n()})", f"{b}[-1][0] = {n()}", f"print {b}",
@@ -103,6 +113,60 @@ class Gen:
                 f"for each q in range(60): {b}.add(q * 37 % 61) end",
                 f"print {b}.map(when(q): return q * 2 end)", f"print {b}.filter(when(q): return q > {n()} end).len()",
                 f"{b} = {b}.map(when(q): return {n()} end)", f'print {b}.join("-")']))
+
+    def scan(self, pad, names, loop=0):
+        """A loop that goes through lists by position, and may change them."""
+        r = self.r
+        lists = [b for b, kind in self.boxes if kind in ("list", "flags")]
+        if not lists:
+            return False
+        b = r.choice(lists)
+        numbers = [x for x, kind in self.boxes if kind == "list"]
+        a = r.choice(numbers) if numbers else None
+        i, n, t = self.name("i"), self.name("n"), self.name("t")
+        self.put(pad, f"{t} = 0")
+        self.put(pad, f"{n} = {r.choice([f'len({b})', f'len({b})', f'len({b}) - 1', str(r.randint(0, 9)), self.num(names, 1)])}")
+        self.put(pad, f"if {n} > 60: {n} = 60 end")
+        self.put(pad, f"try:")
+        pad += 1
+        self.put(pad, f"{i} = {r.choice(['0', '0', '0', '1', '-1', '-3', '2'])}")
+        up = r.random() < 0.75
+        if up:
+            self.put(pad, f"while {i} {r.choice(['<', '<', '<', '<=', '!='])} {r.choice([n, n, f'len({b})', '5'])}:")
+        else:
+            self.put(pad, f"{i} = {n}")
+            self.put(pad, f"while {i} {r.choice(['>', '>=', '>'])} {r.choice(['0', '0', '-1', '1'])}:")
+        pad += 1
+        self.put(pad, f"if {i} > 60: break end")
+        place = lambda: r.choice([i, i, i, f"{i} + 1", f"{i} - 1", f"{n} - {i}", "0", f"{t} % 3"])
+        for _ in range(r.randint(1, 4)):
+            k = r.random()
+            if a is None or k < 0.12:
+                self.put(pad, f"if {b}[{place()}] == {b}[{place()}]: {t} += 1 end")
+            elif k < 0.4:
+                self.put(pad, f"{t} += {a}[{place()}] % 1000")
+            elif k < 0.6:
+                self.put(pad, f"{a}[{place()}] = {t} + {self.num([i, n, t], 1)}")
+            elif k < 0.68:
+                self.put(pad, f"if len({a}) < 40: {a}.add({i}) end")
+            elif k < 0.74:
+                self.put(pad, f"if {t} % 5 == 1: {a}.pop() end")
+            elif k < 0.8:
+                self.put(pad, f"if {i} % {r.choice([2, 3, 7])} == {r.randint(0, 2)}: {t} += {i} * {r.randint(-3, 9)} end")
+            elif k < 0.86:
+                self.put(pad, f"if {a}[{place()}] > {a}[{place()}]: {t} -= 1 else: {t} += {n} end")
+            elif k < 0.92 and self.funcs:
+                self.put(pad, f"{t} += {self.num([i, n], 1)} % 77")
+            elif loop < 1:
+                self.scan(pad, names, loop + 1)
+            else:
+                self.put(pad, f"if {t} > {self.num([i, n], 1)}: {r.choice(['break', t + ' = 0'])} end")
+        self.put(pad, f"{i} {'+=' if up else '-='} {r.choice(['1', '1', '1', '2', '3'])}")
+        self.put(pad - 1, "end")
+        e = self.name("e")
+        self.put(pad - 2, f"catch {e}: print {e} end")
+        self.put(pad - 2, f"print {t}")
+        return True
 
     def cond(self, names, d=0):
         r = self.r
@@ -124,6 +188,8 @@ class Gen:
                 if d == 0 and not in_func:
                     self.box(pad, names)
                     return
+            elif r.random() < 0.3 and self.scan(pad, names):
+                return
             elif r.random() < 0.6:
                 e = self.name("e")
                 self.put(pad, "try:")

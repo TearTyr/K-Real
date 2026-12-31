@@ -228,6 +228,33 @@ when rt_alloc_large(bytes, header):
     return p
 end
 
+# Makes the large block p longer where it is, when the pages after it are free.
+when rt_extend(p, bytes):
+    kind = PAGE_KIND[0]
+    page = raw.shr(p - HEAP[0], 14)
+    n = kind[page] - LARGE
+    if n < 1 or bytes > MEMORY[0]: return 0 end
+    more = raw.shr(bytes + 16383, 14) - n
+    if FRESH[0] + more * 16384 > LIMIT[0]: return 0 end
+    i = page + n
+    stop = i + more
+    if stop > HEAP_MAX[0]: return 0 end
+    used = HEAP_USED[0]
+    while i < stop and i < used:
+        if kind[i] != 0: return 0 end
+        i += 1
+    end
+    if stop > used: HEAP_USED[0] = stop end
+    i = page + n
+    while i < stop:
+        kind[i] = 1
+        i += 1
+    end
+    kind[page] = LARGE + n + more
+    FRESH[0] += more * 16384
+    return 1
+end
+
 # First of n free pages in a row, or 0.
 when rt_find_run(n):
     kind = PAGE_KIND[0]
@@ -491,7 +518,7 @@ when rt_mark_all(top):
             LIVE[0] += 32
             e = p[3]
             if e != 0:
-                rt_mark_block(e - 16, 16 + p[2] * 8, heap, marks, epoch)
+                rt_mark_block(e - 16, 16 + raw.shl(p[2], rt_list_shift(p)), heap, marks, epoch)
                 if raw.band(raw.shr(h, 8), 3) == 0: top = rt_mark_words(e, p[1], top, heap, size, marks, epoch) end
             end
         elseif k == K_MAP:

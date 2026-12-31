@@ -41,45 +41,61 @@ end
 
 # The address of the entry with this key, or 0.
 when rt_map_entry(m, key):
-    e = m[4]
-    if m[5] == 0:
-        stop = e + 16 * m[2]
-        p = e
-        while p < stop:
-            if p[0] == key: return p end
-            p += 16
-        end
-        h = rt_text_hash(key)
-        p = e
-        while p < stop:
-            k = p[0]
-            if k != 0:
-                if rt_text_hash(k) == h:
-                    if rt_text_eq(k, key): return p end
-                end
-            end
-            p += 16
-        end
-        return 0
-    end
-    h = rt_text_hash(key)
-    top = raw.band(h, HASH_BITS)
-    mask = m[6] - 1
     index = m[5]
+    if index == 0: return rt_map_scan(m, key) end
+    h = key[3]
+    if h == 0: h = rt_text_hash(key) end
+    index = m[5]
+    top = raw.shr(h, 32)
+    mask = m[6] - 1
+    n = key[1]
     i = raw.band(h, mask)
     while true:
         s = index[i]
         if s == 0: return 0 end
-        if raw.band(s, HASH_BITS) == top:
-            s = raw.band(s, GONE)
-            if s != GONE:
-                p = e + 16 * s - 16
-                if p[0] == key: return p end
-                if rt_text_eq(p[0], key): return p end
+        if raw.shr(s, 32) == top and s != GONE:
+            p = m[4] - 16 + raw.shl(raw.band(s, GONE), 4)
+            k = p[0]
+            if k == key: return p end
+            if k[3] == h and k[1] == n:
+                a = k[4]
+                b = key[4]
+                left = n
+                while left >= 8:
+                    if a[0] != b[0]: break end
+                    a += 8
+                    b += 8
+                    left -= 8
+                end
+                if left == 0: return p end
+                if left < 8:
+                    if raw.shl(raw.bxor(a[0], b[0]), 64 - 8 * left) == 0: return p end
+                end
             end
         end
         i = raw.band(i + 1, mask)
     end
+end
+
+when rt_map_scan(m, key):
+    p = m[4]
+    stop = p + 16 * m[2]
+    while p < stop:
+        if p[0] == key: return p end
+        p += 16
+    end
+    h = rt_text_hash(key)
+    p = m[4]
+    while p < stop:
+        k = p[0]
+        if k != 0:
+            if rt_text_hash(k) == h:
+                if rt_text_eq(k, key): return p end
+            end
+        end
+        p += 16
+    end
+    return 0
 end
 
 when rt_map_get(m, key):

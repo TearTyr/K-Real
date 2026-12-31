@@ -39,6 +39,25 @@ when segment(out, type, flags, offset, address, in_file, in_memory, alignment):
     put(out, alignment, 8)
 end
 
+# One line per function: its offset in the file, its bytes, its name.
+when sizes(m, arch):
+    arm = arch == "arm64"
+    if arm: c = arm64.compile(m) else: c = x64.compile(m) end
+    out = []
+    n = len(m.funcs)
+    i = 0
+    while i < n:
+        if arm: at = arm64.start_of(c, i) else: at = x64.start_of(c, i) end
+        next = c.size
+        if i + 1 < n:
+            if arm: next = arm64.start_of(c, i + 1) else: next = x64.start_of(c, i + 1) end
+        end
+        out.add("{HEADERS + at} {next - at} {m.funcs[i].name}\n")
+        i += 1
+    end
+    return out.join("")
+end
+
 when write(m, arch):
     assert arch == "x64" or arch == "arm64", "elf: unknown machine {arch}"
     arm = arch == "arm64"
