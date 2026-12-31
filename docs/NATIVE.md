@@ -144,7 +144,7 @@ And large ones, of files of 13 KB (`./keep-tests ./kravo --large 1000`). The cor
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 100 MB, 7,439 files | 3,384,743 | 2 | 9.5 s | 0.1 s | 0.05 s | 31 MB, 19 MB | 458 MB |
 | 1,011 MB, 74,389 files | 33,846,993 | 2 | 129 s | 0.9 s | 0.2 s | 190 MB, 134 MB | 4,577 MB |
-| the same | | 4 | 86 s | 0.8 s | 0.2 s | 174 MB, 134 MB | |
+| the same | | 4 | 62 s | 0.8 s | 0.2 s | 164 MB, 127 MB | |
 
 - Such a program is 4.5 times as large as its source, and the kept objects take the same room again.
 - A single file needs about 100 MB of memory for each MB of its text, so files of up to 9 MB stay
