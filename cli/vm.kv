@@ -1,0 +1,110 @@
+# Programs that run in the VM (vm/vm.kv) and not as executables: .gec files, and programs
+# with a limit on their steps.
+use sys
+use sys.fs
+use json
+use "../compiler/bundler.kv"
+use "../compiler/foreign.kv"
+use "../native/compile.kv"
+use "../vm/gec.kv"
+use "../vm/library.kv"
+use "../vm/mutate.kv"
+use "../vm/verify.kv"
+use "../vm/vm.kv" as machine
+use "./build.kv"
+use "./errors.kv"
+
+const OTHER_LANGUAGE = "Files of other languages only work in a compiled program, so not with --fuel, --mutate or a .gec file"
+
+when has_gec_ending(path): return path.ends_with(".gec") or path.ends_with(".krc") end
+
+# The bytes of a file that is a compiled program, or none.
+when gec_bytes(path):
+    if not has_gec_ending(path):
+        # A look at the first bytes: most files are source.
+        try:
+            if not gec.is_gec(fs.read(path).slice(0, 4).bytes()): return none end
+        catch e:
+            if not e.contains("not valid UTF-8"): return none end
+        end
+    end
+    bytes = none
+    try: bytes = fs.read_bytes(path)
+    catch e: errors.stop(errors.io("Could not read '{path}': {errors.reason(e)}")) end
+    if not has_gec_ending(path) and not gec.is_gec(bytes): return none end
+    return bytes
+end
+
+# {program, error} of a program and the files that it uses.
+when compile_program(source, path):
+    if "/{path}".contains("/../"): path = fs.full_path(path) end
+    made = bundler.compile_bundle(source, path, when(p):
+        if foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
+        return compile.read_source(p)
+    end, none)
+    if made.error is none: made.error = verify.check(made.program) end
+    return made
+end
+
+when host_of(want, words):
+    has = when(flag): return build.permission_set(want.flags, build.PERMISSIONS[flag]) end
+    return library.Host(has("--allow-fs"), has("--allow-env"), has("--allow-run"), words)
+end
+
+when no_memory_limit(want):
+    if want.memory != 0: errors.stop(errors.io("'--max-memory' only works for a compiled program, so not with --fuel, --mutate or a .gec file")) end
+end
+
+# Runs a program to its end and ends with its exit code. `source` is none without one.
+when start(program, source, o):
+    no_memory_limit(o.want)
+    vm = machine.create(program, host_of(o.want, o.words))
+    if o.fuel is not none: vm.fuel = o.fuel end
+    try: machine.run_function(vm, program.entry_func)
+    catch e:
+        if vm.exit is not none: sys.exit(vm.exit) end
+        errors.stop(machine.diagnostic(vm, source).slice(0, -1))
+    end
+end
+
+# `kravo test` with --fuel or --mutate. `fail` tells what is wrong with the program.
+when run_tests(o, source, mutating, as_json, fail):
+    no_memory_limit(o.want)
+    made = compile_program(source, o.path)
+    if made.error is not none: fail(made.error) end
+    vm = machine.create(made.program, host_of(o.want, o.words))
+    if o.fuel is not none: vm.fuel = o.fuel end
+    report = none
+    try: report = machine.run_tests(vm)
+    catch e:
+        if as_json: fail(machine.error_text(vm)) end
+        errors.stop(machine.diagnostic(vm, source).slice(0, -1))
+    end
+    if mutating and len(report.failed) == 0:
+        if report.passed == 0: errors.stop("No tests found for --mutate") end
+        fuel = mutate.FUEL
+        if o.fuel is not none: fuel = o.fuel end
+        mutants(mutate.run(source, fuel), as_json)
+        return
+    end
+    good = len(report.failed) == 0
+    if as_json:
+        print json.stringify({failed: report.failed, ok: good, passed: report.passed})
+    else:
+        for each f in report.failed: sys.eprint("FAIL {f[0]}: {f[1]}") end
+        print "{report.passed} passed, {len(report.failed)} failed"
+    end
+    if not good: sys.exit(1) end
+end
+
+when mutants(report, as_json):
+    left = report.survived
+    total = report.killed + len(left)
+    if as_json:
+        print json.stringify({killed: report.killed, ok: len(left) == 0, survived: left, total: total})
+    else:
+        for each m in left: sys.eprint("SURVIVED line {m.line}: {m.from} -> {m.to}") end
+        print "{report.killed}/{total} killed, {len(left)} survived"
+    end
+    if len(left) > 0: sys.exit(1) end
+end

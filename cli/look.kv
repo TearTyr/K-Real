@@ -1,0 +1,84 @@
+# `kravo dis` and `kravo dump`: what the compiler makes of a file.
+use bit
+use sys
+use sys.fs
+use "../compiler/codegen.kv"
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "../vm/gec.kv"
+use "../vm/verify.kv"
+use "./errors.kv"
+use "./vm.kv"
+
+when source_of(path):
+    try: return fs.read(path)
+    catch e: errors.stop(errors.io("Could not read '{path}': {errors.reason(e)}")) end
+end
+
+when tokens_of(source):
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: errors.stop(lexed.error) end
+    return lexed.tokens
+end
+
+when tree_of(source):
+    parsed = parser.parse(tokens_of(source))
+    if parsed.error is not none: errors.stop(parsed.error) end
+    return parsed.stmts
+end
+
+# The instructions of a .gec file or of one source file, without the files it uses.
+when dis(args):
+    if len(args) == 0: errors.stop(errors.io("Missing file path for 'kravo dis <file>'")) end
+    bytes = vm.gec_bytes(args[0])
+    made = none
+    if bytes is not none:
+        made = gec.decode(bytes)
+    else:
+        made = codegen.compile_program(tree_of(source_of(args[0])))
+        if made.error is none: made.error = verify.check(made.program) end
+    end
+    if made.error is not none: errors.stop(made.error) end
+    i = 0
+    for each f in made.program.funcs:
+        if i > 0: sys.write("\n") end
+        label = "when {f.name}"
+        if i == made.program.entry_func: label = "<script>" end
+        sys.write(listing(f, label))
+        i += 1
+    end
+end
+
+when wide(n, size, fill):
+    t = "{n}"
+    while len(t) < size: t = fill + t end
+    return t
+end
+
+when listing(f, label):
+    out = ["=== {label} (regs: {f.max_regs}) ===\n"]
+    ip = 0
+    while ip < len(f.code):
+        word = f.code[ip]
+        line = 0
+        if ip < len(f.spans): line = f.spans[ip].line end
+        op = bit.band(word, 255)
+        start = "{wide(ip, 4, "0")}  line {wide(line, 4, " ")}  {verify.OPS[op]} a={bit.band(bit.shr(word, 8), 255)}"
+        if op >= codegen.OP_FIRST_AUX:
+            out.add("{start} bx={bit.shr(word, 16)} aux={f.code[ip + 1]}\n")
+            ip += 1
+        else:
+            out.add("{start} b={bit.band(bit.shr(word, 16), 255)} c={bit.shr(word, 24)}\n")
+        end
+        ip += 1
+    end
+    return out.join("")
+end
+
+when dump(args):
+    if len(args) < 2 or not args[0] in ["--tokens", "--ast"]: errors.stop("Usage: kravo dump --tokens|--ast <file>") end
+    source = source_of(args[1])
+    out = ""
+    if args[0] == "--tokens": out = tokens_of(source).map(lexer.describe).join("\n") else: out = parser.dump_ast(tree_of(source)) end
+    if out != "": print out end
+end

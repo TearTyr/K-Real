@@ -1,0 +1,122 @@
+# `provide {fs}` in the VM: files in memory, for one test. native/rt/tests.kv is the same
+# for compiled programs.
+use "./gec.kv" as gec
+
+const MOST_BYTES = 16777216
+
+model Files:
+    bytes = {}          # path -> its bytes
+    folders = {}
+    used = 0
+end
+
+when clean(path):
+    if path.starts_with("./"): return path.slice(2) end
+    return path
+end
+
+when folder_name(path):
+    p = clean(path)
+    while p.ends_with("/"): p = p.slice(0, -1) end
+    return p
+end
+
+when inside(f, folder):
+    start = folder + "/"
+    for each p in f.bytes:
+        if p.starts_with(start): return true end
+    end
+    for each p in f.folders:
+        if p.starts_with(start): return true end
+    end
+    return false
+end
+
+when is_folder(f, path):
+    return path == "" or path == "." or f.folders.has(path) or inside(f, path)
+end
+
+when read(f, path):
+    b = f.bytes.get(clean(path))
+    if b is none: raise "Cannot open '{path}': not found" end
+    return b
+end
+
+when read_text(f, path):
+    b = read(f, path)
+    try: return gec.utf8(b, 0, len(b))
+    catch e: raise "File '{path}' is not valid UTF-8 text" end
+end
+
+when put(f, path, content):
+    p = clean(path)
+    used = f.used + len(content)
+    if f.bytes.has(p): used -= len(f.bytes[p]) end
+    if used > MOST_BYTES: raise "In-memory filesystem exceeds 16 MiB" end
+    f.used = used
+    f.bytes[p] = content
+end
+
+when names(f, path):
+    folder = folder_name(path)
+    start = folder + "/"
+    if folder == "" or folder == ".": start = "" end
+    found = {}
+    for each p in f.bytes:
+        if p.starts_with(start): found[p.slice(len(start)).split("/")[0]] = true end
+    end
+    if len(found) == 0 and start != "": raise "Cannot list directory '{path}': not found" end
+    out = found.keys()
+    out.sort()
+    return out
+end
+
+when remove(f, path):
+    p = folder_name(path)
+    if f.bytes.has(p):
+        f.used -= len(f.bytes.remove(p))
+        return
+    end
+    if inside(f, p): raise "Cannot remove directory '{p}': not empty" end
+    if not f.folders.has(p): raise "Cannot remove '{p}': not found" end
+    f.folders.remove(p)
+end
+
+when lines(t):
+    out = t.split("\n")
+    # A "\r" goes only with the "\n" after it.
+    last = out.pop()
+    i = 0
+    while i < len(out):
+        if out[i].ends_with("\r"): out[i] = out[i].slice(0, -1) end
+        i += 1
+    end
+    if last != "": out.add(last) end
+    return out
+end
+
+when call(f, name, path, args):
+    if name == "read": return read_text(f, path) end
+    if name == "read_bytes": return read(f, path).slice(0) end
+    if name == "read_lines": return lines(read_text(f, path)) end
+    if name == "exists": return f.bytes.has(folder_name(path)) or is_folder(f, folder_name(path)) end
+    if name == "is_dir": return is_folder(f, folder_name(path)) end
+    if name == "list_dir": return names(f, path) end
+    if name == "size":
+        p = clean(path)
+        if not f.bytes.has(p): raise "Cannot stat '{p}': not found" end
+        return len(f.bytes[p])
+    end
+    if name == "write": put(f, path, args[1].bytes())
+    elseif name == "write_bytes": put(f, path, args[1].slice(0))
+    elseif name == "append":
+        all = f.bytes.get(clean(path), []).slice(0)
+        for each b in args[1].bytes(): all.add(b) end
+        put(f, path, all)
+    elseif name == "make_runnable": read(f, path)
+    elseif name == "mkdir":
+        p = folder_name(path)
+        if p != "" and p != ".": f.folders[p] = true end
+    else: remove(f, path) end
+    return none
+end

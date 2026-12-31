@@ -1,0 +1,221 @@
+# Reads a .gec file, version 2 or 3, into the program form of compiler/codegen.kv. The
+# file may be damaged or made to do harm: every size is checked before it is used, and
+# vm/verify.kv looks at the result. compiler/gec.kv is the other direction.
+use bit
+use "../compiler/gec.kv" as writer
+use "./verify.kv"
+
+const MOST = 65535
+const MOST_WORDS = 1000000
+const MOST_BYTES = 16777216
+const HEAD = 14
+
+when ascii():
+    out = []
+    i = 0
+    while i < 128:
+        out.add(bit.chr(i))
+        i += 1
+    end
+    return out
+end
+
+ASCII = ascii()
+
+model Reader:
+    bytes
+    at = 0
+
+    # Moves on by `n` bytes and tells where they begin.
+    when take(n):
+        start = self.at
+        if n > len(self.bytes) - start: raise "Truncated .gec data" end
+        self.at = start + n
+        return start
+    end
+
+    when u8():
+        p = self.take(1)
+        return self.bytes[p]
+    end
+
+    when u16():
+        p = self.take(2)
+        return self.bytes[p] + 256 * self.bytes[p + 1]
+    end
+
+    when u32():
+        p = self.take(4)
+        b = self.bytes
+        return b[p] + 256 * b[p + 1] + 65536 * b[p + 2] + 16777216 * b[p + 3]
+    end
+
+    when i64():
+        low = self.u32()
+        return bit.bor(low, bit.shl(self.u32(), 32))
+    end
+
+    when text_():
+        n = self.u32()
+        start = self.take(n)
+        return utf8(self.bytes, start, n)
+    end
+
+    # How many entries a table has.
+    when count(most, what):
+        n = self.u32()
+        if n > most: raise "Invalid .gec {what} size" end
+        return n
+    end
+end
+
+when bad_text(): raise "Invalid UTF-8 string in .gec file" end
+
+when utf8(bytes, start, n):
+    parts = []
+    i = start
+    stop = start + n
+    while i < stop:
+        x = bytes[i]
+        i += 1
+        if x < 128:
+            parts.add(ASCII[x])
+        else:
+            more = 1
+            least = 128
+            if x >= 194 and x < 224:
+                x -= 192
+            elseif x >= 224 and x < 240:
+                more = 2
+                least = 2048
+                x -= 224
+            elseif x >= 240 and x < 245:
+                more = 3
+                least = 65536
+                x -= 240
+            else:
+                bad_text()
+            end
+            if i + more > stop: bad_text() end
+            repeat more times:
+                y = bytes[i]
+                if y < 128 or y >= 192: bad_text() end
+                x = x * 64 + y - 128
+                i += 1
+            end
+            if x < least or x >= 55296 and x < 57344 or x > 1114111: bad_text() end
+            parts.add(bit.chr(x))
+        end
+    end
+    return parts.join("")
+end
+
+when is_gec(bytes):
+    if len(bytes) < 4: return false end
+    return bytes[0] == 75 and bytes[1] == 82 and bytes[2] == 76 and bytes[3] == 3
+end
+
+# {program, error}: `error` is none for a program that may run.
+when decode(bytes):
+    prog = none
+    try: prog = read(bytes)
+    catch e: return {program: none, error: "IoError — {e.slice(len(e.split("] ")[0]) + 2)}"} end
+    why = verify.check(prog)
+    if why is not none: return {program: none, error: why} end
+    return {program: prog, error: none}
+end
+
+when read(bytes):
+    if len(bytes) < HEAD or len(bytes) > MOST_BYTES + HEAD: raise "Invalid .gec file size" end
+    if not is_gec(bytes): raise "Invalid .gec magic header" end
+    head = Reader(bytes.slice(4, HEAD))
+    version = head.u16()
+    if version < 2 or version > 3: raise "Unsupported .gec version {version}" end
+    size = head.u32()
+    sum = head.u32()
+    payload = bytes.slice(HEAD)
+    if size != len(payload): raise "Corrupted .gec payload length" end
+    if sum != writer.crc32(payload): raise "Corrupted .gec checksum mismatch" end
+    r = Reader(payload)
+    prog = {global_names: [], consts: [], entry_func: 0, tests: [], modules: [], funcs: [], quiet: {}}
+    repeat r.u16() times: prog.global_names.add(r.text_()) end
+    repeat r.count(MOST, "constant pool") times: prog.consts.add(constant(r)) end
+    prog.entry_func = r.u32()
+    repeat r.count(MOST, "test table") times:
+        name = r.text_()
+        prog.tests.add({name: name, func_id: r.u32(), provide: none})
+    end
+    if version >= 3:
+        repeat r.count(MOST, "module table") times:
+            m = {entry: r.u32(), exports: []}
+            repeat r.u16() times:
+                name = r.text_()
+                m.exports.add({name: name, slot: r.u16()})
+            end
+            prog.modules.add(m)
+        end
+    end
+    repeat r.count(MOST, "function table") times: prog.funcs.add(function(r)) end
+    if r.at != len(payload): raise "Unexpected trailing bytes in .gec file" end
+    return prog
+end
+
+when constant(r):
+    tag = r.u8()
+    if tag == 0: return {kind: "None", value: none} end
+    if tag == 1: return {kind: "Bool", value: r.u8() != 0} end
+    if tag == 2: return {kind: "Int", value: r.i64()} end
+    if tag == 3: return {kind: "Float", value: r.i64()} end
+    if tag == 4: return {kind: "Text", value: r.text_()} end
+    if tag == 5: return {kind: "Fn", value: r.u32()} end
+    raise "Invalid .gec constant tag"
+end
+
+when function(r):
+    f = {name: r.text_(), params: [], max_regs: 0, ic_count: 0, upvalues: [], code: [], spans: [], call_metas: [], model_metas: []}
+    repeat r.u16() times:
+        name = r.text_()
+        f.params.add({name: name, has_default: r.u8() != 0})
+    end
+    f.max_regs = r.u8()
+    f.ic_count = r.u16()
+    repeat r.u16() times:
+        is_local = r.u8() != 0
+        f.upvalues.add({is_local: is_local, index: r.u8()})
+    end
+    repeat r.count(MOST_WORDS, "code") times: f.code.add(r.u32()) end
+    # Neighbours are mostly at the same place, and share it here.
+    last = {line: 0, col: 0}
+    repeat r.count(MOST_WORDS, "debug span table") times:
+        line = r.u32()
+        col = r.u16()
+        if last.line != line or last.col != col: last = {line: line, col: col} end
+        f.spans.add(last)
+    end
+    repeat r.count(MOST, "call metadata") times:
+        names = []
+        n = r.u16()
+        if n > 255: raise "Invalid .gec arg count" end
+        repeat n times:
+            name = none
+            if r.u8() == 1: name = r.text_() end
+            names.add(name)
+        end
+        f.call_metas.add({arg_names: names})
+    end
+    repeat r.count(MOST, "model metadata") times:
+        m = {name: r.text_(), fields: [], methods: []}
+        repeat r.u16() times:
+            name = r.text_()
+            from = none
+            if r.u8() == 1: from = r.u8() end
+            m.fields.add({name: name, default_reg: from})
+        end
+        repeat r.u16() times:
+            name = r.text_()
+            m.methods.add({name: name, func_id: r.u32()})
+        end
+        f.model_metas.add(m)
+    end
+    return f
+end

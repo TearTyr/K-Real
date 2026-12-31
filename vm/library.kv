@@ -1,0 +1,332 @@
+# The functions and methods that every program has, for the VM. The work is done by the
+# same functions of compiled programs, which look at their arguments themselves; here are
+# only the number of arguments, permissions, and what a value of the VM may be.
+use bit
+use json
+use math
+use path
+use random
+use sys
+use sys.fs
+use "./files.kv"
+use "./values.kv" as v
+
+# Where a program runs: what it may do, and stand-ins for a test.
+model Host:
+    fs = false
+    env = false
+    run = false
+    words = []
+    quiet = false           # prints nothing, has no input, and its clocks stand still
+    files = none            # files in memory, see files.kv
+    stopped = false         # clocks stand still
+end
+
+const STOPPED_AT = 1700000000000.0
+
+BUILTINS = ["len", "type_of", "text", "num", "range", "input"]
+
+# How many arguments a function of a module takes.
+COUNTS = {
+    math: {abs: 1, sqrt: 1, sin: 1, cos: 1, tan: 1, log: 1, exp: 1, clamp: 3, floor: 1, ceil: 1, round: 1, min: 2, max: 2, pow: 2},
+    json: {parse: 1, stringify: 1},
+    sys: {args: 0, env: 1, time_ms: 0, monotonic_ms: 0, eprint: 1, write: 1, read_line: 0, run: 2, start: 2, send: 2, receive: 1, finish: 1, stop: 1},
+    fs: {read: 1, read_bytes: 1, write_bytes: 2, write: 2, append: 2, exists: 1, list_dir: 1, read_lines: 1, is_dir: 1, size: 1, make_runnable: 1, mkdir: 1, remove: 1, full_path: 1},
+    random: {seed: 1, float: 0, int: 2},
+    dom: {set_text: 2, get_text: 1, create: 4, set_style: 3, clear: 1, alert: 1, on_click: 2},
+    bit: {band: 2, bor: 2, bxor: 2, shl: 2, shr: 2, bnot: 1, chr: 1, float_bits: 1, float_from_bits: 1},
+    path: {normalize: 1, join: 2, dirname: 1, basename: 1, ext: 1}
+}
+
+when expect(name, wanted, args):
+    if len(args) != wanted: raise "'{name}' expected {wanted} argument(s), got {len(args)}" end
+end
+
+when one_or_two(name, args):
+    if len(args) == 0 or len(args) > 2: raise "'{name}' expected 1 or 2 argument(s), got {len(args)}" end
+end
+
+when a_text(name, x):
+    if type_of(x) != "text": raise "'{name}' expected text, got {v.type_name(x)}" end
+    return x
+end
+
+when elapsed(host):
+    if host.stopped or host.quiet: return 0.0 end
+    return sys.monotonic_ms()
+end
+
+when out(host, t):
+    if not host.quiet: sys.write(t) end
+end
+
+when builtin(host, name, args):
+    n = len(args)
+    if name == "range":
+        if n == 1: return range(args[0]) end
+        if n != 2: raise "range() expected 1 or 2 arguments, got {n}" end
+        return range(args[0], args[1])
+    end
+    if name == "input":
+        if n > 1: raise "input() expected 0 or 1 argument(s), got {n}" end
+        if host.quiet: return none end
+        if n == 0: return input() end
+        return input(v.shown(args[0]))
+    end
+    expect(name, 1, args)
+    x = args[0]
+    if name == "len": return len(x) end
+    if name == "type_of": return v.type_name(x) end
+    if name == "text": return v.shown(x) end
+    return num(x)
+end
+
+when text_method(t, name, args):
+    n = len(args)
+    if name == "slice":
+        one_or_two(name, args)
+        if n == 1: return t.slice(args[0]) end
+        return t.slice(args[0], args[1])
+    elseif name == "len":
+        expect(name, 0, args)
+        return len(t)
+    elseif name == "contains":
+        expect(name, 1, args)
+        return t.contains(args[0])
+    elseif name == "starts_with":
+        expect(name, 1, args)
+        return t.starts_with(args[0])
+    elseif name == "ends_with":
+        expect(name, 1, args)
+        return t.ends_with(args[0])
+    elseif name == "split":
+        expect(name, 1, args)
+        return t.split(args[0])
+    elseif name == "replace":
+        expect(name, 2, args)
+        return t.replace(args[0], args[1])
+    elseif name == "code":
+        expect(name, 0, args)
+        return t.code()
+    elseif name == "bytes":
+        expect(name, 0, args)
+        return t.bytes()
+    elseif name == "trim":
+        expect(name, 0, args)
+        return t.trim()
+    elseif name == "upper":
+        expect(name, 0, args)
+        return t.upper()
+    elseif name == "lower":
+        expect(name, 0, args)
+        return t.lower()
+    end
+    raise "text has no method '{name}'"
+end
+
+# All but `map` and `filter`, which call functions of the program.
+when list_method(xs, name, args):
+    n = len(args)
+    if name == "add":
+        expect(name, 1, args)
+        xs.add(args[0])
+        return none
+    elseif name == "pop":
+        expect(name, 0, args)
+        return xs.pop()
+    elseif name == "len":
+        expect(name, 0, args)
+        return len(xs)
+    elseif name == "get":
+        expect(name, 1, args)
+        return xs.get(args[0])
+    elseif name == "slice":
+        one_or_two(name, args)
+        if n == 1: return xs.slice(args[0]) end
+        return xs.slice(args[0], args[1])
+    elseif name == "join":
+        expect(name, 1, args)
+        parts = []
+        for each x in xs: parts.add(v.shown(x)) end
+        return parts.join(args[0])
+    elseif name == "remove":
+        expect(name, 1, args)
+        return xs.remove(args[0])
+    elseif name == "clear":
+        expect(name, 0, args)
+        xs.clear()
+        return none
+    elseif name == "reverse":
+        expect(name, 0, args)
+        xs.reverse()
+        return none
+    elseif name == "sort":
+        expect(name, 0, args)
+        xs.sort()
+        return none
+    end
+    raise "list has no method '{name}'"
+end
+
+when map_method(m, name, args):
+    if name == "get":
+        one_or_two(name, args)
+        if len(args) == 1: return m.get(args[0]) end
+        return m.get(args[0], args[1])
+    elseif name == "has":
+        expect(name, 1, args)
+        return m.has(args[0])
+    elseif name == "len":
+        expect(name, 0, args)
+        return len(m)
+    elseif name == "keys":
+        expect(name, 0, args)
+        return m.keys()
+    elseif name == "values":
+        expect(name, 0, args)
+        return m.values()
+    elseif name == "remove":
+        expect(name, 1, args)
+        return m.remove(args[0])
+    end
+    raise "map has no method '{name}'"
+end
+
+when module_call(host, module, name, args):
+    known = COUNTS[module]
+    if not known.has(name): raise "{module} has no function '{name}'" end
+    full = "{module}.{name}"
+    if module == "bit": full = name end
+    expect(full, known[name], args)
+    if module == "math": return math_call(name, args) end
+    if module == "bit": return bit_call(name, args) end
+    if module == "json":
+        if name == "stringify": return v.to_json(args[0]) end
+        return json.parse(args[0])
+    end
+    if module == "sys": return sys_call(host, name, full, args) end
+    if module == "fs": return fs_call(host, name, full, args) end
+    if module == "path": return path_call(name, args) end
+    if module == "random": return random_call(name, args) end
+    if name == "on_click":
+        if type_of(args[0]) != "text": raise "'dom.on_click' expected text element id, got {v.type_name(args[0])}" end
+        if v.tag_of(args[1]) != v.FN: raise "'dom.on_click' callback must be function, got {v.type_name(args[1])}" end
+    end
+    raise "web.dom is not supported on this host"
+end
+
+when math_call(name, args):
+    x = args[0]
+    if name == "floor": return math.floor(x) end
+    if name == "abs": return math.abs(x) end
+    if name == "sqrt": return math.sqrt(x) end
+    if name == "min": return math.min(x, args[1]) end
+    if name == "max": return math.max(x, args[1]) end
+    if name == "round": return math.round(x) end
+    if name == "ceil": return math.ceil(x) end
+    if name == "sin": return math.sin(x) end
+    if name == "cos": return math.cos(x) end
+    if name == "tan": return math.tan(x) end
+    if name == "log": return math.log(x) end
+    if name == "exp": return math.exp(x) end
+    if name == "pow": return math.pow(x, args[1]) end
+    return math.clamp(x, args[1], args[2])
+end
+
+when bit_call(name, args):
+    x = args[0]
+    if name == "band": return bit.band(x, args[1]) end
+    if name == "bor": return bit.bor(x, args[1]) end
+    if name == "bxor": return bit.bxor(x, args[1]) end
+    if name == "shl": return bit.shl(x, args[1]) end
+    if name == "shr": return bit.shr(x, args[1]) end
+    if name == "bnot": return bit.bnot(x) end
+    if name == "chr": return bit.chr(x) end
+    if name == "float_bits": return bit.float_bits(x) end
+    return bit.float_from_bits(x)
+end
+
+when path_call(name, args):
+    x = args[0]
+    if name == "normalize": return path.normalize(x) end
+    if name == "join": return path.join(x, args[1]) end
+    if name == "dirname": return path.dirname(x) end
+    if name == "basename": return path.basename(x) end
+    return path.ext(x)
+end
+
+when random_call(name, args):
+    if name == "seed":
+        random.seed(args[0])
+        return none
+    end
+    if name == "float": return random.float() end
+    return random.int(args[0], args[1])
+end
+
+# `sys.exit` is in vm.kv.
+when sys_call(host, name, full, args):
+    if name == "write":
+        out(host, v.shown(args[0]))
+        return none
+    elseif name == "eprint":
+        if not host.quiet: sys.eprint(v.shown(args[0])) end
+        return none
+    elseif name == "args":
+        return host.words.slice(0)
+    elseif name == "env":
+        if a_text(full, args[0]) == "": raise "sys.env key cannot be empty" end
+        if not host.env: raise "Environment access disabled — pass --allow-env to enable sys.env" end
+        return sys.env(args[0])
+    elseif name == "time_ms":
+        if host.stopped or host.quiet: return STOPPED_AT end
+        return sys.time_ms()
+    elseif name == "monotonic_ms":
+        return elapsed(host)
+    elseif name == "read_line":
+        if host.quiet: return none end
+        return sys.read_line()
+    end
+    if not host.run: raise "Running programs disabled — pass --allow-run to enable {full}" end
+    if name == "run": return sys.run(args[0], args[1]) end
+    if name == "start": return sys.start(args[0], args[1]) end
+    if name == "receive": return sys.receive(args[0]) end
+    if name == "finish": return sys.finish(args[0]) end
+    if name == "send": sys.send(args[0], args[1]) else: sys.stop(args[0]) end
+    return none
+end
+
+when fs_call(host, name, full, args):
+    p = a_text(full, args[0])
+    if p == "": raise "'{full}' path cannot be empty" end
+    if name == "write" or name == "append": a_text(full, args[1]) end
+    if name == "write_bytes": all_bytes(args[1]) end
+    if host.files is not none and name != "full_path": return files.call(host.files, name, p, args) end
+    if not host.fs: raise "File access disabled — pass --allow-fs to enable sys.fs" end
+    if name == "read": return fs.read(p) end
+    if name == "read_bytes": return fs.read_bytes(p) end
+    if name == "exists": return fs.exists(p) end
+    if name == "is_dir": return fs.is_dir(p) end
+    if name == "list_dir": return fs.list_dir(p) end
+    if name == "read_lines": return fs.read_lines(p) end
+    if name == "size": return fs.size(p) end
+    if name == "full_path": return fs.full_path(p) end
+    if name == "write": fs.write(p, args[1])
+    elseif name == "write_bytes": fs.write_bytes(p, args[1])
+    elseif name == "append": fs.append(p, args[1])
+    elseif name == "make_runnable": fs.make_runnable(p)
+    elseif name == "mkdir": fs.mkdir(p)
+    else: fs.remove(p) end
+    return none
+end
+
+when all_bytes(xs):
+    good = type_of(xs) == "list"
+    if good:
+        for each x in xs:
+            if type_of(x) != "int": good = false
+            elseif x < 0 or x > 255: good = false end
+        end
+    end
+    if not good: raise "fs.write_bytes needs a list of ints from 0 to 255" end
+end

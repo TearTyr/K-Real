@@ -1,0 +1,284 @@
+# What a program in the VM works with. Its numbers, texts, lists and maps are Kravo's own;
+# functions, models, instances and modules are the models below. Printing, truth and JSON
+# must be as in compiled programs, so a value never shows that the VM made it.
+use json
+use math
+
+const FN = 1
+const BUILTIN = 2
+const MODULE = 3
+const KIND = 4
+const INST = 5
+const UNSET = 6
+
+TYPES = ["", "function", "function", "module", "model", "instance", "none"]
+
+# A function; one that uses variables around it has a cell for each of them.
+model Fn:
+    tag
+    id
+    cells
+end
+
+# `len` and the others that are always there, and the modules of `use`.
+model Named:
+    tag
+    name
+end
+
+# A model of the program. `defaults` has `unset` for a field that must be given.
+model Kind:
+    tag
+    name
+    names
+    defaults
+    methods             # name -> function number
+end
+
+model Inst:
+    tag
+    kind
+    fields              # name -> value, in order
+end
+
+# A variable that a function inside uses. It lives in the registers while its block runs.
+model Cell:
+    place               # a list
+    at
+end
+
+# A variable or parameter without a value.
+unset = Named(UNSET, "")
+
+when type_name(v):
+    t = type_of(v)
+    if t != "instance": return t end
+    return TYPES[v.tag]
+end
+
+when tag_of(v):
+    if type_of(v) != "instance": return 0 end
+    return v.tag
+end
+
+# --- as text ---
+
+const DEEPEST = 16
+const LONGEST = 1048576
+
+model Out:
+    exact               # counts bytes, not characters
+    parts = []
+    size = 0
+    full = false
+    inside = []         # the lists, maps and instances that are being written
+end
+
+# As `print` writes it.
+when shown(v):
+    t = type_of(v)
+    if t == "text": return v end
+    if t == "list" or t == "map" or t == "instance": return debug(v) end
+    return text(v)
+end
+
+# As it stands in a list.
+when debug(v):
+    out = Out(false)
+    write(out, v, 0)
+    # A character has at most four bytes.
+    if out.size * 4 >= LONGEST:
+        out = Out(true)
+        write(out, v, 0)
+    end
+    if len(out.parts) == 1: return out.parts[0] end
+    if out.size * 4 < LONGEST: return out.parts.join("") end
+    all = ""
+    for each p in out.parts: all += p end
+    return all
+end
+
+when put(out, part):
+    if out.full: return end
+    if out.size >= LONGEST:
+        out.full = true
+        out.parts.add("...")
+        return
+    end
+    out.parts.add(part)
+    if out.exact: out.size += len(part.bytes()) else: out.size += len(part) end
+end
+
+# Whether two lists or two maps are one and the same. `==` compares what is in them.
+when same(a, b):
+    n = len(a)
+    if len(b) != n: return false end
+    if type_of(a) == "list":
+        a.add(none)
+        one = len(b) != n
+        a.pop()
+        return one
+    end
+    key = "a key that no program has"
+    if a.has(key) or b.has(key): return a == b end
+    a[key] = none
+    one = len(b) != n
+    a.remove(key)
+    return one
+end
+
+when is_inside(inside, v):
+    t = type_of(v)
+    for each x in inside:
+        if type_of(x) == t:
+            if t == "instance":
+                if x == v: return true end
+            elseif same(x, v):
+                return true
+            end
+        end
+    end
+    return false
+end
+
+when write(out, v, depth):
+    if out.full: return end
+    if depth > DEEPEST:
+        put(out, "...")
+        return
+    end
+    t = type_of(v)
+    if t == "text":
+        put(out, "\"" + v + "\"")
+    elseif t == "list":
+        if is_inside(out.inside, v):
+            put(out, "[...]")
+            return
+        end
+        out.inside.add(v)
+        put(out, "[")
+        first = true
+        for each x in v:
+            if not first: put(out, ", ") end
+            first = false
+            write(out, x, depth + 1)
+            if out.full: return end
+        end
+        put(out, "]")
+        put(out, "")
+        out.inside.pop()
+    elseif t == "map":
+        if is_inside(out.inside, v): put(out, "\{...\}") else: entries(out, v, v, "\{", "\}", depth) end
+    elseif t == "instance":
+        tag = v.tag
+        if tag == INST:
+            name = v.kind.name
+            if is_inside(out.inside, v): put(out, name + "(...)") else: entries(out, v, v.fields, name + "(", ")", depth) end
+        elseif tag == FN:
+            put(out, "<fn#{v.id}>")
+        elseif tag == BUILTIN:
+            put(out, "<builtin {v.name}>")
+        elseif tag == MODULE:
+            put(out, "<module {v.name}>")
+        elseif tag == KIND:
+            put(out, "<model {v.name}>")
+        else:
+            put(out, "none")
+        end
+    else:
+        put(out, text(v))
+    end
+end
+
+when entries(out, whole, fields, start, stop, depth):
+    out.inside.add(whole)
+    put(out, start)
+    first = true
+    for each k in fields:
+        if not first: put(out, ", ") end
+        first = false
+        put(out, k + ": ")
+        write(out, fields[k], depth + 1)
+        if out.full: return end
+    end
+    put(out, stop)
+    put(out, "")
+    out.inside.pop()
+end
+
+# A number of milliseconds with three digits after the point.
+when milliseconds(x):
+    n = math.round(x * 1000)
+    part = n % 1000
+    digits = "{part + 1000}".slice(1)
+    return "{(n - part) / 1000}.{digits}"
+end
+
+# --- as JSON ---
+
+const JSON_DEPTH = 64
+
+when to_json(v):
+    parts = []
+    write_json(parts, v, [], 0)
+    try: return parts.join("")
+    catch e: raise "JSON output exceeds 16 MiB size limit" end
+end
+
+when write_json(parts, v, inside, depth):
+    if depth > JSON_DEPTH: raise "JSON nesting exceeds limit ({JSON_DEPTH})" end
+    t = type_of(v)
+    if t == "list":
+        if is_inside(inside, v): raise "Cannot serialize circular list to JSON" end
+        inside.add(v)
+        parts.add("[")
+        first = true
+        for each x in v:
+            if not first: parts.add(",") end
+            first = false
+            write_json(parts, x, inside, depth + 1)
+        end
+        inside.pop()
+        parts.add("]")
+    elseif t == "map" or t == "instance":
+        fields = v
+        if t == "instance":
+            if v.tag != INST: raise "Cannot serialize {type_name(v)} to JSON" end
+            fields = v.fields
+        end
+        if is_inside(inside, v): raise "Cannot serialize circular {t} to JSON" end
+        inside.add(v)
+        parts.add("\{")
+        first = true
+        for each k in fields:
+            if not first: parts.add(",") end
+            first = false
+            parts.add(json.stringify(k))
+            parts.add(":")
+            write_json(parts, fields[k], inside, depth + 1)
+        end
+        inside.pop()
+        parts.add("\}")
+    else:
+        parts.add(json.stringify(v))
+    end
+end
+
+# --- defaults ---
+
+# A new list or map for each instance.
+when copy(v, depth = 0):
+    if depth > 64: raise "Default value nesting exceeds limit (64)" end
+    t = type_of(v)
+    if t == "list":
+        out = []
+        for each x in v: out.add(copy(x, depth + 1)) end
+        return out
+    end
+    if t == "map":
+        out = {}
+        for each k in v: out[k] = copy(v[k], depth + 1) end
+        return out
+    end
+    return v
+end
