@@ -80,7 +80,7 @@ Each step works by itself, goes to `dev` with green CI, and leaves everything be
 
 **Done when** the new CI job passes on x86-64 and ARM64.
 
-### 1. The `kravo` command
+### 1. The `kravo` command *(done 31 December 2026)*
 
 - `cli/kravo.kr`, compiled by the compiler that `native/build.kr` gives: `version`, `help`, `guide`, `build`, `fmt`, `new`, `init`, `clean`, `doc`, `doctor`, `explain`, and reading `kravo.toml`. Same words, output and exit codes as the reference, with `--json` where it exists there. The commands of later steps say that they are not ready, and which step brings them.
 - `build` makes an executable: `app` from `app.kr`, for this machine or `--target x64|arm64`. Permissions are given here, with `--allow-fs`, `--allow-env` and `--allow-run`. `--target gec` gives the old result. The targets `wasm`, `elf-x64` and `elf-arm64` of the reference, for pure integer code, are gone.
@@ -195,7 +195,7 @@ Do not call Kravo independent of Rust before all of this holds, on Linux x86-64,
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | 1 (of step 0, the run on a phone is open) |
+| Current step | 2 (of step 0, the run on a phone is open) |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Programs inside the Rust tests, compiled natively | 402 same, 27 refused (they import a missing file on purpose, or use `py` or `dom`), 0 wrong |
 | Not tested | anything native on a real phone |
