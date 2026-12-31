@@ -384,8 +384,8 @@ flags, 32–63 model or function id. Sizes are in words; offsets in bytes.
 |---|---|
 | 1 float box, 2 int box | 8: value |
 | 3 text | 8: bytes, 16: characters (-1 not counted), 24: hash (0 not computed), 32: address of the bytes, 40: owner buffer or 0 |
-| 4 list | 8: length, 16: capacity, 24: address of the elements (8 bytes each, 1 byte for BOOL) |
-| 5 map | 8: live entries, the rest belongs to the runtime |
+| 4 list | 8: length, 16: capacity, 24: address of the elements (8 bytes each, 1 byte for BOOL). A list made with a known length of at most 480 bytes has them behind these words, otherwise they are a block of their own |
+| 5 map | 8: live entries, the rest belongs to the runtime. A map made with 1 to 8 known keys has the entries in itself |
 | 6 model | 8: fields in order |
 | 7 function | 8: code address, 16: number of captured cells, 24: cells |
 | 8 cell | 8: value |

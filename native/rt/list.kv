@@ -1,9 +1,10 @@
 # Lists: [header, length, capacity, address of the elements]. Bits 8-15 of the
-# header are the element kind. The elements stand in a K_BUF block that starts 16
-# bytes before their address; the address is 0 while there is no block. A BOOL
-# element takes one byte, all others take eight.
+# header are the element kind. The elements stand right behind these four words, or in a
+# K_BUF block that starts 16 bytes before their address; the address is 0 while there is
+# neither. A BOOL element takes one byte, all others take eight.
 use raw
 
+const LIST_NEAR = 480        # the most bytes of elements in the object itself
 const JOIN_MAX = 16777216
 const COUNTS = raw.state("sort counts", 2048)
 const MIN_WORD = -9223372036854775808
@@ -31,7 +32,20 @@ when rt_list_put(l, i, x):
     end
 end
 
+# An empty list with room for n elements. A few stand in the object itself, behind its
+# four words: one piece of memory and not two. When the list grows, they move to a block.
 when rt_list_new(kind, n):
+    size = 3
+    if kind == BOOL: size = 0 end
+    bytes = raw.shl(n, size)
+    if n > 0 and bytes <= LIST_NEAR:
+        bytes = raw.band(bytes + 15, -16)
+        l = rt_alloc(32 + bytes, K_LIST + raw.shl(kind, 8))
+        l[1] = 0
+        l[2] = raw.shr(bytes, size)
+        l[3] = l + 32
+        return l
+    end
     l = rt_alloc(32, K_LIST + raw.shl(kind, 8))
     l[1] = 0
     l[2] = 0

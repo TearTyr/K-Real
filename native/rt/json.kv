@@ -475,7 +475,7 @@ when rt_js_put_map(v):
             if info != 0:
                 rt_js_put(v[1 + i], info[MODEL_FIELDS + 1 + 2 * i])
             else:
-                rt_js_put(raw.load(v[4] + 16 * i, 8), ANY)
+                rt_js_put(raw.load(v[3] + 16 * i, 8), ANY)
             end
         end
         i += 1

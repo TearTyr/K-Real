@@ -110,7 +110,7 @@ when rt_mem_inside(key):
     start = rt_text_add(key, raw.text("/"), 0)
     m = ROOTS[ROOT_FILES]
     i = 0
-    while i < m[2]:
+    while i < rt_map_slots(m):
         k = rt_map_key(m, i)
         if k != 0:
             if rt_text_starts(k, start): return 1 end
@@ -145,7 +145,7 @@ when rt_mem_put(name, t, data, line):
     if rt_mem_is_dir(key): rt_raise("Cannot write '{t}': it is a folder", line) end
     all = data[1]
     i = 0
-    while i < m[2]:
+    while i < rt_map_slots(m):
         k = rt_map_key(m, i)
         if k != 0:
             v = rt_map_value(m, i)
@@ -271,7 +271,7 @@ when rt_t_fs_list_dir(t, line):
     names = rt_map_new(8)
     m = ROOTS[ROOT_FILES]
     i = 0
-    while i < m[2]:
+    while i < rt_map_slots(m):
         k = rt_map_key(m, i)
         if k != 0:
             if rt_text_starts(k, start) and k[1] > start[1]:

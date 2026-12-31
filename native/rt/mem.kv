@@ -525,17 +525,25 @@ when rt_mark_all(top):
             LIVE[0] += 32
             e = p[3]
             if e != 0:
-                rt_mark_block(e - 16, 16 + raw.shl(p[2], rt_list_shift(p)), heap, marks, epoch)
+                if e == p + 32:
+                    LIVE[0] += raw.shl(p[2], rt_list_shift(p))
+                else:
+                    rt_mark_block(e - 16, 16 + raw.shl(p[2], rt_list_shift(p)), heap, marks, epoch)
+                end
                 if raw.band(raw.shr(h, 8), 3) == 0: top = rt_mark_words(e, p[1], top, heap, size, marks, epoch) end
             end
         elseif k == K_MAP:
-            LIVE[0] += 64
-            e = p[4]
+            LIVE[0] += 48
+            e = p[3]
             if e != 0:
-                rt_mark_block(e - 16, 16 + p[3] * 16, heap, marks, epoch)
-                top = rt_mark_words(e, p[2] * 2, top, heap, size, marks, epoch)
+                n = raw.shr(p[2], 32)
+                if p[4] != 0:
+                    rt_mark_block(p[4] - 16, 16 + n * 8, heap, marks, epoch)
+                    n = n / 4 * 3
+                end
+                if e == p + 40: LIVE[0] += n * 16 else: rt_mark_block(e - 16, 16 + n * 16, heap, marks, epoch) end
+                top = rt_mark_words(e, raw.band(p[2], 4294967295) * 2, top, heap, size, marks, epoch)
             end
-            if p[5] != 0: rt_mark_block(p[5] - 16, 24 + p[6] * 8, heap, marks, epoch) end
         elseif k == K_FN:
             LIVE[0] += 24 + p[2] * 8
             top = rt_mark_range(p + 24, p[2], top)

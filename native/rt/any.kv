@@ -337,16 +337,16 @@ when rt_fmt_parts(v, k):
         end
     else:
         rt_sb_byte(123)
-        n = v[2]
+        n = rt_map_slots(v)
         first = 1
         i = 0
         while i < n and FMT_CUT[0] == 0:
-            e = v[4] + 16 * i
+            e = v[3] + 16 * i
             if e[0] != 0:
                 if first == 0: rt_fmt_part(raw.text(", ")) end
                 first = 0
                 rt_fmt_name(e[0])
-                rt_fmt(raw.load(v[4] + 16 * i, 8))
+                rt_fmt(raw.load(v[3] + 16 * i, 8))
             end
             i += 1
         end

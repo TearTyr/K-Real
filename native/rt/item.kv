@@ -154,10 +154,10 @@ when rt_clone_at(v, depth, line):
     if k == K_MAP:
         r = rt_map_new(v[1])
         i = 0
-        while i < v[2]:
-            if raw.load(v[4] + 16 * i, 0) != 0:
-                w = rt_clone_at(raw.load(v[4] + 16 * i, 8), depth + 1, line)
-                rt_map_set(r, raw.load(v[4] + 16 * i, 0), w)
+        while i < rt_map_slots(v):
+            if rt_map_key(v, i) != 0:
+                w = rt_clone_at(rt_map_value(v, i), depth + 1, line)
+                rt_map_set(r, rt_map_key(v, i), w)
             end
             i += 1
         end
