@@ -33,6 +33,7 @@ const T_FILE = 8194            # 8 * k more: import k, in the global that `use` 
 
 const K_FLOAT = 1
 const K_INT = 2
+const K_TEXT = 3
 const K_LIST = 4
 const K_FN = 7
 const K_MODULE = 12
@@ -618,11 +619,11 @@ when float_pieces():
         168, 1, 117, 54, 141, 80, 252, 246, 194, 7, 117, 45,    # test al, 1; jne int0; lea edx, [rax - 4]; test dl, 7; jne bad
         72, 137, 194, 72, 193, 202, 5, 76, 41, 202,             # mov rdx, rax; ror rdx, 5; sub rdx, r9
         102, 72, 15, 110, 194,                                  # movq xmm0, rdx
-        246, 193, 1, 117, 39, 141, 81, 252, 246, 194, 7, 117, 17,   # the same for rcx and xmm1
+        246, 193, 1, 117, 42, 141, 81, 252, 246, 194, 7, 117, 17,   # the same for rcx and xmm1
         72, 137, 202, 72, 193, 202, 5, 76, 41, 202, 102, 72, 15, 110, 202,
         49, 210, 195,                                           # xor edx, edx; bad: ret
-        72, 137, 194, 72, 209, 250, 242, 72, 15, 42, 194, 235, 212, # int0: mov rdx, rax; sar rdx, 1; cvtsi2sd xmm0, rdx; jmp
-        72, 137, 202, 72, 209, 250, 242, 72, 15, 42, 202, 49, 210, 195,
+        72, 137, 194, 72, 209, 250, 15, 87, 192, 242, 72, 15, 42, 194, 235, 209,    # int0: mov rdx, rax; sar rdx, 1; xorps xmm0, xmm0; cvtsi2sd xmm0, rdx; jmp
+        72, 137, 202, 72, 209, 250, 15, 87, 201, 242, 72, 15, 42, 202, 49, 210, 195,
         ], [
         167837698, 301989954, 889193058, 3538190339,            # and w2, w0, w1; and w2, w2, 1; cbnz w2, bad; mov x3, FLOAT_BIAS
         301989890, 889192994, 301991938, 1358958658, 889192866, # and w2, w0, 1; cbnz w2, int0; and w2, w0, 7; sub w2, w2, 4; cbnz w2, bad
@@ -634,6 +635,11 @@ when float_pieces():
         2470575138, 2657222721, 1384120322, 3596551104,
     ])
     FLOAT_PACK = here()
+    give_float()
+end
+
+# d0 to A, and back to the one who called the piece.
+when give_float():
     code_of([
         102, 72, 15, 126, 192, 76, 1, 200, 72, 193, 200, 59,    # movq rax, xmm0; add rax, r9; ror rax, 59
         141, 80, 252, 246, 194, 7, 117, 1, 195,                 # lea edx, [rax - 4]; test dl, 7; jne over; ret
@@ -664,11 +670,25 @@ when with_floats(over, words):
     return at
 end
 
-# a + b, a - b and a * b (op 0, 1, 2).
+# a + b, a - b and a * b (op 0, 1, 2). Two floats need no other piece.
 when float_arith(op, k):
-    at = with_floats(9, 2)
-    code_of([242, 15, [88, 92, 89][op], 193], [[509683712, 509687808, 509675520][op]])
-    jump_back(FLOAT_PACK)
+    at = here()
+    code_of([
+        141, 80, 252, 141, 113, 252, 9, 242,                    # lea edx, [rax - 4]; lea esi, [rcx - 4]; or edx, esi
+        73, 185, 0, 0, 0, 0, 0, 0, 0, 36, 246, 194, 7, 117, 62, # mov r9, FLOAT_BIAS; test dl, 7; jne mixed
+        72, 137, 194, 72, 193, 202, 5, 76, 41, 202, 102, 72, 15, 110, 194,
+        72, 137, 202, 72, 193, 202, 5, 76, 41, 202, 102, 72, 15, 110, 202,
+        242, 15, [88, 92, 89][op], 193,                         # as above; addsd xmm0, xmm1
+        ], [
+        1358958594, 1358958628, 704905282, 301992002,           # sub w2, w0, 4; sub w4, w1, 4; orr w2, w2, w4; and w2, w2, 7
+        3538190339, 889192994,                                  # mov x3, FLOAT_BIAS; cbnz w2, mixed
+        2478838786, 3405971522, 2657550400, 2478904354, 3405971522, 2657550401,
+        [509683712, 509687808, 509675520][op],                  # as above; fadd d0, d0, d1
+    ])
+    give_float()
+    if arm: put(2854093809, 4) end                              # mixed: mov x17, x30
+    call_piece(FLOAT_BOTH)
+    code_of([116, 217], [2853241854, 889192034])                # je, to addsd; mov x30, x17; cbz w2, to fadd
     thunk(k, 2)
     return at
 end
@@ -689,8 +709,8 @@ when float_quotient():
     at = here()
     code_of([
         73, 185, 0, 0, 0, 0, 0, 0, 0, 36,                       # mov r9, FLOAT_BIAS
-        72, 209, 248, 72, 209, 249, 242, 72, 15, 42, 192, 242, 72, 15, 42, 201,
-        242, 15, 94, 193,                                       # sar and cvtsi2sd for both; divsd xmm0, xmm1
+        72, 209, 248, 72, 209, 249, 15, 87, 192, 242, 72, 15, 42, 192, 15, 87, 201, 242, 72, 15, 42, 201,
+        242, 15, 94, 193,                                       # sar, xorps and cvtsi2sd for both; divsd xmm0, xmm1
         ], [3538190339, 2470575104, 2470575137, 2657222656, 2657222689, 509679616])
     jump_back(FLOAT_PACK)
     return at
@@ -880,6 +900,11 @@ end
 when need_object(s):
     if arm: put(TST7, 4) else: put(1960, 2) end
     away_if(CC_NE, s)
+end
+
+# The low byte of an object's header, which is its kind.
+when load_kind(r, x):
+    if arm: put(LDRB + 32 * x + r, 4) else: put(46607 + bit.shl(8 * r + x, 16), 3) end      # movzx r32, byte [x]
 end
 
 # Unless the object at A is a list; all lists here have elements of any kind.
@@ -1866,6 +1891,36 @@ when call_method(ip, a, argc, c, k):
         need_list(s)
         load_at(A, A, 8)
         tag_int()
+        back_here(s)
+        back_here(w)
+        store(c)
+        return
+    end
+    if lib != 0 and name != "remove":
+        # The first and the last kind that has it: text 1, list 2, map 4.
+        low = 0
+        while bit.band(bit.shr(m[0], low), 1) == 0: low += 1 end
+        high = low
+        while bit.band(bit.shr(m[0], high + 1), 1) == 1: high += 1 end
+        s = stub(S_LIST_CALL, text_at(name), kept, z)
+        w = stub(S_METHOD, text_at(name), kept, z)
+        need_object(w)
+        load_kind(C, A)
+        if low == high:
+            compare_constant(C, K_TEXT + low)
+            away_if(CC_NE, s)
+        else:
+            add_constant(C, -(K_TEXT + low))
+            compare_constant(C, high - low)
+            away_if(CC_A, s)
+        end
+        if not arm: move(ARGS[0], A) end
+        i = 1
+        while i <= argc:
+            load(ARGS[i], a + i)
+            i += 1
+        end
+        call(lib)
         back_here(s)
         back_here(w)
         store(c)
