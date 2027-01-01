@@ -152,6 +152,16 @@ when in_file(error, name):
     return "{head} — {name}: {error.slice(len(head) + 3)}"
 end
 
+# What `use` knows by name. `kit` is for the files of this repository only.
+MODULES = ["bit", "json", "kit", "math", "path", "py", "random", "sys", "sys.fs", "web.dom"]
+
+when no_module(name):
+    for each full in MODULES:
+        if full.ends_with(".{name}"): return "Unknown module '{name}' (Did you mean '{full}'?)" end
+    end
+    return "Unknown module '{name}'"
+end
+
 model Bundler:
     read_file
     done            # path -> its number
@@ -184,7 +194,13 @@ model Bundler:
                     return compile_err("Truncated instruction while bundling")
                 end
                 if op == codegen.OP_IMPORT:
-                    file = self.instead.get(prog.consts[code[ip + 1]].value)
+                    module = prog.consts[code[ip + 1]].value
+                    file = self.instead.get(module)
+                    if file is none and not module in MODULES:
+                        line = 0
+                        if ip < len(spans): line = spans[ip].line end
+                        return self.wrong(no_module(module), line, from_path).error
+                    end
                     if file is not none:
                         res = add_text_const(prog, file)
                         if res.error is not none:

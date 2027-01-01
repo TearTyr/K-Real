@@ -48,40 +48,74 @@ end
 
 # --- finding ---
 
+# The key that was found or added last, its map and its entry: `m[k] = m.get(k, 0) + 1` asks
+# three times for the same. The key is 0 when entries move or go, and after a collection.
+const LAST = raw.state("last found", 24)
+
+when rt_map_last(m, key, p):
+    LAST[0] = key
+    LAST[1] = m
+    LAST[2] = p
+    return p
+end
+
 # The address of the entry with this key, or 0.
 when rt_map_entry(m, key):
-    index = m[4]
-    if index == 0: return rt_map_scan(m, key) end
+    if LAST[0] == key:
+        if LAST[1] == m: return LAST[2] end
+    end
+    if m[4] == 0: return rt_map_scan(m, key) end
     h = raw.shr(key[2], 32)
     if h == 0: h = rt_text_hash(key) end
+    return rt_map_look(m, key, h)
+end
+
+# The same through the index, with the key's hash. A word of the index holds a hash, which
+# is never 0, and the number of an entry from 1 on: so GONE is no entry's word.
+when rt_map_look(m, key, h):
     index = m[4]
     mask = raw.shr(m[2], 32) - 1
-    n = key[1]
-    i = raw.band(h, mask)
+    i = h
     while true:
+        i = raw.band(i, mask)
         s = index[i]
+        if raw.shr(s, 32) == h: break end
         if s == 0: return 0 end
-        if raw.shr(s, 32) == h and s != GONE:
-            p = m[3] - 16 + raw.shl(raw.band(s, GONE), 4)
-            k = p[0]
-            if k == key: return p end
-            if raw.shr(k[2], 32) == h and k[1] == n:
-                a = k[3]
-                b = key[3]
-                left = n
-                while left >= 8:
-                    if a[0] != b[0]: break end
-                    a += 8
-                    b += 8
-                    left -= 8
-                end
-                if left == 0: return p end
-                if left < 8:
-                    if raw.shl(raw.bxor(a[0], b[0]), 64 - 8 * left) == 0: return p end
-                end
-            end
+        i += 1
+    end
+    p = m[3] - 16 + raw.shl(raw.band(s, GONE), 4)
+    k = p[0]
+    if k == key: return rt_map_last(m, key, p) end
+    # It is almost always the key that is looked for; what comes after is for the rest.
+    left = key[1]
+    if k[1] == left and left > 0:
+        a = k[3]
+        b = key[3]
+        while left > 8 and a[0] == b[0]:
+            a += 8
+            b += 8
+            left -= 8
         end
-        i = raw.band(i + 1, mask)
+        if left <= 8:
+            # the bytes after the text are not part of it
+            if raw.shl(raw.bxor(a[0], b[0]), raw.band(0 - left * 8, 63)) == 0: return rt_map_last(m, key, p) end
+        end
+    end
+    return rt_map_search(m, key, h)
+end
+
+# The same when an entry with this hash may have another key.
+when rt_map_search(m, key, h):
+    i = h
+    while true:
+        i = raw.band(i, raw.shr(m[2], 32) - 1)
+        s = raw.loadx(m[4], i)
+        if s == 0: return 0 end
+        if raw.shr(s, 32) == h:
+            p = m[3] - 16 + raw.shl(raw.band(s, GONE), 4)
+            if rt_text_eq(p[0], key): return p end
+        end
+        i += 1
     end
 end
 
@@ -155,6 +189,7 @@ end
 # Moves the entries to a block with this much room, without the removed ones, and
 # makes a new index.
 when rt_map_resize(m, cap):
+    LAST[0] = 0
     e = rt_block(cap * 2)
     p = m[3]
     stop = p + 16 * raw.band(m[2], GONE)
@@ -232,12 +267,14 @@ when rt_map_set(m, key, v):
     p[1] = v
     m[1] += 1
     m[2] += 1
+    rt_map_last(m, key, p)
     if m[4] != 0: rt_map_index(m, rt_text_hash(key), n) end
 end
 
 when rt_map_remove(m, key):
     p = rt_map_entry(m, key)
     if p == 0: return T_UNSET end
+    LAST[0] = 0
     m[0] = raw.band(m[0], NO_SHAPE)
     v = p[1]
     index = m[4]

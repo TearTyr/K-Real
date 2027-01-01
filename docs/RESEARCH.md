@@ -21,13 +21,14 @@ in the small VM (`repl`, `--fuel`, later the browser), and as the second opinion
 
 ## Faster than Python
 
-24 programs of `benchmarks/suite`, CPU time without Python's own start, against Python 3.13 (`python3 benchmarks/versus/suite.py`):
+24 programs of `benchmarks/suite`, CPU time; Python runs each program ten times in one process, so its own start does not count, against Python 3.13 (`python3 benchmarks/versus/suite.py`):
 
 | | Best build | Quick build |
 |---|---:|---:|
-| Before this round | 10.3x | 3.5x |
-| After | 10.7x to 12.3x | 4.8x to 5.2x |
-| Least, after | `text_ops` 2.2x to 2.6x | `text_ops`, `text_build`, `map_ops`: 1.6x to 2.2x |
+| Before this round (with Python's start measured and taken off, which is less exact) | 10.3x | 3.5x |
+| Before step S1 | 11.4x | 4.6x |
+| After | 11.3x | 5.2x |
+| Least, after | `log_scan` 1.8x, `text_ops` 2.6x | `log_scan` 1.4x, `text_ops` 1.6x, `text_build` 2.3x |
 
 The larger the program's input, the larger the distance: with the sizes of `benchmarks/versus` the best build is
 [32 times](NATIVE.md#speed) as fast on average. On programs that are mostly texts and maps, Python spends its time in
@@ -42,6 +43,8 @@ What was tried, and what it brought:
 | Lists and maps of a known size in one piece of memory, texts with a smaller head | our own measurements | Used. See the memory table |
 | Fewer reads in inline caches | [The false lead of optimizing inline caches](https://arxiv.org/abs/2502.20547) | Not done: the authors found no gain on today's processors, and that code which never runs can move a time by 5% |
 | Up to two versions of each block, by the kinds of its values | [Static Basic Block Versioning, ECOOP 2024](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28) | Planned as [S2](PLAN.md#s2-kinds-known-per-block). For compilers like ours; removes more than half of the tests of kinds, about 10% faster |
+| The key that was found last is kept, with its entry | our own measurements: `m[k] = m.get(k, 0) + 1` asks three times for the same | Used. `map_churn` in the quick build 0.80 of the time |
+| Arguments with names are put in order while compiling | our own measurements | Used in the quick build; a call by name took 201 instructions in the runtime |
 | One pass that also places registers | [TPDE](https://arxiv.org/abs/2505.22610) | A later choice for the quick build |
 
 ## Little memory

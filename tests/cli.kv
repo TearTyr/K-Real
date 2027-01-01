@@ -618,11 +618,19 @@ when test_files():
         ["when f(:\n", "ParseError at line 1:8 — bad.kv: Expected parameter name, found Colon"],
         ["x = \"abc\n", "LexError at line 1:"],
         ["\nuse \"./gone.kv\"\n", "CompileError at line 2:1 — bad.kv: Cannot read 'gone.kv'"],
-        ["use nosuch\n", "CompileError at line 1:1 — bad.kv: Unknown module 'nosuch'"]
+        ["use nosuch\n", "CompileError at line 1:1 — bad.kv: Unknown module 'nosuch'"],
+        ["when f():\n    use nosuch\nend\n", "CompileError at line 2:1 — bad.kv: Unknown module 'nosuch'"],
+        ["use fs\n", "CompileError at line 1:1 — bad.kv: Unknown module 'fs' (Did you mean 'sys.fs'?)"],
+        ["use raw\n", "CompileError at line 1:1 — bad.kv: Unknown module 'raw'"]
         ]:
         fs.write(app + "/bad.kv", c[0])
         fs.write(app + "/main.kv", "print 1\nuse \"./bad.kv\"\n")
-        fails("a broken file: {json.stringify(c[0])}", kravo(app, ["run", "main.kv"]), c[1])
+        for each how in [["run", "main.kv"], ["run", "--quick", "main.kv"], ["run", "--fuel", "1000", "main.kv"]]:
+            r = kravo(app, how)
+            fails("a broken file: {json.stringify(c[0])} {how}", r, c[1])
+            # It is found before the program starts.
+            equal("nothing of it ran: {json.stringify(c[0])} {how}", r.output, "")
+        end
     end
 end
 

@@ -635,22 +635,43 @@ when rt_k_each(window, is_filter, name, kept, line):
     # Both are in use to the end.
     window[0] = src
     window[1] = dst
+    window[2] = f
+    window[3] = T_NONE
+    if n == 0: return dst end
+    rt_cb_enter(line)
+    if k != K_FN and k != K_BUILTIN: rt_err_call(f, line) end
+    code = 0
+    if k == K_FN:
+        # Most functions here have one parameter, and need nothing of what rt_k_call looks at.
+        code = f[1]
+        if raw.band(raw.load(code, -8), 65535) != 1: code = 0 end
+    end
     i = 0
+    m = 0
     while i < n:
-        rt_cb_enter(line)
-        if k != K_FN and k != K_BUILTIN: rt_err_call(f, line) end
         item = raw.loadx(src[3], i)
-        window[2] = f
         window[3] = item
-        v = rt_k_call(window + 16, 1, line)
-        rt_cb_leave()
-        if is_filter:
-            if rt_truthy(v): rt_k_append(dst, item) end
+        if code != 0:
+            v = rt_k_enter(window + 24, f, code)
         else:
-            rt_k_append(dst, v)
+            window[2] = f
+            v = rt_k_call(window + 16, 1, line)
+        end
+        if is_filter:
+            keep = v == T_TRUE
+            if keep == 0 and v != T_FALSE: keep = rt_truthy(v) end
+            if keep:
+                raw.storex(dst[3], m, item)
+                m += 1
+                dst[1] = m
+            end
+        else:
+            raw.storex(dst[3], i, v)
+            dst[1] = i + 1
         end
         i += 1
     end
+    rt_cb_leave()
     return dst
 end
 
@@ -711,8 +732,28 @@ when rt_k_field_set(x, name, v, kept):
 end
 
 when rt_k_index_set(x, i, v, line):
-    if rt_kind(x) == K_MAP: rt_k_check_map(x, line) end
+    if rt_kind(x) == K_MAP:
+        rt_k_check_map(x, line)
+        if rt_kind(i) == K_TEXT:
+            rt_map_set(x, i, v)
+            return
+        end
+    end
     rt_index_set(x, i, v, line)
+end
+
+# x == y. Texts are what programs compare most, apart from the numbers that the code of the
+# program compares itself.
+when rt_k_eq(x, y):
+    if raw.band(raw.bor(x, y), 7) == 0:
+        if raw.band(x[0], 255) == K_TEXT and raw.band(y[0], 255) == K_TEXT:
+            if x == y: return 1 end
+            n = x[1]
+            if n != y[1]: return 0 end
+            return rt_same_bytes(x[3], y[3], n)
+        end
+    end
+    return rt_eq(x, y)
 end
 
 # --- making values ---

@@ -1,0 +1,87 @@
+# The runtime remembers the key it found last. It must notice when the entry moves or goes.
+m = {}
+for each i in range(300): m["k{i}"] = i end
+
+key = "k7"
+print m[key]
+m.remove(key)
+print m.has(key)
+print m.get(key, "gone")
+m[key] = "back"
+print m[key]
+print m.keys().slice(-2)
+
+# A new entry may move all the others.
+other = {a: 1}
+name = "a"
+for each i in range(200):
+    other[name] = other.get(name, 0) + 1
+    other["n{i}"] = i
+    other[name] += 1
+end
+print other[name]
+print len(other)
+
+# The same key in two maps, and the same text in two places.
+one = {x: 1}
+two = {x: 2}
+k = "x"
+print [one[k], two[k], one[k], two.has(k)]
+one.remove(k)
+print [one.has(k), two[k]]
+again = ["x", "y"][0]
+two[again] += 5
+print two[k]
+
+# A map that is gone, and another one that may stand in its place.
+when count(words):
+    seen = {}
+    for each w in words:
+        if not seen.has(w): seen[w] = 0 end
+        seen[w] += 1
+    end
+    return seen
+end
+total = 0
+for each i in range(2000):
+    words = ["w{i % 5}", "w{i % 3}", "w1", "w{i % 5}"]
+    seen = count(words)
+    total += seen["w1"] * 10 + len(seen)
+end
+print total
+
+# While it is walked through
+ages = {ann: 1, bob: 2, cy: 3}
+for each n in ages: ages[n] = ages[n] * 10 end
+print ages
+for each n in ages.keys():
+    if ages[n] > 10: ages.remove(n) end
+end
+print ages
+print ages.has("bob") or ages.has("cy")
+
+# Arguments with names, in every order
+when five(a, b, c, d = "d", e = "e"): return "{a}{b}{c}{d}{e}" end
+print five(1, 2, 3)
+print five(c: 3, b: 2, a: 1)
+print five(1, c: 3, b: 2, e: 5)
+print five(b: 1, c: 2, d: 3, e: 4, a: 5)
+print five(e: 1, d: 2, c: 3, b: 4, a: 5)
+print five(c: 1, a: 2, b: 3, d: 4)
+print five(1, 2, d: 9, c: 3)
+print five(five(3, 2, 1), c: five(c: 1, a: 2, b: 3), b: "-")
+try: print five(1, 2, a: 3) catch e: print e end
+try: print five(1, 2, z: 3) catch e: print e end
+try: print five(1, c: 3) catch e: print e end
+try: print five(1, 2, 3, 4, 5, 6) catch e: print e end
+
+# Numbers whose remainder is known to the compiler in part
+for each n in [0, 1, 7, 8, 9, 1000, 2147483647, 2147483648, -1, -8, -9, 4611686018427387904]:
+    print [n % 2, n % 8, n % 7, n % 1000, n % 1073741824, n % 3]
+end
+print [7.5 % 2, -7.5 % 7]
+
+# Texts are equal by what they hold.
+print ["" == "", "a" == "a", "abcdefgh" == "abcdefgh", "abcdefghi" == "abcdefghj", "abc" == "abd", "é" == "e"]
+long = "0123456789".replace("5", "five")
+print [long == "01234five6789", long == "01234five6780", long == "01234five678", long != long]

@@ -71,36 +71,43 @@ end
 when rt_sb_int(v):
     b = rt_sb_need(20)
     p = b + 16 + b[1]
-    if not raw.ult(v, 100):
-        m = v
-        if v < 0:
-            m = 0 - v
-            raw.store8(p, 0, 45)
+    if v < 0:
+        v = 0 - v
+        raw.store8(p, 0, 45)
+        p += 1
+    end
+    if raw.ult(v, 10000):
+        if v >= 100:
+            q = raw.shr(v * 5243, 19)        # v / 100 for what is below 43,699
+            v -= q * 100
+            if q >= 10:
+                rt_two(p, q)
+                p += 2
+            else:
+                raw.store8(p, 0, 48 + q)
+                p += 1
+            end
+            rt_two(p, v)
+            p += 2
+        elseif v >= 10:
+            rt_two(p, v)
+            p += 2
+        else:
+            raw.store8(p, 0, 48 + v)
             p += 1
         end
-        if raw.ult(m, 100000):
-            n = 1 + (m > 9) + (m > 99) + (m > 999) + (m > 9999)
-        else:
-            n = 5
-            q = m / 100000
-            if m < 0: q = raw.shr(m, 5) / 3125 end
-            while q > 0:
-                q = q / 10
-                n += 1
-            end
-        end
-        rt_itoa(m, p + n)
-        b[1] = p + n - b - 16
+        b[1] = p - b - 16
         return
     end
-    n = 1
-    if v < 10:
-        raw.store8(p, 0, 48 + v)
-    else:
-        rt_itoa(v, p + 2)
-        n = 2
+    n = 4
+    q = v / 10000
+    if v < 0: q = raw.shr(v, 4) / 625 end
+    while q > 0:
+        q = q / 10
+        n += 1
     end
-    b[1] += n
+    rt_utoa(v, p + n)
+    b[1] = p + n - b - 16
 end
 
 when rt_sb_end():
@@ -119,7 +126,24 @@ end
 
 # A text with room for n bytes, to be filled in before the next call.
 when rt_text_new(n):
-    t = rt_alloc(TEXT_HEAD + n, K_TEXT)
+    if n <= 480:
+        # as rt_alloc, for what programs make most
+        list = FREE + raw.shl(raw.shr(n + TEXT_HEAD + 15, 4), 3)
+        t = list[0]
+        if t != 0:
+            list[0] = t[0]
+            t[0] = K_TEXT
+            t[1] = n
+            t[2] = UNCOUNTED
+            t[3] = t + TEXT_HEAD
+            return t
+        end
+    end
+    return rt_text_slow(n)
+end
+
+when rt_text_slow(n):
+    t = rt_alloc_slow(TEXT_HEAD + n, K_TEXT)
     t[1] = n
     t[2] = UNCOUNTED
     t[3] = t + TEXT_HEAD
@@ -274,12 +298,19 @@ end
 when rt_text_chars(t):
     n = rt_text_len(t)
     r = rt_list_new(PTR, n)
+    rt_char(0)
     at = 0
     i = 0
     while i < n:
-        size = rt_char_size(raw.loadx8(t[3], at))
-        raw.storex(r[3], i, rt_text_piece(t, at, at + size))
-        at += size
+        c = raw.loadx8(t[3], at)
+        if c < 128:
+            raw.storex(r[3], i, raw.loadx(ROOTS[ROOT_CHARS], c, 16))
+            at += 1
+        else:
+            size = rt_char_size(c)
+            raw.storex(r[3], i, rt_text_piece(t, at, at + size))
+            at += size
+        end
         i += 1
         r[1] = i
     end
@@ -314,11 +345,9 @@ when rt_same_bytes(p, q, n):
         q -= p - stop
         return stop[0] == q[0]
     end
-    while n > 0:
-        n -= 1
-        if raw.loadx8(p, n) != raw.loadx8(q, n): return 0 end
-    end
-    return 1
+    if n == 0: return 1 end
+    # the bytes after them are not compared
+    return raw.shl(raw.bxor(p[0], q[0]), 64 - 8 * n) == 0
 end
 
 when rt_text_eq(a, b):
@@ -358,13 +387,31 @@ end
 
 # --- searching ---
 
+when rt_find_byte(p, stop, c):
+    c *= ONES
+    while p < stop:
+        # Eight bytes at once; those after the end do no harm.
+        w = raw.bxor(p[0], c)
+        w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
+        if w != 0:
+            p += raw.shr(raw.ctz(w), 3)
+            if p >= stop: return 0 end
+            return p
+        end
+        p += 8
+    end
+    return 0
+end
+
 # Where the k bytes at q are in the bytes from p to `stop`, as an address, or 0.
 when rt_find(p, stop, q, k):
-    if k == 0: return p end
+    if k <= 1:
+        if k == 0: return p end
+        return rt_find_byte(p, stop, raw.load8(q, 0))
+    end
     stop -= k - 1        # a match starts before this
     first = raw.load8(q, 0) * ONES
     while p < stop:
-        # Eight bytes at once; those after the end do no harm.
         w = raw.bxor(p[0], first)
         w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
         if w == 0:
@@ -373,7 +420,6 @@ when rt_find(p, stop, q, k):
         end
         p += raw.shr(raw.ctz(w), 3)
         if p >= stop: return 0 end
-        if k == 1: return p end
         if raw.loadx8(p, k - 1) == raw.loadx8(q, k - 1):
             if rt_same_bytes(p, q, k): return p end
         end

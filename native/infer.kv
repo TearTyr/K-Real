@@ -922,16 +922,13 @@ when known_type(w, k):
 end
 
 when module_number(w, name):
-    real = name
-    if name == "fs" or name == "dom": name = "?" end
     if name == "sys.fs" or name == "web.dom": name = name.slice(4) end
     i = 0
     for each m in MODULES:
         if m == name: return i end
         i += 1
     end
-    if name == "?": refuse(w, "'use {real}'") end
-    raise "{place(w)}: {NO_MODULE}'{name}'"
+    assert false, "infer: no module '{name}'"
 end
 
 when global_type(w, c, slot):
@@ -1576,7 +1573,6 @@ when step(w, c, h, v):
 end
 
 const NO_SUPPORT = " is not supported by the native compiler"
-const NO_MODULE = "Unknown module "
 
 # Ends the compilation: the program is right, but this compiler cannot do it yet.
 when refuse(w, what):

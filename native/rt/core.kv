@@ -229,32 +229,36 @@ const PAIRS = raw.table([
     3690755111555444792, 3978989885820777528, 3546919203862231096, 3835153977959854649, 4123388752225187385
 ])
 
+# The two digits of a number below 100.
+when rt_two(p, n):
+    raw.store8(p, 0, raw.loadx8(PAIRS, n * 2))
+    raw.store8(p, 1, raw.loadx8(PAIRS, n * 2, 1))
+end
+
 # Writes the digits of v so that they end before `stop`; returns their start.
 when rt_itoa(v, stop):
-    m = v
-    if v < 0: m = 0 - v end
-    pairs = PAIRS
+    if v >= 0: return rt_utoa(v, stop) end
+    p = rt_utoa(0 - v, stop) - 1
+    raw.store8(p, 0, 45)
+    return p
+end
+
+# The same for a number without a sign.
+when rt_utoa(m, stop):
     p = stop
     while not raw.ult(m, 100):
         # m / 100, unsigned
         q = raw.shr(raw.mulhu(raw.shr(m, 2), 2951479051793528259), 2)
-        r = (m - q * 100) * 2
         p -= 2
-        raw.store8(p, 0, raw.loadx8(pairs, r))
-        raw.store8(p, 1, raw.loadx8(pairs, r, 1))
+        rt_two(p, m - q * 100)
         m = q
     end
     if m >= 10:
         p -= 2
-        raw.store8(p, 0, raw.loadx8(pairs, m * 2))
-        raw.store8(p, 1, raw.loadx8(pairs, m * 2, 1))
+        rt_two(p, m)
     else:
         p -= 1
         raw.store8(p, 0, 48 + m)
-    end
-    if v < 0:
-        p -= 1
-        raw.store8(p, 0, 45)
     end
     return p
 end

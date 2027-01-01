@@ -670,6 +670,15 @@ when with_floats(over, words):
     return at
 end
 
+# Two objects, mostly texts, go to the runtime at once.
+when with_objects(k):
+    code_of([137, 194, 9, 202, 246, 194, 7], [704708610, 301992002])    # mov edx, eax; or edx, ecx; test dl, 7
+    if arm: test_zero(C) end
+    other = jump_if(CC_NE)
+    thunk(k, 2)
+    land(other, here())
+end
+
 # a + b, a - b and a * b (op 0, 1, 2). Two floats need no other piece.
 when float_arith(op, k):
     at = here()
@@ -686,9 +695,12 @@ when float_arith(op, k):
         [509683712, 509687808, 509675520][op],                  # as above; fadd d0, d0, d1
     ])
     give_float()
+    more = here()
+    if op == 0: with_objects(k) end
+    more = here() - more
     if arm: put(2854093809, 4) end                              # mixed: mov x17, x30
     call_piece(FLOAT_BOTH)
-    code_of([116, 217], [2853241854, 889192034])                # je, to addsd; mov x30, x17; cbz w2, to fadd
+    code_of([116, 217 - more], [2853241854, 889192034 - 8 * more])  # je, to addsd; mov x30, x17; cbz w2, to fadd
     thunk(k, 2)
     return at
 end
@@ -730,7 +742,9 @@ when float_cmp(op, k):
 end
 
 when float_eq(k):
-    at = with_floats(16, 3)
+    at = here()
+    with_objects(k)
+    with_floats(16, 3)
     code_of(
         # ucomisd xmm0, xmm1; setnp dl; sete al; and al, dl; movzx eax, al; ret
         [102, 15, 46, 193, 15, 155, 194, 15, 148, 192, 32, 208, 15, 182, 192, 195],
@@ -1431,8 +1445,12 @@ when arithmetic(op, a, b, c, y):
         return
     end
     if op >= 21:
-        if y != 0: constant(B, y) end
-        divide(op, s)
+        if op == 22 and y > 3 and y < 2147483648 and (not arm or bit.band(bit.shr(y, 1), bit.shr(y, 1) - 1) == 0):
+            remainder(bit.shr(y, 1), s)
+        else:
+            if y != 0: constant(B, y) end
+            divide(op, s)
+        end
         store(a)
         return
     end
@@ -1493,6 +1511,34 @@ when arithmetic(op, a, b, c, y):
     end
     back_here(s)
     store(a)
+end
+
+# A % n for a number n from 2 on that is known, without a division. What is negative or
+# does not fit in 32 bits goes the long way.
+when remainder(n, s):
+    need_int(A, s)
+    bits = 0
+    while bit.shl(1, bits) < n: bits += 1 end
+    if bit.shl(1, bits) == n:
+        # The bits below n, and the one that marks a whole number.
+        test_zero(A)
+        away_if(CC_S, s)
+        if arm: put(2453667840 + bit.shl(bits, 10) + 33 * A, 4) else: put(37 + 256 * (2 * n - 1), 5) end
+    else:
+        put(9265315125037384, 7)              # mov rdx, rax; shr rdx, 32
+        away_if(CC_NE, s)
+        put(3247040721, 4)                      # shr eax, 1; mov ecx, eax
+        # A / n is A * m >> 31 + bits: m has 32 bits, and A 31.
+        m = bit.shl(1, 31 + bits)
+        m = (m - m % n) / n + 1
+        put(186 + bit.shl(m, 8), 5)             # mov edx, m
+        put(3501133640, 4)                      # imul rdx, rax
+        put(15384904 + bit.shl(31 + bits, 24), 4)   # shr rdx, 31 + bits
+        put(53865 + bit.shl(n, 16), 6)          # imul edx, edx, n
+        put(53545, 2)                           # sub ecx, edx
+        put(4450454856, 5)                      # lea rax, [rcx + rcx + 1]
+    end
+    back_here(s)
 end
 
 when divide(op, s):
@@ -2300,7 +2346,7 @@ when body(f, id):
             elseif op == 60:
                 call_method(ip, a, b, c, aux)
             elseif op == 59:
-                named_call(a, f.call_metas[bit.shr(w, 16)].arg_names)
+                named_call(a, f.call_metas[bit.shr(w, 16)].arg_names, ip)
                 store(aux)
             elseif op == 54 or op == 55:
                 step(a, bit.shr(w, 16), aux)
@@ -2518,8 +2564,80 @@ when set_field(a, b, k):
     acc = -1
 end
 
-when named_call(window, names):
+# Arguments with names for function `id`: puts them where its parameters are, and gives
+# false when they do not fit. Then the runtime says what is wrong.
+when in_order(window, id, names):
+    params = prog.funcs[id].params
+    from = []
+    for each p in params: from.add(-1) end
+    next = 0
+    i = 0
+    for each n in names:
+        to = next
+        if n is none:
+            next += 1
+        else:
+            to = 0
+            while to < len(params) and params[to].name != n: to += 1 end
+        end
+        if to >= len(params): return false end
+        if from[to] >= 0: return false end
+        from[to] = i
+        i += 1
+    end
+    i = 0
+    moves = []
+    while i < len(params):
+        if from[i] < 0 and not params[i].has_default: return false end
+        if from[i] >= 0 and from[i] != i: moves.add(i) end
+        i += 1
+    end
+    acc = -1
+    first = window + 1
+    while len(moves) > 0:
+        # One whose place nobody reads any more; B keeps an argument when there is none.
+        found = -1
+        k = 0
+        for each to in moves:
+            free = true
+            for each other in moves:
+                if from[other] == to: free = false end
+            end
+            if free and found < 0: found = k end
+            k += 1
+        end
+        if found < 0:
+            load_slot(B, first + from[moves[0]])
+            from[moves[0]] = len(params) + len(names)
+            continue
+        end
+        to = moves[found]
+        if from[to] == len(params) + len(names):
+            store_slot(B, first + to)
+        else:
+            load_slot(C, first + from[to])
+            store_slot(C, first + to)
+        end
+        stamp[first + to] = 0
+        moves.remove(found)
+    end
+    i = 0
+    while i < len(params):
+        if from[i] < 0: store_constant(first + i, T_UNSET) end
+        i += 1
+    end
+    return true
+end
+
+when named_call(window, names, ip):
     check_window(window, len(names) + 1)
+    if waits[window] == W_FN:
+        id = which[window]
+        if in_order(window, id, names):
+            call_window(window, len(prog.funcs[id].params), ip)
+            return
+        end
+    end
     if waits[window] != 0: consumed(window) end
     list = [len(names)]
     for each n in names:
@@ -2761,10 +2879,12 @@ when loops_around(c, at):
 end
 
 when module_of(name):
+    # A wrong name gets its error in compiler/bundler.kv.
+    if name == "fs": stop("'use {name}'") end
     if name == "sys.fs": name = "fs" end
     i = 0
     for each m in infer.MODULES:
-        if m == name and name != "dom" and name != "?": return i end
+        if m == name and name != "dom": return i end
         i += 1
     end
     stop("'use {name}'")
@@ -2882,7 +3002,7 @@ when compile(program, arch, source):
     t_quotient = float_quotient()
     t_cmp = []
     for each k in [0, 1, 2, 3]: t_cmp.add(float_cmp(k, T.rt_cmp)) end
-    t_eq = float_eq(T.rt_eq)
+    t_eq = float_eq(T.rt_k_eq)
     t_truthy = thunk(T.rt_truthy, 1)
     t_index = thunk(T.rt_index, 2)
     t_index_set = thunk(T.rt_k_index_set, 3)

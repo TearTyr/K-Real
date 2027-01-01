@@ -331,6 +331,7 @@ end
 
 when rt_collect():
     sp = raw.savedsp()
+    LAST[0] = 0
     rt_sweep_rest()
     epoch = EPOCH[0] + 1
     if epoch == 256:

@@ -201,11 +201,14 @@ const FMT_PATH = raw.state("fmt path", 160)  # the containers around the current
 
 # As `print` shows it.
 when rt_sb_any(v):
-    if rt_kind(v) == K_TEXT:
+    k = rt_kind(v)
+    if k == K_TEXT:
         rt_sb_text(v)
-        return
+    elseif k == K_INT:
+        rt_sb_int(rt_int(v))
+    else:
+        rt_sb_debug(v)
     end
-    rt_sb_debug(v)
 end
 
 # As `show` does, and values inside lists: with quotes around text.
@@ -485,6 +488,7 @@ when rt_add(x, y, line):
     if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0: return rt_box_float(raw.fadd(raw.ror(x, 5) - FLOAT_BIAS, raw.ror(y, 5) - FLOAT_BIAS)) end
     j = rt_kind(x)
     k = rt_kind(y)
+    if j == K_TEXT and k == K_TEXT: return rt_text_add(x, y, line) end
     if j == K_INT and k == K_INT:
         a = rt_int(x)
         b = rt_int(y)
@@ -492,7 +496,6 @@ when rt_add(x, y, line):
         if raw.band(raw.bxor(a, s), raw.bxor(b, s)) < 0: rt_raise(raw.text("Integer overflow in addition"), line) end
         return rt_box_int(s)
     end
-    if j == K_TEXT and k == K_TEXT: return rt_text_add(x, y, line) end
     if rt_both_numbers(j, k) == 0: rt_err_bin(raw.text("'+'"), x, y, line) end
     return rt_box_float(raw.fadd(rt_float(x, j), rt_float(y, k)))
 end

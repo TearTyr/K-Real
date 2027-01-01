@@ -52,7 +52,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (2,851,488 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (about 2,896,000 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -419,10 +419,10 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 
 | | Now | Goal |
 |---|---:|---:|
-| Best build against Python 3.13, average of 24 programs | 10.7x to 12.3x | 15x |
-| the slowest of them | 2.2x (`text_ops`) | 4x |
-| Quick build, average | 4.8x to 5.2x | 8x |
-| the slowest of them | 1.6x (`text_ops`) | 3x |
+| Best build against Python 3.13, average of 24 programs | 11.3x | 15x |
+| the slowest of them | 1.8x (`log_scan`), 2.6x (`text_ops`) | 4x |
+| Quick build, average | 5.2x | 8x |
+| the slowest of them | 1.4x (`log_scan`), 1.6x (`text_ops`) | 3x |
 | Memory against Python, Node and Ruby, seven kinds of values | least in all seven, in both builds | stays so |
 | Quick build against the best build | the same, but for maps with fixed names: 109 MB and 47 | at most 1.3 times as much |
 | Longest pause with 100,000 maps alive | 1.5 ms on a PC, not measured on a phone | 4 ms on a phone |
@@ -437,6 +437,10 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 - `text_ops`, `text_build`, `log_scan`, `map_ops` and `map_churn` are under 3x. Their time is in the runtime, spread over many small functions, so what helps there helps the best build too: fewer steps for short texts, for `split` and for looking up a name.
 - `list_ops` and `closures`: calls of small functions from `map`, `filter` and `sort`.
 - The code is 4.5 times as large as its source. Half of that would also make large programs faster to write.
+
+**Begun on 1 January 2027, not finished.** Time of the quick build against before, medians of 100 runs in turns: `closures` 0.56, `text_build` 0.70, `map_ops` 0.71, `map_churn` 0.80, `text_ops` 0.85, `gc_churn` 0.87, `log_scan` 0.91; all 25 programs together 0.92, the best build 0.98 (within the noise). What did it: a function with one parameter is called directly by `map` and `filter`, the runtime remembers the key it found last, arguments with names are put in order while compiling, short texts are compared and written by word, and `x % n` with a known `n` needs no division.
+
+Still under 3x: `log_scan` (1.4x to 1.6x), `text_ops` (1.6x), `text_build` (2.3x to 2.7x), `map_churn` (2.4x to 2.9x), and `map_ops`, `gc_large_live` and `dispatch_poly` at about 3x. The best build itself is at 1.8x and 2.6x for the first two, so more steps in the quick build will not bring them to 3x: the time is in `split`, `find` and `replace` of the runtime. Next: those, then `sort` with a function in `list_ops`.
 
 **Done when** no program of `benchmarks/suite` is under 3x in the quick build, and what programs print has not changed.
 

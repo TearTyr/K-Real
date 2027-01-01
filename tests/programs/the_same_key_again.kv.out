@@ -1,0 +1,41 @@
+7
+false
+gone
+back
+["k299", "k7"]
+401
+201
+[1, 2, 1, true]
+[false, 2]
+7
+39335
+{ann: 10, bob: 20, cy: 30}
+{ann: 10}
+false
+123de
+123de
+123d5
+51234
+54321
+2314e
+1239e
+321de-231dede
+[line:73] Duplicate argument 'a' for 'five'
+[line:74] Function 'five' has no parameter 'z'
+[line:75] Missing required argument 'b' for 'five'
+[line:76] Too many arguments for function 'five'
+[0, 0, 0, 0, 0, 0]
+[1, 1, 1, 1, 1, 1]
+[1, 7, 0, 7, 7, 1]
+[0, 0, 1, 8, 8, 2]
+[1, 1, 2, 9, 9, 0]
+[0, 0, 6, 0, 1000, 1]
+[1, 7, 1, 647, 1073741823, 1]
+[0, 0, 2, 648, 0, 2]
+[-1, -1, -1, -1, -1, -1]
+[0, 0, -1, -8, -8, -2]
+[-1, -1, -2, -9, -9, 0]
+[0, 0, 4, 904, 0, 1]
+[1.5, -0.5]
+[true, true, true, false, false, false]
+[true, false, false, false]

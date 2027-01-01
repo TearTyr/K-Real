@@ -115,6 +115,7 @@ when rt_list_as(l, kind):
     if old == ANY or old == PTR:
         # nothing is allocated here, so the collector never sees a mixed list
         l[0] = K_LIST + raw.shl(kind, 8)
+        if kind == ANY or kind == PTR: return l end
         if kind == BOOL: l[2] = l[2] * 8 end
         while i < n:
             rt_list_put(l, i, rt_from_any(p[i], kind))
@@ -249,7 +250,9 @@ when rt_list_join(l, sep, line):
     i = 0
     while i < l[1]:
         if i > 0: rt_sb_text(sep) end
-        rt_sb_any(rt_to_any(rt_list_get(l, i), kind))
+        v = rt_list_get(l, i)
+        if kind != ANY: v = rt_to_any(v, kind) end
+        rt_sb_any(v)
         rt_join_check(0, line)
         i += 1
     end
