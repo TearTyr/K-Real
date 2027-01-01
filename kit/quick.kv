@@ -790,7 +790,7 @@ texts = {}       # text -> its place in the state
 text_places = []  # places and texts of its text objects
 text_values = []
 number_table = []
-headers = {}     # names of a map: where the state keeps the header for it
+headers = {}     # names of a map: where the state keeps the header for it, and its names there
 module_at = []   # per module: its place as a value, or 0
 const_at = []    # per constant: its place in the state, or 0
 refs = {}        # names of imported files: "import name" -> its place in the state
@@ -2160,7 +2160,7 @@ when body(f, id):
                 load(ARGS[0], a)
                 load(ARGS[1], b)
                 load(ARGS[2], c)
-                call(T.rt_map_set)
+                call(T.rt_k_put)
             elseif op <= 17 and op >= 16 and waits[b] == W_AWAY:
                 # A file is never none.
                 if op == 16: immediate(a, T_FALSE) else: immediate(a, T_TRUE) end
@@ -2449,8 +2449,8 @@ end
 
 # The place of the header that all maps with these names get when the program runs.
 when header_of(names):
-    if not headers.has(names): headers[names] = place(1) end
-    return headers[names]
+    if not headers.has(names): headers[names] = [place(1), names.split(" ").map(num)] end
+    return headers[names][0]
 end
 
 when get_index(a, b, c):
@@ -3073,6 +3073,18 @@ when compile(program, arch, source):
             put(x.func_id, 8)
         end
     end
+    for each h in headers.values():
+        offsets.add(here())
+        put(here(), 8)
+        put(text_at(""), 8)
+        put(len(h[1]), 8)
+        put(place(3 + 2 * len(h[1])), 8)
+        put(h[0], 8)
+        put(0, 8)
+        put(0, 8)
+        put(1, 8)
+        for each name in h[1]: put(name, 8) end
+    end
     table(8, len(offsets))
     for each at in offsets: put(at, 8) end
     entries = []
@@ -3123,7 +3135,7 @@ when compile(program, arch, source):
     words[2] = state
     words[3] = roots
     words[12] = snaps
-    return Object(words, state, n, len(records), imports)
+    return Object(words, state, n, len(offsets), imports)
 end
 
 when table(at, count):

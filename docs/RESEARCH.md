@@ -62,7 +62,7 @@ Peak memory in MB of a program that keeps 1,000,000 values (`bash benchmarks/ver
 | floats | 13.7 | 14.0 | 49.5 | 71.2 | 28.8 |
 | texts and floats | 13.7 | 14.0 | 39.3 | 82.9 | 41.5 |
 | short texts | 55.6 | 55.9 | 80.2 | 116.0 | 76.6 |
-| maps with three names | 47.2 | 109.2 | 264.4 | 151.7 | 187.7 |
+| maps with three names | 47.1 | 63.3 | 264.4 | 151.7 | 187.7 |
 | lists of two | 62.1 | 62.3 | 156.6 | 141.9 | 69.1 |
 | one map of texts to ints | 89.6 | 89.9 | 117.2 | 126.0 | 133.6 |
 

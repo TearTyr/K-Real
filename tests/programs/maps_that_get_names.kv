@@ -1,0 +1,68 @@
+# A map from `{...}` keeps its names in one place for all such maps, until one of them gets
+# or loses a name. Nobody may see a difference.
+use json
+
+when one(i): return {id: i, name: "n{i}", parts: [i]} end
+
+a = one(1)
+b = one(1)
+print a == b
+a.id = 2
+a["name"] = "two"
+print a
+a.extra = true
+print a
+print b
+b["extra"] = false
+print b
+print b.remove("id")
+print b
+print b.has("id")
+print one(3).remove("parts")
+print one(3).get("gone", "no") + one(3).get("name")
+print one(4).values()
+print len(one(5))
+try: one(6).get(7) catch e: print e end
+try: one(6).has() catch e: print e end
+try: one(6).nope(1) catch e: print e end
+try: one(6)[2] = 1 catch e: print e end
+try: one(6).keys(1) catch e: print e end
+
+# While the map is looked through, in others, and as one key after the other.
+m = {x: 1, y: 2}
+for each k in m: m["{k}{k}"] = m[k] * 10 end
+print m
+circle = {me: none}
+circle.me = circle
+print circle
+circle.more = circle
+print circle
+f = {twice: when(x): return x * 2 end}
+print f.twice(4)
+f.thrice = when(x): return x * 3 end
+print f.thrice(f.twice(4))
+
+# Many, of which some change, with work for the collector.
+all = []
+for each i from 1 to 4000: all.add(one(i)) end
+for each x in all:
+    if x.id % 3 is 1: x.more = "m{x.id - 1}" end
+    if x.id % 5 is 1: x.remove("name") end
+end
+s = 0
+n = 0
+for each x in all:
+    s += x.id + x.parts[0]
+    n += len(x)
+    if x.has("more") and x.more.ends_with("99"): n += 1 end
+end
+print s
+print n
+print json.stringify(all.slice(0, 7))
+when with_default(x = {a: [1]}):
+    x.a.add(2)
+    x.b = len(x.a)
+    return x
+end
+print with_default()
+print with_default()

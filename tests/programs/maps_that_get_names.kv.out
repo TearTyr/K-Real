@@ -1,0 +1,27 @@
+true
+{id: 2, name: "two", parts: [1]}
+{id: 2, name: "two", parts: [1], extra: true}
+{id: 1, name: "n1", parts: [1]}
+{id: 1, name: "n1", parts: [1], extra: false}
+1
+{name: "n1", parts: [1], extra: false}
+false
+[3]
+non3
+[4, "n4", [4]]
+3
+[line:25] 'get' expected text, got int
+[line:26] 'has' expected 1 argument(s), got 0
+[line:27] map has no method 'nope'
+[line:28] Cannot assign index int on map
+[line:29] 'keys' expected 0 argument(s), got 1
+{x: 1, y: 2, xx: 10, yy: 20}
+{me: {...}}
+{me: {...}, more: {...}}
+8
+24
+16004000
+12548
+[{"id":1,"parts":[1],"more":"m0"},{"id":2,"name":"n2","parts":[2]},{"id":3,"name":"n3","parts":[3]},{"id":4,"name":"n4","parts":[4],"more":"m3"},{"id":5,"name":"n5","parts":[5]},{"id":6,"parts":[6]},{"id":7,"name":"n7","parts":[7],"more":"m6"}]
+{a: [1, 2], b: 2}
+{a: [1, 2], b: 2}

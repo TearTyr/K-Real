@@ -187,7 +187,9 @@ when rt_clone_at(v, depth, line):
         if rt_is_record(v) == 0: return v end
         info = rt_model_info(v)
         n = info[MODEL_NFIELDS]
-        r = rt_alloc(8 + 8 * n, v[0])
+        size = 8 + 8 * n
+        if size < 40 and raw.band(info[MODEL_FLAGS], 2): size = 40 end        # as in rt_k_entries
+        r = rt_alloc(size, v[0])
         raw.copy(r + 8, v + 8, 8 * n)
         i = 0
         while i < n:

@@ -195,7 +195,8 @@ end
 
 # A model's record: its place, name, number of fields, places of its model info, of the
 # model itself and of its defaults, number of methods, 0, then its fields as the parameters
-# of a function, then name and function of each method.
+# of a function, then name and function of each method. With 1 instead of the 0 it stands for
+# the maps of one `{...}`: where the model would be is the header that they get.
 when rt_k_init_model(r, s, id):
     raw.storex(INFO[0][INFO_MODELS], id, s + r[3])
     raw.storex(KT_RECORDS[0], id, r)
@@ -208,7 +209,12 @@ when rt_k_init_model(r, s, id):
         info[MODEL_FIELDS + 2 * i] = s + rt_k_low(r[KM_FIELDS + i])
         i += 1
     end
-    raw.store(s + r[4], 0, raw.shl(id, 32) + K_MODEL_DEF)
+    k = K_MODEL_DEF
+    if r[7]:
+        k = K_MODEL
+        info[MODEL_FLAGS] = 3
+    end
+    raw.store(s + r[4], 0, raw.shl(id, 32) + k)
 end
 
 # `use "./x.kv"`: runs the file if this is the first time, then takes the names that this
@@ -562,7 +568,8 @@ when rt_k_method(window, what, name, kept, library):
     x = window[0]
     n = raw.band(what, 255)
     k = rt_kind(x)
-    if k == K_MODEL:
+    small = rt_k_small(x)
+    if k == K_MODEL and small == 0:
         r = raw.loadx(KT_RECORDS[0], raw.shr(x[0], 32))
         o = r - r[0]
         s = o + raw.load(KT_AREA[0], 8 * KI_FAR)
@@ -587,9 +594,15 @@ when rt_k_method(window, what, name, kept, library):
     own = 0
     if k == K_TEXT: own = 1 end
     if k == K_LIST: own = 2 end
-    if k == K_MAP: own = 4 end
+    if k == K_MAP or small: own = 4 end
     if raw.band(raw.shr(what, 8), own) != 0:
-        if own == 4:
+        if small:
+            if library != 0:
+                v = rt_k_ask(x, name, n, window)
+                if v != T_UNSET: return v end
+                rt_k_open(x)
+            end
+        elseif own == 4:
             if rt_text_eq(name, raw.text("remove")): rt_k_check_map(x, line) end
         end
         t = raw.data("kit")
@@ -608,9 +621,9 @@ when rt_k_method(window, what, name, kept, library):
         if n == 3: return raw.calli(f, window[1], window[2], window[3]) end
         return raw.calli(f, window[1], window[2], window[3], window[4])
     end
-    if k == K_MAP:
+    if k == K_MAP or small:
         # A function that is stored in the map.
-        v = rt_map_get(x, name)
+        v = rt_map_find(x, name)
         if v != T_UNSET:
             k = rt_kind(v)
             if k == K_FN or k == K_BUILTIN or k == K_MODEL_DEF:
@@ -691,8 +704,6 @@ end
 
 # --- fields ---
 
-const SHAPES = raw.state("shapes", 8)   # how many numbers for the names of maps are given
-
 when rt_k_field(x, name, kept):
     if rt_kind(x) == K_MODEL:
         i = rt_field_at(x, name)
@@ -703,9 +714,6 @@ when rt_k_field(x, name, kept):
         end
         f = rt_k_bound(x, name)
         if f != 0: return f end
-    elseif rt_kind(x) == K_MAP:
-        p = rt_k_near(x, name, kept)
-        if p != 0: return p[0] end
     end
     if rt_kind(x) == K_MODULE:
         if x[1] == 0:
@@ -727,18 +735,19 @@ when rt_k_field_set(x, name, v, kept):
             x[1 + i] = v
             return
         end
+        if rt_is_record(x): rt_k_open(x) end
     elseif rt_kind(x) == K_MAP:
         rt_k_check_map(x, HIDDEN_LINE)
-        p = rt_k_near(x, name, kept)
-        if p != 0:
-            p[0] = v
-            return
-        end
     end
     rt_field_set(x, name, v, HIDDEN_LINE)
 end
 
 when rt_k_index_set(x, i, v, line):
+    if rt_k_small(x):
+        if rt_kind(i) == K_TEXT:
+            if rt_field_at(x, i) < 0: rt_k_open(x) end
+        end
+    end
     if rt_kind(x) == K_MAP:
         rt_k_check_map(x, line)
         if rt_kind(i) == K_TEXT:
@@ -782,40 +791,73 @@ when rt_k_dict(window, n):
     return m
 end
 
-# The same for 1 to 8 names of which no two are the same: the window is what the map holds.
-# `like` is 0 or the header that all maps with these names get.
+# The same for 1 to 8 names of which no two are the same, as a model that is a map: `like` has
+# its header. There is always room for the five words of a map that can change its names.
 when rt_k_entries(window, n, like):
-    header = like[0]
-    if header == 0:
-        if SHAPES[0] < 16777215: SHAPES[0] += 1 end
-        header = K_MAP
-        if SHAPES[0] < 16777215: header += raw.shl(SHAPES[0], 8) end
-        like[0] = header
-    end
-    m = rt_alloc(40 + 16 * n, header)
-    m[1] = n
-    m[2] = n * ROOM + n
-    m[3] = m + 40
-    m[4] = 0
-    p = m + 40
-    stop = p + 16 * n
-    while p < stop:
-        p[0] = window[0]
-        p[1] = window[1]
-        p += 16
+    size = 8 + 8 * n
+    if size < 40: size = 40 end
+    m = rt_alloc(size, like[0])
+    i = 1
+    while i <= n:
+        m[i] = window[1]
         window += 16
+        i += 1
     end
     return m
 end
 
-# Where the value of this name stands in a map with a number for its names, or 0.
-when rt_k_near(x, name, kept):
-    if raw.band(x[0], 4294967040) == 0: return 0 end
-    p = rt_map_entry(x, name)
-    if p == 0: return 0 end
-    kept[0] = x[0]
-    kept[1] = p + 8 - x
-    return p + 8
+# Makes a map from `{...}` one that can get and lose names.
+when rt_k_open(x):
+    if raw.band(raw.load(rt_model_info(x), 8 * MODEL_FLAGS), 2) == 0: return end
+    n = raw.load(rt_model_info(x), 8 * MODEL_NFIELDS)
+    room = rt_map_cap(n)
+    e = rt_block(2 * room)
+    i = 0
+    while i < n:
+        e[2 * i] = rt_map_key(x, i)
+        e[2 * i + 1] = x[1 + i]
+        i += 1
+    end
+    LAST[0] = 0
+    x[0] = K_MAP
+    x[1] = n
+    x[2] = room * ROOM + n
+    x[3] = e
+    x[4] = 0
+end
+
+# Is it a map that is stored like a model?
+when rt_k_small(x):
+    if rt_kind(x) != K_MODEL: return 0 end
+    return rt_is_record(x)
+end
+
+# A method of such a map that leaves its names as they are, or T_UNSET for another one. The
+# functions of the library know only maps that can change.
+when rt_k_ask(x, name, n, window):
+    if n == 0:
+        if rt_text_eq(name, raw.text("len")): return rt_box_int(rt_map_slots(x)) end
+        if rt_text_eq(name, raw.text("keys")): return rt_keys(x) end
+        return T_UNSET
+    end
+    key = window[1]
+    if rt_kind(key) != K_TEXT: return T_UNSET end
+    if rt_text_eq(name, raw.text("get")):
+        v = rt_map_find(x, key)
+        if v != T_UNSET: return v end
+        if n == 2: return window[2] end
+        return T_NONE
+    end
+    if rt_text_eq(name, raw.text("has")):
+        if rt_field_at(x, key) >= 0: return T_TRUE end
+        return T_FALSE
+    end
+    return T_UNSET
+end
+
+when rt_k_put(m, key, v):
+    if rt_kind(m) == K_MODEL: rt_k_open(m) end
+    rt_map_set(m, key, v)
 end
 
 when rt_k_template(window, n):

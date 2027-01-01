@@ -184,6 +184,7 @@ SIGS = {
     rt_map_new: ["i", "i"],         # (expected entries)
     rt_map_get: ["ii", "i"],        # (map, text) any, or T_UNSET when missing
     rt_map_set: ["iii", "-"],       # (map, text, any)
+    rt_k_put: ["iii", "-"],         # the same for what the quick build makes
     rt_map_has: ["ii", "i"],        # bool
     rt_map_remove: ["ii", "i"],     # any, or T_UNSET when missing
     rt_map_keys: ["i", "i"],        # list of PTR

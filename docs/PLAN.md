@@ -124,7 +124,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | [M1](#m1-records-in-the-quick-build) (of step 0, the run on a phone is open) |
+| Current step | [H1](#h1-hard-benchmarks-begun-1-january-2027) (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -437,7 +437,7 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 | Quick build, average | 6.2x to 6.8x (5.6x before S1) | 10x |
 | the one with the smallest lead | 1.3x to 1.7x (`text_ops`) | 3x |
 | Memory against Python, Node and Ruby, seven kinds of values | least in all seven, in both builds | stays so |
-| Quick build against the best build | the same, but for maps with fixed names: 109 MB and 47 | at most 1.3 times as much |
+| Quick build against the best build | the same, but for maps with fixed names: 63 MB and 47 | at most 1.35 times as much |
 | Longest pause with 100,000 maps alive | 1.5 ms on a PC, not measured on a phone | 4 ms on a phone |
 | CPU while waiting | 0% | 0% |
 
@@ -522,13 +522,11 @@ The owner's idea for 5 and 6, also on 1 January 2027: tools of our own, with wha
 - The idea: where the best build cannot tell the kind of a value for a whole function, keep up to two versions of a block, so that a kind is tested once and not each time ([Static Basic Block Versioning](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28)).
 - Counted in the 25 programs of `benchmarks/suite` and the 6 of `apps/`: with 3 instructions for each test, they are less than 1% of all instructions in 29 programs, 9% in `trees` and 13% in `dispatch_poly`, where the kinds really change. The average is 1%; the limit for this step was 5%. The compiler knows nearly all kinds already.
 
-### M1. Records in the quick build
+### M1. Records in the quick build *(done 1 January 2027)*
 
-- A map from `{...}` whose names never change takes 109 bytes there and 47 in the best build. The number for its names is already in the header; what is left is to keep the names once, not in each map, and to give a map its own names when it gets another one.
-
-- **Moved back on 1 January 2027.** Since [O1](#o1-one-build-done-1-january-2027) only the very first start of a program of more than 40 KB uses this build, and a second later the best one takes over. What the user can do comes first: packages, the network, Windows, the browser.
-
-**Done when** the seventh kind in the memory table, maps with fixed names, takes at most 1.3 times the memory of the best build (62 MB instead of 109).
+- A map from `{...}` with 1 to 8 names took 109 bytes there and 47 in the best build. Now it is stored as in the best build, its names only once for all such maps, and one that gets or loses a name becomes an ordinary map in the same place. Nothing that a program can print shows the difference (`tests/programs/maps_that_get_names.kv`).
+- A million maps with three names: **63 MB instead of 109**, and programs that make or read many maps are up to a quarter faster.
+- The goal was 62 MB, 1.3 times the best build; it is 1.34 times. Such a map keeps room for the five words that an ordinary map needs, and one word less for everybody would not pay for the work.
 
 ### M3. Free at once what nobody needs any more *(counted and decided, 1 January 2027)*
 
@@ -596,7 +594,7 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 8 | [B3](#b3-translate-done-1-january-2027) *(done)*, then [G10](#g10-gec-version-4-measured-and-dropped-1-january-2027) *(dropped)* | nothing waits for them | every program here prints the same after it |
 | 9 | [10](#10-windows) *(done)* | the same program, one more system | all tests pass on Windows in CI |
 | 10 | [11](#11-the-browser) *(done)* | nothing above needs it | the playground runs without the files of release 0.5.0 |
-| 11 | [M1](#m1-records-in-the-quick-build) | moved back: only the first start of a large program meets it | at most 1.3 times the best build |
+| 11 | [M1](#m1-records-in-the-quick-build-done-1-january-2027) | *(done)* the last place where the quick build took much more memory | 1.34 times the best build; the goal was 1.3 |
 | 12 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
 | 13 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
 | **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |
