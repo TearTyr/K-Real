@@ -116,6 +116,10 @@ As of January 2027:
   installed with it, never what it wrote itself.
 - **No sockets.** Input and output are enough, no other app can reach them, and the app needs no
   permission for the network. Pages cannot load anything from it either.
+- **One address, if the app names it.** With `newest = "https://..."` in `[android]` the app gets the permission
+  for the network, and the page can fetch that one file as `/newest.json`, to tell the user of a newer version.
+  A link with `https://` opens in the browser, which downloads the new file; Android asks before it installs.
+- **Sharing.** `kravo.share(name, blob)` opens Android's choice of apps and lets the chosen one read that one file.
 - **Reminders may come late,** usually some minutes, and more when the phone saves power. An alarm to the
   minute needs a permission that the user must find in the settings, or that Google Play grants only to clocks.
 - **Notifications are asked for with the first reminder** (Android 13 and later). Reminders are set again

@@ -64,6 +64,7 @@ to build(folder, key, archs, kravo, debug):
     if p.pages is not none and not fs.exists("{p.pages}/index.html"): raise "{p.pages}/index.html is not there: it is the first page" end
     z = zip.Writer()
     for each item in manifest.items(p.app): z.add(item.name, item.bytes, 4) end
+    if p.app.newest is not none: z.add("assets/newest.txt", "{p.app.newest}\n".bytes(), 4) end
     z.add("classes.dex", compile.compile(hosttext.NAMES, hosttext.HOST), 4)
     if p.pages is not none: add_pages(z, p.pages) end
     work = "{folder}/.kravo/android"

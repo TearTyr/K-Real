@@ -27,6 +27,7 @@ model App:
     background = "#ffffff"
     background_dark = "#121212"
     debug = false
+    newest = none       # where the app looks for the number of the newest version, or none
 end
 
 # A file in the app, and where it stands.
@@ -141,7 +142,7 @@ to manifest(app, icon, theme):
         }, [screen, reminder, pictures])
     if app.debug: application.attributes["debuggable"] = xml.yes() end
 
-    return xml.Element("manifest", {
+    root = xml.Element("manifest", {
         ":package": xml.words(app.id),
         "versionCode": xml.number(app.number),
         "versionName": xml.words(app.version)
@@ -151,4 +152,14 @@ to manifest(app, icon, theme):
         named("uses-permission", "android.permission.RECEIVE_BOOT_COMPLETED"),
         application
     ])
+    if app.newest is not none: root.inside.add(named("uses-permission", "android.permission.INTERNET")) end
+    return root
+end
+
+test "only an app that looks for a newer version may use the network":
+    names = when(app): return manifest(app, 1, 2).inside.map(when(e): return "{e.attributes}" end).join(" ") end
+    app = App("org.example.app", "Example", "1.0.0", 1)
+    assert not ("INTERNET" in names(app))
+    app.newest = "https://example.org/newest.json"
+    assert "INTERNET" in names(app)
 end

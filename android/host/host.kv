@@ -19,6 +19,7 @@ const FILE = 2
 const MAY_NOTIFY = 3
 
 const NEW_ACTIVITY = 268435456          # Intent.FLAG_ACTIVITY_NEW_TASK
+const READ = 1                          # Intent.FLAG_GRANT_READ_URI_PERMISSION
 const READ_AND_WRITE = 3                # Intent.FLAG_GRANT_READ and _WRITE_URI_PERMISSION
 const FIXED_AND_NEWEST = 201326592      # PendingIntent.FLAG_IMMUTABLE and FLAG_UPDATE_CURRENT
 const BARS_AND_KEYBOARD = 143           # WindowInsets.Type: systemBars, displayCutout and ime
@@ -215,7 +216,8 @@ end
 # --- what the page may load ---
 
 # Everything comes from the app itself: "/saved/NAME" from its own folder, and the rest from
-# the pages that were packed with it. Nothing goes to the network.
+# the pages that were packed with it. Only "/newest.json" is fetched, from the one address that
+# `newest` in kravo.toml gives.
 model Pages:
     screen
 
@@ -229,6 +231,13 @@ model Pages:
         try:
             if path.startsWith("/saved/"):
                 return self.found(path, FileInputStream(saved_file(self.screen, address.getLastPathSegment())))
+            end
+            if path is "/newest.json":
+                address_ = BufferedReader(InputStreamReader(self.screen.getAssets().open("newest.txt"), "UTF-8")).readLine()
+                connection = URL(address_).openConnection()
+                connection.setConnectTimeout(8000)
+                connection.setReadTimeout(8000)
+                return self.found(path, connection.getInputStream())
             end
             return self.found(path, self.screen.getAssets().open("pages{path}"))
         catch e:
@@ -306,6 +315,27 @@ model Host:
     to keep(name):
         if saved_file(self.screen, "{name}.part").renameTo(saved_file(self.screen, name)): return "" end
         return "{name} cannot be written"
+    end
+
+    # Gives a complete file to another app that the user picks. It moves to where that app may
+    # read it, and only that one file.
+    to share(name, type):
+        try:
+            folder = File(self.screen.getCacheDir(), "camera")
+            folder.mkdirs()
+            file = File(folder, File(name).getName())
+            if not saved_file(self.screen, name).renameTo(file): return "{name} is not there" end
+            address = Uri.parse("content://{self.screen.getPackageName()}.pictures/{file.getName()}")
+            intent = Intent("android.intent.action.SEND")
+            intent.setType(type)
+            intent.putExtra("android.intent.extra.STREAM", address)
+            intent.setClipData(ClipData.newRawUri("", address))
+            intent.addFlags(READ)
+            self.screen.startActivity(Intent.createChooser(intent, name))
+        catch e:
+            return text(e)
+        end
+        return ""
     end
 
     to remind(id, reminder):
@@ -833,7 +863,8 @@ end
 
 # --- the picture of the camera ---
 
-# Lets the camera write one file into this app, and the page read it. Only an app that was
+# Lets the camera write one file into this app, and the page read it, and another app read a
+# file that the user shares. Only an app that was
 # given the address may use it, and only for as long as it was given.
 model Pictures:
     to onCreate(): return true end
@@ -847,7 +878,11 @@ model Pictures:
         return ParcelFileDescriptor.open(self.file(address), ParcelFileDescriptor.parseMode(mode))
     end
 
-    to getType(address): return "image/jpeg" end
+    to getType(address):
+        if address.getLastPathSegment().endsWith(".jpg"): return "image/jpeg" end
+        if address.getLastPathSegment().endsWith(".png"): return "image/png" end
+        return "application/octet-stream"
+    end
 
     to query(address, columns, where, values, order):
         table = MatrixCursor(["_display_name", "_size"])

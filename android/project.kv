@@ -4,7 +4,7 @@ use "../cli/errors.kv"
 use "../cli/project.kv"
 use "./manifest.kv"
 
-const KEYS = ["id", "title", "pages", "icon", "icon_background", "background", "background_dark"]
+const KEYS = ["id", "title", "pages", "icon", "icon_background", "background", "background_dark", "newest"]
 
 model Folder:
     path
@@ -35,6 +35,10 @@ to open(folder):
         catch e:
             raise "{name} cannot be the icon: {errors.reason(e)}"
         end
+    end
+    if a.has("newest"):
+        if not a.newest.starts_with("https://"): raise "{file}: newest must begin with https://" end
+        app.newest = a.newest
     end
     pages = "{folder}/{a.get("pages", "pages")}"
     if a.get("pages", "") is "none": pages = none end

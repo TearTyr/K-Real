@@ -2,6 +2,7 @@
 //
 //   answer = await kravo.ask(question)       the app's program gets the question and answers
 //   await kravo.save(name, blob)             a picture or file becomes "/saved/" + name
+//   await kravo.share(name, blob)            the user picks an app that gets this file
 //   await kravo.remind(id, {title, words, hour, minute})
 "use strict"
 
@@ -47,6 +48,12 @@ const kravo = (() => {
       }
       check(kravoHost.keep(name))
       return "/saved/" + name
+    },
+
+    // Gives a Blob as a file to another app that the user picks.
+    async share(name, blob) {
+      await this.save(name, blob)
+      check(kravoHost.share(name, blob.type || "application/octet-stream"))
     },
 
     // A notification each day at hour:minute. More is possible:

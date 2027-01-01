@@ -24,6 +24,7 @@ class java.lang.String: Object, CharSequence
   indexOf(Text) int
   lastIndexOf(Text) int
   startsWith(Text) bool
+  endsWith(Text) bool
   toLowerCase() Text
   getBytes(Text) bytes
   concat(Text) Text
@@ -82,6 +83,13 @@ class java.io.File: Object
   renameTo(File) bool
 class java.io.InputStream: Object
   close()
+class java.net.URL: Object
+  new(Text)
+  openConnection() URLConnection
+class java.net.URLConnection: Object
+  setConnectTimeout(int)
+  setReadTimeout(int)
+  getInputStream() InputStream
 class java.io.OutputStream: Object
   write(bytes)
   flush()
@@ -205,6 +213,8 @@ class android.content.Intent: Object, Parcelable
   new(Text, Uri)
   new(Context, Class)
   setAction(Text) Intent
+  setType(Text) Intent
+  static createChooser(Intent, CharSequence) Intent
   setData(Uri) Intent
   addFlags(int) Intent
   putExtra(Text, Text) Intent
@@ -469,6 +479,7 @@ own kravo.Host: Object
   page ask(Text, Text)
   page add_piece(Text, Text, bool) Text
   page keep(Text) Text
+  page share(Text, Text) Text
   page remind(Text, Text) Text
   page forget(Text)
   page reminders() Text
