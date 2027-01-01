@@ -34,6 +34,7 @@ const WHOLE = 5124                      # GL_INT
 const TEXTURE = 3553
 const BYTE = 5121
 const RED = 6403
+const RGBA = 6408
 const RED_ONLY = 33321                  # GL_R8
 const SHAPE = 96                        # bytes of one shape: six times four whole numbers
 const ALARM = "kravo.REMINDER"
@@ -394,6 +395,9 @@ model Surface:
         if self.drawn is less than 3:
             self.drawn = self.drawn + 1
             self.complain("draw {self.shapes} shapes")
+            dot = ByteBuffer.allocate(4)
+            GLES20.glReadPixels(0, 0, 1, 1, RGBA, BYTE, dot)
+            Log.i(LOG, "a picture of {self.shapes} shapes, the corner is {Integer.toHexString(dot.getInt(0))}")
         end
         if self.fresh:
             self.fresh = false

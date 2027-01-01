@@ -119,6 +119,10 @@ class java.util.Calendar: Object
 class java.nio.Buffer: Object
 class java.nio.ByteBuffer: Buffer
   static wrap(bytes) ByteBuffer
+  static allocate(int) ByteBuffer
+  getInt(int) int
+class java.lang.Integer: Object
+  static toHexString(int) Text
 class java.nio.IntBuffer: Buffer
   static allocate(int) IntBuffer
   get(int) int
@@ -326,6 +330,7 @@ class android.opengl.GLES20: Object
   static glLinkProgram(int)
   static glGetProgramInfoLog(int) Text
   static glGetError() int
+  static glReadPixels(int, int, int, int, int, int, Buffer)
   static glGenBuffers(int, IntBuffer)
   static glGenTextures(int, IntBuffer)
   static glUseProgram(int)
