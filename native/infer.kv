@@ -1277,17 +1277,19 @@ when list_method(w, c, v, cls, name, args):
     end
     if name == "pop" or name == "remove" or name == "get": return e end
     if name == "len": return INT end
-    if name == "clear" or name == "reverse" or name == "sort": return NONE end
+    if name == "clear" or name == "reverse" or name == "sort" and n == 0: return NONE end
     if name == "join": return TEXT end
     if name == "slice": return list_type(find(w, cls)) end
-    if name == "map" or name == "filter":
+    if name == "map" or name == "filter" or name == "sort":
         if n != 1: return 0 end
         r = 0
         if e != 0:
             for each a in atoms(w, args[0]): r = join(w, r, call_atom(w, c, v, a, [e], none)) end
         end
         if name == "filter": r = e end
-        return new_list(w, c, v, r)
+        t = new_list(w, c, v, r)
+        if name == "sort": return NONE end      # the list is for the keys
+        return t
     end
     return 0
 end

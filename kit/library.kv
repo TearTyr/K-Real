@@ -37,6 +37,7 @@ when fill():
     for each n in [1, 2]:
         note(TEXT, "slice", n)
         note(LIST, "slice", n)
+        note(LIST, "sort", n - 1)
         note(MAP, "get", n)
     end
     for each table in [lower.MATH_RT, lower.SYS_RT, lower.FS_RT]:
@@ -89,6 +90,7 @@ when make():
     lines.add("when bad_count(x, name, n):")
     lines.add("    k = type_of(x)")
     lines.add("    if name == \"slice\" or name == \"get\" and k == \"map\": raise \"'\{name\}' expected 1 or 2 argument(s), got \{n\}\" end")
+    lines.add("    if name == \"sort\": raise \"'sort' expected 0 or 1 argument(s), got \{n\}\" end")
     lines.add("    raise \"'\{name\}' expected \{WANTS[k][name]\} argument(s), got \{n\}\"")
     lines.add("end")
     calls.add("try: bad_count(kit.any(none), \"\", 0) catch e: end")
@@ -96,6 +98,7 @@ when make():
     for each name in METHODS.keys():
         if name == "map" or name == "filter": continue end
         for each n in METHODS[name][1]:
+            if name == "sort" and n == 1: continue end
             full = method_name(name, n)
             names.add(full)
             add(full, n + 1, "return kit.any(a.{name}({["b", "c"].slice(0, n).join(", ")}))")

@@ -310,7 +310,7 @@ model File:
                 end
             end
         end
-        takes_function = e.b == "map" or e.b == "filter"
+        takes_function = e.b in ["map", "filter", "sort"]
         for each arg in e.c:
             if takes_function and arg.kind == "Lambda":
                 if len(tree.defaults(arg.a)) > 0: fail("Lambda defaults are not allowed here", line) end

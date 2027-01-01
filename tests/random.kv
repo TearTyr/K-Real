@@ -125,7 +125,7 @@ model Typed:
         elseif kind == "grid":
             all = ["{b}.add([{n}])", "{b}[0].add({n})", "{b}[-1][0] = {n}", "print {b}", "for each q in {b}: print len(q) end", "{b}.reverse()"]
         else:
-            all = ["{b}.add({n})", "{b}.add({m})", "{b}[{at}] = {n}", "{b}.pop()", "{b}.remove({at})", "{b}.reverse()", "{b}.sort()",
+            all = ["{b}.add({n})", "{b}.add({m})", "{b}[{at}] = {n}", "{b}.pop()", "{b}.remove({at})", "{b}.reverse()", "{b}.sort()", "{b}.sort(when(q): return q * {n} % 7 end)",
                 "print {b}", "print {b}.slice({n}, {m})", "print {n} in {b}", "{b}.clear()", "for each q in {b}: print q end",
                 "for each q in {b}: if len({b}) < 20: {b}.add(q) end end", "for each q in range(60): {b}.add(q * 37 % 61) end",
                 "print {b}.map(when(q): return q * 2 end)", "print {b}.filter(when(q): return q > {n} end).len()",

@@ -1,0 +1,93 @@
+# sort with a function: in the order of what it gives for each element.
+people = [
+    {name: "Ada", age: 36}, {name: "Bo", age: 9}, {name: "Cy", age: 36}, {name: "Di", age: 71}, {name: "Éva", age: 9}
+]
+people.sort(when(p): return p.age end)
+print people.map(when(p): return p.name end)
+people.sort(when(p): return -p.age end)
+print people.map(when(p): return p.name end)
+people.sort(when(p): return p.name end)
+print people.map(when(p): return p.name end)
+words = ["pear", "fig", "apple", "kiwi", "date", "a"]
+words.sort(len)
+print words
+words.sort(when(w): return w[len(w) - 1] end)
+print words
+numbers = range(200).map(when(i): return i * 37 % 101 end)
+numbers.sort(when(n): return n % 7 end)
+print numbers
+numbers.sort(when(n): return n / 7 end)
+numbers.sort(when(n): return -n end)
+print numbers.slice(0, 12)
+flags = [true, false, true, false]
+when last_true(f):
+    if f: return 1 end
+    return 0
+end
+flags.sort(last_true)
+print flags
+floats = [2.5, -1.5, 9.0, 0.25]
+floats.sort(when(f): return f * f end)
+print floats
+mixed = ["b", 2, none, [1, 2, 3], {a: 1}]
+mixed.sort(when(x): return len("{x}") end)
+print mixed
+big = [9007199254740993, 9007199254740992, 9007199254740994, 1.5]
+big.sort(when(x): return x end)
+print big
+when turned(x):
+    if type_of(x) == "float": return x end
+    return -x
+end
+big.sort(turned)
+print big
+
+model Shop:
+    prices
+
+    when order(list):
+        list.sort(when(x): return self.prices[x] end)
+        return list
+    end
+end
+print Shop({tea: 3, milk: 1, rum: 20}).order(["rum", "tea", "milk"])
+empty = []
+empty.sort(when(x): return x.nothing end)
+print empty
+print [3, 1, 2].sort(when(x): return x end)
+
+# What cannot be sorted stays as it was.
+when mix(w):
+    if w == "fig": return 1 end
+    return w
+end
+try: words.sort(mix) catch e: print e end
+try: words.sort(when(w): return true end) catch e: print e end
+try: words.sort(when(w): return [w] end) catch e: print e end
+try: words.sort(when(w): return num("x{w}") end) catch e: print e end
+when shrink(w):
+    words.pop()
+    return w
+end
+before = len(words)
+try: words.sort(shrink) catch e: print e end
+print before - len(words)
+try: words.sort(1, 2) catch e: print e end
+try: [2, 1].sort(5) catch e: print e end
+
+# Long enough for every way of sorting, and against the same done by hand.
+for each n in [7, 8, 9, 47, 48, 49, 100, 1000]:
+    list = range(n).map(when(i): return {id: i, key: (i * 7919) % 31} end)
+    list.sort(when(r): return r.key end)
+    texts = range(n).map(when(i): return {id: i, key: "key {(i * 7919) % 31}"} end)
+    texts.sort(when(r): return r.key end)
+    for each i in range(1, n):
+        a = list[i - 1]
+        b = list[i]
+        assert a.key < b.key or a.key == b.key and a.id < b.id
+        a = texts[i - 1]
+        b = texts[i]
+        assert a.key < b.key or a.key == b.key and a.id < b.id
+    end
+end
+print "sorted"

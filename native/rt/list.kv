@@ -415,31 +415,44 @@ end
 # The other kinds: a stable merge sort of [key, element] pairs. Keys are compared
 # unsigned; only equal keys need a look at the elements.
 when rt_list_sort(l, line):
-    n = l[1]
-    if n < 2: return end
-    kind = rt_list_kind(l)
-    if kind == INT:
+    if rt_list_kind(l) == INT:
         rt_list_sort_ints(l)
-        return
+    else:
+        rt_list_sort_by(l, l, line)
     end
+end
+
+# Where the keys are while a list is sorted by others than its own elements.
+const KEYS = raw.state("sort keys", 8)
+
+# Puts the elements of l in the order of their keys, which are in a list of the same length:
+# l itself, or what a function gave for each.
+when rt_list_sort_by(l, keys, line):
+    n = l[1]
+    if keys[1] != n: rt_raise(raw.text("Cannot sort a list that changes while it is sorted"), line) end
+    if n < 2: return end
+    kind = rt_list_kind(keys)
     if kind == BOOL: rt_sort_error(line) end
     texts = 0
     numbers = 0
     i = 0
-    if kind == FLOAT:
+    if kind == FLOAT or kind == INT:
         numbers = n
     else:
         while i < n:
-            k = rt_kind(raw.loadx(l[3], i))
+            k = rt_kind(raw.loadx(keys[3], i))
             if k == K_TEXT: texts += 1 end
             if k == K_INT or k == K_FLOAT: numbers += 1 end
             i += 1
         end
     end
     if texts != n and numbers != n: rt_sort_error(line) end
+    # Nothing is allocated from here on, as the pairs are only known by addresses inside them.
+    old = 0
+    if keys != l: old = rt_list_copy(l) end
     a = rt_block(4 * n)
     b = a + 16 * n
-    e = l[3]
+    e = keys[3]
     skip = 0
     if texts != 0: skip = rt_shared_start(e, n) end
     i = 0
@@ -448,6 +461,8 @@ when rt_list_sort(l, line):
         v = e[i]
         if texts != 0:
             p[0] = rt_text_key(v, skip)
+        elseif kind == INT:
+            p[0] = raw.bxor(v, MIN_WORD)
         else:
             f = v
             if kind == ANY:
@@ -461,12 +476,27 @@ when rt_list_sort(l, line):
             if f == MIN_WORD: f = 0 end     # -0.0 equals 0.0
             p[0] = raw.bxor(raw.bxor(f, raw.shr(raw.sar(f, 63), 1)), MIN_WORD)
         end
+        if keys != l: v = i end
         p[1] = v
         p += 16
         i += 1
     end
-    if kind == FLOAT: texts = -1 end
+    if kind == FLOAT or kind == INT: texts = -1 end
+    KEYS[0] = 0
+    if keys != l: KEYS[0] = e end
     p = rt_sort_pairs(a, b, n, texts)
+    raw.keep(keys)
+    if keys != l:
+        # The pairs have the old places.
+        i = 0
+        while i < n:
+            rt_list_put(l, i, rt_list_get(old, p[1]))
+            p += 16
+            i += 1
+        end
+        raw.keep(old)
+        return
+    end
     e = l[3]
     i = 0
     while i < n:
@@ -518,6 +548,10 @@ when rt_pair_less(p, q, texts):
     if texts < 0: return 0 end
     x = p[1]
     y = q[1]
+    if KEYS[0] != 0:
+        x = raw.loadx(KEYS[0], x)
+        y = raw.loadx(KEYS[0], y)
+    end
     if texts > 0: return rt_text_cmp(x, y) < 0 end
     # Equal as floats, but a large int can still be less than the float next to it.
     if rt_kind(x) == K_FLOAT and rt_kind(y) == K_FLOAT: return 0 end

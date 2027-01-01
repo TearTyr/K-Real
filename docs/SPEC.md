@@ -18,7 +18,7 @@ This page describes the language as `kravo` has it, in version 0.6.0-dev. To lea
 | `text` | `"hi"`, `"Hello, {name}!"` | `.len()`, `.upper()`, `.lower()`, `.contains(s)`, `.split(sep)`, `.trim()`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)`, `.code()`, `.bytes()` |
 | `bool` | `true`, `false` | In a condition, `false`, `none`, `0`, `0.0`, NaN, `""`, `[]` and `{}` count as false, everything else as true |
 | `none` | `none` | Nothing there |
-| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(i)`, `.clear()`, `.len()`, `.get(i)`, `.join(sep)`, `.reverse()`, `.sort()`, `.slice(start, end?)`, `.map(fn)`, `.filter(fn)` |
+| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(i)`, `.clear()`, `.len()`, `.get(i)`, `.join(sep)`, `.reverse()`, `.sort(fn?)`, `.slice(start, end?)`, `.map(fn)`, `.filter(fn)` |
 | `map` | `{id: 1, "two words": 2}` | Keys are text and keep the order in which they came. `.len()`, `.keys()`, `.values()`, `.has(k)`, `.get(k, default?)`, `.remove(k)` |
 | `model` | `model Ticket:` | Named fields with defaults, and methods |
 | `function` | `to f(a):`, `when(x): return x end` | Can be stored and passed on like any value. Defaults are made anew for each call |
@@ -28,7 +28,7 @@ Notes:
 - Counting starts at 0. A negative index counts from the end: `xs[-1]` is the last one.
 - A place that a list or text does not have is an error, both as `xs[9]` and as `xs.get(9)`. So is a key that a map does not have, as `m.k` and as `m["k"]`. But `m.get(k)` gives `none` then, or the default you pass, and [`xs[9] otherwise 0`](#3-operators-lowest--highest) gives `0`.
 - `slice(start, end?)` leaves out `end`. It counts characters, not bytes, takes negative numbers, and gives less when there is less.
-- `.sort()`, `.reverse()`, `.add(x)` and `.clear()` change the list itself and give `none`. `.sort()` takes a list of numbers (without NaN) or a list of texts, not a mix.
+- `.sort()`, `.reverse()`, `.add(x)` and `.clear()` change the list itself and give `none`. `.sort()` takes a list of numbers (without NaN) or a list of texts, not a mix. `.sort(f)` sorts by what `f` gives for each element, once for each and with the same rule: `people.sort(when(p): return p.age end)`. Equal ones keep their order.
 - `.remove(i)` gives the element and takes it out. A list is a good queue: `add` at the end and `remove(0)` at the front take the same short time, however long the list is.
 - `.map(f)`, `.filter(f)` and `.slice(...)` give a new list. `list + list` is an error.
 - `.replace(from, to)` refuses an empty `from`.

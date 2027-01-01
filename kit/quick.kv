@@ -1880,10 +1880,11 @@ when call_method(ip, a, argc, c, k):
     if m is not none:
         what_ += m[0] * 256
         if argc in m[1]:
-            if name == "map" or name == "filter":
+            if name == "map" or name == "filter" or name == "sort" and argc == 1:
                 at_slot(ARGS[0], a)
                 f = 0
                 if name == "filter": f = 1 end
+                if name == "sort": f = 2 end
                 constant(ARGS[1], f)
                 at_state(ARGS[2], text_at(name))
                 at_state(ARGS[3], kept)

@@ -124,7 +124,7 @@ when text_method(t, name, args):
     raise "text has no method '{name}'"
 end
 
-# All but `map` and `filter`, which call functions of the program.
+# All but `map`, `filter` and `sort` with a function, which call functions of the program.
 when list_method(xs, name, args):
     n = len(args)
     if name == "add":
@@ -161,7 +161,7 @@ when list_method(xs, name, args):
         xs.reverse()
         return none
     elseif name == "sort":
-        expect(name, 0, args)
+        if n > 1: raise "'sort' expected 0 or 1 argument(s), got {n}" end
         xs.sort()
         return none
     end

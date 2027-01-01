@@ -623,7 +623,7 @@ when rt_k_method(window, what, name, kept, library):
     return 0
 end
 
-# list.map(f) and list.filter(f); other values than lists go the usual way.
+# list.map(f), list.filter(f) and, with 2 for `is_filter`, list.sort(f); other values than lists go the usual way.
 when rt_k_each(window, is_filter, name, kept, line):
     x = window[0]
     if rt_kind(x) != K_LIST: return rt_k_method(window, 513, name, kept, 0) end
@@ -637,7 +637,10 @@ when rt_k_each(window, is_filter, name, kept, line):
     window[1] = dst
     window[2] = f
     window[3] = T_NONE
-    if n == 0: return dst end
+    if n == 0:
+        if is_filter == 2: return T_NONE end
+        return dst
+    end
     rt_cb_enter(line)
     if k != K_FN and k != K_BUILTIN: rt_err_call(f, line) end
     code = 0
@@ -657,7 +660,7 @@ when rt_k_each(window, is_filter, name, kept, line):
             window[2] = f
             v = rt_k_call(window + 16, 1, line)
         end
-        if is_filter:
+        if is_filter == 1:
             keep = v == T_TRUE
             if keep == 0 and v != T_FALSE: keep = rt_truthy(v) end
             if keep:
@@ -672,6 +675,10 @@ when rt_k_each(window, is_filter, name, kept, line):
         i += 1
     end
     rt_cb_leave()
+    if is_filter == 2:
+        rt_list_sort_by(x, dst, line)
+        return T_NONE
+    end
     return dst
 end
 

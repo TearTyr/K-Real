@@ -131,7 +131,7 @@ high
 | `float` | `3.14` | |
 | `text` | `"hi {name}"` | `.upper()`, `.lower()`, `.trim()`, `.split(sep)`, `.contains(s)`, `.replace(from, to)`, `.starts_with(s)`, `.ends_with(s)`, `.slice(start, end?)` |
 | `bool`, `none` | `true`, `false`, `none` | |
-| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(index)`, `.sort()`, `.reverse()`, `.map(f)`, `.filter(f)`, `.join(sep)`, `.slice(start, end?)`, `.get(i)`, `.clear()` |
+| `list` | `[1, "a"]` | `.add(x)`, `.pop()`, `.remove(index)`, `.sort()`, `.sort(f)` (by what `f` gives), `.reverse()`, `.map(f)`, `.filter(f)`, `.join(sep)`, `.slice(start, end?)`, `.get(i)`, `.clear()` |
 | `map` | `{name: "Ada", "two words": 2}` | `.has(k)`, `.get(k, default?)`, `.keys()`, `.values()`, `.remove(k)` |
 
 ```ruby

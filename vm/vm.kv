@@ -551,6 +551,9 @@ when call_method(vm, name, a, n, ret):
         if name == "map" or name == "filter":
             library.expect(name, 1, args)
             regs[ret] = apply(vm, x.slice(0), args[0], name == "filter")
+        elseif name == "sort" and len(args) == 1:
+            sort_by(x, apply(vm, x.slice(0), args[0], false))
+            regs[ret] = none
         else:
             regs[ret] = library.list_method(x, name, args)
         end
@@ -572,6 +575,15 @@ when call_method(vm, name, a, n, ret):
         raise "{t} has no method '{name}'"
     end
     return false
+end
+
+# Puts the items in the order of their keys.
+when sort_by(items, keys):
+    if len(items) != len(keys): raise "Cannot sort a list that changes while it is sorted" end
+    old = items.slice(0)
+    order = range(len(old)).map(when(i): return i end)
+    order.sort(when(i): return keys[i] end)
+    for each i in range(len(old)): items[i] = old[order[i]] end
 end
 
 when apply(vm, items, callee, is_filter):

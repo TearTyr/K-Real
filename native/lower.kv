@@ -1227,7 +1227,8 @@ LIST_ARGS = {add: 1, pop: 0, remove: 1, clear: 0, len: 0, get: 1, reverse: 0, jo
 
 when list_method(l, v, x, cls, name, args, vs, line):
     n = len(args)
-    if LIST_ARGS.has(name) and LIST_ARGS[name] != n: return wrong_count(l, name, LIST_ARGS[name], n, line) end
+    if name == "sort" and n > 1: return fail_text(l, "'sort' expected 0 or 1 argument(s), got {n}", line) end
+    if name != "sort" and LIST_ARGS.has(name) and LIST_ARGS[name] != n: return wrong_count(l, name, LIST_ARGS[name], n, line) end
     if name == "add":
         append(l, x, cls, args[0][0], args[0][1])
         return nothing(l)
@@ -1258,6 +1259,12 @@ when list_method(l, v, x, cls, name, args, vs, line):
     end
     if name == "reverse":
         rt(l, "rt_list_reverse", [x])
+        return nothing(l)
+    end
+    if name == "sort" and n == 1:
+        keys = map_list(l, v, x, cls, false, args[0], line)
+        if l.cur < 0: return -1 end
+        rt(l, "rt_list_sort_by", [x, keys, int(l, line)], line)
         return nothing(l)
     end
     if name == "sort":
