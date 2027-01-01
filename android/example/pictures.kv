@@ -1,0 +1,61 @@
+# What the program of the example app does. It keeps the list of pictures in pictures.json,
+# in the app's own folder.
+use sys
+use sys.fs
+use json
+
+const LIST = "pictures.json"
+
+to pictures():
+    if not fs.exists(LIST): return [] end
+    return json.parse(fs.read(LIST))
+end
+
+to add(name, words):
+    if not fs.exists("saved/{name}"): raise "{name} was not saved" end
+    list = pictures()
+    list.add({name: name, words: words, size: fs.size("saved/{name}")})
+    fs.write(LIST, json.stringify(list))
+end
+
+to remove(name):
+    fs.write(LIST, json.stringify(pictures().filter(when(p): return p.name is not name end)))
+    if fs.exists("saved/{name}"): fs.remove("saved/{name}") end
+end
+
+to greeting(count):
+    if count is 0: return "Kravo says: no pictures yet" end
+    if count is 1: return "Kravo says: 1 picture" end
+    return "Kravo says: {count} pictures"
+end
+
+to answer(question):
+    match question.what:
+        "list" -> sys.eprint("the page asks for the list")
+        "add" -> add(question.name, question.words)
+        "remove" -> remove(question.name)
+        default -> raise "nobody knows how to {question.what}"
+    end
+    list = pictures()
+    return {title: greeting(length of list), pictures: list}
+end
+
+test "words for a number of pictures":
+    assert greeting(0) is "Kravo says: no pictures yet"
+    assert greeting(1) is "Kravo says: 1 picture"
+    assert greeting(12) is "Kravo says: 12 pictures"
+end
+
+test "pictures come and go" provide {fs}:
+    fs.mkdir("saved")
+    fs.write("saved/a.png", "four")
+    add("a.png", "a house")
+    assert pictures() is [{name: "a.png", words: "a house", size: 4}]
+    assert answer({what: "list"}).title is "Kravo says: 1 picture"
+    remove("a.png")
+    assert pictures() is []
+    assert not fs.exists("saved/a.png")
+    why = ""
+    try: add("b.png", "") catch e: why = e end
+    assert why.contains("b.png was not saved")
+end

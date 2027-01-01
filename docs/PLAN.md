@@ -515,6 +515,17 @@ On this machine (best build, x86-64, 1 January 2027) against Rust `-O3`: `binary
 
 **Done:** all 13 run on GitHub and print the same in five languages; a program that is more than twice as slow as Rust says why, above.
 
+### A1. Apps for Android
+
+The owner's wish of 1 January 2027: an app to install on the phone, made on GitHub, and everything original. `android/apk.kv` makes an APK from a Kravo program and web pages, without the Android SDK, Gradle or Java: binary XML, resources, DEX, ZIP and the signatures v2 and v3 are written here ([ANDROID.md](ANDROID.md)).
+
+1. The page asks, the Kravo program answers; pictures are kept in the app. *(done)*
+2. A reminder each day, the camera, and the choice of a picture or a file. *(done; an emulator with Android 17 tests it on GitHub)*
+3. The drawing diary itself, in a repository of its own that builds with the Kravo of this one.
+4. On a real phone, by the owner.
+
+**Done when** the app of step 3 runs on the owner's phone.
+
 ### H2. As fast as Rust in loops over numbers *(for after 0.6.0)*
 
 The owner asked on 1 January 2027 what it would take to beat Rust. On GitHub that day Kravo was 2.3 to 2.7 times as fast in `binary_trees`, and Rust 1.5 to 1.9 times as fast in `fannkuch` and `spectral_norm`. There is no single trick. Rust does less work in such loops, so Kravo must do less too. In this order, each measured first and dropped if it brings nothing:
@@ -609,7 +620,8 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 10 | [11](#11-the-browser) *(done)* | nothing above needs it | the playground runs without the files of release 0.5.0 |
 | 11 | [M1](#m1-records-in-the-quick-build-done-1-january-2027) | *(done)* the last place where the quick build took much more memory | 1.34 times the best build; the goal was 1.3 |
 | 12 | [H1](#h1-hard-benchmarks-done-1-january-2027) | *(done)* they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
-| 13 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
+| 13 | [A1](#a1-apps-for-android) | the owner's wish: a drawing diary on the phone, made with Kravo alone | GitHub makes an app that Android's own tools accept and an emulator runs |
+| 14 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
 | **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |
 | the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision; without one they are not in 0.6.0 | |
 

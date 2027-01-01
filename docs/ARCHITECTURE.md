@@ -46,6 +46,8 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `translate/names.kv` | Where each name is declared, set and used |
 | `translate/runtime.js`, `runtime.py` | What Kravo's values need there |
 
+`android/` makes apps for Android. [ANDROID.md](ANDROID.md) says which file does what.
+
 `compiler/`, from text to bytecode:
 
 | File | Does |

@@ -1,0 +1,28 @@
+# CRC-32, as ZIP files and PNG pictures use it (ISO 3309, polynomial 0xEDB88320).
+use bit
+
+TABLE = []
+
+to make_table():
+    for each n from 0 to 255:
+        c = n
+        repeat 8 times:
+            if bit.band(c, 1) is 1: c = bit.bxor(bit.shr(c, 1), 3988292384) else: c = bit.shr(c, 1) end
+        end
+        TABLE.add(c)
+    end
+end
+
+make_table()
+
+to of(bytes):
+    c = 4294967295
+    for each b in bytes:
+        c = bit.bxor(TABLE[bit.band(bit.bxor(c, b), 255)], bit.shr(c, 8))
+    end
+    return bit.bxor(c, 4294967295)
+end
+
+example of([]) is 0
+# The check value that every list of CRCs gives for "123456789".
+example of("123456789".bytes()) is 3421780262

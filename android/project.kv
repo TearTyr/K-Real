@@ -1,0 +1,136 @@
+# An app's folder: the file kravo.toml with its part [android], and the pages.
+use sys.fs
+use "../cli/errors.kv"
+use "../cli/project.kv"
+use "./manifest.kv"
+
+const KEYS = ["id", "title", "pages", "icon", "icon_background", "background", "background_dark"]
+
+model Folder:
+    path
+    entry               # the program
+    pages               # the folder with the pages
+    app                 # manifest.App
+end
+
+to open(folder):
+    file = "{folder}/kravo.toml"
+    if not fs.exists(file): raise "{file} is not there; docs/ANDROID.md says what it needs" end
+    source = fs.read(file)
+    m = project.parse_manifest(source, file)
+    if m.error is not none: raise m.error end
+    if m.name is none or m.version is none: raise "{file} needs a name and a version" end
+    a = read_part(source, file)
+    if not a.has("id"): raise "{file} needs an id in its part [android], such as id = \"org.example.app\"" end
+    check_id(a.id)
+    app = manifest.App(a.id, a.get("title", m.name), m.version, number_of(m.version))
+    for each key in ["icon_background", "background", "background_dark"]:
+        if a.has(key): app = with_color(app, key, a[key]) end
+    end
+    if a.has("icon"):
+        name = "{folder}/{a.icon}"
+        try:
+            app.icon = fs.read_bytes(name)
+            manifest.picture_size(app.icon)
+        catch e:
+            raise "{name} cannot be the icon: {errors.reason(e)}"
+        end
+    end
+    return Folder(folder, "{folder}/{m.entry otherwise "main.kv"}", "{folder}/{a.get("pages", "pages")}", app)
+end
+
+to with_color(app, key, value):
+    if key is "icon_background": app.icon_background = value end
+    if key is "background": app.background = value end
+    if key is "background_dark": app.background_dark = value end
+    return app
+end
+
+# The lines `key = "value"` after [android].
+to read_part(source, file):
+    out = {}
+    inside = false
+    number = 0
+    for each raw in source.split("\n"):
+        number += 1
+        line = raw.trim()
+        if line.starts_with("["):
+            inside = line.split("#")[0].trim() is "[android]"
+            continue
+        end
+        if not inside or line is empty or line.starts_with("#"): continue end
+        parts = line.split("=")
+        key = parts[0].trim()
+        problem = none
+        if length of parts is less than 2:
+            problem = "expected key = \"value\""
+        else if key is not in KEYS:
+            problem = "[android] does not know '{key}'; it takes {KEYS.join(", ")}"
+        else if out.has(key):
+            problem = "'{key}' is set twice"
+        else:
+            value = project.text_value(parts.slice(1).join("=").trim())
+            if value.error is none: out[key] = value.text else: problem = "'{key}' {value.error}" end
+        end
+        if problem is not none: raise "{file} line {number}: {problem}" end
+    end
+    return out
+end
+
+# Android's rule: at least two words with dots between them, each of letters, digits and _,
+# with a letter first.
+to check_id(id):
+    words = id.split(".")
+    good = length of words is at least 2
+    for each w in words:
+        if w is empty: good = false end
+        place = 0
+        for each c in w:
+            letter = c is at least "a" and c is at most "z" or c is at least "A" and c is at most "Z"
+            if not letter and (place is 0 or not (c is "_" or c is at least "0" and c is at most "9")): good = false end
+            place += 1
+        end
+    end
+    if not good: raise "'{id}' cannot be the id of an app; write it like \"org.example.app\"" end
+end
+
+# 1.2.3 is 1002003, so that a later version has the larger number.
+to number_of(version):
+    parts = version.split("-")[0].split(".")
+    good = length of parts is 3
+    n = 0
+    for each p in parts:
+        if p is empty or length of p is more than 3: good = false end
+        for each c in p:
+            if c is less than "0" or c is more than "9": good = false end
+        end
+        if good: n = n * 1000 + num(p) end
+    end
+    if not good or n is 0: raise "'{version}' cannot be the version of an app; write it like \"0.1.0\"" end
+    return n
+end
+
+example number_of("1.2.3") is 1002003
+example number_of("0.1.0-dev") is 1000
+
+test "what cannot be an app's id or version":
+    for each bad in ["app", "a..b", "1a.b", "a.b-c", "", "a.é"]:
+        why = ""
+        try: check_id(bad) catch e: why = e end
+        assert why.contains("cannot be the id"), bad
+    end
+    check_id("org.example.app_2")
+    for each bad in ["1.2", "0.0.0", "1.2.x", "1.2.1000", ""]:
+        why = ""
+        try: number_of(bad) catch e: why = e end
+        assert why.contains("cannot be the version"), bad
+    end
+end
+
+test "the part [android]":
+    a = read_part("name = \"x\"\n[android]\nid = \"a.b\" # mine\n\n[other]\nid = 5\n", "kravo.toml")
+    assert a is {id: "a.b"}
+    why = ""
+    try: read_part("[android]\ncolour = \"x\"\n", "kravo.toml") catch e: why = e end
+    assert why.contains("line 2: [android] does not know 'colour'")
+end

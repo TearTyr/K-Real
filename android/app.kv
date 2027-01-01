@@ -1,0 +1,38 @@
+# The side of the app's Kravo program. It answers the questions of the page:
+#
+#   use "./kravo/android/app.kv"
+#   app.serve(when(question): return {hello: question.name} end)
+#
+# The program runs in the app's own folder. What the page saved with kravo.save("a.jpg", ...)
+# is there as "saved/a.jpg". What the program prints goes to Android's log.
+use sys
+use json
+
+# Gives each question to `answer`, until the app closes. What `answer` gives goes back to the
+# page; when it raises an error, `kravo.ask` in the page fails with the text of that error.
+to serve(answer):
+    while true:
+        line = sys.read_line()
+        if line is none: return none end
+        parts = line.split(" ")
+        pieces = []
+        repeat num(parts[1]) times: pieces.add(sys.read_line()) end
+        out = {}
+        try:
+            out.value = answer(json.parse(pieces.join("")))
+            back = json.stringify(out)
+        catch e:
+            back = json.stringify({error: plain(e)})
+        end
+        print "kravo {parts[0]} {back}"
+    end
+end
+
+# An error without the place where it happened.
+to plain(error):
+    if not error.starts_with("[line:"): return error end
+    return error.split("] ").slice(1).join("] ")
+end
+
+example plain("[line:3] no such drawing") is "no such drawing"
+example plain("no] such") is "no] such"

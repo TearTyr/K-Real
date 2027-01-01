@@ -1,0 +1,125 @@
+# Numbers as bytes, in lists of numbers from 0 to 255.
+use bit
+
+# Adds `count` bytes of `n` to the end of `out`, the lowest first.
+to put(out, n, count):
+    repeat count times:
+        out.add(bit.band(n, 255))
+        n = bit.shr(n, 8)
+    end
+end
+
+# The same, the highest byte first.
+to put_big(out, n, count):
+    for each i from 1 to count:
+        out.add(bit.band(bit.shr(n, 8 * (count - i)), 255))
+    end
+end
+
+# Adds all of `more` to `out`.
+to put_all(out, more):
+    for each x in more: out.add(x) end
+end
+
+to joined(parts):
+    out = []
+    for each p in parts: put_all(out, p) end
+    return out
+end
+
+const DIGITS = "0123456789abcdef"
+
+to to_hex(bytes):
+    out = []
+    for each b in bytes:
+        out.add(DIGITS[bit.shr(b, 4)])
+        out.add(DIGITS[bit.band(b, 15)])
+    end
+    return out.join("")
+end
+
+# The value of one hexadecimal digit, or -1.
+to digit_value(c):
+    n = c.code()
+    if n is at least 48 and n is at most 57: return n - 48 end
+    if n is at least 97 and n is at most 102: return n - 87 end
+    if n is at least 65 and n is at most 70: return n - 55 end
+    return -1
+end
+
+to from_hex(text_):
+    assert length of text_ % 2 is 0, "a hexadecimal text needs two digits for each byte"
+    out = []
+    high = -1
+    for each c in text_:
+        d = digit_value(c)
+        if d is less than 0: raise "'{c}' is not a hexadecimal digit" end
+        if high is less than 0:
+            high = d
+        else:
+            out.add(high * 16 + d)
+            high = -1
+        end
+    end
+    return out
+end
+
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+to to_base64(bytes):
+    out = []
+    i = 0
+    n = length of bytes
+    while i is less than n:
+        left = n - i
+        x = bytes[i] * 65536
+        if left is more than 1: x += bytes[i + 1] * 256 end
+        if left is more than 2: x += bytes[i + 2] end
+        out.add(LETTERS[bit.shr(x, 18)])
+        out.add(LETTERS[bit.band(bit.shr(x, 12), 63)])
+        if left is more than 1: out.add(LETTERS[bit.band(bit.shr(x, 6), 63)]) else: out.add("=") end
+        if left is more than 2: out.add(LETTERS[bit.band(x, 63)]) else: out.add("=") end
+        i += 3
+    end
+    return out.join("")
+end
+
+to from_base64(text_):
+    values = {}
+    for each c in LETTERS: values[c] = length of values end
+    out = []
+    x = 0
+    bits = 0
+    ended = false
+    for each c in text_:
+        if c is in ["\n", "\r", " "]: continue end
+        if c is "=":
+            ended = true
+            continue
+        end
+        if ended or not values.has(c): raise "'{c}' does not belong in Base64 here" end
+        x = bit.band(x, 4095) * 64 + values[c]
+        bits += 6
+        if bits is at least 8:
+            bits -= 8
+            out.add(bit.band(bit.shr(x, bits), 255))
+        end
+    end
+    return out
+end
+
+test "numbers as bytes, both ways around":
+    out = []
+    put(out, 258, 4)
+    put_big(out, 258, 4)
+    assert out is [2, 1, 0, 0, 0, 0, 1, 2]
+    assert to_hex([0, 171, 255]) is "00abff"
+    assert from_hex("00ABff") is [0, 171, 255]
+end
+
+test "Base64, RFC 4648 section 10":
+    for each pair in [["", ""], ["f", "Zg=="], ["fo", "Zm8="], ["foo", "Zm9v"], ["foob", "Zm9vYg=="], ["fooba", "Zm9vYmE="], ["foobar", "Zm9vYmFy"]]:
+        assert to_base64(pair[0].bytes()) is pair[1]
+        assert from_base64(pair[1]) is pair[0].bytes()
+    end
+end

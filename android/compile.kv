@@ -1,0 +1,985 @@
+# Makes classes.dex of android/host/host.kv: Kravo for Android's own machine, with fixed types.
+#
+# It takes only what host.kv needs. Each name has one type, which a method gets from
+# android/host/names.txt and a variable from what it is first set to. Everything else it
+# refuses, with the line. Whole numbers do not wrap silently here either: the sums go through
+# Math.addExact and its like.
+use bit
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "./dex.kv"
+
+const TEXT = "Ljava/lang/String;"
+const OBJECT = "Ljava/lang/Object;"
+const CLASS = "Ljava/lang/Class;"
+const EXCEPTION = "Ljava/lang/Exception;"
+const NONE = "none"                     # the type of `none`; it fits every object
+const FUNCTIONS = "App"                 # the class of the functions outside a model
+
+WORDS = {"int": "I", "long": "J", "bool": "Z", "char": "C", "bytes": "[B", "Text": TEXT}
+
+# --- names and types ---
+
+model Info:
+    name                # "Lkravo/Screen;"
+    above = none        # what it builds on
+    interfaces = []
+    is_interface = false
+    own = false
+    fields = {}         # name: [type, is it static]
+    methods = []
+end
+
+model Signature:
+    owner               # the name of the class
+    in_interface
+    name
+    types
+    result
+    is_static
+    for_page
+end
+
+model World:
+    infos = {}          # by the last word of the name
+    by_name = {}        # by the whole name
+
+    to type_named(word, line):
+        if word.ends_with("[]"): return "[" + self.type_named(word.slice(0, -2), line) end
+        if WORDS.has(word): return WORDS[word] end
+        if not self.infos.has(word): raise "names.txt line {line}: '{word}' is not a type here" end
+        return self.infos[word].name
+    end
+
+    # Does a value of type `from` go where `to_` is asked for, as it is?
+    to fits(from, to_):
+        if from is to_: return true end
+        if not is_object(from) or not is_object(to_): return false end
+        if from is NONE or to_ is OBJECT: return true end
+        if from.starts_with("["):
+            return to_.starts_with("[") and is_object(from.slice(1)) and is_object(to_.slice(1)) and self.fits(from.slice(1), to_.slice(1))
+        end
+        if not self.by_name.has(from): return false end
+        info = self.by_name[from]
+        for each i in info.interfaces:
+            if self.fits(i, to_): return true end
+        end
+        return info.above is not none and self.fits(info.above, to_)
+    end
+
+    to field(type, name):
+        while self.by_name.has(type):
+            info = self.by_name[type]
+            if info.fields.has(name): return [info.name, info.fields[name][0], info.fields[name][1]] end
+            if info.above is none: break end
+            type = info.above
+        end
+        return none
+    end
+
+    # All methods of this name and number of arguments; those of the class itself hide
+    # those above it.
+    to methods(type, name, count):
+        if not self.by_name.has(type): return [] end
+        info = self.by_name[type]
+        found = info.methods.filter(when(m): return m.name is name and length of m.types is count end)
+        if found is not empty or name is "<init>": return found end
+        if info.above is not none: found = self.methods(info.above, name, count) end
+        for each i in info.interfaces:
+            if found is empty: found = self.methods(i, name, count) end
+        end
+        if found is empty and info.is_interface: found = self.methods(OBJECT, name, count) end
+        return found
+    end
+end
+
+# A type that stands for an object, not for a number.
+to is_object(type): return not type is in ["I", "J", "Z", "C", "V"] end
+# How many registers a value of this type takes.
+to words(type):
+    if type is "J": return 2 end
+    return 1
+end
+
+to count_words(types):
+    n = 0
+    for each t in types: n += words(t) end
+    return n
+end
+
+to short_name(name):
+    for each sign in [".", "$"]: name = last of name.split(sign) end
+    return name
+end
+
+to read_names(source):
+    world = World()
+    lines = source.split("\n")
+    for each round from 1 to 2:
+        info = none
+        number = 0
+        for each raw in lines:
+            number += 1
+            line = raw.trim()
+            if line is empty or line.starts_with("#"): continue end
+            words_ = line.split(" ")
+            if words_[0] is in ["class", "interface", "own"] and not raw.starts_with(" "):
+                name = words_[1].replace(":", "")
+                short = short_name(name)
+                if round is 1:
+                    if world.infos.has(short): raise "names.txt line {number}: '{short}' is there twice" end
+                    info = Info("L{name.replace(".", "/")};")
+                    info.is_interface = words_[0] is "interface"
+                    info.own = words_[0] is "own"
+                    world.infos[short] = info
+                    world.by_name[info.name] = info
+                else:
+                    info = world.infos[short]
+                    above = words_.slice(2)
+                    for each i from 1 to length of above:
+                        type = world.type_named(above[i - 1].replace(",", ""), number)
+                        if i is 1 and not info.is_interface: info.above = type else: info.interfaces.add(type) end
+                    end
+                    if info.above is none and info.name is not OBJECT: info.above = OBJECT end
+                end
+            else if round is 2:
+                read_member(world, info, line, number)
+            end
+        end
+    end
+    return world
+end
+
+to read_member(world, info, line, number):
+    is_static = line.starts_with("static ")
+    for_page = line.starts_with("page ")
+    if is_static or for_page: line = line.split(" ").slice(1).join(" ") end
+    if not line.contains("("):
+        parts = line.split(" ")
+        info.fields[parts[0]] = [world.type_named(parts[1], number), is_static]
+        return none
+    end
+    name = line.split("(")[0]
+    rest = line.split("(")[1].split(")")
+    types = []
+    if rest[0] is not "":
+        types = rest[0].split(",").map(when(t): return world.type_named(t.trim(), number) end)
+    end
+    result = "V"
+    if rest[1].trim() is not "": result = world.type_named(rest[1].trim(), number) end
+    if name is "new": name = "<init>" end
+    info.methods.add(Signature(info.name, info.is_interface, name, types, result, is_static, for_page))
+end
+
+# --- instructions ---
+
+MOVES = {"I": 2, "J": 5}                # the others that are no object as "I"
+RESULTS = {"I": 10, "J": 11}
+RETURNS = {"I": 15, "J": 16}
+# What to add to the instruction that reads or sets a field of an int.
+PLACES = {"I": 0, "J": 1, "Z": 3}
+
+to pick(table, type, for_object):
+    if is_object(type): return for_object end
+    return table.get(type, table["I"])
+end
+
+to place_kind(type):
+    if is_object(type): return 2 end
+    return PLACES[type]
+end
+
+COMPARE = {"Eq": 50, "NotEq": 51, "Lt": 52, "GtEq": 53, "Gt": 54, "LtEq": 55}
+EXACT = {"Add": "addExact", "Sub": "subtractExact", "Mul": "multiplyExact"}
+
+# Registers 0 to 3 are for instructions that reach only the first sixteen. Then come `self`
+# and the variables, two registers for each, and then what an expression needs on its way.
+const FIRST = 4
+
+model Coder:
+    world
+    file                # constants and the like of the whole file
+    owner               # Info of the class
+    signature
+    out                 # dex.Method
+    places = {}         # variable: its register
+    types = {}          # variable: its type, once it is set
+    top = 0
+    most = 0
+    line = 0
+    labels = []         # label: where it is
+    jumps = []          # [where, label]
+    loops = []          # [label of the next turn, label of the end]
+    in_try = false
+
+    to fail(why): raise "host.kv line {self.line}: {why}" end
+
+    # --- writing instructions ---
+
+    to unit(n): self.out.code.add(bit.band(n, 65535)) end
+
+    # An instruction with one register and more units after it.
+    to op(code, register, more):
+        if register is more than 255: self.fail("this method needs too many registers") end
+        self.unit(code + 256 * register)
+        for each n in more: self.unit(n) end
+    end
+
+    to op_link(code, register, what, key):
+        self.op(code, register, [0])
+        self.out.links.add([(length of self.out.code) - 1, what, key])
+    end
+
+    to take(count):
+        r = self.top
+        self.top += count
+        if self.top is more than self.most: self.most = self.top end
+        return r
+    end
+
+    to move(type, to_, from):
+        if to_ is not from: self.op(pick(MOVES, type, 8), to_, [from]) end
+    end
+
+    to label():
+        self.labels.add(-1)
+        return (length of self.labels) - 1
+    end
+
+    to put_label(l): self.labels[l] = length of self.out.code end
+
+    to jump(l):
+        self.jumps.add([length of self.out.code, l])
+        self.op(41, 0, [0])
+    end
+
+    to jump_if(code, register, l):
+        self.jumps.add([length of self.out.code, l])
+        self.op(code, register, [0])
+    end
+
+    to const_int(r, n): self.op(20, r, [n, bit.shr(n, 16)]) end
+    to const_long(r, n): self.op(24, r, [n, bit.shr(n, 16), bit.shr(n, 32), bit.shr(n, 48)]) end
+
+    # --- the whole method ---
+
+    to method(params, body, start):
+        self.top = FIRST
+        moves = []
+        ins = 0
+        if not self.signature.is_static:
+            self.places["self"] = self.take(2)
+            self.types["self"] = self.owner.name
+            moves.add(["self", ins])
+            ins += 1
+        end
+        i = 0
+        for each p in params:
+            if p[1] is not none: self.fail("a parameter cannot have a default value here") end
+            self.places[p[0]] = self.take(2)
+            self.types[p[0]] = self.signature.types[i]
+            moves.add([p[0], ins])
+            ins += words(self.signature.types[i])
+            i += 1
+        end
+        for each name in assigned(body, {}).keys():
+            if not self.places.has(name): self.places[name] = self.take(2) end
+        end
+        self.most = self.top
+        patch = []
+        for each m in moves:
+            patch.add([(length of self.out.code) + 1, m[1]])
+            self.op(pick(MOVES, self.types[m[0]], 8), self.places[m[0]], [0])
+        end
+        if start is not none: self.invoke(start, [parser.Node("Var", self.line, "self")], none, true) end
+        self.block(body)
+        if self.signature.result is "V":
+            self.unit(14)
+        else if body is empty or (last of body).kind is not "Return":
+            self.fail("{self.signature.name} must end with 'return'")
+        end
+        m = self.out
+        m.ins = ins
+        m.registers = self.most + ins
+        for each p in patch: m.code[p[0]] = self.most + p[1] end
+        for each j in self.jumps:
+            way = self.labels[j[1]] - j[0]
+            if way is less than -32768 or way is more than 32767 or way is 0: self.fail("a jump cannot be written") end
+            m.code[j[0] + 1] = bit.band(way, 65535)
+        end
+    end
+
+    to block(statements):
+        for each s in statements: self.statement(s) end
+    end
+
+    to statement(s):
+        self.line = s.line
+        lines = self.out.lines
+        at = length of self.out.code
+        if lines is empty or lines[-1][0] is not at: lines.add([at, s.line]) else: lines[-1][1] = s.line end
+        mark = self.top
+        k = s.kind
+        if k is "Assign":
+            self.assign(s)
+        else if k is "Expr":
+            if not s.a.kind is in ["Call", "MethodCall"]: self.fail("this line does nothing") end
+            self.raw_value(s.a, none, none)
+        else if k is "If":
+            self.choice(s)
+        else if k is "While":
+            next = self.label()
+            stop = self.label()
+            self.put_label(next)
+            self.branch(s.a, false, stop)
+            self.loops.add([next, stop])
+            self.block(s.b)
+            self.loops.pop()
+            self.jump(next)
+            self.put_label(stop)
+        else if k is "Break" or k is "Continue":
+            if self.loops is empty: self.fail("'{k}' stands outside a loop") end
+            if k is "Break": self.jump(last of (last of self.loops)) else: self.jump(first of (last of self.loops)) end
+        else if k is "Return":
+            type = self.signature.result
+            if s.a is none:
+                if type is not "V": self.fail("'return' needs a value here") end
+                self.unit(14)
+            else:
+                if type is "V": self.fail("{self.signature.name} gives nothing") end
+                r = self.take(2)
+                self.value(s.a, r, type)
+                self.op(pick(RETURNS, type, 17), r, [])
+            end
+        else if k is "Raise":
+            what = self.world.infos["RuntimeException"]
+            r = self.take(1)
+            self.make(what, [[none, s.a]], r)
+            self.op(39, r, [])
+        else if k is "Try":
+            self.attempt(s)
+        else:
+            self.fail("'{k}' is not possible here")
+        end
+        self.top = mark
+    end
+
+    to attempt(s):
+        if self.in_try: self.fail("'try' inside 'try' is not possible here") end
+        self.in_try = true
+        from = length of self.out.code
+        self.block(s.a)
+        self.in_try = false
+        stop = length of self.out.code
+        if stop is from: self.fail("'try' has nothing to try") end
+        after = self.label()
+        self.jump(after)
+        self.out.tries.add([from, stop, EXCEPTION, length of self.out.code])
+        self.declare(s.b, EXCEPTION)
+        self.op(13, self.places[s.b], [])
+        self.block(s.c)
+        self.put_label(after)
+        # Something must stand where the jump goes, also at the end of a method.
+        self.unit(0)
+    end
+
+    to choice(s):
+        stop = self.label()
+        for each b in s.a:
+            next = self.label()
+            self.branch(b[0], false, next)
+            self.block(b[1])
+            self.jump(stop)
+            self.put_label(next)
+        end
+        if s.b is not none: self.block(s.b) end
+        self.put_label(stop)
+        self.unit(0)
+    end
+
+    to declare(name, type):
+        if name is "self": self.fail("'self' cannot be set") end
+        if self.types.has(name):
+            if self.types[name] is not type: self.fail("'{name}' has the type {self.types[name]} and cannot become {type}") end
+        else:
+            self.types[name] = type
+        end
+    end
+
+    to assign(s):
+        target = s.b
+        what = s.c
+        if s.a is not "=":
+            if target.kind is not "ToVar": self.fail("'{s.a}' works only with a variable here") end
+            what = parser.Node("Binary", s.line, s.a, parser.Node("Var", s.line, target.a), s.c)
+        end
+        if target.kind is "ToVar":
+            name = target.a
+            if self.file.constants.has(name): self.fail("'{name}' is a constant") end
+            if not self.types.has(name):
+                type = self.type_of_(what)
+                if type is NONE or type is "V": self.fail("the type of '{name}' is not clear") end
+                self.declare(name, type)
+            end
+            type = self.types[name]
+            r = self.take(words(type))
+            self.value(what, r, type)
+            self.move(type, self.places[name], r)
+        else if target.kind is "ToField":
+            holder = self.type_of_(target.b)
+            f = self.world.field(holder, target.a)
+            if f is none or f[2]: self.fail("{holder} has no field '{target.a}' to set") end
+            r = self.take(1)
+            self.value(target.b, r, holder)
+            v = self.take(words(f[1]))
+            self.value(what, v, f[1])
+            self.move(f[1], 0, v)
+            self.move(OBJECT, 2, r)
+            self.op_link(89 + place_kind(f[1]), 32, "field", [f[0], target.a, f[1]])
+        else:
+            self.fail("an index cannot be set here")
+        end
+    end
+
+    # --- conditions ---
+
+    # Goes to `l` when `e` is as `wanted` says.
+    to branch(e, wanted, l):
+        mark = self.top
+        if e.kind is "Unary" and e.a is "Not":
+            self.branch(e.b, not wanted, l)
+        else if e.kind is "Unary" and (e.a is "IsNone" or e.a is "IsNotNone"):
+            r = self.take(2)
+            if not is_object(self.value(e.b, r, none)): self.fail("a number is never none") end
+            code = 56
+            if (e.a is "IsNone") is not wanted: code = 57 end
+            self.jump_if(code, r, l)
+        else if e.kind is "Binary" and (e.a is "And" or e.a is "Or"):
+            if (e.a is "And") is wanted:
+                over = self.label()
+                self.branch(e.b, not wanted, over)
+                self.branch(e.c, wanted, l)
+                self.put_label(over)
+                self.unit(0)
+            else:
+                self.branch(e.b, wanted, l)
+                self.branch(e.c, wanted, l)
+            end
+        else if e.kind is "Binary" and COMPARE.has(e.a):
+            self.comparison(e, wanted, l)
+        else:
+            r = self.take(1)
+            self.value(e, r, "Z")
+            if wanted: self.jump_if(57, r, l) else: self.jump_if(56, r, l) end
+        end
+        self.top = mark
+    end
+
+    to comparison(e, wanted, l):
+        a = self.type_of_(e.b)
+        b = self.type_of_(e.c)
+        code = COMPARE[e.a]
+        if not wanted: code = bit.bxor(code, 1) end
+        if is_object(a) and is_object(b):
+            if not e.a is in ["Eq", "NotEq"]: self.fail("only numbers can be compared like this") end
+            r = self.take(1)
+            self.call_named("Objects", "equals", [e.b, e.c], r)
+            # equals gives 1 or 0, so the code for "equal" becomes that for "not 0"
+            self.jump_if(bit.bxor(code, 1) + 6, r, l)
+            return none
+        end
+        if (a is "Z") is not (b is "Z") or is_object(a) or is_object(b): self.fail("{a} cannot be compared with {b}") end
+        if a is "Z" and not e.a is in ["Eq", "NotEq"]: self.fail("only numbers can be compared like this") end
+        if a is "J" or b is "J":
+            x = self.take(2)
+            y = self.take(2)
+            self.value(e.b, x, "J")
+            self.value(e.c, y, "J")
+            r = self.take(1)
+            self.op(49, r, [x + 256 * y])
+            self.jump_if(code + 6, r, l)
+        else:
+            x = self.take(1)
+            y = self.take(1)
+            self.value(e.b, x, a)
+            self.value(e.c, y, b)
+            self.move("I", 0, x)
+            self.move("I", 1, y)
+            self.jump_if(code, 16, l)
+        end
+    end
+
+    # --- values ---
+
+    # Is this name that of a class, and not of a variable?
+    to class_of(e):
+        if e.kind is not "Var" or self.places.has(e.a) or self.file.constants.has(e.a): return none end
+        return self.world.infos.get(e.a)
+    end
+
+    # The type that `raw_value` will give, without writing anything.
+    to type_of_(e):
+        k = e.kind
+        if k is "Int":
+            if e.a is less than -2147483648 or e.a is more than 2147483647: return "J" end
+            return "I"
+        end
+        if k is "Text" or k is "Literal" or k is "Template": return TEXT end
+        if k is "Unary" and e.a is "Neg": return self.type_of_(negative(e, self)) end
+        if k is "Bool" or k is "Unary": return "Z" end
+        if k is "None": return NONE end
+        if k is "Var":
+            if self.file.constants.has(e.a): return self.type_of_(self.file.constants[e.a]) end
+            if self.types.has(e.a): return self.types[e.a] end
+            if self.class_of(e) is not none: return CLASS end
+            self.fail("'{e.a}' is not set here")
+        end
+        if k is "Binary":
+            if not EXACT.has(e.a): return "Z" end
+            a = self.type_of_(e.b)
+            if a is TEXT: return TEXT end
+            b = self.type_of_(e.c)
+            if a is "J" or b is "J": return "J" end
+            return "I"
+        end
+        if k is "Field": return self.field_of(e)[1] end
+        if k is "Call":
+            if e.a.kind is not "Var": self.fail("this cannot be called") end
+            name = e.a.a
+            if name is "cast": return self.class_named(e) end
+            if name is "text": return TEXT end
+            if name is "bytes": return "[B" end
+            if name is "len": return "I" end
+            info = self.class_of(e.a)
+            if info is not none: return info.name end
+            return self.find(self.world.infos[FUNCTIONS].name, name, e.b.map(when(x): return x[1] end)).result
+        end
+        if k is "MethodCall": return self.target(e).result end
+        self.fail("'{k}' is not possible here")
+    end
+
+    to class_named(e):
+        if length of e.b is not 2: self.fail("cast needs a value and a class") end
+        what = e.b[1][1]
+        if what.kind is "Var" and what.a is "Text": return TEXT end
+        info = self.class_of(what)
+        if info is none: self.fail("cast needs a class from names.txt") end
+        return info.name
+    end
+
+    # [class, type, is it static]
+    to field_of(e):
+        info = self.class_of(e.a)
+        type = none
+        if info is none: type = self.type_of_(e.a) else: type = info.name end
+        f = self.world.field(type, e.b)
+        if f is none or f[2] is not (info is not none): self.fail("{type} has no field '{e.b}'") end
+        return f
+    end
+
+    # The method that is meant, by its name and what it gets.
+    to find(type, name, args):
+        found = self.world.methods(type, name, length of args)
+        if found is empty: self.fail("{type} has no '{name}' with {length of args} arguments in names.txt") end
+        if length of found is 1: return found[0] end
+        given = args.map(when(a): return self.type_of_(a) end)
+        exact = found.filter(when(m): return m.types is given end)
+        if length of exact is 1: return exact[0] end
+        fitting = []
+        for each m in found:
+            good = true
+            for each i from 1 to length of given:
+                a = given[i - 1]
+                b = m.types[i - 1]
+                if not (self.world.fits(a, b) or a is "I" and b is "J"): good = false end
+            end
+            if good: fitting.add(m) end
+        end
+        if length of fitting is not 1: self.fail("it is not clear which '{name}' is meant") end
+        return fitting[0]
+    end
+
+    to target(e):
+        if e.a.kind is "Var" and e.a.a is "super": return self.find(self.owner.above, e.b, e.c) end
+        info = self.class_of(e.a)
+        if info is not none:
+            m = self.find(info.name, e.b, e.c)
+            if not m.is_static: self.fail("'{e.b}' needs an object") end
+            return m
+        end
+        m = self.find(self.type_of_(e.a), e.b, e.c)
+        if m.is_static: self.fail("'{e.b}' belongs to the class") end
+        return m
+    end
+
+    # Puts the value into register `r`, as the type that is wanted, and gives its type.
+    to value(e, r, want):
+        mark = self.top
+        type = self.raw_value(e, r, want)
+        self.top = mark
+        if want is none or type is want: return type end
+        if type is "I" and want is "J":
+            self.move("I", 2, r)
+            self.unit(129 + 256 * 32)           # int-to-long v0, v2
+            self.move("J", r, 0)
+            return want
+        end
+        if not self.world.fits(type, want): self.fail("this is {type}, and {want} is needed") end
+        return want
+    end
+
+    # `r` is none when nobody wants the value.
+    to raw_value(e, r, want):
+        k = e.kind
+        if k is "Int":
+            if want is "J" or self.type_of_(e) is "J":
+                self.const_long(r, e.a)
+                return "J"
+            end
+            self.const_int(r, e.a)
+            return "I"
+        else if k is "Unary" and e.a is "Neg":
+            return self.raw_value(negative(e, self), r, want)
+        else if k is "Text" or k is "Literal":
+            self.op_link(26, r, "string", e.a)
+            return TEXT
+        else if k is "Bool":
+            if e.a: self.const_int(r, 1) else: self.const_int(r, 0) end
+            return "Z"
+        else if k is "None":
+            self.const_int(r, 0)
+            return NONE
+        else if k is "Var":
+            if self.file.constants.has(e.a): return self.raw_value(self.file.constants[e.a], r, want) end
+            type = self.type_of_(e)
+            if type is CLASS and not self.types.has(e.a):
+                self.op_link(28, r, "type", self.class_of(e).name)
+            else:
+                self.move(type, r, self.places[e.a])
+            end
+            return type
+        else if k is "Template":
+            return self.joined(e.a, r)
+        else if k is "Binary" and EXACT.has(e.a):
+            type = self.type_of_(e)
+            if type is TEXT:
+                if e.a is not "Add": self.fail("a text cannot do this") end
+                if self.type_of_(e.c) is not TEXT: self.fail("'+' joins two texts") end
+                return self.joined([e.b, e.c], r)
+            end
+            self.call_named("Math", EXACT[e.a], [e.b, e.c], r)
+            return type
+        else if k is "Binary" and (COMPARE.has(e.a) or e.a is "And" or e.a is "Or") or k is "Unary":
+            yes = self.label()
+            stop = self.label()
+            self.branch(e, true, yes)
+            self.const_int(r, 0)
+            self.jump(stop)
+            self.put_label(yes)
+            self.const_int(r, 1)
+            self.put_label(stop)
+            self.unit(0)
+            return "Z"
+        else if k is "Field":
+            f = self.field_of(e)
+            if f[2]:
+                self.op_link(96 + place_kind(f[1]), r, "field", [f[0], e.b, f[1]])
+            else:
+                x = self.take(1)
+                self.value(e.a, x, none)
+                self.move(OBJECT, 2, x)
+                self.op_link(82 + place_kind(f[1]), 32, "field", [f[0], e.b, f[1]])
+                self.move(f[1], r, 0)
+            end
+            return f[1]
+        else if k is "Call":
+            return self.call(e, r)
+        else if k is "MethodCall":
+            m = self.target(e)
+            args = e.c
+            is_super = e.a.kind is "Var" and e.a.a is "super"
+            if not m.is_static:
+                args = [e.a]
+                if is_super: args = [parser.Node("Var", e.line, "self")] end
+                for each a in e.c: args.add(a) end
+            end
+            self.invoke(m, args, r, is_super)
+            return m.result
+        else if k is "List":
+            if want is none or not want.starts_with("[L"): self.fail("the type of this list is not clear") end
+            x = self.take(1)
+            self.const_int(x, length of e.a)
+            self.move("I", 1, x)
+            self.op_link(35, 16, "type", want)
+            list = self.take(1)
+            self.move(OBJECT, list, 0)
+            at = 0
+            for each item in e.a:
+                v = self.take(1)
+                self.value(item, v, want.slice(1))
+                self.const_int(x, at)
+                self.op(77, v, [list + 256 * x])
+                at += 1
+            end
+            self.move(OBJECT, r, list)
+            return want
+        end
+        self.fail("'{k}' is not possible here")
+    end
+
+    # One text of several values.
+    to joined(parts, r):
+        both = self.take(2)
+        at = 0
+        for each p in parts:
+            self.as_text(p, both + at)
+            if at is 1: self.invoke_at(self.world.methods(TEXT, "concat", 1)[0], both, 2, both, false) end
+            at = 1
+        end
+        self.move(TEXT, r, both)
+        return TEXT
+    end
+
+    to as_text(e, r):
+        if self.type_of_(e) is TEXT: return self.value(e, r, TEXT) end
+        self.call_named("String", "valueOf", [e], r)
+    end
+
+    to call_named(class_, name, args, r):
+        self.invoke(self.find(self.world.infos[class_].name, name, args), args, r, false)
+    end
+
+    to call(e, r):
+        name = e.a.a
+        args = e.b.map(when(x): return x[1] end)
+        if name is "cast":
+            type = self.class_named(e)
+            x = r
+            if x is none: x = self.take(1) end
+            if not is_object(self.value(args[0], x, none)): self.fail("a number cannot be cast") end
+            self.op_link(31, x, "type", type)
+            return type
+        else if name is "text":
+            self.as_text(args[0], r)
+            return TEXT
+        else if name is "bytes":
+            x = self.take(1)
+            self.value(args[0], x, "I")
+            self.move("I", 1, x)
+            self.op_link(35, 16, "type", "[B")
+            self.move(OBJECT, r, 0)
+            return "[B"
+        else if name is "len":
+            x = self.take(1)
+            type = self.value(args[0], x, none)
+            if type is TEXT:
+                self.invoke_at(self.world.methods(TEXT, "length", 0)[0], x, 1, r, false)
+            else if type.starts_with("["):
+                self.move(OBJECT, 2, x)
+                self.unit(33 + 256 * 32)            # array-length v0, v2
+                self.move("I", r, 0)
+            else:
+                self.fail("{type} has no length")
+            end
+            return "I"
+        end
+        info = self.class_of(e.a)
+        if info is not none:
+            x = r
+            if x is none: x = self.take(1) end
+            self.make(info, e.b, x)
+            return info.name
+        end
+        m = self.find(self.world.infos[FUNCTIONS].name, name, args)
+        self.invoke(m, args, r, false)
+        return m.result
+    end
+
+    # A new object.
+    to make(info, args, r):
+        given = args.map(when(x): return x[1] end)
+        m = self.find(info.name, "<init>", given)
+        self.op_link(34, r, "type", info.name)
+        base = self.take(1)
+        self.move(OBJECT, base, r)
+        self.arguments(m, given)
+        self.invoke_at(m, base, 1 + count_words(m.types), none, false)
+    end
+
+    # Puts the arguments into registers that follow each other.
+    to arguments(m, args):
+        i = 0
+        for each a in args:
+            self.value(a, self.take(words(m.types[i])), m.types[i])
+            i += 1
+        end
+    end
+
+    to invoke(m, args, r, is_super):
+        mark = self.top
+        count = count_words(m.types)
+        base = self.top
+        if not m.is_static:
+            # the object stands before the arguments
+            count += 1
+            self.value(first of args, self.take(1), none)
+            args = args.slice(1)
+        end
+        self.arguments(m, args)
+        self.invoke_at(m, base, count, r, is_super)
+        self.top = mark
+    end
+
+    to invoke_at(m, base, count, r, is_super):
+        code = 116                                  # the forms for registers in a row
+        if m.name is "<init>":
+            code = 118
+        else if is_super:
+            code = 117
+        else if m.is_static:
+            code = 119
+        else if m.in_interface:
+            code = 120
+        end
+        if count is more than self.out.outs: self.out.outs = count end
+        self.op_link(code, count, "method", [m.owner, m.name, m.result, m.types])
+        self.unit(base)
+        if r is not none:
+            if m.result is "V": self.fail("'{m.name}' gives nothing") end
+            self.op(pick(RESULTS, m.result, 12), r, [])
+        end
+    end
+end
+
+# The number that `-5` is.
+to negative(e, coder):
+    if e.b.kind is not "Int": coder.fail("'-' works only before a number here") end
+    return parser.Node("Int", e.line, -e.b.a)
+end
+
+# The names that a block sets.
+to assigned(statements, found):
+    for each s in statements:
+        if s.kind is "Assign" and s.b.kind is "ToVar":
+            found[s.b.a] = true
+        else if s.kind is "If":
+            for each b in s.a: assigned(b[1], found) end
+            if s.b is not none: assigned(s.b, found) end
+        else if s.kind is "While":
+            assigned(s.b, found)
+        else if s.kind is "Try":
+            assigned(s.a, found)
+            found[s.b] = true
+            assigned(s.c, found)
+        end
+    end
+    return found
+end
+
+# --- the whole file ---
+
+model File:
+    constants = {}
+end
+
+to compile(names, source):
+    world = read_names(names)
+    lexed = lexer.tokenize(source)
+    if lexed.error is not none: raise "host.kv: {lexed.error}" end
+    parsed = parser.parse(lexed.tokens)
+    if parsed.error is not none: raise "host.kv: {parsed.error}" end
+    file = File()
+    writer = dex.Writer()
+    functions = dex.Class(world.infos[FUNCTIONS].name, OBJECT)
+    functions.source = "host.kv"
+    models = []
+    for each s in parsed.stmts:
+        if s.kind is "Const":
+            file.constants[s.a] = s.b
+        else if s.kind is "Model":
+            models.add(s)
+            # Making one needs the fields without a default value, as everywhere in Kravo.
+            info = own_class(world, s)
+            types = s.b.filter(when(f): return f[1] is none end).map(when(f): return info.fields[f[0]][0] end)
+            info.methods.add(Signature(info.name, false, "<init>", types, "V", false, false))
+        else if s.kind is not "Function":
+            raise "host.kv line {s.line}: '{s.kind}' cannot stand here"
+        end
+    end
+    for each s in models: writer.classes.add(class_(world, file, s)) end
+    info = world.infos[FUNCTIONS]
+    for each s in parsed.stmts:
+        if s.kind is "Function": functions.methods.add(method(world, file, info, s, none)) end
+    end
+    check_all_there(info, functions)
+    writer.classes.add(functions)
+    return writer.write()
+end
+
+to own_class(world, s):
+    info = world.infos.get(s.a)
+    if info is none: raise "host.kv line {s.line}: names.txt does not have '{s.a}'" end
+    if not info.own: raise "host.kv line {s.line}: '{s.a}' is a class of Android" end
+    for each f in s.b:
+        if not info.fields.has(f[0]): raise "host.kv line {s.line}: names.txt does not have the field '{f[0]}'" end
+    end
+    if length of s.b is not length of info.fields: raise "host.kv line {s.line}: names.txt has other fields for '{s.a}'" end
+    return info
+end
+
+to class_(world, file, s):
+    info = world.infos[s.a]
+    out = dex.Class(info.name, info.above, info.interfaces, "host.kv")
+    body = []
+    params = []
+    for each f in s.b:
+        out.fields.add([f[0], info.fields[f[0]][0]])
+        value = f[1]
+        if value is none:
+            params.add([f[0], none])
+            value = parser.Node("Var", s.line, f[0])
+        else if value.kind is "None":
+            continue
+        end
+        target = parser.Node("ToField", s.line, f[0], parser.Node("Var", s.line, "self"))
+        body.add(parser.Node("Assign", s.line, "=", target, value))
+    end
+    starts = world.methods(info.above, "<init>", 0)
+    if starts is empty: raise "names.txt: {info.above} needs new()" end
+    out.methods.add(method(world, file, info, parser.Node("Method", s.line, "<init>", params, body), starts[0]))
+    for each m in s.c: out.methods.add(method(world, file, info, m, none)) end
+    check_all_there(info, out)
+    for each i in info.interfaces:
+        for each m in world.by_name[i].methods:
+            if out.methods.filter(when(x): return x.name is m.name and x.types is m.types end) is empty:
+                raise "host.kv line {s.line}: '{s.a}' has no '{m.name}'"
+            end
+        end
+    end
+    return out
+end
+
+to check_all_there(info, made):
+    for each m in info.methods:
+        if made.methods.filter(when(x): return x.name is m.name and x.types is m.types end) is empty:
+            raise "names.txt says that {info.name} has '{m.name}', and host.kv does not have it"
+        end
+    end
+end
+
+to method(world, file, info, m, start):
+    found = world.methods(info.name, m.a, length of m.b)
+    if length of found is not 1:
+        raise "host.kv line {m.line}: names.txt needs one '{m.a}' with {length of m.b} parameters for {info.name}"
+    end
+    signature = found[0]
+    flags = 1
+    if signature.is_static: flags = 9 end
+    if m.a is "<init>": flags = 65537 end
+    out = dex.Method(m.a, signature.result, signature.types, flags)
+    out.for_page = signature.for_page
+    coder = Coder(world, file, info, signature, out)
+    coder.line = m.line
+    coder.method(m.b, m.c, start)
+    return out
+end

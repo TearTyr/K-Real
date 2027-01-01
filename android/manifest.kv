@@ -1,0 +1,154 @@
+# What Android has to know about an app: AndroidManifest.xml, its icon and its colors. Each
+# choice here is explained in docs/ANDROID.md.
+use "./lib/bytes.kv"
+use "./resources.kv"
+use "./xml.kv"
+
+const FROM = 26                         # Android 8.0
+const MADE_FOR = 37                     # Android 17
+
+const LIGHT = 16974401                  # android.R.style.Theme_Material_Light_NoActionBar
+const DARK = 16974382                   # android.R.style.Theme_Material_NoActionBar
+const BELL = 2130837504                 # as android/host/host.kv has it
+
+# Everything that the phone can change while the app runs: the page deals with it, and stays.
+const CHANGES = 1342242815              # ActivityInfo.CONFIG_..., all but those for resources
+const ONE_SCREEN = 2                    # launchMode singleTask
+const ABOVE_KEYBOARD = 16               # windowSoftInputMode adjustResize
+
+# What an app asks for.
+model App:
+    id
+    title
+    version
+    number              # a later version has a larger one
+    icon = none         # the bytes of a PNG picture
+    icon_background = "#ffffff"
+    background = "#ffffff"
+    background_dark = "#121212"
+    debug = false
+end
+
+# A file in the app, and where it stands.
+model Item:
+    name
+    bytes
+end
+
+const BELL_SHAPE = "M12,2.5A1.5,1.5 0,0 0,10.5 4V4.6A6,6 0,0 0,6 10.4V15L4,17.5V18.5H20V17.5L18,15V10.4A6,6 0,0 0,13.5 4.6V4A1.5,1.5 0,0 0,12 2.5ZM9.8,19.8A2.3,2.3 0,0 0,14.2 19.8Z"
+# For an app without an icon of its own: a K.
+const LETTER_SHAPE = "M38,32H47V50L62,32H73L55.5,52.5L74,76H63L47,55.5V76H38Z"
+
+# A shape of one color, drawn in a square of `size`.
+to shape(size, path, color_):
+    return xml.Element("vector", {
+        "width": xml.dp(size), "height": xml.dp(size),
+        "viewportWidth": xml.float_(size), "viewportHeight": xml.float_(size)
+        }, [xml.Element("path", {"fillColor": xml.color(color_), "pathData": xml.words(path)})])
+end
+
+# Is this a square PNG picture? Gives its width, or says what is wrong.
+to picture_size(data):
+    if data.slice(0, 8) is not [137, 80, 78, 71, 13, 10, 26, 10] or length of data is less than 33: raise "it is not a PNG picture" end
+    sizes = []
+    for each at in [16, 20]: sizes.add(data[at] * 16777216 + data[at + 1] * 65536 + data[at + 2] * 256 + data[at + 3]) end
+    if sizes[0] is not sizes[1]: raise "it has {sizes[0]} x {sizes[1]} points and must be a square" end
+    if sizes[0] is less than 192 or sizes[0] is more than 1024: raise "it has {sizes[0]} x {sizes[1]} points; 192 to 1024 are good, best 512" end
+    return sizes[0]
+end
+
+# The window, and the bars above and below it, have one color. On a light one the signs in the
+# bars are dark.
+to style(paper, light):
+    return {
+        "windowBackground": xml.reference(paper),
+        "statusBarColor": xml.reference(paper), "navigationBarColor": xml.reference(paper),
+        "windowLightStatusBar": light, "windowLightNavigationBar": light
+    }
+end
+
+# The files of the app that Android itself reads.
+to items(app):
+    table = resources.Table(app.id)
+    paper = table.add("color", resources.Entry("background", xml.color(app.background)))
+    table.add("color", resources.Entry("background", xml.color(app.background_dark), true))
+    behind = table.add("color", resources.Entry("icon_background", xml.color(app.icon_background)))
+    bell = table.add("drawable", resources.Entry("bell", xml.words("res/bell.xml")))
+    assert bell is BELL, "the bell has the wrong number"
+    out = [Item("res/bell.xml", xml.document(shape(24, BELL_SHAPE, "#ffffff")))]
+
+    # An icon since Android 8: a background and what stands before it. The phone cuts both
+    # to its own shape, and shows the middle two thirds.
+    front = xml.Element("foreground", {})
+    if app.icon is none:
+        letter = table.add("drawable", resources.Entry("letter", xml.words("res/letter.xml")))
+        out.add(Item("res/letter.xml", xml.document(shape(108, LETTER_SHAPE, "#202020"))))
+        front.attributes["drawable"] = xml.reference(letter)
+    else:
+        picture_size(app.icon)
+        picture = table.add("drawable", resources.Entry("picture", xml.words("res/picture.png"), false, true))
+        out.add(Item("res/picture.png", app.icon))
+        front.inside = [xml.Element("inset", {"drawable": xml.reference(picture), "inset": xml.part_of(1 / 6)})]
+    end
+    icon = table.add("drawable", resources.Entry("icon", xml.words("res/icon.xml")))
+    out.add(Item("res/icon.xml", xml.document(xml.Element("adaptive-icon", {}, [
+        xml.Element("background", {"drawable": xml.reference(behind)}), front
+    ]))))
+
+    theme = table.add("style", resources.Entry("App", none, false, false, LIGHT, style(paper, xml.yes())))
+    table.add("style", resources.Entry("App", none, true, false, DARK, style(paper, xml.no())))
+
+    first_ = [Item("AndroidManifest.xml", xml.document(manifest(app, icon, theme))), Item("resources.arsc", table.bytes())]
+    bytes.put_all(first_, out)
+    return first_
+end
+
+to named(kind, name): return xml.Element(kind, {"name": xml.words(name)}) end
+
+to manifest(app, icon, theme):
+    screen = named("activity", "kravo.Screen")
+    screen.attributes["exported"] = xml.yes()
+    screen.attributes["launchMode"] = xml.number(ONE_SCREEN)
+    screen.attributes["configChanges"] = xml.flags(CHANGES)
+    screen.attributes["windowSoftInputMode"] = xml.flags(ABOVE_KEYBOARD)
+    screen.inside = [xml.Element("intent-filter", {}, [
+        named("action", "android.intent.action.MAIN"), named("category", "android.intent.category.LAUNCHER")
+    ])]
+
+    reminder = named("receiver", "kravo.Reminder")
+    reminder.attributes["exported"] = xml.no()
+    reminder.inside = [xml.Element("intent-filter", {}, [
+        named("action", "android.intent.action.BOOT_COMPLETED"),
+        named("action", "android.intent.action.MY_PACKAGE_REPLACED"),
+        named("action", "android.intent.action.TIME_SET"),
+        named("action", "android.intent.action.TIMEZONE_CHANGED")
+    ])]
+
+    pictures = named("provider", "kravo.Pictures")
+    pictures.attributes["authorities"] = xml.words("{app.id}.pictures")
+    pictures.attributes["exported"] = xml.no()
+    pictures.attributes["grantUriPermissions"] = xml.yes()
+
+    application = xml.Element("application", {
+        "label": xml.words(app.title),
+        "icon": xml.reference(icon),
+        "theme": xml.reference(theme),
+        "allowBackup": xml.yes(),
+        "supportsRtl": xml.yes(),
+        "usesCleartextTraffic": xml.no(),
+        # The app's program must be a file of its own to be started.
+        "extractNativeLibs": xml.yes()
+        }, [screen, reminder, pictures])
+    if app.debug: application.attributes["debuggable"] = xml.yes() end
+
+    return xml.Element("manifest", {
+        ":package": xml.words(app.id),
+        "versionCode": xml.number(app.number),
+        "versionName": xml.words(app.version)
+        }, [
+        xml.Element("uses-sdk", {"minSdkVersion": xml.number(FROM), "targetSdkVersion": xml.number(MADE_FOR)}),
+        named("uses-permission", "android.permission.POST_NOTIFICATIONS"),
+        named("uses-permission", "android.permission.RECEIVE_BOOT_COMPLETED"),
+        application
+    ])
+end

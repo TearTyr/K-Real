@@ -1,0 +1,37 @@
+# SHA-256 (FIPS 180-4) and HMAC with it (RFC 2104), from bytes to bytes.
+use bit
+use "../../native/sha256.kv"
+use "./bytes.kv"
+
+to hash(data): return bytes.from_hex(sha256.hex(data)) end
+
+to hmac(key, data):
+    if length of key is more than 64: key = hash(key) end
+    inner = []
+    outer = []
+    for each i from 0 to 63:
+        k = key[i] otherwise 0
+        inner.add(bit.bxor(k, 54))
+        outer.add(bit.bxor(k, 92))
+    end
+    bytes.put_all(inner, data)
+    bytes.put_all(outer, hash(inner))
+    return hash(outer)
+end
+
+test "SHA-256, the examples of FIPS 180-4":
+    assert bytes.to_hex(hash("abc".bytes())) is "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert bytes.to_hex(hash([])) is "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    assert bytes.to_hex(hash(long.bytes())) is "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+end
+
+test "HMAC, RFC 4231 cases 1, 2 and 6":
+    key = []
+    repeat 20 times: key.add(11) end
+    assert bytes.to_hex(hmac(key, "Hi There".bytes())) is "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert bytes.to_hex(hmac("Jefe".bytes(), "what do ya want for nothing?".bytes())) is "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    key = []
+    repeat 131 times: key.add(170) end
+    assert bytes.to_hex(hmac(key, "Test Using Larger Than Block-Size Key - Hash Key First".bytes())) is "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+end

@@ -1,0 +1,205 @@
+# Keys for apps, and the signature that Android asks for before it installs one.
+use sys.fs
+use "./lib/bytes.kv"
+use "./lib/der.kv"
+use "./lib/hash.kv"
+use "./lib/p256.kv"
+
+# --- keys ---
+
+const KEY_LINE = "PRIVATE KEY"
+const CERTIFICATE_LINE = "CERTIFICATE"
+const ENDS = "20760101000000Z"
+
+model Key:
+    secret
+    certificate         # X.509, in DER
+    public_info         # the public key as it stands in the certificate
+end
+
+to algorithm(): return der.sequence([der.object("1.2.840.10045.2.1"), der.object("1.2.840.10045.3.1.7")]) end
+
+# 32 bytes for a private key. The system gives a new random name with 122 random bits each
+# time this file is read; four of them go through SHA-256.
+to random_secret():
+    while true:
+        seed = ""
+        repeat 4 times: seed += fs.read("/proc/sys/kernel/random/uuid") end
+        names = {}
+        for each line in seed.trim().split("\n"): names[line] = true end
+        if length of names is not 4 or length of seed is not 148: raise "This system does not give random numbers" end
+        secret = hash.hash(seed.bytes())
+        if p256.is_private_key(secret): return secret end
+    end
+end
+
+# A key with a certificate that it signs itself. Android looks only at whether it is the
+# same as before, so the certificate names nobody.
+to make(secret):
+    public = p256.public_key(secret)
+    info = der.sequence([algorithm(), der.bits(public)])
+    name = der.sequence([der.set_of_one(der.sequence([der.object("2.5.4.3"), der.words("Android app")]))])
+    signed_with = der.sequence([der.object("1.2.840.10045.4.3.2")])
+    serial = hash.hash(public).slice(0, 16)
+    serial[0] = serial[0] % 64 + 64
+    body = der.sequence([
+        der.part(0, der.number([2])),
+        der.number(serial),
+        signed_with,
+        name,
+        der.sequence([der.time("20260101000000Z"), der.time(ENDS)]),
+        name,
+        info
+    ])
+    certificate = der.sequence([body, signed_with, der.bits(signature(secret, body))])
+    return Key(secret, certificate, info)
+end
+
+to signature(secret, message):
+    s = p256.sign(secret, message)
+    return der.sequence([der.number(s[0]), der.number(s[1])])
+end
+
+to block(name, data):
+    text_ = bytes.to_base64(data)
+    out = "-----BEGIN {name}-----\n"
+    at = 0
+    while at is less than length of text_:
+        out += text_.slice(at, at + 64) + "\n"
+        at += 64
+    end
+    return out + "-----END {name}-----\n"
+end
+
+# The key as a text file, in the form that other tools read too: PKCS #8 and X.509.
+to as_text(key):
+    inner = der.sequence([
+        der.number([1]),
+        der.octets(key.secret),
+        der.part(1, der.bits(p256.public_key(key.secret)))
+    ])
+    whole = der.sequence([der.number([0]), algorithm(), der.octets(inner)])
+    return block(KEY_LINE, whole) + block(CERTIFICATE_LINE, key.certificate)
+end
+
+# What stands between the lines BEGIN and END.
+to inside(text_, name):
+    parts = text_.split("-----BEGIN {name}-----")
+    if length of parts is not 2: raise "it needs one part '{name}'" end
+    return bytes.from_base64(parts[1].split("-----END {name}-----")[0])
+end
+
+# Reads a file that `as_text` wrote. Nothing else is taken.
+to from_text(text_):
+    found = inside(text_.replace("\r", ""), KEY_LINE)
+    # The secret stands after 36 bytes that are always the same.
+    if length of found is less than 68: raise "its private key is too short" end
+    secret = found.slice(36, 68)
+    if not p256.is_private_key(secret): raise "it holds no private key of P-256" end
+    key = make(secret)
+    if text_.replace("\r", "").trim() is not as_text(key).trim(): raise "it is not a file that this tool made, or it was changed" end
+    return key
+end
+
+# --- the signature of an app ---
+
+# APK Signature Scheme v2 and v3: source.android.com/docs/security/features/apksigning.
+const V2 = 1896449818           # 0x7109871A
+const V3 = 4031998144           # 0xF05368C0
+const PADDING = 1114793335      # 0x42726577
+const ECDSA_SHA256 = 513
+const V3_FROM = 28              # Android 9 is the first that knows v3
+const NEWEST = 2147483647
+const CHUNK = 1048576
+
+# A list of bytes with its length in front.
+to counted(list):
+    out = []
+    bytes.put(out, length of list, 4)
+    bytes.put_all(out, list)
+    return out
+end
+
+to number(n):
+    out = []
+    bytes.put(out, n, 4)
+    return out
+end
+
+# The hash over all parts: each megabyte has its own, and one more goes over those.
+to digest(parts):
+    count = 0
+    hashes = []
+    for each p in parts:
+        at = 0
+        while at is less than length of p:
+            piece = p.slice(at, at + CHUNK)
+            head = [165]
+            bytes.put(head, length of piece, 4)
+            bytes.put_all(head, piece)
+            bytes.put_all(hashes, hash.hash(head))
+            count += 1
+            at += CHUNK
+        end
+    end
+    head = [90]
+    bytes.put(head, count, 4)
+    return hash.hash(bytes.joined([head, hashes]))
+end
+
+to scheme(key, digest_, newer):
+    range_ = []
+    if newer: range_ = bytes.joined([number(V3_FROM), number(NEWEST)]) end
+    data = bytes.joined([
+        counted(counted(bytes.joined([number(ECDSA_SHA256), counted(digest_)]))),
+        counted(counted(key.certificate)),
+        range_,
+        counted([])
+    ])
+    signed = counted(counted(bytes.joined([number(ECDSA_SHA256), counted(signature(key.secret, data))])))
+    return counted(counted(bytes.joined([counted(data), range_, signed, counted(key.public_info)])))
+end
+
+to pair(id, value):
+    out = []
+    bytes.put(out, 4 + length of value, 8)
+    bytes.put(out, id, 4)
+    bytes.put_all(out, value)
+    return out
+end
+
+# The bytes of the signed file, from a finished ZIP file (lib/zip.kv).
+to sign(zip, key):
+    entries = zip.entries
+    # The signature starts at a multiple of 4096, which Android reads best.
+    while length of entries % 4096 is not 0: entries.add(0) end
+    at = length of entries
+    digest_ = digest([entries, zip.directory, zip.ending(at)])
+    pairs = bytes.joined([pair(V2, scheme(key, digest_, false)), pair(V3, scheme(key, digest_, true))])
+    # So does what follows it.
+    gap = 4096 - (length of pairs + 32 + 12) % 4096
+    fill = []
+    repeat gap times: fill.add(0) end
+    bytes.put_all(pairs, pair(PADDING, fill))
+    size = length of pairs + 24
+    bytes.put(entries, size, 8)
+    bytes.put_all(entries, pairs)
+    bytes.put(entries, size, 8)
+    bytes.put_all(entries, "APK Sig Block 42".bytes())
+    at = length of entries
+    bytes.put_all(entries, zip.directory)
+    bytes.put_all(entries, zip.ending(at))
+    return entries
+end
+
+test "a key goes to a text and back, and a changed one is refused":
+    key = make(hash.hash("a key for this test only".bytes()))
+    text_ = as_text(key)
+    assert from_text(text_).certificate is key.certificate
+    assert as_text(make(key.secret)) is text_
+    for each broken in ["", text_.replace("BEGIN PRIVATE", "BEGIN PUBLIC"), text_.replace("MI", "MJ"), text_ + "x"]:
+        why = ""
+        try: from_text(broken) catch e: why = e end
+        assert why is not empty
+    end
+end

@@ -1,0 +1,31 @@
+# Puts the files of android/host/ as texts into android/hosttext.kv, so that android/apk.kv
+# carries them with it. Run it after each change in android/host/:
+#   kravo run --allow-fs android/pack.kv
+use sys
+use sys.fs
+
+const FILES = {"HOST": "host.kv", "NAMES": "names.txt", "SCRIPT": "kravo.js"}
+
+to quoted(source):
+    for each pair in [["\\", "\\\\"], ["\"", "\\\""], ["\{", "\\\{"], ["\}", "\\\}"]]:
+        source = source.replace(pair[0], pair[1])
+    end
+    return "\"" + source + "\""
+end
+
+to packed():
+    out = ["# Made by android/pack.kv from the files of android/host/. Change those, not this.\n"]
+    for each name in FILES.keys():
+        out.add("const {name} = {quoted(fs.read("android/host/{FILES[name]}"))}\n")
+    end
+    return out.join("\n")
+end
+
+if sys.args() is ["--check"]:
+    if fs.read("android/hosttext.kv") is not packed():
+        sys.eprint("android/hosttext.kv is not up to date: run kravo run --allow-fs android/pack.kv")
+        sys.exit(1)
+    end
+else:
+    fs.write("android/hosttext.kv", packed())
+end

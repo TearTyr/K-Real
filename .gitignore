@@ -19,3 +19,8 @@ __pycache__/
 *.wasm
 .DS_Store
 /.ci-artifacts
+# What android/apk.kv makes. A key must never come into the repository.
+/android-tests
+/android/.test/
+*.apk
+*.pem
