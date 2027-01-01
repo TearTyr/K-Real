@@ -1,0 +1,249 @@
+# XML in the binary form that Android reads: the manifest and drawables. And the pieces that
+# resources.arsc shares with it. The form is described in ResourceTypes.h of Android.
+use bit
+use math
+use "../lib/bytes.kv"
+
+# --- values ---
+
+# A value is a list: the number of its type, and 32 bits; for a text the text itself.
+const REFERENCE = 1
+const TEXT = 3
+const FLOAT = 4
+const DIMENSION = 5
+const FRACTION = 6
+const NUMBER = 16
+const FLAGS = 17
+const YES_NO = 18
+const COLOR = 28
+
+to words(text_): return [TEXT, text_] end
+to number(n): return [NUMBER, bit.band(n, 4294967295)] end
+to flags(n): return [FLAGS, bit.band(n, 4294967295)] end
+to reference(id): return [REFERENCE, id] end
+to dp(n): return [DIMENSION, n * 256 + 1] end
+# `n` of 1, such as 0.25, with 23 bits behind the point.
+to part_of(x):
+    return [FRACTION, math.round(x * 8388608) * 256 + 48]
+end
+to yes(): return [YES_NO, 4294967295] end
+to no(): return [YES_NO, 0] end
+
+# A number as a float of 32 bits. Only for those that fit without rounding.
+to float_(x):
+    b = bit.float_bits(x * 1.0)
+    if x == 0: return [FLOAT, 0] end
+    assert bit.band(b, 536870911) is 0, "{x} does not fit in a float of 32 bits"
+    exponent = bit.band(bit.shr(b, 52), 2047) - 1023 + 127
+    assert exponent is at least 1 and exponent is at most 254, "{x} does not fit in a float of 32 bits"
+    return [FLOAT, bit.shl(bit.shr(b, 63), 31) + bit.shl(exponent, 23) + bit.band(bit.shr(b, 29), 8388607)]
+end
+
+# A color from a text such as "#1a2b3c".
+to color(text_):
+    good = length of text_ is 7 and text_.starts_with("#")
+    if good:
+        for each c in text_.slice(1):
+            if bytes.digit_value(c) is less than 0: good = false end
+        end
+    end
+    if not good: raise "'{text_}' is not a color; write it like \"#1a2b3c\"" end
+    n = 255
+    for each b in bytes.from_hex(text_.slice(1)): n = n * 256 + b end
+    return [COLOR, n]
+end
+
+# Eight bytes: the size, the type and the value. `texts` is none where no text may stand.
+to put_value(out, value, texts):
+    data = value[1]
+    if value[0] is TEXT: data = texts.place(data) end
+    bytes.put(out, 8, 2)
+    out.add(0)
+    out.add(value[0])
+    bytes.put(out, data, 4)
+end
+
+# --- pools of texts ---
+
+model Texts:
+    list = []
+    places = {}
+
+    to place(text_):
+        if not self.places.has(text_):
+            self.places[text_] = length of self.list
+            self.list.add(text_)
+        end
+        return self.places[text_]
+    end
+
+    to chunk():
+        places = []
+        data = []
+        for each t in self.list:
+            bytes.put(places, length of data, 4)
+            b = t.bytes()
+            units = 0
+            for each x in b:
+                # How many units of UTF-16: one for each character, two for the large ones.
+                if x is less than 128 or x is at least 192: units += 1 end
+                if x is at least 240: units += 1 end
+            end
+            for each n in [units, length of b]:
+                if n is more than 32767: raise "A text for Android may have 32767 bytes" end
+                if n is more than 127: data.add(128 + bit.shr(n, 8)) end
+                data.add(bit.band(n, 255))
+            end
+            bytes.put_all(data, b)
+            data.add(0)
+        end
+        while length of data % 4 is not 0: data.add(0) end
+        head = []
+        bytes.put(head, length of self.list, 4)
+        bytes.put(head, 0, 4)
+        bytes.put(head, 256, 4)         # UTF-8
+        bytes.put(head, 28 + length of places, 4)
+        bytes.put(head, 0, 4)
+        return chunk_of(1, head, bytes.joined([places, data]))
+    end
+end
+
+# A chunk: its type, the size of its head, its whole size, the rest of the head, and the body.
+to chunk_of(type, head, body):
+    out = []
+    bytes.put(out, type, 2)
+    bytes.put(out, 8 + length of head, 2)
+    bytes.put(out, 8 + (length of head) + length of body, 4)
+    bytes.put_all(out, head)
+    bytes.put_all(out, body)
+    return out
+end
+
+# --- a document ---
+
+const ANDROID = "http://schemas.android.com/apk/res/android"
+const NOTHING = 4294967295
+
+# The numbers of Android's attributes, from android.R.attr.
+NAMES = {
+    "theme": 16842752, "label": 16842753, "icon": 16842754, "name": 16842755, "exported": 16842768,
+    "debuggable": 16842767, "authorities": 16842776, "grantUriPermissions": 16842779,
+    "launchMode": 16842781, "configChanges": 16842783, "windowBackground": 16842836,
+    "height": 16843093, "width": 16843097, "drawable": 16843161, "minSdkVersion": 16843276,
+    "versionCode": 16843291, "versionName": 16843292, "windowSoftInputMode": 16843307,
+    "targetSdkVersion": 16843376, "allowBackup": 16843392, "required": 16843406,
+    "supportsRtl": 16843695, "viewportWidth": 16843778, "viewportHeight": 16843779,
+    "fillColor": 16843780, "pathData": 16843781, "inset": 16843957, "windowLightStatusBar": 16844000,
+    "extractNativeLibs": 16844010, "usesCleartextTraffic": 16844012, "windowLightNavigationBar": 16844140
+}
+
+# `attributes` maps a name to a value. A name that NAMES does not have must start with ":":
+# it stands outside Android's names, such as "package".
+model Element:
+    name
+    attributes = {}
+    inside = []
+end
+
+to collect(element, found):
+    for each key in element.attributes.keys():
+        if not key.starts_with(":"):
+            if not NAMES.has(key): raise "The Android attribute '{key}' is not in android/xml.kv" end
+            found[key] = true
+        end
+    end
+    for each e in element.inside: collect(e, found) end
+end
+
+to in_order(names):
+    numbers = names.map(when(n): return NAMES[n] end)
+    numbers.sort()
+    by_number = {}
+    for each n in names: by_number[text(NAMES[n])] = n end
+    return numbers.map(when(n): return by_number[text(n)] end)
+end
+
+to node_head():
+    head = []
+    bytes.put(head, 1, 4)           # line
+    bytes.put(head, NOTHING, 4)     # comment
+    return head
+end
+
+to put_element(out, e, texts):
+    plain = []
+    named = []
+    for each key in e.attributes.keys():
+        if key.starts_with(":"): plain.add(key) else: named.add(key) end
+    end
+    # Android looks for its own attributes with a search that needs them in order.
+    keys = in_order(named)
+    for each key in plain: keys.add(key) end
+    body = []
+    bytes.put(body, NOTHING, 4)
+    bytes.put(body, texts.place(e.name), 4)
+    bytes.put(body, 20, 2)
+    bytes.put(body, 20, 2)
+    bytes.put(body, length of keys, 2)
+    bytes.put(body, 0, 2)
+    bytes.put(body, 0, 2)
+    bytes.put(body, 0, 2)
+    for each key in keys:
+        value = e.attributes[key]
+        space = NOTHING
+        name = key
+        if key.starts_with(":"):
+            name = key.slice(1)
+        else:
+            space = texts.place(ANDROID)
+        end
+        bytes.put(body, space, 4)
+        bytes.put(body, texts.place(name), 4)
+        if value[0] is TEXT: bytes.put(body, texts.place(value[1]), 4) else: bytes.put(body, NOTHING, 4) end
+        put_value(body, value, texts)
+    end
+    bytes.put_all(out, chunk_of(258, node_head(), body))
+    for each x in e.inside: put_element(out, x, texts) end
+    body = []
+    bytes.put(body, NOTHING, 4)
+    bytes.put(body, texts.place(e.name), 4)
+    bytes.put_all(out, chunk_of(259, node_head(), body))
+end
+
+to document(root):
+    found = {}
+    collect(root, found)
+    texts = Texts()
+    ids = []
+    for each name in in_order(found.keys()):
+        texts.place(name)
+        bytes.put(ids, NAMES[name], 4)
+    end
+    space = []
+    bytes.put(space, texts.place("android"), 4)
+    bytes.put(space, texts.place(ANDROID), 4)
+    nodes = chunk_of(256, node_head(), space)
+    put_element(nodes, root, texts)
+    bytes.put_all(nodes, chunk_of(257, node_head(), space))
+    return chunk_of(3, [], bytes.joined([texts.chunk(), chunk_of(384, [], ids), nodes]))
+end
+
+test "values":
+    assert float_(108) is [FLOAT, 1121452032]
+    assert float_(-0.5) is [FLOAT, 3204448256]
+    assert float_(0) is [FLOAT, 0]
+    assert color("#1a2b3c") is [COLOR, 4279905084]
+    assert dp(24) is [DIMENSION, 6145]
+    assert part_of(0.5) is [FRACTION, 1073741872]
+    for each bad in ["#12345", "red", "#12345g"]:
+        why = ""
+        try: color(bad) catch e: why = e end
+        assert why.contains("is not a color")
+    end
+end
+
+test "a pool of texts":
+    t = Texts()
+    assert [t.place("ab"), t.place("é"), t.place("ab")] is [0, 1, 0]
+    assert bytes.to_hex(t.chunk()) is "01001c0030000000" + "0200000000000000000100002400000000000000" + "0000000005000000" + "02026162000102c3a9000000"
+end

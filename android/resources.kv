@@ -1,0 +1,160 @@
+# resources.arsc: the table through which Android finds an app's pictures, colors and styles.
+use "../lib/bytes.kv"
+use "./xml.kv"
+
+const NIGHT = 32
+
+# One value under a name. `night`: for the dark mode of the phone. `any_density`: for a
+# picture that is not made for one kind of screen.
+model Entry:
+    name
+    value           # as in android/xml.kv
+    night = false
+    any_density = false
+    parent = 0      # for a style: the style it builds on
+    parts = none    # for a style: a map from names of android/xml.kv to values
+end
+
+model Kind:
+    name
+    entries = []
+    names = []
+end
+
+# Where `name` stands in the list, or the length of the list.
+to place_of(list, name):
+    at = 0
+    for each x in list:
+        if x is name: return at end
+        at += 1
+    end
+    return at
+end
+
+model Table:
+    package
+    kinds = []
+
+    # The number of `@kind/name`, which the manifest uses to name it.
+    to add(kind, entry):
+        names = self.kinds.map(when(k): return k.name end)
+        at = place_of(names, kind)
+        if at is length of names: self.kinds.add(Kind(kind)) end
+        k = self.kinds[at]
+        k.entries.add(entry)
+        place = place_of(k.names, entry.name)
+        if place is length of k.names: k.names.add(entry.name) end
+        return 2130706432 + (at + 1) * 65536 + place
+    end
+
+    to bytes():
+        values = xml.Texts()
+        kinds = xml.Texts()
+        names = xml.Texts()
+        body = []
+        for each k in self.kinds:
+            kinds.place(k.name)
+            for each n in k.names: names.place(n) end
+            put_kind(body, length of kinds.list, k, values, names)
+        end
+        kind_texts = kinds.chunk()
+        name_texts = names.chunk()
+        head = []
+        bytes.put(head, 127, 4)
+        letters = self.package.bytes()
+        if length of letters is more than 127: raise "The id of the app is too long" end
+        for each b in letters: bytes.put(head, b, 2) end
+        repeat 128 - length of letters times: bytes.put(head, 0, 2) end
+        bytes.put(head, 288, 4)
+        bytes.put(head, 0, 4)
+        bytes.put(head, 288 + length of kind_texts, 4)
+        bytes.put(head, 0, 4)
+        bytes.put(head, 0, 4)
+        package = xml.chunk_of(512, head, bytes.joined([kind_texts, name_texts, body]))
+        one = []
+        bytes.put(one, 1, 4)
+        return xml.chunk_of(2, one, bytes.joined([values.chunk(), package]))
+    end
+end
+
+# 64 bytes that say when a value counts. All 0 means always.
+to config(night, any_density):
+    out = []
+    bytes.put(out, 64, 4)
+    repeat 60 times: out.add(0) end
+    if any_density:
+        out[14] = 255
+        out[15] = 255
+    end
+    if night: out[29] = NIGHT end
+    return out
+end
+
+to put_kind(out, id, k, values, names):
+    # What the values of a name depend on.
+    head = []
+    bytes.put(head, id, 4)
+    bytes.put(head, length of k.names, 4)
+    body = []
+    for each n in k.names:
+        flags = 0
+        for each e in k.entries:
+            if e.name is n and e.night: flags = 512 end
+        end
+        bytes.put(body, flags, 4)
+    end
+    bytes.put_all(out, xml.chunk_of(514, head, body))
+    for each when_ in [[false, false], [false, true], [true, false]]:
+        places = []
+        data = []
+        count = 0
+        for each n in k.names:
+            place = xml.NOTHING
+            for each e in k.entries:
+                if e.name is n and e.night is when_[0] and e.any_density is when_[1]:
+                    place = length of data
+                    put_entry(data, e, values, names)
+                    count += 1
+                end
+            end
+            bytes.put(places, place, 4)
+        end
+        if count is 0: continue end
+        head = []
+        bytes.put(head, id, 4)
+        bytes.put(head, length of k.names, 4)
+        bytes.put(head, 84 + length of places, 4)
+        bytes.put_all(head, config(when_[0], when_[1]))
+        bytes.put_all(out, xml.chunk_of(513, head, bytes.joined([places, data])))
+    end
+end
+
+to put_entry(out, e, values, names):
+    if e.parts is none:
+        bytes.put(out, 8, 2)
+        bytes.put(out, 0, 2)
+        bytes.put(out, names.place(e.name), 4)
+        xml.put_value(out, e.value, values)
+        return none
+    end
+    bytes.put(out, 16, 2)
+    bytes.put(out, 1, 2)
+    bytes.put(out, names.place(e.name), 4)
+    bytes.put(out, e.parent, 4)
+    bytes.put(out, length of e.parts, 4)
+    for each name in xml.in_order(e.parts.keys()):
+        bytes.put(out, xml.NAMES[name], 4)
+        xml.put_value(out, e.parts[name], values)
+    end
+end
+
+test "numbers of resources, and the same name for day and night":
+    t = Table("a.b")
+    assert t.add("color", Entry("paper", xml.color("#ffffff"))) is 2130771968
+    assert t.add("drawable", Entry("icon", xml.words("res/icon.xml"))) is 2130837504
+    assert t.add("color", Entry("paper", xml.color("#000000"), true)) is 2130771968
+    assert t.add("color", Entry("ink", xml.color("#000000"))) is 2130771969
+    b = t.bytes()
+    assert length of b % 4 is 0
+    assert b.slice(0, 4) is [2, 0, 12, 0]
+end
