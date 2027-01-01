@@ -508,7 +508,7 @@ model Surface:
             GLES20.glDeleteProgram(self.drawing)
             i = 0
             while i is less than EFFECTS:
-                GLES20.glDeleteProgram(self.effects.get(i))
+                if self.effects.get(i) is not 0: GLES20.glDeleteProgram(self.effects.get(i)) end
                 i += 1
             end
         end
