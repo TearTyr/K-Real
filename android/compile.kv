@@ -923,7 +923,13 @@ to compile(names, source):
     for each s in models: writer.classes.add(class_(world, file, s)) end
     info = world.infos[FUNCTIONS]
     for each s in parsed.stmts:
-        if s.kind is "Function": functions.methods.add(method(world, file, info, s, none)) end
+        if s.kind is "Function":
+            functions.methods.add(method(world, file, info, s, none))
+            # Android would refuse the whole class that calls it, and only once it is used.
+            if not info.methods.filter(when(m): return m.name is s.a and length of m.types is length of s.b end)[0].is_static:
+                raise "host.kv line {s.line}: '{s.a}' belongs to no model, so names.txt needs 'static' before it"
+            end
+        end
     end
     check_all_there(info, functions)
     writer.classes.add(functions)

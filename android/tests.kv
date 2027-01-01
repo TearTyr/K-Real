@@ -186,6 +186,10 @@ to test_compiler(t):
         try: compile.compile(hosttext.NAMES, source) catch e: why = e end
         t.check("the host's compiler refuses {c[0]}", why.contains("host.kv line") and why.contains(c[2]), why)
     end
+    # Android refuses the whole class that calls such a function, and only once it is used.
+    why = ""
+    try: compile.compile(hosttext.NAMES.replace("  static clear(File)", "  clear(File)"), hosttext.HOST) catch e: why = e end
+    t.check("the host's compiler refuses a function of no model without 'static'", why.contains("host.kv line") and why.contains("static"), why)
 end
 
 # --- Android's own list of its classes ---

@@ -722,7 +722,7 @@ own kravo.App: Object
   static has_page(Context) bool
   static smaller(Text, int) Bitmap
   static pour(InputStream, OutputStream)
-  clear(File)
+  static clear(File)
   static copy(InputStream, OutputStream)
   static reminders(Context) SharedPreferences
   static notifications(Context) NotificationManager
