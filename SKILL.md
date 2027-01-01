@@ -247,7 +247,7 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 
 1. Read `AGENTS.md` (rules) and Part 1 of `docs/PLAN.md` (steps). Take the first step in "The order" (section GEC) that is not done, and only that one.
 2. `bash scripts/build.sh`. It gets the released compiler (`bootstrap/seed.txt`), builds `k1`, then `./k2`, then `./kravo`.
-3. Work on `dev`. Do not touch `main`: a push there with a new version publishes a release.
+3. Work in the open pull request to `main`, or open one as a draft ([CONTRIBUTING.md](CONTRIBUTING.md)). Do not touch `main`: a push there with a new version publishes a release.
 
 ## Where things are
 
@@ -310,7 +310,7 @@ Build the test programs first: `for t in programs cli:cli-tests random:random-te
 
 **A command or flag:** `cli/kravo.kv` chooses the command and holds the help. A failure is one line on stderr and exit code 1, or JSON with `--json`. Add a case to `tests/cli.kv`.
 
-**Finishing a step of the plan:** wait for green CI on `dev`, then mark it in `docs/PLAN.md` (heading, Start here, Status) in a commit of its own.
+**Finishing a step of the plan:** wait for green CI on the pull request, then mark it in `docs/PLAN.md` (heading, Start here, Status) in a commit of its own.
 
 ## Traps
 

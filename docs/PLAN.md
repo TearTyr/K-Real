@@ -13,10 +13,10 @@ Version 3.0 (31 December 2026) replaces v2.2. Sections about the old layout and 
 For a new session:
 
 1. Read this page up to Part 2, then [`AGENTS.md`](../AGENTS.md) and [`NATIVE.md`](NATIVE.md).
-2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time), B-numbers those of the [Bridge](#bridge-every-language-in-one-program), and S, M and D those of [Fast, small and dynamic](#fast-small-and-dynamic). The owner asked on 31 December 2026 for as much as possible at once, on `dev`: finish a step, push it, then go on with the next.
-3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
-   The tests run on GitHub, on x86-64 and ARM64: all of them after each push to `dev`, and the long weekly ones when asked for, before `main` is updated (`gh workflow run nightly.yml --ref dev`). On your own machine run only what tells you quickly whether your change is right.
-4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
+2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time), B-numbers those of the [Bridge](#bridge-every-language-in-one-program), and S, M and D those of [Fast, small and dynamic](#fast-small-and-dynamic). The owner asked on 31 December 2026 for as much as possible at once: finish a step, push it, then go on with the next.
+3. Work in the open pull request to `main`. Push, wait for CI, then mark the step here in the same pull request.
+   The tests run on GitHub, on x86-64 and ARM64: all of them after each push, and the long weekly ones when asked for, before a merge (`gh workflow run nightly.yml --ref BRANCH`). On your own machine run only what tells you quickly whether your change is right.
+4. The owner merges, and not before the release is complete: **0.6.0 is this whole plan**, up to the release in [the order](#the-order). From 0.7.0 on, each release is a refactoring of a whole part or a major improvement. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules. A push to `main` with a new version number publishes a release.
 
 This works on a PC and on a phone, needs only `bash`, `curl` and `git`, and takes about 20 seconds:
 
@@ -115,7 +115,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 |---|---|
 | Release | 0.5.0 |
 | Current step | S1, partly done (of step 0, the run on a phone is open) |
-| Waiting for the owner | try a program on a phone; say when 0.6.0 may be released; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
+| Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
 
@@ -422,10 +422,10 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 
 | | Now | Goal |
 |---|---:|---:|
-| Best build against Python 3.13, average of 24 programs | 11.3x | 15x |
-| the one with the smallest lead | 2.6x (`text_ops`) | 4x |
-| Quick build, average | 5.2x | 8x |
-| the one with the smallest lead | 1.6x (`text_ops`) | 3x |
+| Best build against Python 3.13, average of 24 programs | 16x to 17x | 25x |
+| the one with the smallest lead | 1.8x to 2.9x (`text_ops`) | 4x |
+| Quick build, average | 6.2x to 6.8x (5.6x before S1) | 10x |
+| the one with the smallest lead | 1.3x to 1.7x (`text_ops`) | 3x |
 | Memory against Python, Node and Ruby, seven kinds of values | least in all seven, in both builds | stays so |
 | Quick build against the best build | the same, but for maps with fixed names: 109 MB and 47 | at most 1.3 times as much |
 | Longest pause with 100,000 maps alive | 1.5 ms on a PC, not measured on a phone | 4 ms on a phone |
@@ -441,10 +441,10 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 
 What is left, one after the other:
 
-1. **Measure fairly.** The programs of `benchmarks/suite` take 1 to 10 ms, and Kravo's start counts while Python's does not. `log_scan` is 1.4x there, but 2.9x in the quick build and 4.6x in the best one when it does 100 times the work. Give each program at least 50 ms of work for `benchmarks/versus/suite.py`, and write all numbers down again.
+1. **Measure fairly** *(done)*. The programs take 1 to 10 ms, and Kravo's start counted while Python's did not. Now `benchmarks/versus/suite.py` repeats the work of each program for 60 ms in one process, in both languages. All averages went up: the best build from 11x to about 16x, the quick one from 5x to 6.5x. So the goals above went up too. Single numbers still differ by a quarter from run to run on a shared machine. Count instructions when a step is small.
 2. **Keep room.** The ARM64 file is the larger one and has 28 KB left under the limit in CI, so look at both before a push: `./kravo build -o out --target arm64`. The cheapest bytes are functions that the compiler makes twice because two calls give them different kinds of values: `hir.build` and `hir.expand` alone were 37 KB, found with `./k2 cli/kravo.kv --emit sizes`. `plan_compare` is still there twice for each processor, about 15 KB with both copies. Better still: `kravo` should say so itself.
-3. **Texts:** `split`, `find`, `replace` and `join` in `native/rt/text.kv` and `list.kv`. This is where `text_ops`, `log_scan` and `text_build` spend their time, in both builds.
-4. **Maps:** `map_ops` and `map_churn` are at 2.4x to 2.9x.
+3. **Texts:** `split`, `find`, `replace` and `join` in `native/rt/text.kv` and `list.kv`. This is where `text_ops` (1.3x to 1.7x) and `log_scan` (2.3x) spend their time, in both builds.
+4. **Maps:** `map_ops` is at 2.9x, `map_churn` at 2.9x to 3.4x.
 5. **`sort` with a function**, for `list_ops`.
 6. **Smaller code:** it is 4.5 times as large as its source. Half of that also makes large programs faster to write.
 
@@ -502,15 +502,19 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 1 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | the quick build is what people meet first, with `kravo run` | no program under 3 times as fast as Python |
 | 2 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
 | 3 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
-| **release** | [0](#0-on-a-phone), then [9](#9-release-060-for-the-owner) | a good point for 0.6.0: fast, all cores, small. The phone comes first | the owner says so |
 | 4 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
 | 5 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
 | 6 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
 | 7 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
-| when needed | [M2](#m2-short-pauses-when-app-screens-need-it), [10](#10-windows), [11](#11-the-browser) | with app screens, for Windows, for the browser | |
-| the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision, nothing waits for them | |
+| 8 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
+| 9 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 10 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
+| **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |
+| the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision; without one they are not in 0.6.0 | |
 
-After each step: all tests on GitHub, this page, then `main` when the owner says so.
+**From 0.7.0 on** each release is one large thing: a refactoring of a whole part, or a major improvement. Candidates are app screens with [M2](#m2-short-pauses-when-app-screens-need-it), Android apps, and the rest of [Part 2](#part-2-the-language). Before one begins, its steps and the test that ends it are written down here.
+
+After each step: all tests on GitHub, then this page. `main` changes only with a release.
 
 What was measured and brought nothing is in [RESEARCH.md](RESEARCH.md), so that nobody tries it twice.
 
@@ -1536,16 +1540,16 @@ Before finalizing syntax or runtime choices, create a “Kravo design principles
 
 Kravo must not be designed by taking conventional class-based OOP and renaming classes, nor by requiring developers to adopt a purely functional model. It should define its own programming model from first principles.
 
-**Proposed name: a *plainspoken* language** *(the owner decides)*. Object-oriented programs are built from objects that send each other messages, functional ones from functions that are put together. A plainspoken program is a row of things to do, in the words one would say them:
+**Proposed name: a *verbatim* language** *(the owner decides; the first proposal was "plainspoken", and the owner asked for a cooler word on 1 January 2027)*. Verbatim means word for word: how you say it is how you code it. Object-oriented programs are built from objects that send each other messages, functional ones from functions that are put together. A verbatim program is a row of things to do, in the words one would say them:
 
 1. **Said as spoken.** Read a line aloud, and it is close to what a person would say.
 2. **Values are just values.** Any name holds any kind. Data is plain, and whatever has the right names fits.
 3. **It says what it means.** Nothing is converted, wrapped or allowed in silence. What is wrong is an error with its line.
 4. **It asks first.** Files, programs and the network need a permission.
 
-No class trees and no rule against changing things: both ways of working are possible, neither is asked for. One sentence for the README: *"Kravo is a plainspoken language: dynamic like Python, compiled to small, fast programs, and written the way you would say it."*
+No class trees and no rule against changing things: both ways of working are possible, neither is asked for. One sentence for the README: *"Kravo is a verbatim language: dynamic like Python, compiled to small, fast programs, and written the way you would say it."*
 
-"Spoken programming" is not free: [Begel and Graham](https://people.eecs.berkeley.edu/~harmonia/harmonia/research/slssd/index.html) used it for writing code by voice. A search on 31 December 2026 found no kind of programming called "plainspoken". Languages in plain English exist ([Plain English](https://osdev.org/Plain_English_Programming)), and so do gradual, duck and soft typing, which name only how kinds are checked.
+"Spoken programming" is not free: [Begel and Graham](https://people.eecs.berkeley.edu/~harmonia/harmonia/research/slssd/index.html) used it for writing code by voice. Searches on 31 December 2026 and 1 January 2027 found no kind of programming called "verbatim", "say-so" or "plainspoken"; LaTeX has an environment called `verbatim`, which prints text as it stands. "Say-so" is the second choice: it does what you say, and nothing without your say-so. Languages in plain English exist ([Plain English](https://osdev.org/Plain_English_Programming)), and so do gradual, duck and soft typing, which name only how kinds are checked.
 
 The design target is a **direct, dynamic, intent-and-flow-oriented language**: developers express data, transformations, actions, relationships, and effects directly, without mandatory class hierarchies, ceremony-heavy declarations, or a requirement to make everything immutable or compose everything as pure functions.
 

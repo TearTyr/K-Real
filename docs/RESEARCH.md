@@ -21,17 +21,16 @@ in the small VM (`repl`, `--fuel`, later the browser), and as the second opinion
 
 ## Faster than Python
 
-24 programs of `benchmarks/suite`, CPU time; Python runs each program ten times in one process, so its own start does not count, against Python 3.13 (`python3 benchmarks/versus/suite.py`):
+24 programs of `benchmarks/suite` against Python 3.13 (`python3 benchmarks/versus/suite.py`). CPU time for one round, when each program repeats its work for 60 ms in one process, so that no start counts:
 
 | | Best build | Quick build |
 |---|---:|---:|
-| Before this round (with Python's start measured and taken off, which is less exact) | 10.3x | 3.5x |
-| Before step S1 | 11.4x | 4.6x |
-| After | 11.3x | 5.2x |
-| Least, after | `text_ops` 2.6x | `text_ops` 1.6x, `text_build` 2.3x |
+| Before step S1 | 15.0x | 5.6x |
+| After its first part | 16x to 17x | 6.2x to 6.8x |
+| Least, after | `text_ops` 1.8x to 2.9x | `text_ops` 1.3x to 1.7x, `log_scan` 2.3x, `map_ops` 2.9x |
 
-`log_scan` shows 1.8x and 1.4x there, but that is not its speed: it takes less than 1 ms, and Kravo's start counts.
-With 100 times the work it is 4.6x in the best build and 2.9x in the quick one (2.4x before step S1).
+Until 1 January 2027 each program was started anew for each measurement. That gave 10x to 12x and 3.5x to 5.2x, because
+the programs take about 1 ms and the start of Kravo counted. Older numbers in this repository are of that kind.
 
 The larger the program's input, the larger the distance: with the sizes of `benchmarks/versus` the best build is
 [32 times](NATIVE.md#speed) as fast on average. On programs that are mostly texts and maps, Python spends its time in

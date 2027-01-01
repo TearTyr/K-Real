@@ -26,7 +26,8 @@ Trademark principle: *"How you say it is how you code it."* New words, functions
 10. The command stays within the limit in `.github/workflows/ci.yml`. Lower the limit when the file shrinks.
 11. A speed change must not change what a program prints. Measure it with `tests/speed.kv --old`; drop it if the gain is within the noise.
 12. `FILE.kv.out` and `FILE.kv.err` hold what a program must print. If yours differs, your change is wrong, not the file. Write a new one by hand or read it word by word, and never save a wrong result to get green.
-13. Work on `dev`: push there and wait for CI, then `main` is fast-forwarded when the owner says so. A push to `main` with a new version in `kravo.toml` that does not end in `-dev` publishes a release.
+13. **One pull request at a time.** Push to its branch, and open it as a draft to `main` when there is none. CI runs on it. It stays open until its release is complete, and only the owner merges. A push to `main` with a new version in `kravo.toml` that does not end in `-dev` publishes a release.
+14. **Releases are big.** 0.6.0 comes when every step of the order in `docs/PLAN.md` up to the release is done. From 0.7.0 on, each release is a refactoring of a whole part or a major improvement, planned in `docs/PLAN.md` before the work begins. Nothing small gets a release of its own ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Where things are
 `docs/ARCHITECTURE.md` says which file does what.

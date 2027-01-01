@@ -6,8 +6,8 @@
 
 A programming language that you can read aloud, with a compiler that turns it into small, fast programs.
 
-[![Kravo CI](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml/badge.svg)](https://github.com/TearTyr/K-Real/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/TearTyr/K-Real)](https://github.com/TearTyr/K-Real/releases)
+[![Kravo CI](https://github.com/TearTyr/Kravo/actions/workflows/ci.yml/badge.svg)](https://github.com/TearTyr/Kravo/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TearTyr/Kravo)](https://github.com/TearTyr/Kravo/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [A first look](#a-first-look) · [Your first program](#your-first-program) · [What is special](#what-is-special) · [Status](#status) · [Documentation](#documentation)
@@ -18,7 +18,7 @@ A programming language that you can read aloud, with a compiler that turns it in
 
 You write what you would say: `if score is at least 90`, `for each n from 1 to 10`, `last of scores`. There are no types to declare. A block ends with the word `end`, so spaces at the start of a line never change what a program does. `kravo build` makes machine code from it.
 
-Kravo was called K-Real up to release 0.5.0, and this repository still has that name.
+Kravo was called K-Real up to release 0.5.0.
 
 ## A first look
 
@@ -96,7 +96,7 @@ Kravo is young and changes often. This is where it stands on 31 December 2026, i
 | | |
 |---|---|
 | **Works** | The language, and programs for Linux on x86-64 and ARM64. The commands `new`, `init`, `run`, `test`, `check`, `map`, `build`, `fmt`, `repl`, `doc`, `dis`, `dump`, `clean`, `doctor`, `explain` and `guide`. |
-| **Not yet** | Windows and the browser. For these there is only the old [release 0.5.0](https://github.com/TearTyr/K-Real/releases), whose command is called `kreal`. |
+| **Not yet** | Windows and the browser. For these there is only the old [release 0.5.0](https://github.com/TearTyr/Kravo/releases), whose command is called `kreal`. |
 | **Not tried yet** | A real phone. The programs for ARM64 are tested on Linux servers. |
 | **Missing** | A place to share packages, and app screens (there is an [experiment](docs/UI.md)). |
 
