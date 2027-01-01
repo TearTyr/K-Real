@@ -16,7 +16,7 @@ const EXCEPTION = "Ljava/lang/Exception;"
 const NONE = "none"                     # the type of `none`; it fits every object
 const FUNCTIONS = "App"                 # the class of the functions outside a model
 
-WORDS = {"int": "I", "long": "J", "bool": "Z", "char": "C", "bytes": "[B", "Text": TEXT}
+WORDS = {"int": "I", "long": "J", "float": "F", "bool": "Z", "char": "C", "bytes": "[B", "Text": TEXT}
 
 # --- names and types ---
 
@@ -94,7 +94,7 @@ model World:
 end
 
 # A type that stands for an object, not for a number.
-to is_object(type): return not type is in ["I", "J", "Z", "C", "V"] end
+to is_object(type): return not type is in ["I", "J", "F", "Z", "C", "V"] end
 # How many registers a value of this type takes.
 to words(type):
     if type is "J": return 2 end

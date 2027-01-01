@@ -47,8 +47,14 @@ icon = "icon.png"                 # a square PNG, best 512 points wide. Without 
 icon_background = "#f2c14e"       # what stands behind the icon
 background = "#faf7f0"            # of the window, before the page is there
 background_dark = "#191a1c"       # the same when the phone is set to dark
-pages = "pages"
+pages = "pages"                   # "none": no web page, the program draws by itself
 ```
+
+With `pages = "none"` the app has no WebView. Its screen is a surface of the graphics card: the
+program hears of the size and the finger, and answers with shapes to draw. The lines between
+them are described at `Surface` in [android/host/host.kv](../android/host/host.kv);
+[KGP](https://github.com/TearTyr/KGP) is the side of the program. A screen reader sees nothing
+of such an app yet.
 
 The program answers the questions of the page ([android/app.kv](../android/app.kv)):
 

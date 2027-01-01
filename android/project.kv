@@ -9,7 +9,7 @@ const KEYS = ["id", "title", "pages", "icon", "icon_background", "background", "
 model Folder:
     path
     entry               # the program
-    pages               # the folder with the pages
+    pages               # the folder with the pages, or none: the program draws by itself
     app                 # manifest.App
 end
 
@@ -36,7 +36,9 @@ to open(folder):
             raise "{name} cannot be the icon: {errors.reason(e)}"
         end
     end
-    return Folder(folder, "{folder}/{m.entry otherwise "main.kv"}", "{folder}/{a.get("pages", "pages")}", app)
+    pages = "{folder}/{a.get("pages", "pages")}"
+    if a.get("pages", "") is "none": pages = none end
+    return Folder(folder, "{folder}/{m.entry otherwise "main.kv"}", pages, app)
 end
 
 to with_color(app, key, value):

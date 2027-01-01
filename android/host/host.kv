@@ -6,6 +6,9 @@
 # The page and the program never touch. A question of the page goes to the program as lines
 # on its input, and an answer comes back as one line of its output (android/app.kv has the
 # side of the program, android/host/kravo.js that of the page).
+#
+# An app with `pages = "none"` in its kravo.toml has no WebView but a Surface: the program says
+# what the graphics card draws, and hears of the finger. It needs no page and no script.
 
 const HOST = "kravo.invalid"            # a name that no server can ever have (RFC 2606)
 const LOG = "kravo"
@@ -20,13 +23,27 @@ const READ_AND_WRITE = 3                # Intent.FLAG_GRANT_READ and _WRITE_URI_
 const FIXED_AND_NEWEST = 201326592      # PendingIntent.FLAG_IMMUTABLE and FLAG_UPDATE_CURRENT
 const BARS_AND_KEYBOARD = 143           # WindowInsets.Type: systemBars, displayCutout and ime
 const BLACK = -16777216
+
+# The numbers of OpenGL
+const CLEAR = 16384              # GL_COLOR_BUFFER_BIT
+const VERTEX = 35633
+const FRAGMENT = 35632
+const ARRAY = 34962
+const DYNAMIC = 35048
+const WHOLE = 5124                      # GL_INT
+const TEXTURE = 3553
+const BYTE = 5121
+const RED = 6403
+const RED_ONLY = 33321                  # GL_R8
+const SHAPE = 96                        # bytes of one shape: six times four whole numbers
 const ALARM = "kravo.REMINDER"
 const BELL = 2130837504                 # @drawable/bell, the first resource of android/apk.kv
 
 # --- the screen ---
 
 model Screen:
-    web = none
+    web = none              # one of these two
+    surface = none
     program = none
     waiting = none          # who waits for a picture or a file
     picture = none          # where the camera puts it
@@ -34,18 +51,8 @@ model Screen:
     to onCreate(state):
         super.onCreate(state)
         self.program = Program(self)
-        web = WebView(self)
-        self.web = web
-        settings = web.getSettings()
-        settings.setJavaScriptEnabled(true)
-        settings.setDomStorageEnabled(true)
-        settings.setAllowFileAccess(false)
-        settings.setAllowContentAccess(false)
-        web.setWebViewClient(Pages(self))
-        web.setWebChromeClient(Chooser(self))
-        web.addJavascriptInterface(Host(self), "kravoHost")
         frame = FrameLayout(self)
-        frame.addView(web)
+        if has_page(self): frame.addView(self.page()) else: frame.addView(self.surface_()) end
         if VERSION.SDK_INT is at least 30:
             frame.setOnApplyWindowInsetsListener(Edges())
         end
@@ -56,7 +63,36 @@ model Screen:
             self.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, Back(self))
         end
         set_all_alarms(self)
-        web.loadUrl("https://{HOST}/index.html")
+        if self.web is not none: self.web.loadUrl("https://{HOST}/index.html") else: self.program.try_start() end
+    end
+
+    to page():
+        web = WebView(self)
+        self.web = web
+        settings = web.getSettings()
+        settings.setJavaScriptEnabled(true)
+        settings.setDomStorageEnabled(true)
+        settings.setAllowFileAccess(false)
+        settings.setAllowContentAccess(false)
+        web.setWebViewClient(Pages(self))
+        web.setWebChromeClient(Chooser(self))
+        web.addJavascriptInterface(Host(self), "kravoHost")
+        return web
+    end
+
+    to surface_():
+        self.surface = Surface(self, self.program)
+        return self.surface.begin()
+    end
+
+    to onPause():
+        super.onPause()
+        if self.surface is not none: self.surface.view.onPause() end
+    end
+
+    to onResume():
+        super.onResume()
+        if self.surface is not none: self.surface.view.onResume() end
     end
 
     # Opened from a reminder while the app runs.
@@ -68,7 +104,7 @@ model Screen:
 
     to onDestroy():
         self.program.stop()
-        self.web.destroy()
+        if self.web is not none: self.web.destroy() end
         super.onDestroy()
     end
 
@@ -76,7 +112,9 @@ model Screen:
     to onBackPressed(): self.back() end
 
     to back():
-        if self.web.canGoBack():
+        if self.surface is not none:
+            self.program.say("[\"back\"]")
+        else if self.web.canGoBack():
             self.web.goBack()
         else:
             self.moveTaskToBack(true)
@@ -84,7 +122,9 @@ model Screen:
     end
 
     # Runs a line of JavaScript in the page.
-    to tell(code): self.runOnUiThread(Line(self.web, code)) end
+    to tell(code):
+        if self.web is not none: self.runOnUiThread(Line(self.web, code)) end
+    end
 
     # --- pictures and files ---
 
@@ -289,6 +329,151 @@ model Host:
     end
 end
 
+# --- the surface ---
+
+# A view for the graphics card. Lines go to the program and come from it, each a list in JSON:
+#   ["size", width, height, dots in an inch, Android's uiMode, time]   begin, and send everything
+#   ["touch", 0 down, 1 up, 2 moves or 3 taken away, x, y, time]
+#   ["tick", time]                             the last picture stands: the next may come
+#   ["back"]
+# and from it, behind the word "gpu":
+#   ["start", shader for the corners, shader for the dots, side of the letters' picture]
+#   ["letters", x, y, width, height, bytes]
+#   ["draw", how many shapes, bytes]
+#   ["leave"]
+# Bytes are written in base64. Dots and times are whole numbers, in milliseconds.
+model Surface:
+    screen
+    program
+    view = none
+    size = ""               # the line for a program that starts anew
+    drawing = 0             # the program of the graphics card
+    wide = 0
+    high = 0
+    shapes = 0
+    fresh = false
+
+    to begin():
+        view = GLSurfaceView(self.screen)
+        self.view = view
+        view.setEGLContextClientVersion(3)
+        view.setPreserveEGLContextOnPause(true)
+        view.setRenderer(self)
+        view.setRenderMode(0)               # only when something is new
+        view.setOnTouchListener(self)
+        return view
+    end
+
+    to onTouch(view, event):
+        self.program.try_start()
+        self.program.say("[\"touch\",{event.getActionMasked()},{Math.round(event.getX())},{Math.round(event.getY())},{event.getEventTime()}]")
+        return true
+    end
+
+    # Also when Android took the graphics card away in between: then all of it is gone.
+    to onSurfaceCreated(gl, config):
+        self.drawing = 0
+        self.shapes = 0
+    end
+
+    to onSurfaceChanged(gl, wide, high):
+        self.wide = wide
+        self.high = high
+        resources = self.screen.getResources()
+        self.size = "[\"size\",{wide},{high},{resources.getDisplayMetrics().densityDpi},{resources.getConfiguration().uiMode},{SystemClock.uptimeMillis()}]"
+        self.program.say(self.size)
+    end
+
+    to onDrawFrame(gl):
+        GLES20.glViewport(0, 0, self.wide, self.high)
+        GLES20.glClear(CLEAR)
+        if self.drawing is 0: return end
+        GLES30.glDrawArraysInstanced(4, 0, 6, self.shapes)
+        if self.fresh:
+            self.fresh = false
+            self.program.say("[\"tick\",{SystemClock.uptimeMillis()}]")
+        end
+    end
+
+    to take(line): self.view.queueEvent(Order(self, JSONArray(line))) end
+
+    # From here on in the thread of the graphics card.
+    to shader(program, kind, source):
+        s = GLES20.glCreateShader(kind)
+        GLES20.glShaderSource(s, source)
+        GLES20.glCompileShader(s)
+        why = GLES20.glGetShaderInfoLog(s)
+        if length of why is more than 0: Log.w(LOG, why) end
+        GLES20.glAttachShader(program, s)
+    end
+
+    to start(order):
+        p = GLES20.glCreateProgram()
+        self.shader(p, VERTEX, order.getString(1))
+        self.shader(p, FRAGMENT, order.getString(2))
+        GLES20.glLinkProgram(p)
+        GLES20.glUseProgram(p)
+        GLES20.glUniform2i(GLES20.glGetUniformLocation(p, "u_screen"), self.wide, self.high)
+        GLES20.glBindBuffer(ARRAY, 1)
+        i = 0
+        while i is less than 6:
+            GLES20.glEnableVertexAttribArray(i)
+            GLES20.glVertexAttribPointer(i, 4, WHOLE, false, SHAPE, i * 16)
+            GLES30.glVertexAttribDivisor(i, 1)
+            i += 1
+        end
+        GLES20.glPixelStorei(3317, 1)       # rows of letters follow each other without a gap
+        GLES20.glBindTexture(TEXTURE, 1)
+        side = order.getInt(3)
+        GLES20.glTexImage2D(TEXTURE, 0, RED_ONLY, side, side, 0, RED, BYTE, none)
+        GLES20.glTexParameteri(TEXTURE, 10241, 9729)
+        GLES20.glTexParameteri(TEXTURE, 10240, 9729)
+        GLES20.glEnable(3042)
+        GLES20.glBlendFunc(1, 771)
+        self.drawing = p
+    end
+
+    to obey(order):
+        what = order.getString(0)
+        if what is "draw":
+            if self.drawing is 0: return end
+            bytes_ = Base64.decode(order.getString(2), 0)
+            GLES20.glBufferData(ARRAY, length of bytes_, ByteBuffer.wrap(bytes_), DYNAMIC)
+            self.shapes = order.getInt(1)
+            self.fresh = true
+            self.view.requestRender()
+        else if what is "letters":
+            GLES20.glTexSubImage2D(TEXTURE, 0, order.getInt(1), order.getInt(2), order.getInt(3), order.getInt(4), RED, BYTE, ByteBuffer.wrap(Base64.decode(order.getString(5), 0)))
+        else if what is "start":
+            self.start(order)
+        else if what is "leave":
+            self.screen.moveTaskToBack(true)
+        end
+    end
+end
+
+model Order:
+    surface
+    order
+
+    to run():
+        try:
+            self.surface.obey(self.order)
+        catch e:
+            Log.e(LOG, "the surface cannot do this: {e}")
+        end
+    end
+end
+
+to has_page(context):
+    try:
+        context.getAssets().open("pages/index.html").close()
+    catch e:
+        return false
+    end
+    return true
+end
+
 # --- the app's program ---
 
 model Program:
@@ -318,6 +503,27 @@ model Program:
         catch e:
             Log.e(LOG, "the program does not take questions: {e}")
             self.ended(self.process, text(e))
+        end
+    end
+
+    # For a surface, in the thread of the screen. A program that had ended hears the size first.
+    to try_start():
+        if self.process is not none: return end
+        try:
+            self.start()
+            if length of self.screen.surface.size is more than 0: self.say(self.screen.surface.size) end
+        catch e:
+            Log.e(LOG, "the program does not start: {e}")
+        end
+    end
+
+    to say(line):
+        if self.process is none: return end
+        try:
+            self.out.write("{line}\n".getBytes("UTF-8"))
+            self.out.flush()
+        catch e:
+            Log.w(LOG, "the program does not listen: {e}")
         end
     end
 
@@ -368,6 +574,8 @@ model Listener:
             while line is not none:
                 if self.answers and line.startsWith("kravo "):
                     self.program.screen.tell("kravo.answer({JSONObject.quote(line.substring(6))})")
+                else if self.answers and line.startsWith("gpu "):
+                    self.program.screen.surface.take(line.substring(4))
                 else:
                     Log.i(LOG, line)
                 end

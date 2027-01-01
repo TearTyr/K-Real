@@ -49,19 +49,23 @@ to compile_program(kravo, entry, arch, work):
     return data
 end
 
+to add_pages(z, pages):
+    z.add("assets/pages/kravo.js", hosttext.SCRIPT.bytes(), 4)
+    for each name in files_in(pages, "", []):
+        if name is "kravo.js": raise "{pages}/kravo.js: this name belongs to the script that every app gets" end
+        z.add("assets/pages/{name}", fs.read_bytes("{pages}/{name}"), 4)
+        if length of z.out is more than PAGES_MOST: raise "The pages have more than 256 MB" end
+    end
+end
+
 to build(folder, key, archs, kravo, debug):
     p = project.open(folder)
     p.app.debug = debug
-    if not fs.exists("{p.pages}/index.html"): raise "{p.pages}/index.html is not there: it is the first page" end
+    if p.pages is not none and not fs.exists("{p.pages}/index.html"): raise "{p.pages}/index.html is not there: it is the first page" end
     z = zip.Writer()
     for each item in manifest.items(p.app): z.add(item.name, item.bytes, 4) end
     z.add("classes.dex", compile.compile(hosttext.NAMES, hosttext.HOST), 4)
-    z.add("assets/pages/kravo.js", hosttext.SCRIPT.bytes(), 4)
-    for each name in files_in(p.pages, "", []):
-        if name is "kravo.js": raise "{p.pages}/kravo.js: this name belongs to the script that every app gets" end
-        z.add("assets/pages/{name}", fs.read_bytes("{p.pages}/{name}"), 4)
-        if length of z.out is more than PAGES_MOST: raise "The pages have more than 256 MB" end
-    end
+    if p.pages is not none: add_pages(z, p.pages) end
     work = "{folder}/.kravo/android"
     fs.mkdir(work)
     for each arch in archs:

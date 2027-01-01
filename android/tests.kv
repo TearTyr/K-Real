@@ -151,6 +151,13 @@ to test_refused(t, tool):
         r = tool.build("{FOLDER}/app", key, "{FOLDER}/bad.apk")
         t.check("{c[0]} is refused", r.code is 1 and r.error.contains(c[2]), "code {r.code}: {r.error}")
     end
+    fs.write("{FOLDER}/app/kravo.toml", GOOD + "pages = \"none\"\n")
+    r = tool.build("{FOLDER}/app", key, "{FOLDER}/bare.apk")
+    t.check("an app without pages is built", r.code is 0, r.error)
+    if r.code is 0:
+        names = files_of(fs.read_bytes("{FOLDER}/bare.apk")).map(when(f): return f[0] end)
+        t.check("and holds none", names.filter(when(n): return n.starts_with("assets/") end) is empty, "{names}")
+    end
     fs.write("{FOLDER}/app/kravo.toml", GOOD)
     fs.write("{FOLDER}/broken.pem", fs.read(key).replace("M", "N"))
     r = tool.build("{FOLDER}/app", "{FOLDER}/broken.pem", "{FOLDER}/bad.apk")
