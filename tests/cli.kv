@@ -1336,7 +1336,8 @@ when test_packages():
     fs.write(words + "/more.kv", "to loud(t): return t.upper() end\n")
     commit = "git -c user.name=a -c user.email=a@a commit -q -a -m x"
     works("a package", git("git init -q && {on_windows("true", "ln -s /etc/passwd link")} && git add . && {commit} && git tag v1"))
-    address = on_windows("file:///", "file://") + words
+    # "file://D:/folder" on Windows, as git's own tests write it.
+    address = "file://" + words
     got = kravo(app, ["get", "words", address, "v1"])
     equal("kravo get name address version", got.output + got.error, "Fetched words: {address} v1\n2 packages are ready.\n")
     equal("its line", fs.read(app + "/kravo.toml"), "name = \"app\"\n\n[packages]\nshapes = \"../all/shapes\"\nwords = \"{address} v1\"\n")
