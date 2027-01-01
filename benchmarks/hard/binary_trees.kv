@@ -1,0 +1,31 @@
+# binary-trees: many short-lived trees beside one that stays. Hard for memory.
+use sys
+
+model Node:
+    left
+    right
+end
+
+to grow(depth):
+    if depth is 0: return Node(none, none) end
+    return Node(grow(depth - 1), grow(depth - 1))
+end
+
+to count(node):
+    if node.left is none: return 1 end
+    return 1 + count(node.left) + count(node.right)
+end
+
+n = num(sys.args()[0] otherwise "10")
+print "stretch {count(grow(n + 1))}"
+long = grow(n)
+depth = 4
+while depth <= n:
+    rounds = 1
+    repeat n - depth + 4 times: rounds *= 2 end
+    check = 0
+    repeat rounds times: check += count(grow(depth)) end
+    print "{rounds} trees of depth {depth}: {check}"
+    depth += 2
+end
+print "long {count(long)}"

@@ -1,0 +1,58 @@
+# fannkuch-redux: every order of 1 to n, and how often its front part must be turned round.
+use sys
+
+to fannkuch(n):
+    perm1 = range(n)
+    perm = range(n)
+    count = range(n)
+    most = 0
+    checksum = 0
+    even = true
+    r = n
+    while true:
+        while r is not 1:
+            count[r - 1] = r
+            r -= 1
+        end
+        i = 0
+        while i < n:
+            perm[i] = perm1[i]
+            i += 1
+        end
+        flips = 0
+        k = perm[0]
+        while k is not 0:
+            low = 0
+            high = k
+            while low < high:
+                kept = perm[low]
+                perm[low] = perm[high]
+                perm[high] = kept
+                low += 1
+                high -= 1
+            end
+            flips += 1
+            k = perm[0]
+        end
+        if flips > most: most = flips end
+        if even: checksum += flips else: checksum -= flips end
+        while true:
+            if r is n: return [checksum, most] end
+            first = perm1[0]
+            i = 0
+            while i < r:
+                perm1[i] = perm1[i + 1]
+                i += 1
+            end
+            perm1[r] = first
+            count[r] -= 1
+            if count[r] > 0: break end
+            r += 1
+        end
+        even = not even
+    end
+end
+
+n = num(sys.args()[0] otherwise "7")
+result = fannkuch(n)
+print "{result[0]}\nPfannkuchen({n}) = {result[1]}"

@@ -1,0 +1,33 @@
+# spectral-norm: the largest eigenvalue of a matrix without an end, by trying again and again.
+use sys
+use math
+
+to a(i, j): return 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) end
+
+to multiply(v, n, turned):
+    out = []
+    for each i in range(n):
+        sum = 0.0
+        for each j in range(n):
+            if turned: sum += a(j, i) * v[j] else: sum += a(i, j) * v[j] end
+        end
+        out.add(sum)
+    end
+    return out
+end
+
+n = num(sys.args()[0] otherwise "100")
+u = []
+repeat n times: u.add(1.0) end
+v = []
+repeat 10 times:
+    v = multiply(multiply(u, n, false), n, true)
+    u = multiply(multiply(v, n, false), n, true)
+end
+above = 0.0
+below = 0.0
+for each i in range(n):
+    above += u[i] * v[i]
+    below += v[i] * v[i]
+end
+print math.floor(math.sqrt(above / below) * 1000000000 + 0.5)

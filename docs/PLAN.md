@@ -450,6 +450,21 @@ What is left, one after the other:
 
 **Done when** no program of `benchmarks/suite` is under 3x in the quick build, and what programs print has not changed. A part that brings nothing is dropped and written down in [RESEARCH.md](RESEARCH.md).
 
+### H1. Hard benchmarks *(begun 1 January 2027)*
+
+The owner's wish: a true benchmark, on GitHub, with programs that others use too, and as fast as Rust where that is possible. The programs of `benchmarks/suite` were written here and are easy. `benchmarks/hard` has the same steps in Kravo, Rust and Python, and GitHub measures them on x86-64 and ARM64 ([`benchmarks.yml`](../.github/workflows/benchmarks.yml)).
+
+1. From the [Benchmarks Game](https://en.wikipedia.org/wiki/The_Computer_Language_Benchmarks_Game): `fannkuch`, `spectral_norm` and `binary_trees` *(there)*, then `k_nucleotide`, `mandelbrot`, `reverse_complement` and `pi_digits`, which needs large whole numbers.
+2. From [Are We Fast Yet](https://stefan-marr.de/papers/dls-marr-et-al-cross-language-compiler-benchmarking-are-we-fast-yet/), made for comparing languages: `richards` (a small operating system), `deltablue` (solves constraints), `havlak` (finds loops), `cd` (airplanes that may collide) and `json`. Written here from their descriptions; look at the license of each file before taking code over.
+3. Programs as people write them: a server that answers requests (with [N1](#n1-https-and-zip-files)), a large text file searched and sorted, and one that calls Python and C through the [Bridge](#bridge-every-language-in-one-program).
+4. Go and JavaScript (Node) beside Rust and Python.
+
+What the first run showed (x86-64, best build): `binary_trees` 1.8 times as fast as Rust, `spectral_norm` and `fannkuch` about 4 times slower; 4 to 26 times as fast as Python. In `fannkuch` the best build is slower than the quick one, so something there is wrong: **repair that first**. Then the tests that an index is inside its list, where the loop already proves it.
+
+**What is possible.** Rust knows every kind when it compiles; a dynamic language must find out. So *faster than Rust everywhere* is not a goal that can be reached honestly. Faster where memory is asked for and given back all the time is possible, and so is at most twice as slow in most others.
+
+**Done when** the 12 programs run on GitHub, print the same in all languages, and the best build needs at most twice the time of Rust on average. A program where it does not says why, here.
+
 ### S2. Kinds known per block
 
 - Where the best build cannot tell the kind of a value for a whole function, it tests it each time. With up to two versions of a block, one for the kind that was just tested, most of these tests go ([Static Basic Block Versioning](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28)).
@@ -500,15 +515,16 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | | Step | Why here | Finished when |
 |---:|---|---|---|
 | 1 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | the quick build is what people meet first, with `kravo run` | no program under 3 times as fast as Python |
-| 2 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
-| 3 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
-| 4 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
-| 5 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
-| 6 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
-| 7 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
-| 8 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
-| 9 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
-| 10 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
+| 2 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they show what easy programs hide | 12 programs on GitHub, at most twice the time of Rust on average |
+| 3 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
+| 4 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
+| 5 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
+| 6 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
+| 7 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
+| 8 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
+| 9 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
+| 10 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 11 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
 | **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |
 | the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision; without one they are not in 0.6.0 | |
 
@@ -1540,16 +1556,16 @@ Before finalizing syntax or runtime choices, create a “Kravo design principles
 
 Kravo must not be designed by taking conventional class-based OOP and renaming classes, nor by requiring developers to adopt a purely functional model. It should define its own programming model from first principles.
 
-**Proposed name: a *verbatim* language** *(the owner decides; the first proposal was "plainspoken", and the owner asked for a cooler word on 1 January 2027)*. Verbatim means word for word: how you say it is how you code it. Object-oriented programs are built from objects that send each other messages, functional ones from functions that are put together. A verbatim program is a row of things to do, in the words one would say them:
+**Proposed name: a *sayntax* language** *(the owner decides; the first proposal was "plainspoken", and the owner asked on 1 January 2027 for a cooler, mixed word)*. Say + syntax: how you say it is how you code it. Beside it stands **GEC**, "Get Compiled", for how it runs: not JIT (just in time, while the program runs) and not only AOT (ahead of time, a step of its own), but compiled completely in the moment you run it, and kept. Object-oriented programs are built from objects that send each other messages, functional ones from functions that are put together. A sayntax program is a row of things to do, in the words one would say them:
 
 1. **Said as spoken.** Read a line aloud, and it is close to what a person would say.
 2. **Values are just values.** Any name holds any kind. Data is plain, and whatever has the right names fits.
 3. **It says what it means.** Nothing is converted, wrapped or allowed in silence. What is wrong is an error with its line.
 4. **It asks first.** Files, programs and the network need a permission.
 
-No class trees and no rule against changing things: both ways of working are possible, neither is asked for. One sentence for the README: *"Kravo is a verbatim language: dynamic like Python, compiled to small, fast programs, and written the way you would say it."*
+No class trees and no rule against changing things: both ways of working are possible, neither is asked for. One sentence for the README: *"Kravo is a sayntax language: dynamic like Python, compiled to small, fast programs, and written the way you would say it."*
 
-"Spoken programming" is not free: [Begel and Graham](https://people.eecs.berkeley.edu/~harmonia/harmonia/research/slssd/index.html) used it for writing code by voice. Searches on 31 December 2026 and 1 January 2027 found no kind of programming called "verbatim", "say-so" or "plainspoken"; LaTeX has an environment called `verbatim`, which prints text as it stands. "Say-so" is the second choice: it does what you say, and nothing without your say-so. Languages in plain English exist ([Plain English](https://osdev.org/Plain_English_Programming)), and so do gradual, duck and soft typing, which name only how kinds are checked.
+"Spoken programming" is not free: [Begel and Graham](https://people.eecs.berkeley.edu/~harmonia/harmonia/research/slssd/index.html) used it for writing code by voice. Searches on 31 December 2026 and 1 January 2027 found no language or kind of programming called "sayntax", "verbatim", "say-so" or "plainspoken". "Verbatim" (word for word) is the second choice; LaTeX has an environment of that name. Languages in plain English exist ([Plain English](https://osdev.org/Plain_English_Programming)), and so do gradual, duck and soft typing, which name only how kinds are checked.
 
 The design target is a **direct, dynamic, intent-and-flow-oriented language**: developers express data, transformations, actions, relationships, and effects directly, without mandatory class hierarchies, ceremony-heavy declarations, or a requirement to make everything immutable or compose everything as pure functions.
 
