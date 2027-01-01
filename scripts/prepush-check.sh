@@ -24,7 +24,7 @@ git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
 
 if [ -x ./kravo ]; then
   # tests/cli.kv checks the same.
-  git ls-files -z 'cli/*.kv' 'check/*.kv' 'vm/*.kv' 'compiler/*.kv' 'native/*.kv' 'tests/*.kv' 'apps/*.kv' 'examples/*.kv' |
+  git ls-files -z 'cli/*.kv' 'check/*.kv' 'vm/*.kv' 'compiler/*.kv' 'native/*.kv' 'tests/*.kv' 'apps/*.kv' 'examples/*.kv' 'lib/*.kv' 'android/*.kv' 'android/example/*.kv' |
     xargs -0 ./kravo fmt --check
 fi
 

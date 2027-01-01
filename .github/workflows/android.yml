@@ -1,0 +1,107 @@
+name: Android
+
+# Kravo makes an app for Android with its own tool (android/apk.kv). Android's tools only look
+# at the result here, and an emulator runs it.
+on:
+  push:
+    branches: [ "main", "dev" ]
+  pull_request:
+    branches: [ "main" ]
+    paths: [ "android/**", "lib/**", "compiler/**", "native/**", "scripts/build.sh", "bootstrap/**", ".github/workflows/android.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      API: android-37.0
+      TOOLS: 37.0.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build Kravo
+        run: bash scripts/build.sh
+
+      - name: The parts do what the standards say
+        run: |
+          set -euo pipefail
+          for f in lib/*.kv android/{app,resources,sign,xml,project}.kv android/example/pictures.kv; do
+            echo "$f"
+            ./kravo test --allow-fs "$f"
+          done
+
+      - name: Android's own tools, to check with
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses > /dev/null || true
+          "$sdk" "platform-tools" "emulator" "platforms;$API" "build-tools;$TOOLS" "system-images;$API;default;x86_64" > /dev/null
+          echo "$ANDROID_HOME/build-tools/$TOOLS" >> "$GITHUB_PATH"
+
+      - name: The tool makes the example app, and refuses what is wrong
+        run: |
+          set -euo pipefail
+          ./kravo build android/tests.kv -o android-tests --allow-fs --allow-run
+          mkdir -p out
+          ./android-tests ./kravo --keep out/pictures.apk --names "$ANDROID_HOME/platforms/$API/data/api-versions.xml"
+
+      - name: Android's tools accept the app
+        run: |
+          set -euo pipefail
+          # Android 8 reads the signature v2, and every version since Android 9 the v3.
+          apksigner verify --verbose --print-certs --max-sdk-version 27 out/pictures.apk | tee v2.txt
+          grep -q "v2 scheme (APK Signature Scheme v2): true" v2.txt
+          apksigner verify --verbose --min-sdk-version 28 out/pictures.apk | tee v3.txt
+          grep -q "v3 scheme (APK Signature Scheme v3): true" v3.txt
+          zipalign -c -P 16 4 out/pictures.apk
+          aapt2 dump badging out/pictures.apk | tee badging.txt
+          grep -q "launchable-activity: name='kravo.Screen'" badging.txt
+          aapt2 dump resources out/pictures.apk
+          unzip -q out/pictures.apk classes.dex -d dex
+          # dexdump checks the whole structure first, and then shows all instructions.
+          dexdump -d dex/classes.dex > dexdump.txt 2> dexdump.err
+          if [ -s dexdump.err ]; then cat dexdump.err; exit 1; fi
+          # One changed byte in a page, and the signature is wrong.
+          cp out/pictures.apk broken.apk
+          at=$(grep -abo "One moment" broken.apk | head -1 | cut -d: -f1)
+          printf 'X' | dd of=broken.apk bs=1 seek="$at" conv=notrunc status=none
+          if apksigner verify broken.apk; then echo "A changed app was accepted"; exit 1; fi
+
+      - name: The app runs on Android
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd -n phone -k "system-images;$API;default;x86_64" -d pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
+            -no-metrics -gpu swiftshader_indirect -memory 4096 -camera-back emulated > emulator.txt 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 600 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' ||
+            { tail -50 emulator.txt; exit 1; }
+          ./kravo build android/device.kv -o device --allow-fs --allow-run
+          ./device "$adb" out/pictures.apk --pictures out/screen --restart
+
+      - name: Keep the app and the pictures of the screen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-example
+          path: |
+            out/
+            emulator.txt
+          if-no-files-found: ignore
