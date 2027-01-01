@@ -185,6 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "TMPDIR=$(cygpath -m "$RUNNER_TEMP")" >> "$GITHUB_ENV"
+          ./kravo.exe version
           ./kravo.exe doctor
           ./kravo.exe build -o kravo2.exe --allow-fs --allow-env --allow-run --allow-net
           cmp kravo.exe kravo2.exe
@@ -222,3 +223,10 @@ jobs:
           for f in $(git grep -lE '^ *(test "|example )' -- '*.kv' ':!tests'); do
             ./kravo.exe test --allow-fs "$f" > out.txt || { echo "$f"; cat out.txt; exit 1; }
           done
+
+      - name: Where a program crashed
+        if: failure()
+        shell: pwsh
+        run: |
+          Start-Sleep 5
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
