@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pictures</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/kravo.js"></script>
+  <script src="/pictures.js" defer></script>
+</head>
+<body>
+  <h1 id="title">One moment</h1>
+  <p id="trouble" role="alert" hidden></p>
+
+  <div class="buttons">
+    <label class="button">Take a picture<input id="camera" type="file" accept="image/*" capture="environment"></label>
+    <label class="button">Choose a picture<input id="file" type="file" accept="image/*"></label>
+    <button id="draw">Draw one for me</button>
+  </div>
+
+  <div id="list"></div>
+
+  <h2>Reminder</h2>
+  <form id="reminder">
+    <label>Each day at <input id="time" type="time" value="18:00" required></label>
+    <button>Remind me</button>
+    <button type="button" id="soon">Remind me in a moment</button>
+    <button type="button" id="never">No reminder</button>
+  </form>
+  <p id="reminded"></p>
+</body>
+</html>

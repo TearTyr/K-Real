@@ -1,0 +1,10 @@
+name = "pictures"
+version = "0.1.0"
+entry = "main.kv"
+
+[android]
+id = "org.kravo.pictures"
+title = "Pictures"
+icon_background = "#f2c14e"
+background = "#faf7f0"
+background_dark = "#191a1c"

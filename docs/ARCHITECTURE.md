@@ -37,6 +37,17 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `check/summary.kv` | What a file has, for `kravo map` |
 | `check/ownership.kv` | Which values leave their function |
 
+`lib/`, files that any program may use:
+
+| File | Does |
+|---|---|
+| `lib/bytes.kv` | Numbers as bytes, hexadecimal and Base64 |
+| `lib/hash.kv`, `sha1.kv`, `crc32.kv` | SHA-256 with HMAC; SHA-1; CRC-32 |
+| `lib/zip.kv` | Writes ZIP files, with each file at the multiple it is asked for |
+| `lib/p256.kv`, `der.kv` | ECDSA signatures on P-256; the binary form of keys and certificates |
+
+`android/` makes apps for Android. [ANDROID.md](ANDROID.md) says which file does what.
+
 `compiler/`, from text to bytecode:
 
 | File | Does |

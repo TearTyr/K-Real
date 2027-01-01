@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#faf7f0, #191a1c);
+  --ink: light-dark(#26221b, #eeeae1);
+  --line: light-dark(#d9d1bf, #3b3c40);
+  --strong: light-dark(#8a5a00, #f2c14e);
+}
+body {
+  margin: 0 auto;
+  max-width: 40rem;
+  padding: 1rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; margin-top: 2rem; }
+.buttons, form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+button, .button, input[type=time] {
+  box-sizing: border-box;
+  min-height: 3rem;
+  padding: .6rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+button, .button { color: var(--strong); font-weight: 600; }
+.button:focus-within, :focus-visible { outline: 3px solid var(--strong); }
+/* Out of sight, but still there for the keyboard and for TalkBack. */
+input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#list { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .75rem; margin-top: 1rem; }
+figure { margin: 0; }
+figure img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: .6rem; background: var(--line); }
+figcaption { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
+figcaption button { border: 0; padding: .5rem; }
+#trouble { color: light-dark(#b00020, #ff9a9a); }

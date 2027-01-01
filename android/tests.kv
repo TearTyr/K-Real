@@ -1,0 +1,300 @@
+# Tests of android/apk.kv: it builds the app in android/example/ with a key made for the test,
+# looks into the file it made, and gives the tool what it must refuse. The parts have their own
+# tests against the published examples: `kravo test --allow-fs` on lib/*.kv and android/*.kv.
+#
+#   ./kravo build android/tests.kv -o android-tests --allow-fs --allow-run
+#   ./android-tests ./kravo [--keep FILE.apk] [--names SDK/platforms/android-37.0/data/api-versions.xml]
+#
+#   --keep    leaves the app there, for Android's own tools and a phone (.github/workflows/android.yml)
+#   --names   compares android/host/names.txt with Android's list of its classes
+use sys
+use sys.fs
+use bit
+use "../lib/hash.kv"
+use "./compile.kv"
+use "./hosttext.kv"
+
+const FOLDER = "android/.test"
+
+to remove_all(path):
+    if not fs.exists(path): return none end
+    if fs.is_dir(path):
+        for each name in fs.list_dir(path): remove_all("{path}/{name}") end
+    end
+    fs.remove(path)
+end
+
+model Count:
+    good = 0
+    bad = 0
+
+    to check(name, right, why=""):
+        if right:
+            self.good += 1
+        else:
+            self.bad += 1
+            print "FAILED {name}: {why}"
+        end
+    end
+end
+
+to number_at(data, at, size):
+    n = 0
+    for each i from 1 to size: n = n * 256 + data[at + size - i] end
+    return n
+end
+
+# The files of an APK as its directory lists them: name, where the content starts, its size.
+to files_of(data):
+    at = length of data - 22
+    out = []
+    place = number_at(data, at + 16, 4)
+    repeat number_at(data, at + 10, 2) times:
+        size = number_at(data, place + 24, 4)
+        length_ = number_at(data, place + 28, 2)
+        local = number_at(data, place + 42, 4)
+        name = data.slice(place + 46, place + 46 + length_).map(when(b): return bit.chr(b) end).join("")
+        start = local + 30 + number_at(data, local + 26, 2) + number_at(data, local + 28, 2)
+        out.add([name, start, size])
+        place += 46 + length_ + number_at(data, place + 30, 2) + number_at(data, place + 32, 2)
+    end
+    return out
+end
+
+model Tool:
+    kravo
+    file
+
+    to run(args): return sys.run(self.file, args) end
+
+    to build(folder, key, out, more=[]):
+        args = ["build", folder, "--key", key, "-o", out, "--kravo", self.kravo]
+        for each a in more: args.add(a) end
+        return self.run(args)
+    end
+end
+
+to test_example(t, tool, keep):
+    key = "{FOLDER}/key.pem"
+    r = tool.run(["key", key])
+    t.check("a key is made", r.code is 0, r.error)
+    r = sys.run("ls", ["-l", key])
+    t.check("only its owner can read it", r.output.starts_with("-rw-------"), r.output)
+    r = tool.run(["key", key])
+    t.check("a key is never replaced", r.code is 1 and r.error.contains("is there already"), r.error)
+    r = tool.run(["key", "{FOLDER}/other.pem"])
+    t.check("each key is another", fs.read(key) is not fs.read("{FOLDER}/other.pem"))
+
+    out = keep otherwise "{FOLDER}/example.apk"
+    r = tool.build("android/example", key, out, ["--debug"])
+    t.check("the example is built", r.code is 0, r.error)
+    if r.code is not 0: return none end
+    data = fs.read_bytes(out)
+    r = tool.build("android/example", key, "{FOLDER}/again.apk", ["--debug"])
+    t.check("the same again gives the same file", hash.hash(data) is hash.hash(fs.read_bytes("{FOLDER}/again.apk")))
+
+    files = files_of(data)
+    names = files.map(when(f): return f[0] end)
+    for each name in ["AndroidManifest.xml", "resources.arsc", "classes.dex", "res/icon.xml", "assets/pages/index.html", "assets/pages/kravo.js", "lib/arm64-v8a/libapp.so", "lib/x86_64/libapp.so"]:
+        t.check("the app has {name}", name is in names)
+    end
+    for each f in files:
+        step = 4
+        if f[0].starts_with("lib/"): step = 16384 end
+        t.check("{f[0]} starts at a multiple of {step}", f[1] % step is 0, "it starts at {f[1]}")
+    end
+    for each f in files:
+        # A program of Kravo's own: 64 bits, no loader, and parts at multiples of 16384.
+        if f[0].starts_with("lib/"): check_program(t, f[0], data.slice(f[1], f[1] + f[2])) end
+        if f[0] is "assets/pages/index.html":
+            t.check("a page is packed as it is", data.slice(f[1], f[1] + f[2]) is fs.read_bytes("android/example/pages/index.html"))
+        end
+    end
+    r = tool.build("android/example", key, "{FOLDER}/one.apk", ["--arch", "arm64"])
+    names = files_of(fs.read_bytes("{FOLDER}/one.apk")).map(when(f): return f[0] end)
+    t.check("--arch leaves the other program out", "lib/x86_64/libapp.so" is not in names and "lib/arm64-v8a/libapp.so" is in names)
+end
+
+to check_program(t, name, p):
+    t.check("{name} is a program of 64 bits", p.slice(0, 5) is [127, 69, 76, 70, 2])
+    place = number_at(p, 32, 8)
+    repeat number_at(p, 56, 2) times:
+        kind = number_at(p, place, 4)
+        t.check("{name} needs no loader", kind is not 3)
+        if kind is 1: t.check("{name} fits pages of 16 KB", number_at(p, place + 48, 8) % 16384 is 0) end
+        # Android's rule for programs too: nothing that may be written and run.
+        if kind is 1: t.check("{name} has no part that is written and run", number_at(p, place + 4, 4) is not 7) end
+        place += number_at(p, 54, 2)
+    end
+end
+
+const GOOD = "name = \"x\"\nversion = \"1.0.0\"\n[android]\nid = \"org.example.x\"\n"
+
+to test_refused(t, tool):
+    key = "{FOLDER}/key.pem"
+    fs.mkdir("{FOLDER}/app/pages")
+    fs.write("{FOLDER}/app/main.kv", "print 1\n")
+    fs.write("{FOLDER}/app/pages/index.html", "<p>x")
+    fs.write("{FOLDER}/app/icon.png", "no picture at all, though the name says so")
+    for each c in [
+        ["no id", GOOD.replace("id =", "title ="), "needs an id"],
+        ["an id of one word", GOOD.replace("org.example.x", "x"), "cannot be the id"],
+        ["a word that is not known", GOOD + "ikon = \"x\"\n", "line 5: [android] does not know 'ikon'"],
+        ["a version that is none", GOOD.replace("1.0.0", "one"), "cannot be the version"],
+        ["a color that is none", GOOD + "background = \"red\"\n", "red"],
+        ["an icon that is none", GOOD + "icon = \"icon.png\"\n", "it is not a PNG picture"],
+        ["an icon that is not there", GOOD + "icon = \"i.png\"\n", "cannot be the icon"],
+        ["no pages", GOOD + "pages = \"side\"\n", "side/index.html is not there"],
+        ["no program", "entry = \"other.kv\"\n" + GOOD, "other.kv"]
+        ]:
+        fs.write("{FOLDER}/app/kravo.toml", c[1])
+        r = tool.build("{FOLDER}/app", key, "{FOLDER}/bad.apk")
+        t.check("{c[0]} is refused", r.code is 1 and r.error.contains(c[2]), "code {r.code}: {r.error}")
+    end
+    fs.write("{FOLDER}/app/kravo.toml", GOOD)
+    fs.write("{FOLDER}/broken.pem", fs.read(key).replace("M", "N"))
+    r = tool.build("{FOLDER}/app", "{FOLDER}/broken.pem", "{FOLDER}/bad.apk")
+    t.check("a broken key is refused", r.code is 1 and r.error.contains("cannot be used as a key"), r.error)
+    r = tool.build("{FOLDER}", key, "{FOLDER}/bad.apk")
+    t.check("a folder without kravo.toml is refused", r.code is 1 and r.error.contains("kravo.toml is not there"), r.error)
+    t.check("what is refused leaves no file", not fs.exists("{FOLDER}/bad.apk"))
+    for each c in [[["bild"], "'bild' is not known"], [["build", "--key"], "Something must follow"], [["build"], "needs --key"], [["build", "--fast"], "'--fast' is not known"]]:
+        r = tool.run(c[0])
+        t.check("apk {c[0].join(" ")} is refused", r.code is 1 and r.error.contains(c[1]), r.error)
+    end
+end
+
+# What android/compile.kv does not know it must refuse, with the line.
+to test_compiler(t):
+    line_ = "    to run(): self.web.evaluateJavascript(self.code, none) end\n"
+    for each c in [
+        ["a method that Android does not have", "self.web.fly()", "fly"],
+        ["a wrong number of arguments", "self.web.evaluateJavascript()", "evaluateJavascript"],
+        ["a wrong type", "self.web.evaluateJavascript(5, none)", "is needed"],
+        ["a number with a fraction", "x = 1.5", "not possible"],
+        ["a name that is nowhere", "self.web.evaluateJavascript(words, none)", "words"]
+        ]:
+        why = ""
+        source = hosttext.HOST.replace(line_, "    to run(): {c[1]} end\n")
+        try: compile.compile(hosttext.NAMES, source) catch e: why = e end
+        t.check("the host's compiler refuses {c[0]}", why.contains("host.kv line") and why.contains(c[2]), why)
+    end
+end
+
+# --- Android's own list of its classes ---
+
+# What needs a newer Android than the oldest one that the apps run on. host.kv asks for the
+# version before it uses these.
+const OLDEST = 26
+NEWER = [
+    "android/graphics/Insets", "android/view/WindowInsets.getInsets(I)Landroid/graphics/Insets;",
+    "android/view/WindowInsets.CONSUMED", "android/window/OnBackInvokedCallback", "android/window/OnBackInvokedDispatcher",
+    "android/app/Activity.getOnBackInvokedDispatcher()Landroid/window/OnBackInvokedDispatcher;"
+]
+
+model Known:
+    above = []
+    members = {}        # name and types: since when
+    since = 1
+end
+
+to between(line, before, after):
+    parts = line.split(before)
+    if length of parts is 1: return none end
+    return parts[1].split(after)[0]
+end
+
+to read_api(file):
+    out = {}
+    known = none
+    for each line in fs.read(file).split("\n"):
+        name = between(line, " name=\"", "\"")
+        if name is none or line.contains(" removed=\""): continue end
+        since = num(between(line, " since=\"", "\"") otherwise "0")
+        if line.contains("<class "):
+            known = Known()
+            known.since = since
+            out[name] = known
+        else if line.contains("<extends ") or line.contains("<implements "):
+            known.above.add(name)
+        else if line.contains("<method ") or line.contains("<field "):
+            if since is 0: since = known.since end
+            known.members[name.replace("&lt;", "<")] = since
+        end
+    end
+    return out
+end
+
+# Since which version a class has this, itself or from a class above it; none if it has not.
+to since_when(api, name, member):
+    if not api.has(name): return none end
+    known = api[name]
+    if known.members.has(member): return known.members[member] end
+    if member.starts_with("<init>"): return none end
+    for each a in known.above:
+        since = since_when(api, a, member)
+        if since is not none: return since end
+    end
+    return none
+end
+
+to test_names(t, file):
+    api = read_api(file)
+    t.check("{file} can be read", length of api is more than 3000, "{length of api} classes")
+    world = compile.read_names(hosttext.NAMES)
+    for each name in world.by_name.keys():
+        info = world.by_name[name]
+        if info.own: continue end
+        plain = name.slice(1, -1)
+        t.check("Android has {plain}", api.has(plain))
+        if not api.has(plain): continue end
+        check_since(t, plain, api[plain].since)
+        if plain is in NEWER: continue end
+        for each m in info.methods:
+            member = "{m.name}({m.types.join("")}){m.result}"
+            check_since(t, "{plain}.{member}", since_when(api, plain, member))
+        end
+        for each f in info.fields.keys(): check_since(t, "{plain}.{f}", since_when(api, plain, f)) end
+    end
+end
+
+to check_since(t, what, since):
+    t.check("Android has {what}", since is not none)
+    if since is none or since is at most OLDEST: return none end
+    t.check("{what} is among those that are newer", what is in NEWER, "since {since}")
+end
+
+to main():
+    args = sys.args()
+    if args is empty:
+        sys.eprint("usage: android-tests KRAVO [--keep FILE.apk] [--names FILE]")
+        sys.exit(2)
+    end
+    keep = none
+    names = none
+    i = 1
+    while i + 1 is less than length of args:
+        if args[i] is "--keep": keep = args[i + 1] end
+        if args[i] is "--names": names = args[i + 1] end
+        i += 2
+    end
+    t = Count()
+    remove_all(FOLDER)
+    fs.mkdir(FOLDER)
+    r = sys.run(args[0], ["run", "--allow-fs", "android/pack.kv", "--", "--check"])
+    t.check("android/hosttext.kv is up to date", r.code is 0, r.error)
+    tool = Tool(args[0], "{FOLDER}/apk")
+    r = sys.run(args[0], ["build", "android/apk.kv", "-o", tool.file, "--allow-fs", "--allow-run"])
+    t.check("the tool is built", r.code is 0, r.error + r.output)
+    if r.code is 0:
+        test_example(t, tool, keep)
+        test_refused(t, tool)
+    end
+    test_compiler(t)
+    if names is not none: test_names(t, names) end
+    remove_all(FOLDER)
+    print "{t.good} passed, {t.bad} failed"
+    return t.bad
+end
+
+if main() is more than 0: sys.exit(1) end

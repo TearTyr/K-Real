@@ -1,0 +1,216 @@
+# Tries the example app on a phone or an emulator: installs it, uses its page as a finger
+# would, and looks at what Android says about it.
+#
+#   ./kravo run --allow-fs --allow-run android/device.kv -- ADB FILE.apk [--pictures FOLDER] [--restart]
+#
+#   --pictures  keeps pictures of the screen, and the log, in this folder
+#   --restart   also: restarts the phone, and looks whether the reminder is still set
+#
+# The app is removed from the phone first, with what it kept.
+use sys
+use sys.fs
+
+const APP = "org.kravo.pictures"
+const SCREEN = "org.kravo.pictures/kravo.Screen"
+const PLACE = "/data/local/tmp/kravo-screen.xml"
+
+to sleep(seconds): sys.run("sleep", [text(seconds)]) end
+
+# A part of the screen: what stands there, and its middle.
+model Node:
+    words
+    x
+    y
+    id
+end
+
+model Phone:
+    adb
+    pictures
+    good = 0
+    bad = 0
+    slow = 1            # how much longer to wait than on a fast phone
+
+    to call(args): return sys.run(self.adb, args) end
+    to shell(line): return self.call(["shell", line]).output end
+
+    to check(name, right, why=""):
+        if right:
+            self.good += 1
+            print "ok      {name}"
+        else:
+            self.bad += 1
+            print "FAILED  {name}{why}"
+        end
+        return right
+    end
+
+    to keep_picture(name):
+        if self.pictures is none: return none end
+        self.shell("screencap -p /data/local/tmp/kravo.png")
+        self.call(["pull", "/data/local/tmp/kravo.png", "{self.pictures}/{name}.png"])
+    end
+
+    to log(): return self.call(["logcat", "-d", "-v", "brief"]).output end
+
+    # What is on the screen now.
+    to nodes():
+        self.shell("rm -f {PLACE}; uiautomator dump {PLACE}")
+        out = []
+        for each piece in self.shell("cat {PLACE}").split("<node ").slice(1):
+            box = part(piece, "bounds").replace("][", ",").replace("[", "").replace("]", "").split(",")
+            if length of box is not 4: continue end
+            words = part(piece, "text")
+            if words is empty: words = part(piece, "content-desc") end
+            x = floor_half(num(box[0]) + num(box[2]))
+            y = floor_half(num(box[1]) + num(box[3]))
+            out.add(Node(words, x, y, part(piece, "resource-id")))
+        end
+        return out
+    end
+
+    # Waits until something with these words, or with this end of its id, is on the screen.
+    to wait_for(words, tries=20):
+        repeat tries * self.slow times:
+            for each n in self.nodes():
+                if n.words.contains(words) or n.id.ends_with("/" + words): return n end
+            end
+            sleep(1)
+        end
+        return none
+    end
+
+    to tap(words):
+        n = self.wait_for(words)
+        if not self.check("there is \"{words}\"", n is not none): return false end
+        self.shell("input tap {n.x} {n.y}")
+        return true
+    end
+
+    # Waits until what the command says contains the words.
+    to wait_until(command, words, tries=30):
+        repeat tries * self.slow times:
+            if self.shell(command).contains(words): return true end
+            sleep(1)
+        end
+        return false
+    end
+
+    to wait_for_log(words, tries=30): return self.wait_until("logcat -d -v brief", words, tries) end
+    to start(): self.shell("am start -n {SCREEN}") end
+end
+
+to floor_half(n): return (n - n % 2) / 2 end
+
+to part(piece, name):
+    parts = (" " + piece).split(" {name}=\"")
+    if length of parts is 1: return "" end
+    return first of parts[1].split("\"")
+end
+
+to test_page(p):
+    p.start()
+    if not p.check("the page shows what the app's program says", p.wait_for("Kravo says: no pictures yet", 60) is not none): return false end
+    p.check("what the program prints is in the log", p.wait_for_log("the page asks for the list"))
+    p.check("the program runs as its own process", p.shell("ps -A -o ARGS").contains("libapp.so"))
+    p.keep_picture("1-first")
+    p.tap("Draw one for me")
+    p.check("a picture is kept", p.wait_for("Kravo says: 1 picture") is not none)
+    p.keep_picture("2-picture")
+    p.shell("am force-stop {APP}")
+    p.start()
+    p.check("the picture is there after a restart of the app", p.wait_for("Kravo says: 1 picture", 60) is not none)
+    return true
+end
+
+to test_reminder(p):
+    p.tap("Remind me")
+    if num(p.shell("getprop ro.build.version.sdk").trim()) is at least 33: p.tap("permission_allow_button") end
+    p.check("the page says when the reminder comes", p.wait_for("Reminder each day at 18:00") is not none)
+    p.check("Android has the alarm", p.shell("dumpsys alarm").contains("kravo.REMINDER"))
+    p.keep_picture("3-reminder")
+    p.tap("Remind me in a moment")
+    if p.check("the notification comes", p.wait_until("dumpsys notification --noredact", "Time to draw", 60)):
+        p.shell("input keyevent HOME")
+        p.shell("cmd statusbar expand-notifications")
+        sleep(2)
+        p.keep_picture("4-notification")
+        if p.tap("Time to draw"): p.check("the notification opens the app, which knows which one it was", p.wait_for_log("opened by the reminder soon")) end
+    end
+end
+
+# The app that Android opens for a question; none when it is still ours.
+to other_app(p):
+    repeat 20 * p.slow times:
+        for each line in p.shell("dumpsys activity activities").split("\n"):
+            if line.contains("topResumedActivity") and not line.contains(APP): return line.trim() end
+        end
+        sleep(1)
+    end
+    return none
+end
+
+to test_chooser(p):
+    for each words in ["Choose a picture", "Take a picture"]:
+        if not p.tap(words): continue end
+        other = other_app(p)
+        p.check("\"{words}\" opens an app for it", other is not none)
+        if other is none: continue end
+        print "        {other}"
+        sleep(3 * p.slow)
+        p.keep_picture("5-{words.lower().replace(" ", "-")}")
+        p.shell("input keyevent BACK")
+        p.check("and back is the page, with no error", p.wait_for("Kravo says: 1 picture") is not none)
+    end
+end
+
+to test_restart(p):
+    p.call(["reboot"])
+    sleep(5)
+    p.call(["wait-for-device"])
+    p.check("the phone is back", p.wait_until("getprop sys.boot_completed", "1", 120))
+    p.check("the alarm is set again after the phone was restarted", p.wait_until("dumpsys alarm", "kravo.REMINDER", 60))
+end
+
+to main(args):
+    if length of args is less than 2:
+        sys.eprint("usage: device.kv ADB FILE.apk [--pictures FOLDER] [--restart] [--slow]")
+        sys.exit(2)
+    end
+    p = Phone(args[0], none)
+    again = false
+    i = 2
+    while i is less than length of args:
+        if args[i] is "--pictures":
+            i += 1
+            p.pictures = args[i]
+            fs.mkdir(p.pictures)
+        else if args[i] is "--restart":
+            again = true
+        else if args[i] is "--slow":
+            p.slow = 5
+        end
+        i += 1
+    end
+    p.call(["uninstall", APP])
+    p.call(["logcat", "-c"])
+    r = p.call(["install", args[1]])
+    if p.check("Android installs the app", r.output.contains("Success"), ": {r.output}{r.error}"):
+        p.shell("input keyevent WAKEUP")
+        p.shell("wm dismiss-keyguard")
+        if test_page(p):
+            test_chooser(p)
+            test_reminder(p)
+            if again: test_restart(p) end
+        else:
+            p.keep_picture("1-failed")
+        end
+    end
+    lines = p.log()
+    p.check("nothing crashed", not lines.contains("Process: {APP}"))
+    if p.pictures is not none: fs.write("{p.pictures}/log.txt", lines) end
+    print "{p.good} passed, {p.bad} failed"
+    return p.bad
+end
+
+if main(sys.args()) is more than 0: sys.exit(1) end

@@ -1,0 +1,131 @@
+# Makes an app for Android of a Kravo program and its pages, with nothing but Kravo:
+#
+#   kravo run --allow-fs --allow-run android/apk.kv -- key my-key.pem
+#   kravo run --allow-fs --allow-run android/apk.kv -- build FOLDER --key my-key.pem -o my.apk
+#
+# docs/ANDROID.md explains it.
+use sys
+use sys.fs
+use "../cli/errors.kv"
+use "../lib/zip.kv"
+use "./compile.kv"
+use "./hosttext.kv"
+use "./manifest.kv"
+use "./project.kv"
+use "./sign.kv"
+
+const HELP = "apk key FILE
+    Makes a new key. Keep the file, and keep it secret: a phone takes a newer
+    version of an app only when it has the same key.
+apk build [FOLDER] --key FILE -o FILE.apk [--arch arm64|x64] [--debug] [--kravo PATH]
+    Makes an app of the folder, which has a kravo.toml with a part [android].
+    --arch   only for phones (arm64) or only for emulators on a PC (x64)
+    --debug  the app can be looked into while it runs: for tests, not for others
+    --kravo  the command that compiles the program; without it, kravo from PATH"
+
+const PAGES_MOST = 268435456
+# Where Android looks for the program of each kind of processor.
+FOLDERS = {"arm64": "arm64-v8a", "x64": "x86_64"}
+
+# All files of a folder, by their path in it. Names that start with "." are left out.
+to files_in(folder, before, out):
+    for each name in fs.list_dir(folder):
+        if name.starts_with("."): continue end
+        if fs.is_dir("{folder}/{name}"):
+            files_in("{folder}/{name}", "{before}{name}/", out)
+        else:
+            out.add("{before}{name}")
+        end
+    end
+    return out
+end
+
+to compile_program(kravo, entry, arch, work):
+    out = "{work}/{arch}"
+    r = sys.run(kravo, ["build", entry, "-o", out, "--target", arch, "--allow-fs"])
+    if r.code is not 0: raise "{kravo} build {entry} for {arch}:\n{r.error}{r.output}".trim() end
+    data = fs.read_bytes(out)
+    fs.remove(out)
+    return data
+end
+
+to build(folder, key, archs, kravo, debug):
+    p = project.open(folder)
+    p.app.debug = debug
+    if not fs.exists("{p.pages}/index.html"): raise "{p.pages}/index.html is not there: it is the first page" end
+    z = zip.Writer()
+    for each item in manifest.items(p.app): z.add(item.name, item.bytes, 4) end
+    z.add("classes.dex", compile.compile(hosttext.NAMES, hosttext.HOST), 4)
+    z.add("assets/pages/kravo.js", hosttext.SCRIPT.bytes(), 4)
+    for each name in files_in(p.pages, "", []):
+        if name is "kravo.js": raise "{p.pages}/kravo.js: this name belongs to the script that every app gets" end
+        z.add("assets/pages/{name}", fs.read_bytes("{p.pages}/{name}"), 4)
+        if length of z.out is more than PAGES_MOST: raise "The pages have more than 256 MB" end
+    end
+    work = "{folder}/.kravo/android"
+    fs.mkdir(work)
+    for each arch in archs:
+        # 16384: the size of a page of memory on new phones
+        z.add("lib/{FOLDERS[arch]}/libapp.so", compile_program(kravo, p.entry, arch, work), 16384)
+    end
+    return [p.app, sign.sign(z.finish(), key)]
+end
+
+to command(args):
+    if args is empty or first of args is "help": return HELP end
+    what = first of args
+    files = []
+    given = {"--kravo": "kravo"}
+    debug = false
+    i = 1
+    while i is less than length of args:
+        a = args[i]
+        if a is in ["--key", "-o", "--arch", "--kravo"]:
+            i += 1
+            if i is length of args: raise "Something must follow {a}" end
+            given[a] = args[i]
+        else if a is "--debug":
+            debug = true
+        else if a.starts_with("-"):
+            raise "'{a}' is not known; see apk help"
+        else:
+            files.add(a)
+        end
+        i += 1
+    end
+    if what is "key":
+        if length of files is not 1: raise "apk key needs the name of one file" end
+        file = first of files
+        if fs.exists(file): raise "{file} is there already, and a lost key cannot be replaced" end
+        # Only its owner may read it, from before there is anything to read.
+        fs.write(file, "")
+        if sys.run("chmod", ["600", file]).code is not 0: raise "{file} cannot be made private with chmod" end
+        fs.write(file, sign.as_text(sign.make(sign.random_secret())))
+        return "Wrote {file}. Keep it, and do not put it into a repository."
+    end
+    if what is not "build": raise "'{what}' is not known; see apk help" end
+    if length of files is more than 1: raise "apk build takes one folder" end
+    for each needed in ["--key", "-o"]:
+        if not given.has(needed): raise "apk build needs {needed}; see apk help" end
+    end
+    archs = ["arm64", "x64"]
+    if given.has("--arch"):
+        if not FOLDERS.has(given["--arch"]): raise "--arch takes arm64 or x64" end
+        archs = [given["--arch"]]
+    end
+    file = given["--key"]
+    key = none
+    try: key = sign.from_text(fs.read(file))
+    catch e: raise "{file} cannot be used as a key: {errors.reason(e)}" end
+    folder = files[0] otherwise "."
+    made = build(folder, key, archs, given["--kravo"], debug)
+    fs.write_bytes(given["-o"], made[1])
+    app = made[0]
+    return "Wrote {given["-o"]}: {app.id} {app.version} for {archs.join(" and ")}, {length of made[1]} bytes"
+end
+
+try: print command(sys.args())
+catch e:
+    sys.eprint(errors.plain(e))
+    sys.exit(1)
+end
