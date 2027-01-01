@@ -40,7 +40,8 @@ when rt_handle(fd):
 end
 
 when rt_is_socket(fd):
-    return fd > 2 and raw.band(fd, SOCKET) != 0
+    # In 32 bits, -1 for "no file" has the bit of a socket too.
+    return fd > 2 and fd < 2147483648 and raw.band(fd, SOCKET) != 0
 end
 
 # --- errors ---

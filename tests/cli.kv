@@ -1021,6 +1021,9 @@ end
 
 when test_library():
     d = folder("library")
+    since = sys.monotonic_ms()
+    kit.changes(-1, 60)
+    check("waiting for nothing but the time takes that time", sys.monotonic_ms() - since >= 59, "{sys.monotonic_ms() - since}")
     r = sys.run("sh", ["-c", "echo out; echo err >&2; exit 3"])
     equal("sys.run", [r.code, r.output, r.error], [3, "out\n", "err\n"])
     equal("arguments arrive as they are", sys.run("printf", ["%s|", "a b", "", "é*"]).output, "a b||é*|")

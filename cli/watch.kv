@@ -17,6 +17,10 @@ const LOOK = 250
 # A file is emptied before it is written, so nothing may have happened for this long.
 const QUIET = 5
 
+# Windows moves the time of files in steps of up to 16 ms. Two changes in one step look like
+# one, so a file is read only when such a step has passed since it changed.
+const STEP = 20
+
 when start(o):
     if not fs.exists(o.path): errors.stop(errors.io("Could not read '{o.path}'")) end
     folder = quick.private_folder()
@@ -80,6 +84,7 @@ when wait(files, watcher, child):
     look = true
     while true:
         if look and is_changed(files):
+            if watcher < 0: kit.changes(-1, STEP) end
             rounds = 0
             while kit.changes(watcher, QUIET) and rounds < 100: rounds += 1 end
             return child
