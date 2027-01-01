@@ -213,6 +213,7 @@ class android.app.Activity: Context
   setIntent(Intent)
   getIntent() Intent
   moveTaskToBack(bool) bool
+  getWindow() Window
   recreate()
   runOnUiThread(Runnable)
   startActivity(Intent)
@@ -251,6 +252,8 @@ class android.view.View: Object
   setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener)
 interface android.view.View$OnApplyWindowInsetsListener
   onApplyWindowInsets(View, WindowInsets) WindowInsets
+class android.view.Window: Object
+  setNavigationBarColor(int)
 class android.view.WindowInsets: Object
   static CONSUMED WindowInsets
   getInsets(int) Insets

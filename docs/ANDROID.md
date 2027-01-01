@@ -117,6 +117,8 @@ As of January 2027:
 - **Camera and pictures without a permission.** The camera app takes the picture and writes it into this
   app; the phone's own chooser gives the one picture that the user picks. The access is granted in plain
   words, since Android 18 no longer does it by itself.
+- **Android may back up the app's folder** (`allowBackup`) if the user has that turned on, up to 25 MB,
+  so that a new phone has the old data.
 - **The page keeps clear of the bars, the camera hole and the keyboard:** since Android 15 an app draws to
   the edges of the screen, and since 16 it cannot refuse.
 - **Going back** uses the way of Android 13 and later, which alone works for apps made for 36.

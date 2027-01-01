@@ -57,6 +57,16 @@ to picture_size(data):
     return sizes[0]
 end
 
+# The window, and the bars above and below it, have one color. On a light one the signs in the
+# bars are dark.
+to style(paper, light):
+    return {
+        "windowBackground": xml.reference(paper),
+        "statusBarColor": xml.reference(paper), "navigationBarColor": xml.reference(paper),
+        "windowLightStatusBar": light, "windowLightNavigationBar": light
+    }
+end
+
 # The files of the app that Android itself reads.
 to items(app):
     table = resources.Table(app.id)
@@ -85,12 +95,8 @@ to items(app):
         xml.Element("background", {"drawable": xml.reference(behind)}), front
     ]))))
 
-    style = {"windowBackground": xml.reference(paper)}
-    style["windowLightStatusBar"] = xml.yes()
-    style["windowLightNavigationBar"] = xml.yes()
-    theme = table.add("style", resources.Entry("App", none, false, false, LIGHT, style))
-    dark = {"windowBackground": xml.reference(paper), "windowLightStatusBar": xml.no(), "windowLightNavigationBar": xml.no()}
-    table.add("style", resources.Entry("App", none, true, false, DARK, dark))
+    theme = table.add("style", resources.Entry("App", none, false, false, LIGHT, style(paper, xml.yes())))
+    table.add("style", resources.Entry("App", none, true, false, DARK, style(paper, xml.no())))
 
     first_ = [Item("AndroidManifest.xml", xml.document(manifest(app, icon, theme))), Item("resources.arsc", table.bytes())]
     bytes.put_all(first_, out)

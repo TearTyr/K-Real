@@ -19,6 +19,7 @@ const NEW_ACTIVITY = 268435456          # Intent.FLAG_ACTIVITY_NEW_TASK
 const READ_AND_WRITE = 3                # Intent.FLAG_GRANT_READ and _WRITE_URI_PERMISSION
 const FIXED_AND_NEWEST = 201326592      # PendingIntent.FLAG_IMMUTABLE and FLAG_UPDATE_CURRENT
 const BARS_AND_KEYBOARD = 143           # WindowInsets.Type: systemBars, displayCutout and ime
+const BLACK = -16777216
 const ALARM = "kravo.REMINDER"
 const BELL = 2130837504                 # @drawable/bell, the first resource of android/apk.kv
 
@@ -48,6 +49,8 @@ model Screen:
         if VERSION.SDK_INT is at least 30:
             frame.setOnApplyWindowInsetsListener(Edges())
         end
+        # Android 8.0 cannot draw dark buttons on a light bar.
+        if VERSION.SDK_INT is 26: self.getWindow().setNavigationBarColor(BLACK) end
         self.setContentView(frame)
         if VERSION.SDK_INT is at least 33:
             self.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, Back(self))
