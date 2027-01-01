@@ -34,7 +34,7 @@ COUNTS = {
     math: {abs: 1, sqrt: 1, sin: 1, cos: 1, tan: 1, log: 1, exp: 1, clamp: 3, floor: 1, ceil: 1, round: 1, min: 2, max: 2, pow: 2},
     json: {parse: 1, stringify: 1},
     sys: {args: 0, env: 1, time_ms: 0, monotonic_ms: 0, eprint: 1, write: 1, read_line: 0, run: 2, start: 2, send: 2, receive: 1, finish: 1, stop: 1},
-    fs: {read: 1, read_bytes: 1, write_bytes: 2, write: 2, append: 2, exists: 1, list_dir: 1, read_lines: 1, is_dir: 1, size: 1, make_runnable: 1, mkdir: 1, remove: 1, full_path: 1},
+    fs: {read: 1, read_bytes: 1, write_bytes: 2, write: 2, replace: 2, append: 2, exists: 1, list_dir: 1, read_lines: 1, is_dir: 1, size: 1, make_runnable: 1, mkdir: 1, remove: 1, full_path: 1},
     random: {seed: 1, float: 0, int: 2},
     dom: {set_text: 2, get_text: 1, create: 4, set_style: 3, clear: 1, alert: 1, on_click: 2},
     bit: {band: 2, bor: 2, bxor: 2, shl: 2, shr: 2, bnot: 1, chr: 1, float_bits: 1, float_from_bits: 1},
@@ -320,7 +320,7 @@ end
 when fs_call(host, name, full, args):
     p = a_text(full, args[0])
     if p == "": raise "'{full}' path cannot be empty" end
-    if name == "write" or name == "append": a_text(full, args[1]) end
+    if name == "write" or name == "replace" or name == "append": a_text(full, args[1]) end
     if name == "write_bytes": all_bytes(args[1]) end
     if host.files is not none and name != "full_path": return files.call(host.files, name, p, args) end
     if not host.fs: raise "File access disabled — pass --allow-fs to enable sys.fs" end
@@ -333,6 +333,7 @@ when fs_call(host, name, full, args):
     if name == "size": return fs.size(p) end
     if name == "full_path": return fs.full_path(p) end
     if name == "write": fs.write(p, args[1])
+    elseif name == "replace": fs.replace(p, args[1])
     elseif name == "write_bytes": fs.write_bytes(p, args[1])
     elseif name == "append": fs.append(p, args[1])
     elseif name == "make_runnable": fs.make_runnable(p)

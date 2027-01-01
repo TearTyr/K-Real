@@ -116,7 +116,7 @@ when call(f, name, path, args):
         if not f.bytes.has(p): raise "Cannot stat '{p}': not found" end
         return len(f.bytes[p])
     end
-    if name == "write": put(f, path, args[1].bytes())
+    if name == "write" or name == "replace": put(f, path, args[1].bytes())
     elseif name == "write_bytes": put(f, path, args[1].slice(0))
     elseif name == "append":
         all = f.bytes.get(clean(path), []).slice(0)

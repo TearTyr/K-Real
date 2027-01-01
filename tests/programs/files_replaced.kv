@@ -1,0 +1,39 @@
+# fs.replace writes a whole file or nothing: the text goes to a file beside it, which gets the
+# name when the disk has it. Nothing is left over, neither when it works nor when it fails.
+# needs: --allow-fs
+use sys.fs
+when t(f):
+    try: print f()
+    catch e: print e end
+end
+fs.replace("diary.json", "one")
+print fs.read("diary.json")
+fs.replace("diary.json", "two, äö 🎉\n")
+print fs.read("diary.json")
+print fs.list_dir(".")
+
+# One that was left behind by a program that was stopped does no harm, whatever is in it.
+fs.write("diary.json.new", "half of somethi")
+fs.replace("diary.json", "three")
+print [fs.read("diary.json"), fs.list_dir(".")]
+
+# An empty text, a long one, and a folder above it.
+fs.replace("diary.json", "")
+print fs.size("diary.json")
+long = ""
+i = 0
+while i < 20000:
+    long = long + "{i} "
+    i += 1
+end
+fs.mkdir("a/b")
+fs.replace("a/b/long", long)
+print fs.read("a/b/long") == long
+print fs.list_dir("a/b")
+
+# What cannot be written stays as it was.
+fs.mkdir("folder")
+t(when(): return fs.replace("folder", "x") end)
+t(when(): return fs.replace("none/x", "x") end)
+t(when(): return fs.replace("", "x") end)
+print fs.list_dir(".")

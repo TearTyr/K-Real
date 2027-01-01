@@ -737,6 +737,9 @@ test \"two\" provide \{fs\}:
     fs.mkdir(\"d\")
     assert fs.list_dir(\"d\") == []
     fs.remove(\"d\")
+    fs.replace(\"e\", \"old\")
+    fs.replace(\"e\", \"new\")
+    assert fs.read(\"e\") == \"new\" and fs.list_dir(\".\") == [\"e\"]
     try: fs.read(\"d\") catch e: assert e.ends_with(\"Cannot open 'd': not found\") end
     assert sys.time_ms() > 1700000000001.0
 end

@@ -409,12 +409,14 @@ when rt_win(number, a, b, c, d, e, f):
         if r: return 0 end
         return rt_win_path_error(b)
     end
-    if number == 82:
-        rt_wide_path(a, WIDE)
-        rt_wide_path(b, WIDE_2)
-        if rt_api_bool(raw.import("MoveFileExW"), WIDE, WIDE_2, 1, 0): return 0 end
-        return rt_win_path_error(a)
+    if number == 316:
+        rt_wide_path(b, WIDE)
+        rt_wide_path(d, WIDE_2)
+        # In place of what is there, and it comes back when the disk has it.
+        if rt_api_bool(raw.import("MoveFileExW"), WIDE, WIDE_2, 9, 0): return 0 end
+        return rt_win_path_error(b)
     end
+    if number == 74: return rt_win_done(rt_api_bool(raw.import("FlushFileBuffers"), rt_handle(a), 0, 0, 0)) end
     if number == 267: return rt_win_name(b, c, d) end
     if number == 8:
         if rt_api_bool(raw.import("SetFilePointerEx"), rt_handle(a), b, WIN, c): return WIN[0] end
@@ -434,7 +436,7 @@ when rt_win(number, a, b, c, d, e, f):
     if number == 293: return rt_win_pipe(a) end
     if number == 319: return rt_win_memory_file() end
     # Who may use a file is not in its mode there, and a program has no number of its user.
-    if number == 90 or number == 107: return 0 end
+    if number == 90 or number == 91 or number == 107: return 0 end
     if number >= 41 and number <= 54 or number == 288: return rt_win_net(number, a, b, c, d, e) end
     return -38
 end

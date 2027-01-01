@@ -241,6 +241,7 @@ The rest comes with `use`:
 |---|---|
 | `read(path)`, `read_lines(path)` | The text of a file; its lines without line breaks |
 | `write(path, text)`, `append(path, text)` | Writes a new file or replaces the old one; adds to the end |
+| `replace(path, text)` | Writes the file so that it is never half written: also after a crash or a power cut, the old text is there or the new one. It is slower than `write`, because it waits for the disk |
 | `read_bytes(path)`, `write_bytes(path, list)` | The same with numbers from 0 to 255 |
 | `exists(path)`, `is_dir(path)`, `size(path)` | Is anything there; is it a folder; how many bytes |
 | `list_dir(path)` | The names in a folder, sorted |

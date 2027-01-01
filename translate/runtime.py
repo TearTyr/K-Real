@@ -1426,6 +1426,29 @@ def _write(p, t, how="wb"):
         f.write(t.encode("utf-8") if type(t) is str else t)
 
 
+# Never half written: beside the file first, and in its place when the disk has all of it.
+def _replace(p, t):
+    was, part = _os.path.exists(p), p + ".new"
+    if _os.path.isdir(p):
+        raise IsADirectoryError(21, "Is a directory")
+    if was and not _os.path.isfile(p):
+        raise OSError(22, "Invalid argument")
+    if _os.path.lexists(part):
+        _os.unlink(part)
+    try:
+        with open(part, "xb") as f:
+            if was:
+                _os.chmod(part, _os.stat(p).st_mode & 511)
+            f.write(t.encode("utf-8"))
+            f.flush()
+            _os.fsync(f.fileno())
+        _os.replace(part, p)
+    except OSError:
+        if _os.path.lexists(part):
+            _os.unlink(part)
+        raise
+
+
 def _write_bytes(p, xs):
     _write(p, bytes(xs))
 
@@ -1439,9 +1462,10 @@ def _make_runnable(p):
     _os.chmod(p, mode | (mode & 292) >> 2)
 
 
-fs = Module("fs", dict(read=1, read_bytes=1, write_bytes=2, write=2, append=2, exists=1, list_dir=1, read_lines=1, is_dir=1, size=1, make_runnable=1, mkdir=1, remove=1, full_path=1),
+fs = Module("fs", dict(read=1, read_bytes=1, write_bytes=2, write=2, replace=2, append=2, exists=1, list_dir=1, read_lines=1, is_dir=1, size=1, make_runnable=1, mkdir=1, remove=1, full_path=1),
             read=_disk("read", "Cannot open", _read), read_bytes=_disk("read_bytes", "Cannot open", lambda p: list(_read_bytes(p))),
             read_lines=_disk("read_lines", "Cannot open", _read_lines), write=_disk("write", "Cannot write", _write),
+            replace=_disk("replace", "Cannot write", _replace),
             write_bytes=_disk("write_bytes", "Cannot write", _write_bytes), append=_disk("append", "Cannot append to", lambda p, t: _write(p, t, "ab")),
             exists=_disk("exists", None, _os.path.exists), is_dir=_disk("is_dir", None, _os.path.isdir),
             size=_disk("size", "Cannot stat", lambda p: _os.stat(p).st_size), list_dir=_disk("list_dir", "Cannot list directory", lambda p: sorted(_os.listdir(p))),

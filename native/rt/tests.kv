@@ -184,6 +184,14 @@ when rt_t_fs_write(t, data, line):
     end
 end
 
+when rt_t_fs_replace(t, data, line):
+    if ROOTS[ROOT_FILES] == 0:
+        rt_fs_replace(t, data, line)
+    else:
+        rt_mem_put(raw.text("fs.replace"), t, data, line)
+    end
+end
+
 when rt_t_fs_write_bytes(t, list, line):
     if ROOTS[ROOT_FILES] == 0:
         rt_fs_write_bytes(t, list, line)

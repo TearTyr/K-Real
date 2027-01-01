@@ -847,7 +847,7 @@ A programming language cannot become practical without a useful standard library
 | `bit` | Built | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr`, `float_bits`, `float_from_bits` |
 | `json` | Built | `parse`, `stringify` (depth 64, cycle-safe, 16 MiB cap) |
 | `sys` | Built | `args`, `time_ms`, `monotonic_ms`, `write`, `eprint`, `read_line`, `exit`, gated `env` (`--allow-env`) |
-| `sys.fs` | Built | Gated `--allow-fs`: `read`, `write`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes`, `make_runnable` and more |
+| `sys.fs` | Built | Gated `--allow-fs`: `read`, `write`, `replace`, `append`, `exists`, `list_dir`, `read_bytes`, `write_bytes`, `make_runnable` and more |
 | `random` | Built | Seedable deterministic PRNG: `seed`, `int`, `float` |
 | `web.dom` | Built | Browser/WASM bridge: `set_text`, `get_text`, `create`, `set_style`, `clear`, `alert`, `on_click` |
 

@@ -229,12 +229,14 @@ end
 # --- files ---
 
 const PATH = raw.state("path", 4352)        # a path with a 0 at its end
+const PATH_2 = raw.state("path 2", 4352)
 const STAT = raw.state("stat", 256)
 const FILE_MAX = 16777216
 const READ_FLAGS = 524288                   # all with "close on exec"
 const WRITE_FLAGS = 524865                  # write only, make it, empty it
 const APPEND_FLAGS = 525377                 # write only, make it, at the end
 const PUT_FLAGS = 524353                    # write only, make it
+const NEW_FLAGS = 524481                    # write only, make it, and it must not be there yet
 
 # "before 'path': message (os error N)" for the result -N of a system call.
 when rt_os_error(before, path, n):
@@ -464,6 +466,74 @@ when rt_fs_write_bytes(t, list, line):
     n = rt_sb_numbers(list, line)
     e = rt_path(raw.text("fs.write_bytes"), t, line)
     rt_write_path(e, t, ROOTS[ROOT_SB] + 16, n, line)
+end
+
+when rt_fs_replace(t, data, line):
+    n = rt_path(raw.text("fs.replace"), t, line)
+    if data[1] > FILE_MAX: rt_raise(raw.text("Write payload exceeds 16 MiB limit"), line) end
+    if n == 0: n = rt_replace(t[1], data[3], data[1]) end
+    raw.keep(data)
+    if n < 0: rt_raise(rt_os_error(raw.text("Cannot write"), t, n), line) end
+end
+
+# The n bytes at p become the file at PATH, whose name is `long` bytes long. They are written
+# to a file beside it, which gets the name only when all of it is on the disk. So there is
+# always a whole file, the old one or the new one, even when the power goes. 0 or an error.
+when rt_replace(long, p, n):
+    was = rt_stat() == 0
+    mode = 438
+    if was:
+        mode = STAT[3]
+        if raw.arch() == 1: mode = STAT[2] end
+        if rt_stat_is_dir(): return -21 end
+        # Only a real file can be exchanged, not a device.
+        if raw.band(mode, 61440) != 32768: return -22 end
+        mode = raw.band(mode, 511)
+    end
+    raw.copy(PATH_2, PATH, long + 1)
+    raw.copy(PATH + long, raw.text(".new")[3], 4)
+    raw.storex8(PATH, long + 4, 0)
+    # One that was left behind when the power went.
+    rt_remove_file()
+    fd = rt_open(NEW_FLAGS)
+    if fd < 0: return fd end
+    r = 0
+    if was:
+        # Who may use the old one may use the new one, and nobody else.
+        if raw.arch() == 0: r = raw.syscall(91, fd, mode) else: r = raw.syscall(52, fd, mode) end
+    end
+    if r == 0: r = rt_write_rest(fd, p, n) end
+    if r == 0: r = rt_to_disk(fd) end
+    rt_close(fd)
+    if r == 0: r = rt_rename(PATH, PATH_2) end
+    if r < 0: rt_remove_file() end
+    return r
+end
+
+# Waits until what was written to the file is on the disk.
+when rt_to_disk(fd):
+    while true:
+        if raw.arch() == 0: r = raw.syscall(74, fd) else: r = raw.syscall(82, fd) end
+        if r != -4: return r end
+    end
+end
+
+# Gives a file another name, at once; what had that name is gone. 0 or an error.
+# Android ends a program that asks with the older call, and Linux before 3.15 has only that.
+when rt_rename(from, to):
+    if raw.arch() == 0:
+        r = raw.syscall(316, -100, from, -100, to, 0)
+        if r == -38: r = raw.syscall(82, from, to) end
+        return r
+    end
+    r = raw.syscall(276, -100, from, -100, to, 0)
+    if r == -38: r = raw.syscall(38, -100, from, -100, to) end
+    return r
+end
+
+when rt_remove_file():
+    if raw.arch() == 0: return raw.syscall(263, -100, PATH, 0) end
+    return raw.syscall(35, -100, PATH, 0)
 end
 
 # Puts the bytes of the list into the builder; how many.
@@ -717,8 +787,6 @@ when rt_kit_changed(t, line):
     return STAT[13] * 1000000000 + STAT[14]
 end
 
-const PATH_2 = raw.state("path 2", 4352)
-
 # kit.move: gives the file `t` the name `to`, at once: whoever looks sees the old file
 # there or the new one. 0 or an error.
 when rt_kit_move(t, to, line):
@@ -727,8 +795,7 @@ when rt_kit_move(t, to, line):
     raw.copy(PATH_2, PATH, t[1] + 1)
     n = rt_path(raw.text("kit.move"), to, line)
     if n < 0: return n end
-    if raw.arch() == 0: return raw.syscall(82, PATH_2, PATH) end
-    return raw.syscall(38, -100, PATH_2, -100, PATH)
+    return rt_rename(PATH_2, PATH)
 end
 
 # kit.private_folder: makes the folder if it is not there. 1 if only this user may look

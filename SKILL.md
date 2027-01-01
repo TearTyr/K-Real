@@ -237,7 +237,7 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 | `use bit` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `chr`, `float_bits`, `float_from_bits` |
 | `use path` | `join(a, b)`, `dirname(p)`, `basename(p)`, `ext(p)`, `normalize(p)` |
 | `use sys` | `args()`, `write(text)`, `eprint(text)`, `read_line()`, `time_ms()`, `monotonic_ms()`, `exit(code)`, `env(name)`, `run(program, args)` |
-| `use sys.fs` | as `fs`: `read`, `read_lines`, `write`, `append`, `read_bytes`, `write_bytes`, `exists`, `is_dir`, `size`, `list_dir`, `mkdir`, `remove`, `make_runnable`, `full_path` |
+| `use sys.fs` | as `fs`: `read`, `read_lines`, `write`, `replace`, `append`, `read_bytes`, `write_bytes`, `exists`, `is_dir`, `size`, `list_dir`, `mkdir`, `remove`, `make_runnable`, `full_path` |
 | `use sys.net` | as `net`, with `--allow-net`: `fetch("https://…")` gives `status`, `headers`, `bytes`, `text()`; `serve(port, answer)`, `connect(host, port)`, `listen(port)`, `wait(list)` |
 | `use zip` | `files(bytes)`, `unpack(bytes, folder)`, `pack({"a.txt": "hi"})` |
 | `use "./lib/str.kv" as str` | another file; the path is relative to the file that says `use` |

@@ -1156,7 +1156,7 @@ function kravo(table, allowed) {
   function told(e) {
     if (e.code === "ERR_INVALID_ARG_VALUE") return "file name contained an unexpected NUL byte";
     if (!e.code || e.errno === undefined) return e.message;
-    const say = { ENOENT: "No such file or directory", EACCES: "Permission denied", EISDIR: "Is a directory", ENOTDIR: "Not a directory", EEXIST: "File exists", ENOTEMPTY: "Directory not empty", EPERM: "Operation not permitted", ELOOP: "Too many levels of symbolic links", ENAMETOOLONG: "File name too long", EROFS: "Read-only file system", ENOSPC: "No space left on device" };
+    const say = { ENOENT: "No such file or directory", EACCES: "Permission denied", EISDIR: "Is a directory", ENOTDIR: "Not a directory", EEXIST: "File exists", ENOTEMPTY: "Directory not empty", EPERM: "Operation not permitted", ELOOP: "Too many levels of symbolic links", ENAMETOOLONG: "File name too long", EROFS: "Read-only file system", ENOSPC: "No space left on device", EINVAL: "Invalid argument" };
     return (say[e.code] || e.code) + " (os error " + Math.abs(e.errno) + ")";
   }
 
@@ -1183,7 +1183,7 @@ function kravo(table, allowed) {
     if (all.length > LIMIT) fail("File '" + p + "' exceeds 16 MiB read limit");
     try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(all); } catch (e) { fail("File '" + p + "' is not valid UTF-8 text"); }
   };
-  const fs = module("fs", { read: 1, read_bytes: 1, write_bytes: 2, write: 2, append: 2, exists: 1, list_dir: 1, read_lines: 1, is_dir: 1, size: 1, make_runnable: 1, mkdir: 1, remove: 1, full_path: 1 }, {
+  const fs = module("fs", { read: 1, read_bytes: 1, write_bytes: 2, write: 2, replace: 2, append: 2, exists: 1, list_dir: 1, read_lines: 1, is_dir: 1, size: 1, make_runnable: 1, mkdir: 1, remove: 1, full_path: 1 }, {
     read: disk("read", "Cannot open", words_of),
     read_bytes: disk("read_bytes", "Cannot open", (p) => Array.from(files.readFileSync(p))),
     read_lines: disk("read_lines", "Cannot open", (p) => {
@@ -1193,6 +1193,21 @@ function kravo(table, allowed) {
       return rows.map((r) => r.replace(/\r$/, ""));
     }),
     write: disk("write", "Cannot write", (p, t) => { files.writeFileSync(p, t); return null; }),
+    replace: disk("replace", "Cannot write", (p, t) => {
+      const was = files.statSync(p, { throwIfNoEntry: false }), part = p + ".new";
+      if (was && was.isDirectory()) throw Object.assign(new Error(), { code: "EISDIR", errno: -21 });
+      if (was && !was.isFile()) throw Object.assign(new Error(), { code: "EINVAL", errno: -22 });
+      files.rmSync(part, { force: true });
+      const f = files.openSync(part, "wx");
+      try {
+        if (was) files.fchmodSync(f, was.mode & 511);
+        files.writeFileSync(f, t);
+        files.fsyncSync(f);
+      } catch (e) { files.closeSync(f); files.rmSync(part, { force: true }); throw e; }
+      files.closeSync(f);
+      try { files.renameSync(part, p); } catch (e) { files.rmSync(part, { force: true }); throw e; }
+      return null;
+    }),
     write_bytes: disk("write_bytes", "Cannot write", (p, list) => {
       files.writeFileSync(p, Uint8Array.from(list));
       return null;

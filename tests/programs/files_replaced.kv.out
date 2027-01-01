@@ -1,0 +1,12 @@
+one
+two, äö 🎉
+
+["diary.json"]
+["three", ["diary.json"]]
+0
+true
+["long"]
+[line:36] Cannot write 'folder': Is a directory (os error 21)
+[line:37] Cannot write 'none/x': No such file or directory (os error 2)
+[line:38] 'fs.replace' path cannot be empty
+["a", "diary.json", "folder"]

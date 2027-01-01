@@ -264,6 +264,7 @@ SIGS = {
     rt_t_fs_read_lines: ["ii", "i"],
     rt_t_fs_read_bytes: ["ii", "i"],
     rt_t_fs_write: ["iii", "-"],
+    rt_t_fs_replace: ["iii", "-"],
     rt_t_fs_write_bytes: ["iii", "-"],
     rt_t_fs_append: ["iii", "-"],
     rt_t_fs_exists: ["ii", "i"],
@@ -281,6 +282,7 @@ SIGS = {
     rt_fs_read_bytes: ["ii", "i"],  # list of INT
     rt_fs_read_lines: ["ii", "i"],  # list of PTR
     rt_fs_write: ["iii", "-"],      # (path, text, line)
+    rt_fs_replace: ["iii", "-"],    # (path, text, line)
     rt_fs_write_bytes: ["iii", "-"],# (path, any, line)
     rt_fs_append: ["iii", "-"],
     rt_fs_exists: ["ii", "i"],
