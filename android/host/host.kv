@@ -152,7 +152,10 @@ model Screen:
                 intent.addFlags(READ_AND_WRITE)
                 self.startActivityForResult(intent, CAMERA)
             else:
-                self.startActivityForResult(options.createIntent(), FILE)
+                intent = options.createIntent()
+                # <input multiple>: Android does not ask for more than one file by itself.
+                if options.getMode() is 1: intent.putExtra("android.intent.extra.ALLOW_MULTIPLE", true) end
+                self.startActivityForResult(intent, FILE)
             end
         catch e:
             Log.w(LOG, "no app takes the question for a picture: {e}")
@@ -166,9 +169,26 @@ model Screen:
         if callback is not none: callback.onReceiveValue(files) end
     end
 
+    to answer_all(chosen):
+        n = chosen.getItemCount()
+        files = Array.newInstance(Class.forName("android.net.Uri"), n)
+        i = 0
+        while i < n:
+            Array.set(files, i, chosen.getItemAt(i).getUri())
+            i += 1
+        end
+        callback = self.waiting
+        self.waiting = none
+        if callback is not none: callback.onReceiveValue(files) end
+    end
+
     to onActivityResult(request, result, data):
         if request is FILE:
-            self.answer(FileChooserParams.parseResult(result, data))
+            if result is -1 and data is not none and data.getClipData() is not none:
+                self.answer_all(data.getClipData())
+            else:
+                self.answer(FileChooserParams.parseResult(result, data))
+            end
         else if request is CAMERA:
             if result is -1 and self.picture is not none and self.picture.length() is more than 0:
                 self.answer([Uri.parse("content://{self.getPackageName()}.pictures/{self.picture.getName()}")])

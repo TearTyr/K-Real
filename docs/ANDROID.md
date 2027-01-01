@@ -77,7 +77,7 @@ app.serve(when(question): return {hello: question.name} end)
 | `kravo.may_notify()` | Whether the user allows notifications |
 | `kravo.opened_by()`, the event `reminder` on `window` | Which reminder opened the app |
 | `<input type="file" accept="image/*" capture="environment">` | Opens the camera |
-| `<input type="file" accept="image/*">` | Opens the phone's choice of pictures; without `accept`, of files |
+| `<input type="file" accept="image/*">` | Opens the phone's choice of pictures; without `accept`, of files. With `multiple`, more than one |
 
 The program works in the app's own folder, which no other app can read. What it prints goes to
 Android's log: `adb logcat -s kravo`. It has `--allow-fs` and nothing else. All questions are

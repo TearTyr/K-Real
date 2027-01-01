@@ -35,7 +35,11 @@ class java.lang.String: Object, CharSequence
 class java.lang.Exception: Object
 class java.lang.RuntimeException: Exception
   new(Text)
+class java.lang.reflect.Array: Object
+  static newInstance(Class, int) Object
+  static set(Object, int, Object)
 class java.lang.Class: Object
+  static forName(Text) Class
 class java.lang.StringBuilder: Object
   new()
   append(Text) StringBuilder
@@ -219,12 +223,18 @@ class android.content.Intent: Object, Parcelable
   addFlags(int) Intent
   putExtra(Text, Text) Intent
   putExtra(Text, Parcelable) Intent
+  putExtra(Text, bool) Intent
+  getClipData() ClipData
   setClipData(ClipData)
   getAction() Text
   getData() Uri
   getStringExtra(Text) Text
 class android.content.ClipData: Object
   static newRawUri(CharSequence, Uri) ClipData
+  getItemCount() int
+  getItemAt(int) Item
+class android.content.ClipData$Item: Object
+  getUri() Uri
 class android.content.ContentValues: Object
 class android.content.BroadcastReceiver: Object
   new()
@@ -415,6 +425,7 @@ class android.webkit.WebChromeClient: Object
   onShowFileChooser(WebView, ValueCallback, FileChooserParams) bool
 class android.webkit.WebChromeClient$FileChooserParams: Object
   isCaptureEnabled() bool
+  getMode() int
   createIntent() Intent
   static parseResult(int, Intent) Uri[]
 
@@ -430,6 +441,7 @@ own kravo.Screen: Activity
   tell(Text)
   choose(ValueCallback, FileChooserParams)
   answer(Uri[])
+  answer_all(ClipData)
 own kravo.Edges: Object, OnApplyWindowInsetsListener
 own kravo.Back: Object, OnBackInvokedCallback
   screen Screen
