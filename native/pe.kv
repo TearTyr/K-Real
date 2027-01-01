@@ -22,6 +22,14 @@ when write(m):
     data_part = image.bytes.slice(image.data_offset)
     imports_at = elf.up(image.total, PAGE)
     imports = import_part(m, image, imports_at)
+    for each x in imports.places:
+        # Windows leaves out an import whose place has a 0.
+        i = 0
+        while i < 4:
+            data_part[x[0] + i] = bit.band(bit.shr(x[1], 8 * i), 255)
+            i += 1
+        end
+    end
     relocs_at = imports_at + elf.up(len(imports.bytes), PAGE)
     relocs = []
     elf.put(relocs, imports_at, 4)
@@ -102,6 +110,7 @@ end
 model Imports:
     bytes
     table            # bytes of the first table
+    places           # for each: where its address goes in the data, and where its name is
 end
 
 # For each function: a row of the table, two words that lead to its name, and the name.
@@ -113,12 +122,14 @@ when import_part(m, image, at):
     for each x in [0, 0]: names.add(x) end
     names_at = at + table + 16 * len(wanted)
     out = []
+    places = []
     i = 0
     for each n in wanted:
         elf.put(out, at + table + 16 * i, 4)
         elf.put(out, 0, 8)
         elf.put(out, names_at, 4)
         elf.put(out, image.data_at + image.items[m.named[n]], 4)
+        places.add([image.items[m.named[n]], names_at + len(names)])
         elf.put(words, names_at + len(names), 8)
         elf.put(words, 0, 8)
         elf.put(names, 0, 2)
@@ -130,5 +141,5 @@ when import_part(m, image, at):
     elf.put(out, 0, 20)
     for each x in words: out.add(x) end
     for each x in names: out.add(x) end
-    return Imports(out, table)
+    return Imports(out, table, places)
 end
