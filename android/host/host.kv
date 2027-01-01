@@ -23,6 +23,7 @@ const READ = 1                          # Intent.FLAG_GRANT_READ_URI_PERMISSION
 const READ_AND_WRITE = 3                # Intent.FLAG_GRANT_READ and _WRITE_URI_PERMISSION
 const FIXED_AND_NEWEST = 201326592      # PendingIntent.FLAG_IMMUTABLE and FLAG_UPDATE_CURRENT
 const BARS_AND_KEYBOARD = 143           # WindowInsets.Type: systemBars, displayCutout and ime
+const DARK_SYMBOLS = 24                 # WindowInsetsController: APPEARANCE_LIGHT_STATUS_ and _NAVIGATION_BARS
 const BLACK = -16777216
 
 # The numbers of OpenGL
@@ -62,7 +63,17 @@ model Screen:
         frame = FrameLayout(self)
         if has_page(self): frame.addView(self.page()) else: frame.addView(self.surface_()) end
         if VERSION.SDK_INT is at least 30:
-            frame.setOnApplyWindowInsetsListener(Edges())
+            if self.surface is none:
+                frame.setOnApplyWindowInsetsListener(Edges())
+            else:
+                # A surface has the whole screen, and hears where the bars lie over it.
+                window = self.getWindow()
+                window.setDecorFitsSystemWindows(false)
+                window.setStatusBarColor(0)
+                window.setNavigationBarColor(0)
+                window.setNavigationBarContrastEnforced(false)
+                frame.setOnApplyWindowInsetsListener(Whole(self.surface))
+            end
         end
         # Android 8.0 cannot draw dark buttons on a light bar.
         if VERSION.SDK_INT is 26: self.getWindow().setNavigationBarColor(BLACK) end
@@ -206,6 +217,27 @@ model Edges:
         i = insets.getInsets(BARS_AND_KEYBOARD)
         view.setPadding(i.left, i.top, i.right, i.bottom)
         return WindowInsets.CONSUMED
+    end
+end
+
+model Whole:
+    surface
+    to onApplyWindowInsets(view, insets):
+        i = insets.getInsets(BARS_AND_KEYBOARD)
+        self.surface.edged("[\"edges\",{i.left},{i.top},{i.right},{i.bottom}]")
+        return WindowInsets.CONSUMED
+    end
+end
+
+# The symbols in Android's bars: dark ones for a light picture, or light ones.
+model Bars:
+    screen
+    dark
+    to run():
+        if VERSION.SDK_INT is less than 30: return end
+        look = 0
+        if self.dark: look = DARK_SYMBOLS end
+        self.screen.getWindow().getInsetsController().setSystemBarsAppearance(look, DARK_SYMBOLS)
     end
 end
 
@@ -392,6 +424,8 @@ end
 #   ["size", width, height, dots in an inch, Android's uiMode, time]   begin, and send everything
 #   ["touch", 0 down, 1 up, 2 moves or 3 taken away, x, y, time]
 #   ["tick", time]                             the last picture stands: the next may come
+#   ["edges", left, top, right, bottom]        so much of it lies under Android's bars and the
+#                                              keyboard; again when that changes
 #   ["back"]
 # and from it, behind the word "gpu":
 #   ["start", shader for the corners, shader for the dots, side of the letters' picture]
@@ -399,13 +433,15 @@ end
 #   ["effect", its number below 32, shader for the corners, shader for the dots]
 #   ["draw", how many shapes, bytes, steps]    a step: number of the effect, how many times less
 #                                              wide and high its picture is, eight whole numbers
+#   ["bars", true]                             dark symbols in Android's bars, or light ones
 #   ["leave"]
 # Bytes are written in base64. Dots and times are whole numbers, in milliseconds.
 model Surface:
     screen
     program
     view = none
-    size = ""               # the line for a program that starts anew
+    size = ""               # the lines for a program that starts anew
+    edges = ""
     drawing = 0             # the program of the graphics card
     wide = 0
     high = 0
@@ -448,6 +484,11 @@ model Surface:
         resources = self.screen.getResources()
         self.size = "[\"size\",{wide},{high},{resources.getDisplayMetrics().densityDpi},{resources.getConfiguration().uiMode},{SystemClock.uptimeMillis()}]"
         self.program.say(self.size)
+    end
+
+    to edged(line):
+        self.edges = line
+        self.program.say(line)
     end
 
     to onDrawFrame(gl):
@@ -619,6 +660,8 @@ model Surface:
             self.complain("use effect {order.getInt(1)}")
         else if what is "start":
             self.start(order)
+        else if what is "bars":
+            self.screen.runOnUiThread(Bars(self.screen, order.getBoolean(1)))
         else if what is "leave":
             self.screen.moveTaskToBack(true)
         end
@@ -685,6 +728,7 @@ model Program:
         try:
             self.start()
             if length of self.screen.surface.size is more than 0: self.say(self.screen.surface.size) end
+            if length of self.screen.surface.edges is more than 0: self.say(self.screen.surface.edges) end
         catch e:
             Log.e(LOG, "the program does not start: {e}")
         end

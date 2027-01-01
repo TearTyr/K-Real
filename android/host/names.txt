@@ -148,6 +148,7 @@ class org.json.JSONArray: Object
   getInt(int) int
   getString(int) Text
   getJSONArray(int) JSONArray
+  getBoolean(int) bool
 class org.json.JSONObject: Object
   new(Text)
   new(Map)
@@ -316,6 +317,12 @@ interface android.view.View$OnApplyWindowInsetsListener
   onApplyWindowInsets(View, WindowInsets) WindowInsets
 class android.view.Window: Object
   setNavigationBarColor(int)
+  setStatusBarColor(int)
+  setNavigationBarContrastEnforced(bool)
+  setDecorFitsSystemWindows(bool)
+  getInsetsController() WindowInsetsController
+interface android.view.WindowInsetsController
+  setSystemBarsAppearance(int, int)
 class android.view.WindowInsets: Object
   static CONSUMED WindowInsets
   getInsets(int) Insets
@@ -443,6 +450,11 @@ own kravo.Screen: Activity
   answer(Uri[])
   answer_all(ClipData)
 own kravo.Edges: Object, OnApplyWindowInsetsListener
+own kravo.Whole: Object, OnApplyWindowInsetsListener
+  surface Surface
+own kravo.Bars: Object, Runnable
+  screen Screen
+  dark bool
 own kravo.Back: Object, OnBackInvokedCallback
   screen Screen
 own kravo.Line: Object, Runnable
@@ -453,6 +465,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   program Program
   view GLSurfaceView
   size Text
+  edges Text
   drawing int
   wide int
   high int

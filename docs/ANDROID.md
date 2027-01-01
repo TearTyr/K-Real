@@ -51,7 +51,8 @@ pages = "pages"                   # "none": no web page, the program draws by it
 ```
 
 With `pages = "none"` the app has no WebView. Its screen is a surface of the graphics card: the
-program hears of the size and the finger, and answers with shapes to draw. The lines between
+program hears of the size, of the bars that Android lays over its edges, and of the finger, and
+answers with shapes to draw. The lines between
 them are described at `Surface` in [android/host/host.kv](../android/host/host.kv);
 [KGP](https://github.com/TearTyr/KGP) is the side of the program. A screen reader sees nothing
 of such an app yet.
