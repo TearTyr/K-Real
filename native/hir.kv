@@ -85,6 +85,8 @@ const H_SAVE = 103          # args: value; x: save place
 const H_UP_CELL = 104       # args: H_SELF; x: position. The captured cell itself
 const H_STRIP = 105         # args: value; x: what a branch showed, S_* or a kind (see KINDS)
 
+const H_FILE_MAP = 106      # x: module index. An imported file as a value: the map of its names
+
 const S_SOME = 1            # not none
 const S_NONE = 2
 const S_SET = 3             # a parameter that was passed
@@ -147,6 +149,7 @@ model Unit:
     gsets           # global slot -> number of stores
     gconsts         # global slot -> number of `const` definitions
     simple_const    # global slot -> bool
+    file_slot       # global slot -> the imported file that it always is, or -1
     range_builtin   # no program code assigns `range`
     models          # list of {name, fields: [{name, has_default}], methods, line}
     model_ids       # function number -> first model number
@@ -166,7 +169,7 @@ when scan(prog, promote = true):
     ng = len(prog.global_names)
     u = Unit(
         prog: prog, funcs: [], parent: [], captured: [], by_value: [], promoted: [],
-        gsets: [], gconsts: [], simple_const: [], range_builtin: true, models: [], model_ids: []
+        gsets: [], gconsts: [], simple_const: [], file_slot: [], range_builtin: true, models: [], model_ids: []
     )
     users = []      # per global: script only (0), or read or written elsewhere (1)
     repeat ng times:
@@ -174,6 +177,7 @@ when scan(prog, promote = true):
         u.gsets.add(0)
         u.gconsts.add(0)
         u.simple_const.add(false)
+        u.file_slot.add(-1)
         users.add(0)
     end
     repeat nf times:
@@ -227,6 +231,7 @@ when scan(prog, promote = true):
                     end
                 end
             end
+            if op == 64 and store: u.file_slot[g] = num(prog.consts[code[ip + 1]].value.slice(7)) end
             if g >= 0:
                 if fi != entry: users[g] = 1 end
                 if store: u.gsets[g] = u.gsets[g] + 1 end
@@ -240,6 +245,7 @@ when scan(prog, promote = true):
     reg = prog.funcs[entry].max_regs
     while g < ng:
         if u.gconsts[g] != 1 or u.gsets[g] > 0: u.simple_const[g] = false end
+        if u.gsets[g] + u.gconsts[g] != 1: u.file_slot[g] = -1 end
         if promote and g > 5 and users[g] == 0 and (u.gconsts[g] == 0 or u.simple_const[g]):
             u.promoted[g] = reg
             reg += 1
@@ -1271,11 +1277,109 @@ when build(u, fid):
         end
     end
     prune(f)
+    give_maps(u, f)
     find_loops(f)
     count_uses(f)
     find_idoms(f)
     find_cell_none(f)
     return f
+end
+
+# --- imported files as values ---
+
+# The global slot of a name of an imported file, or -1.
+when slot_of(prog, id, name):
+    for each e in prog.modules[id].exports:
+        if e.name == name: return e.slot end
+    end
+    return -1
+end
+
+# Number of the imported file that value v always is, or -1.
+when file_of(u, f, files, v):
+    o = f.op[v]
+    id = -1
+    if o == H_IMPORT_FILE:
+        id = f.x[v]
+    elseif o == H_GLOBAL_GET:
+        id = u.file_slot[f.x[v]]
+    elseif o == H_GET_FIELD and files[f.args[v][0]] >= 0:
+        slot = slot_of(u.prog, files[f.args[v][0]], f.x[v])
+        if slot >= 0: id = u.file_slot[slot] end
+    elseif o == H_CHECK_SET:
+        return files[f.args[v][0]]
+    end
+    if id >= 0 and u.prog.modules[id].builtin != "": return -1 end
+    return id
+end
+
+OF_MAPS = ["len", "keys", "values", "has", "get", "remove"]
+
+# Does operation v need to know only which file it is?
+when wants_file(u, f, v, k, id):
+    o = f.op[v]
+    if o == H_GLOBAL_SET or o == H_CONST_SET: return u.file_slot[f.x[v]] == id end
+    if k > 0: return false end
+    return o == H_GET_FIELD or o == H_CHECK_SET or o == H_CALL_METHOD and not f.x[v] in OF_MAPS
+end
+
+# `lib.name` is found while compiling. Everything else that is done with an imported file gets
+# the map of its names.
+when give_maps(u, f):
+    files = []
+    maps = []
+    for each o in f.op:
+        files.add(-1)
+        maps.add(-1)
+    end
+    found = false
+    for each bi in f.order:
+        for each v in f.binsts[bi]:
+            files[v] = file_of(u, f, files, v)
+            if files[v] >= 0: found = true end
+        end
+    end
+    if not found: return end
+    when map_of(a):
+        if maps[a] < 0:
+            maps[a] = len(f.op)
+            f.op.add(H_FILE_MAP)
+            f.args.add([])
+            f.x.add(files[a])
+            f.pos.add(f.pos[a])
+            f.def_block.add(f.def_block[a])
+        end
+        return maps[a]
+    end
+    when all_maps(vs):
+        i = 0
+        for each x in vs:
+            if files[x] >= 0: vs[i] = map_of(x) end
+            i += 1
+        end
+    end
+    for each bi in f.order:
+        for each v in f.binsts[bi]:
+            k = 0
+            for each a in f.args[v]:
+                if files[a] >= 0 and not wants_file(u, f, v, k, files[a]): f.args[v][k] = map_of(a) end
+                k += 1
+            end
+        end
+        if f.bcond[bi] >= 0 and files[f.bcond[bi]] >= 0: f.bcond[bi] = map_of(f.bcond[bi]) end
+        for each vs in f.bargs[bi]:
+            all_maps(vs)
+        end
+    end
+    for each vs in f.save_in: all_maps(vs) end
+    for each bi in f.order:
+        insts = []
+        for each v in f.binsts[bi]:
+            insts.add(v)
+            if v < len(maps) and maps[v] >= 0: insts.add(maps[v]) end
+        end
+        f.binsts[bi] = insts
+    end
 end
 
 when count_uses(f):

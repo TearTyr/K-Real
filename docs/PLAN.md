@@ -53,7 +53,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (about 2,871,000 on x86-64 and 2,889,000 on ARM64 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,870,000 bytes (about 2,836,000 on x86-64 and 2,854,000 on ARM64 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -442,7 +442,7 @@ The owner's wish: Kravo is there to be fast, so nobody should have to choose bet
 1. *(done)* No `--quick` in the help, the README and `SPEC.md`. It stays as a switch for the tests of Kravo itself ([NATIVE.md](NATIVE.md#the-quick-build)).
 2. *(done)* `kravo run` takes the best build at once for programs up to 20 KB with their files (8 KB before). A larger one starts at once, and its best build is made in the background from the first start, not from the second. It waits for a second without another start, so somebody who changes and tries all the time does not pay for it.
 3. *(done)* The best build is never slower than the other one. `fannkuch` was; the reason is gone ([H1](#h1-hard-benchmarks-begun-1-january-2027)). In the 25 programs of `benchmarks/suite` it is 1.15 to 6 times as fast (least CPU time of 15 runs, x86-64), in the 3 hard ones 2.2 to 4.7 times.
-4. *(begun)* Both take the same programs. The one in `kit/` also takes an imported file as a value, and the best one refuses it. `kravo run` and `kravo test` then use the other way, whatever the size of the program, but `kravo build` still refuses. The best build learns it.
+4. *(done)* Both take the same programs. The best build now knows an imported file as a value (`x = lib`, `lib.keys()`) and calls a name of a file that is set more than once. One thing is left that only `kit/` can do: a model inside a function whose defaults are worked out there. `kravo build` then takes that code and says so. The small VM let a program change the names of an imported file; now all three give the same error.
 5. The best build keeps what it made of each function, by what went in: its code and the kinds of its values. Then a change costs only the functions that it touches. The best build of `kravo` takes 5.8 s on the machine where this was written; with one function changed it should take under 0.5 s.
 6. When that is fast enough for the first start, `kit/quick.kv` has no more work, and goes. If it does not get that fast, two ways stay inside, and nobody sees it.
 
@@ -455,7 +455,7 @@ The owner's wish: Kravo is there to be fast, so nobody should have to choose bet
 What is left, one after the other:
 
 1. **Measure fairly** *(done)*. The programs take 1 to 10 ms, and Kravo's start counted while Python's did not. Now `benchmarks/versus/suite.py` repeats the work of each program for 60 ms in one process, in both languages. All averages went up: the best build from 11x to about 16x, the quick one from 5x to 6.5x. So the goals above went up too. Single numbers still differ by a quarter from run to run on a shared machine. Count instructions when a step is small.
-2. **Keep room.** The ARM64 file is the larger one and has 11 KB left under the limit in CI, so look at both before a push: `./kravo build -o out --target arm64`. The cheapest bytes are functions that the compiler makes twice because two calls give them different kinds of values. Found with `./k2 cli/kravo.kv --emit sizes` and repaired: `hir.build`, `hir.expand`, `plan_compare`, `emit_compare` and `call_window`, 55 KB together. Left: `Flow.stmt`, `FnCompiler.compile_expr_into`, `command`.
+2. **Keep room.** *(done for now)* The ARM64 file is the larger one and has 15 KB left under the limit in CI; look at both before a push. The compiler made a function once more whenever a call gave it other kinds of values: 268 KB of `kravo`. Large functions now share a copy when a value may only also be `none`, something else or left out ([how](NATIVE.md#how-many-copies-of-a-function)). That took 44 KB away, makes every program smaller that has such calls, and `kravo` builds itself 5% faster; the speed of the programs did not change.
 3. **Texts:** `split`, `find`, `replace` and `join` in `native/rt/text.kv` and `list.kv`. This is where `text_ops` (1.3x to 1.7x) and `log_scan` (2.3x) spend their time, in both builds.
 4. **Maps:** `map_ops` is at 2.9x, `map_churn` at 2.9x to 3.4x.
 5. **`sort` with a function**, for `list_ops`.
@@ -480,7 +480,9 @@ What the first run showed (x86-64, best build): `binary_trees` 1.3 to 2.7 times 
 
 **What is possible.** Rust knows every kind when it compiles; a dynamic language must find out. So *faster than Rust everywhere* is not a goal that can be reached honestly. Faster where memory is asked for and given back all the time is possible, and so is at most twice as slow in most others.
 
-**Done when** the 12 programs run on GitHub, print the same in all languages, and the best build needs at most twice the time of Rust on average. A program where it does not says why, here.
+**No work for a benchmark's sake.** The owner said on 1 January 2027: real improvements, not numbers. These programs are there to find what is slow for everybody, as `fannkuch` did, and to notice when something gets slower. Nothing goes into the compiler that only helps one of them.
+
+**Done when** the 12 programs run on GitHub and print the same in all languages. A program that is more than twice as slow as Rust says why, here.
 
 ### S2. Kinds known per block
 
@@ -544,16 +546,16 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 |---:|---|---|---|
 | 1 | [O1](#o1-one-build-begun-1-january-2027) | nobody should have to choose between two builds; what a user sees is done | both ways take the same programs, and the best build is never slower |
 | 2 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | the quick build is what people meet first, with `kravo run` | no program under 3 times as fast as Python |
-| 3 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they show what easy programs hide | 12 programs on GitHub, at most twice the time of Rust on average |
-| 4 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
-| 5 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
-| 6 | [M3](#m3-free-at-once-what-nobody-needs-any-more) | less memory without giving up speed | counted first, then a quarter less or dropped |
-| 7 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
-| 8 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
-| 9 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
-| 10 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
-| 11 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
-| 12 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 3 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
+| 4 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
+| 5 | [M3](#m3-free-at-once-what-nobody-needs-any-more) | less memory without giving up speed | counted first, then a quarter less or dropped |
+| 6 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
+| 7 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
+| 8 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
+| 9 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
+| 10 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
+| 11 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 12 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
 | 13 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
 | **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |
 | the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision; without one they are not in 0.6.0 | |

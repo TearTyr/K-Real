@@ -115,6 +115,7 @@ model World:
     greaders
     gknown          # global slot -> {op, x, value} when only one constant is ever stored
     gunset          # global slot -> it may be read before it is set
+    file_cls        # imported file -> the class of the map of its names, or 0
     origin          # function number -> per captured value: number of the variable
     var_ids         # "function:register" -> number of the variable
     varty           # per captured variable: type
@@ -415,7 +416,7 @@ when new_world(prog, promote = true):
         u: u, copies: [], by_func: [], work: [], cparent: [0], celem: [0], ckeys: [none], cftypes: [[]],
         creaders: [[]], sets: [[]], set_ids: {}, gty: [], greaders: [], gknown: [], gunset: [],
         origin: [], var_ids: {}, varty: [], vreaders: [], varcell: [], fieldty: [], defty: [],
-        freaders: [], live: [], exports: [], field_at: [], owners: {}, method_at: []
+        freaders: [], live: [], file_cls: [], exports: [], field_at: [], owners: {}, method_at: []
     )
     slot = 0
     for each g in prog.global_names:
@@ -597,6 +598,31 @@ when alike(w, as_, bs):
     return true
 end
 
+# A copy for other types is worth its size where a number can be held as it is, and where it
+# keeps apart what two lists, maps, functions or models are. Whether a text may also be `none`,
+# or a parameter is left out, costs a look and no more.
+const LARGE = 30            # so many operations make a function large
+
+when near(w, as_, bs):
+    i = 0
+    for each a in as_:
+        b = canon(w, bs[i])
+        a = canon(w, a)
+        if a != b:
+            if a == INT or a == FLOAT or b == INT or b == FLOAT: return false end
+            if set_of(a) != set_of(b) and set_of(a) != 0 and set_of(b) != 0: return false end
+            x = list_of(a)
+            y = list_of(b)
+            if x != y and x != 0 and y != 0 and canon(w, w.celem[x]) != canon(w, w.celem[y]): return false end
+            x = map_of(a)
+            y = map_of(b)
+            if x != y and x != 0 and y != 0 and (w.ckeys[x] != w.ckeys[y] or canon(w, w.celem[x]) != canon(w, w.celem[y])): return false end
+        end
+        i += 1
+    end
+    return true
+end
+
 when pick_copy(w, c, fid, ts):
     i = 0
     for each t in ts:
@@ -618,7 +644,15 @@ when pick_copy(w, c, fid, ts):
         if found is none:
             limit = 6
             if len(ids) > 0 and len(w.copies[ids[0]].ty) > 150: limit = 3 end
-            if len(ids) >= 2:
+            if len(ids) > 0 and len(w.copies[ids[0]].ty) > LARGE:
+                for each id in ids:
+                    if near(w, w.copies[id].params, ts):
+                        found = w.copies[id]
+                        break
+                    end
+                end
+            end
+            if found is none and len(ids) >= 2:
                 for each id in ids:
                     if alike(w, w.copies[id].params, ts):
                         found = w.copies[id]
@@ -1165,6 +1199,26 @@ when method_of(w, m, name):
     return w.method_at[m].get(name, -1)
 end
 
+# The type of an imported file as a value: a map of its names.
+when file_map(w, c, id):
+    while len(w.file_cls) <= id: w.file_cls.add(0) end
+    if w.file_cls[id] == 0: w.file_cls[id] = new_class(w, none) end
+    for each e in w.u.prog.modules[id].exports:
+        t = global_type(w, c, e.slot)
+        m = w.u.file_slot[e.slot]
+        if m >= 0 and w.u.prog.modules[m].builtin == "": t = file_map(w, c, m) end
+        if t != 0: put_elem(w, w.file_cls[id], t) end
+    end
+    return map_type(find(w, w.file_cls[id]))
+end
+
+when is_file_map(w, cls):
+    for each k in w.file_cls:
+        if k != 0 and find(w, k) == find(w, cls): return true end
+    end
+    return false
+end
+
 when field_type(w, c, t, name):
     out = 0
     if map_of(t) != 0: out = get_key(w, c, map_of(t), name) end
@@ -1273,10 +1327,6 @@ when method_type(w, c, v, t, name, vs):
                 r = new_list(w, c, v, TEXT)
             end
         elseif kind == A_FILE:
-            of_map = name == "len" or name == "keys" or name == "values" or name == "has" or name == "get" or name == "remove"
-            if of_map and w.u.prog.modules[id].builtin == "":
-                refuse(w, "'{name}' on an imported file")
-            end
             slot = export_slot(w, id, name)
             if slot >= 0:
                 for each x in atoms(w, global_type(w, c, slot)): r = join(w, r, call_atom(w, c, v, x, args, none)) end
@@ -1570,6 +1620,7 @@ when step(w, c, h, v):
         if enter(w, c, v, 0, w.u.prog.modules[h.x[v]].entry, []) == 0: return 0 end
         return atom_type(w, A_FILE, h.x[v])
     end
+    if o == hir.H_FILE_MAP: return file_map(w, c, h.x[v]) end
     assert false, "infer: no rule for operation {o}"
 end
 
@@ -1685,6 +1736,9 @@ when find_unset(w, entry):
     end
     module_at = []
     for each one in w.u.prog.modules: module_at.add(-1) end
+    # Files of which there is a map: what is in it is read when the file has run.
+    unread = []
+    for each one in w.file_cls: unread.add(one != 0) end
     # A copy that was checked needs no other check while the last thing it needs, at
     # place `need`, is still the same entry.
     need = []
@@ -1803,6 +1857,10 @@ when find_unset(w, entry):
                     t = c.tgt[v]
                     if t is not none and module_at[h.x[v]] < 0:
                         walk(w.copies[t[1]])
+                        if h.x[v] < len(unread) and unread[h.x[v]]:
+                            unread[h.x[v]] = false
+                            for each e in w.u.prog.modules[h.x[v]].exports: read_global(e.slot) end
+                        end
                         note_set(-1 - h.x[v])
                     end
                 else:
@@ -1834,6 +1892,14 @@ when find_unset(w, entry):
         end
     end
     walk(entry)
+    # Those that only run inside a function
+    i = 0
+    for each one in unread:
+        if one:
+            for each e in w.u.prog.modules[i].exports: w.gunset[e.slot] = true end
+        end
+        i += 1
+    end
 end
 
 # --- text form, for tests ---

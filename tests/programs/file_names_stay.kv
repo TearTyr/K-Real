@@ -1,0 +1,21 @@
+# Nobody can change the names of an imported file, by whatever name it is called.
+use "./lib/lib.kv"
+try: lib.A = 7 catch e: print e end
+try: lib.remove("A") catch e: print e end
+x = lib
+try: x["B"] = 1 catch e: print e end
+try: x.A = 1 catch e: print e end
+try: x.remove("names") catch e: print e end
+m = {a: 1}
+either = [x, m]
+for each y in either:
+    try:
+        y.a = 3
+        y["b"] = 4
+        print y.remove("a")
+        print y.keys()
+    catch e: print e end
+end
+print lib.keys()
+lib.names.add("z")
+print x.names

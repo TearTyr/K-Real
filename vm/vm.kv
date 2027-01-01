@@ -510,6 +510,14 @@ when import_file(vm, spec):
     return out
 end
 
+# The names of an imported file cannot be changed.
+when may_change(vm, x):
+    if len(vm.imported) == 0: return end
+    for each one in vm.imported.values():
+        if one == x: raise "The names of an imported file cannot be changed" end
+    end
+end
+
 # --- methods ---
 
 # Calls a method. True when that began a function of the program.
@@ -558,6 +566,7 @@ when call_method(vm, name, a, n, ret):
                 return len(vm.frames) > depth
             end
         end
+        if name == "remove": may_change(vm, x) end
         regs[ret] = library.map_method(x, name, args)
     else:
         raise "{t} has no method '{name}'"
@@ -822,6 +831,7 @@ when run(vm, stop):
                         if type_of(value) == "instance": regs[a] = field_at(value, regs[x]) else: regs[a] = value[regs[x]] end
                     elseif op == c.OP_SET_INDEX:
                         value = regs[a]
+                        if len(vm.imported) > 0 and type_of(value) == "map": may_change(vm, value) end
                         if type_of(value) == "instance": set_field_at(value, regs[b], regs[x]) else: value[regs[b]] = regs[x] end
                     elseif op == c.OP_NOT:
                         regs[a] = not regs[b]
@@ -1002,6 +1012,7 @@ when run(vm, stop):
                         value = regs[a]
                         t = type_of(value)
                         if t == "map":
+                            may_change(vm, value)
                             value[name] = regs[b]
                         elseif v.tag_of(value) == v.INST:
                             set_field(value, name, regs[b])

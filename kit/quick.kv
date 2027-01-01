@@ -1860,7 +1860,6 @@ when call_method(ip, a, argc, c, k):
         return
     end
     if kind >= W_FILE and name in ["len", "keys", "values", "has", "get", "remove"]:
-        if name == "remove": stop("'remove' on an imported file") end
         if kind == W_AWAY: settle(a) end
     elseif kind >= W_FILE:
         used_up(a)
@@ -2544,7 +2543,7 @@ when get_field(a, b, k):
 end
 
 when set_field(a, b, k):
-    if waits[a] >= W_FILE: stop("setting a name of an imported file") end
+    if waits[a] == W_AWAY: settle(a) end        # its map, which says that it cannot be changed
     load(V, b)
     load(A, a)
     kept = place(2)

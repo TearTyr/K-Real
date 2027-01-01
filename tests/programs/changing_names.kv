@@ -1,0 +1,12 @@
+# Names of an imported file that are set more than once, later, or never.
+use "./lib/changing.kv"
+print changing.f(3)
+try: print changing.f() catch e: print e end
+try: print changing.g() catch e: print e end
+changing.set_it()
+try: print changing.g() catch e: print e end
+print changing.g
+print changing.keys()
+print changing.keys
+print changing.has("never")
+try: print changing.never catch e: print e end

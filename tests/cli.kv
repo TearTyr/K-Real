@@ -433,10 +433,13 @@ when test_quick():
     equal("a file as a value", kravo(d, ["build", "--quick", "part.kv", "-o", "part"]).output, "Built part\n")
     why = "The names of an imported file cannot be changed\n"
     equal("cannot be changed", run_in(d, "./part", []).output, "[22, [\"val\"]]\n[line:4] {why}[line:5] {why}[line:6] {why}")
-    fs.write(d + "/set.kv", "use \"./helper.kv\"\nhelper.val = 1\n")
-    fails("nor by its own name", kravo(d, ["build", "--quick", "set.kv"]), "line 2:1 — setting a name of an imported file")
-    fs.write(d + "/set.kv", "use \"./helper.kv\"\nhelper.remove(\"val\")\n")
-    fails("or removed", kravo(d, ["build", "--quick", "set.kv"]), "line 2:1 — 'remove' on an imported file")
+    # What the best build cannot do yet gets the other code, and the answer says so.
+    fs.write(d + "/model.kv", "when make(n):\n    model Box:\n        size = n * 2\n    end\n    return Box()\nend\nprint make(4).size\n")
+    why = "line 2:1 — in make: a model with computed defaults inside a function or loop"
+    equal("slower code", kravo(d, ["build", "model.kv", "-o", "model"]).output, "Built model\n  Its code is slower than it could be, because of {why}\n")
+    equal("which works", run_in(d, "./model", []).output, "8\n")
+    equal("as JSON", json.parse(kravo(d, ["build", "--json", "model.kv", "-o", "model"]).output)["slower"], why)
+    fails("but not packed", kravo(d, ["build", "--small", "model.kv"]), "is not supported by the native compiler")
     fs.write(d + "/bad.kv", "use \"./helper.kv\"\nprint (\n")
     equal("an error", kravo(d, ["build", "--quick", "bad.kv"]).error, kravo(d, ["build", "bad.kv"]).error)
     fs.write(d + "/round.kv", "use \"./round.kv\"\nprint 1\n")
@@ -513,13 +516,17 @@ when test_quick():
     equal("and back", kravo(d, ["run", "long.kv"]).output, "9\n")
     equal("--quick for a small one", kravo(d, ["run", "--quick", "main.kv"]).output, "22 []\n")
     equal("makes its quick build", len(names(".quick")), 2)
-    # An imported file as a value, which the best build refuses: it runs, whatever its size.
+    # An imported file as a value: it runs, whatever the size of the program.
     fs.write(d + "/lib.kv", "when one(): return 1 end\n")
     for each size in [0, 300, 900]:
         fs.write(d + "/value.kv", "use \"./lib.kv\"\n" + long.slice(0, size).join("") + "x = lib\nprint x.keys()\n")
         equal("a file as a value, {size}", kravo(d, ["run", "value.kv"]).output, "[\"one\"]\n")
         equal("and again, {size}", kravo(d, ["run", "value.kv"]).output, "[\"one\"]\n")
     end
+    fs.write(d + "/set.kv", "use \"./helper.kv\"\nhelper.val = 1\n")
+    fails("nor by its own name", kravo(d, ["run", "set.kv"]), "line 2:1 — The names of an imported file cannot be changed")
+    fs.write(d + "/set.kv", "use \"./helper.kv\"\nhelper.remove(\"val\")\n")
+    for each how in [["run", "set.kv"], ["run", "--quick", "set.kv"], ["run", "--fuel", "100", "set.kv"]]: fails("or removed", kravo(d, how), "line 2:1 — The names of an imported file cannot be changed") end
     fs.write(d + "/wrong.kv", "print 1 +\n")
     equal("an error stays as it is", kravo(d, ["run", "wrong.kv"]).error, kravo(d, ["build", "wrong.kv"]).error)
     # In a folder that is full the oldest go before the program is made, not after.

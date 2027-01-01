@@ -135,19 +135,14 @@ app.kv, lib.kv ─► lexer, parser, codegen (one file) ─► kit/quick.kv ─�
   file ends with the call that runs them. The base image is another one too: in it `sys.fs` has the stand-ins.
 
 **What it leaves to the usual build:** `use dom`, files of languages that are compiled (C, C++, Rust, Go,
-Zig, C#, Java), `lib.name = value` and `lib.remove(...)`, functions of more than 1 MB on ARM64, files that
+Zig, C#, Java), functions of more than 1 MB on ARM64, files that
 import each other, a file name with a tab in it, tests of a program with a `defer` outside its functions, and the
 compiler itself. `kravo build --quick` then says why. An error in a program also goes there, so its text is
 always the same.
 
-**What it can do and the usual build refuses**, as the small VM does it:
+**What it can do and the usual build does not yet**, as the small VM does it. `kravo build` then uses it, and says that
+the code is slower than it could be, and why:
 
-- an imported file as a value: `x = lib`, `lib["name"]`, `lib.keys()`, `print lib`. It is a map of its names,
-  made when somebody looks at it, and there is one for each file. Nobody can change it: that is an error
-  with its line, since `lib.name` does not look there
-- `use "./x.kv"` inside a function, also in an `if`, a loop or a `try`, or with a name that gets another
-  value later. The file still runs once, when the program starts
-- a call of a name of an imported file that is set more than once
 - a model with defaults that are computed inside a function or loop. Each run makes a model with its own
 
 Measured on x86-64 with four cores, a program of 1,000 files with 191,000 lines (`./keep-tests ./kravo --speed`):
@@ -519,11 +514,22 @@ never be compiled wrongly instead.
 | In the source | Do this until then |
 |---|---|
 | Calls to `dom` | Only in the browser |
-| An imported file as a value: `print lib`, `lib["name"]`, `lib.keys()`, `for each name in lib` | Name what you need: `lib.name` |
-| Setting a name of an imported file: `lib.count = 5` | Give the file a function that sets it and one that returns it |
-| Calling a name of an imported file that is set more than once | Give the file one function that chooses |
-| A function of an imported file called `len`, `keys`, `values`, `has`, `get` or `remove` | Another name |
 | A `model` inside a function or loop whose defaults are worked out: `size = 2 * n` | Move the model to the top of the file, or use plain values as defaults |
+
+### Imported files
+
+`lib.name` is found while compiling, so it costs no more than a name of the file itself. Everything else that is
+done with an imported file (`x = lib`, `print lib`, `lib["name"]`, `lib.keys()`) gets the map of its names
+(`give_maps` in `native/hir.kv`). It is made once, when the file has run, and only if the program asks for it.
+Nobody can change it, since `lib.name` does not look there: that is an error with its line, in all three ways to run a
+program.
+
+### How many copies of a function
+
+A function is compiled once for each set of types that its calls give it, at most 6 times, and 3 times if it is very
+large. From 30 operations on, a call uses a copy that is there when the only difference is that a value may also be `none`, a
+text, something else or left out: that costs a look, not a copy. Numbers, and lists, maps, functions and models
+that differ, still get their own (`near` in `native/infer.kv`).
 
 ### Kinds that are only known while it runs
 

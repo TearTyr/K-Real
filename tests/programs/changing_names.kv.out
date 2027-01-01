@@ -1,0 +1,9 @@
+[3]
+[line:4] Missing required argument 'a' for '<lambda>'
+[line:5] map has no method 'g'
+[line:7] map has no method 'g'
+5
+["f", "g", "set_it", "keys"]
+9
+false
+[line:12] Map has no key 'never'

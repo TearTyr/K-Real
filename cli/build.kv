@@ -10,6 +10,7 @@ use "../compiler/foreign.kv"
 use "../kit/program.kv"
 use "../kit/quick.kv" as quicker
 use "../native/compile.kv"
+use "../native/infer.kv"
 use "../native/rtfiles.kv"
 use "../native/sha256.kv"
 use "./errors.kv"
@@ -176,6 +177,16 @@ when command(args):
         result = make(source, input, want)
         if result.error is none and cache is not none: keep(cache, key, key, result) end
     end
+    # What the best build cannot do yet the other way may, with slower code.
+    if result.error is not none and target != "gec" and not fast and not want.small and result.error.contains(infer.NO_SUPPORT):
+        made = quick.build(input, output, want, 0)
+        if made.error is none:
+            why = result.error.split(infer.NO_SUPPORT)[0]
+            if why.contains(" at line "): why = "line " + why.split(" at line ")[1] end
+            tell(as_json, output, target, fs.size(output), made.changed, none, none, none, why)
+            return
+        end
+    end
     if result.error is not none: fail(result.error) end
     # `--changed` leaves an identical file alone, so its time still says when the
     # program last changed.
@@ -189,8 +200,8 @@ when command(args):
 end
 
 # `reasons` has a line for each file of a quick build, `checked` tells how many were made again
-# to compare, and `slow` why it is not a quick one.
-when tell(as_json, output, target, bytes, changed, slow = none, reasons = none, checked = none):
+# to compare, `slow` why it is not a quick one, and `slower` why it does not have the best code.
+when tell(as_json, output, target, bytes, changed, slow = none, reasons = none, checked = none, slower = none):
     if slow is not none and not as_json:
         why = slow
         if why.starts_with(quicker.UNSUPPORTED): why = why.slice(len(quicker.UNSUPPORTED)) end
@@ -199,6 +210,7 @@ when tell(as_json, output, target, bytes, changed, slow = none, reasons = none, 
         all = {bytes: bytes, changed: changed, ok: true, output: output, target: target}
         if reasons is not none: all.why = reasons end
         if checked is not none: all.checked = checked end
+        if slower is not none: all.slower = slower end
         print json.stringify(all)
     elseif changed:
         print "Built {output}"
@@ -206,6 +218,7 @@ when tell(as_json, output, target, bytes, changed, slow = none, reasons = none, 
         print "Up to date: {output}"
     end
     if as_json: return end
+    if slower is not none: print "  Its code is slower than it could be, because of {slower}" end
     if reasons is not none:
         for each line in reasons: print "  {line}" end
     end

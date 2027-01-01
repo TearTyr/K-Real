@@ -52,7 +52,7 @@ model Shared:
     defaults        # model -> list of offsets of its default values, or -1
     flags           # global slot -> offset of "is a constant now", or -1
     snaps           # global slot -> offset of its value when the import ended, or -1
-    loaded          # bundled module -> offset of its state (1 running, 2 done)
+    loaded          # bundled module -> offset of its state (1 running, 2 or the map of its names: done)
     uses            # runtime function -> where the program first needs it
     changes         # "copy:class" -> may the copy change a list of the class?
     testing         # its tests run, and `fs` may be a stand-in (native/rt/tests.kv)
@@ -1486,6 +1486,7 @@ when map_method(l, v, x, cls, name, args, line):
         if name == "get":
             r = rt(l, "rt_map_get", [x, k])
         else:
+            may_change(l, x, cls, line)
             r = rt(l, "rt_map_remove", [x, k])
         end
         et = elem_type(l, cls)
@@ -1837,10 +1838,10 @@ when file_call(l, v, id, name, args, line):
     if l.cur < 0: return -1 end
     items = infer.atoms(l.w, t)
     if len(items) == 0: return fail_text(l, none_such, line) end
-    if t != bit.shl(bit.shr(t, infer.SET_AT), infer.SET_AT) or len(items) > 1:
-        infer.refuse(l.w, "calling '{name}' of an imported file, which can be several things,")
-    end
-    return call_one(l, v, items[0], x, args, none, line)
+    return by_part(l, l.ty[v], split(l, x, t), when(pt, px):
+        if bit.shr(pt, infer.SET_AT) == 0: return fail_text(l, none_such, line) end
+        return call_one(l, v, infer.atoms(l.w, pt)[0], px, args, none, line)
+    end)
 end
 
 # --- fields and indexes ---
@@ -1876,6 +1877,17 @@ when read_map(l, x, cls, key, line):
     l.cur = found
     l.out = t
     return from_any(l, r, t)
+end
+
+# The names of an imported file cannot be changed: its map has a mark in bit 32.
+when may_change(l, x, cls, line):
+    if not infer.is_file_map(l.w, cls): return end
+    bad = block(l)
+    good = block(l)
+    branch(l, op(l, "shr", [op(l, "load", [x], 0, AT_HEADER), int(l, HIGH)]), bad, good)
+    l.cur = bad
+    fail_text(l, "The names of an imported file cannot be changed", line)
+    l.cur = good
 end
 
 when write_key(l, x, cls, name, y, t):
@@ -1965,6 +1977,7 @@ when write_field(l, v):
     ty = l.ty[vs[1]]
     return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], when(t): return no_field(l, t, name, true) end), when(t, x):
         if infer.map_of(t) != 0:
+            may_change(l, x, infer.map_of(t), line)
             write_key(l, x, infer.map_of(t), name, y, ty)
             return nothing(l)
         end
@@ -2064,6 +2077,7 @@ when write_index(l, v):
             return nothing(l)
         end
         if infer.map_of(t) != 0 and ti == infer.TEXT:
+            may_change(l, x, infer.map_of(t), line)
             if l.h.op[vs[1]] == hir.H_KTEXT:
                 write_key(l, x, infer.map_of(t), l.h.x[vs[1]], y, ty)
             else:
@@ -2610,6 +2624,8 @@ when lower_value(l, v):
         define_model(l, v)
     elseif o == hir.H_IMPORT_FILE:
         import_file(l, v)
+    elseif o == hir.H_FILE_MAP:
+        val[v] = op(l, "load", [place(l, l.s.loaded[h.x[v]])], 0, AT_GLOBAL)
     else:
         assert false, "lower: no rule for operation {o}"
     end
@@ -2779,6 +2795,38 @@ when define_model(l, v):
     end
 end
 
+# The map of what the imported file has set, in the order of its names.
+when names_of(l, id):
+    w = l.w
+    all = w.u.prog.modules[id].exports
+    p = rt(l, "rt_map_new", [int(l, len(all))])
+    op(l, "store", [p, int(l, rtsig.K_MAP + bit.shl(1, HIGH))], 0, AT_HEADER)
+    for each e in all:
+        t = global_type(l, e.slot)
+        if t == 0: continue end
+        next = -1
+        if w.gunset[e.slot]:
+            x = op(l, "load", [place(l, l.s.globals + 8 * e.slot)], 0, AT_GLOBAL)
+            there = block(l)
+            next = block(l)
+            branch(l, x, there, next)
+            l.cur = there
+        end
+        m = w.u.file_slot[e.slot]
+        if m >= 0 and w.u.prog.modules[m].builtin == "":
+            x = op(l, "load", [place(l, l.s.loaded[m])], 0, AT_GLOBAL)
+        elseif next < 0:
+            x = as_rep(l, export_value(l, e.slot, "", 0), t, ANY)
+        end
+        rt(l, "rt_map_set", [p, text_const(l, e.name), x])
+        if next >= 0:
+            jump(l, next)
+            l.cur = next
+        end
+    end
+    return p
+end
+
 when import_file(l, v):
     id = l.h.x[v]
     line = l.h.pos[v]
@@ -2797,7 +2845,6 @@ when import_file(l, v):
     op(l, "store", [place(l, state), int(l, 1)], 0, AT_GLOBAL)
     call_copy(l, l.c.tgt[v][1], -1, [], line)
     if l.cur >= 0:
-        op(l, "store", [place(l, state), int(l, 2)], 0, AT_GLOBAL)
         for each e in l.w.u.prog.modules[id].exports:
             to = l.s.snaps[e.slot]
             if to >= 0:
@@ -2805,6 +2852,9 @@ when import_file(l, v):
                 op(l, "store", [place(l, to), x], 0, AT_GLOBAL)
             end
         end
+        ran = int(l, 2)
+        if id < len(l.w.file_cls) and l.w.file_cls[id] != 0: ran = names_of(l, id) end
+        op(l, "store", [place(l, state), ran], 0, AT_GLOBAL)
         jump(l, done)
     end
     l.cur = done
