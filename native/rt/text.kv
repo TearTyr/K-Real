@@ -410,9 +410,14 @@ when rt_find(p, stop, q, k):
         return rt_find_byte(p, stop, raw.load8(q, 0))
     end
     stop -= k - 1        # a match starts before this
+    # Eight places at once: where both the first and the last byte are right.
     first = raw.load8(q, 0) * ONES
+    last = raw.loadx8(q, k - 1) * ONES
+    cut = 0
+    if k < 8: cut = 64 - 8 * k end
+    start = raw.shl(q[0], cut)
     while p < stop:
-        w = raw.bxor(p[0], first)
+        w = raw.bor(raw.bxor(p[0], first), raw.bxor(raw.load(p + k - 1, 0), last))
         w = raw.band(raw.band(w - ONES, raw.bxor(w, -1)), TOPS)
         if w == 0:
             p += 8
@@ -420,8 +425,9 @@ when rt_find(p, stop, q, k):
         end
         p += raw.shr(raw.ctz(w), 3)
         if p >= stop: return 0 end
-        if raw.loadx8(p, k - 1) == raw.loadx8(q, k - 1):
-            if rt_same_bytes(p, q, k): return p end
+        if raw.shl(p[0], cut) == start:
+            if k <= 8: return p end
+            if rt_same_bytes(p + 8, q + 8, k - 8): return p end
         end
         p += 1
     end
@@ -450,7 +456,11 @@ when rt_text_split(t, by):
         n = t[1]
         p = rt_find(t[3] + at, t[3] + n, by[3], by[1])
         if p != 0: n = p - t[3] end
-        rt_list_push(r, rt_text_piece(t, at, n))
+        piece = rt_text_piece(t, at, n)
+        k = r[1]
+        if k == r[2]: rt_list_grow(r) end
+        raw.storex(r[3], k, piece)
+        r[1] = k + 1
         if p == 0: return r end
         at = n + by[1]
     end

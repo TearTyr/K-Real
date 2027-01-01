@@ -1,0 +1,73 @@
+# Searching, splitting, replacing and joining, against the same done character by character.
+use bit
+
+when places(text, part):
+    out = []
+    at = 0
+    while at + len(part) <= len(text):
+        if text.slice(at, at + len(part)) == part:
+            out.add(at)
+            at += len(part)
+        else:
+            at += 1
+        end
+    end
+    return out
+end
+
+when by_hand(text, part, other):
+    pieces = []
+    from = 0
+    for each at in places(text, part):
+        pieces.add(text.slice(from, at))
+        from = at + len(part)
+    end
+    pieces.add(text.slice(from))
+    whole = ""
+    for each i in range(len(pieces)):
+        if i > 0: whole = whole + other end
+        whole = whole + pieces[i]
+    end
+    return [pieces, whole]
+end
+
+when letters(n, kinds, seed):
+    out = ""
+    x = seed
+    repeat n times:
+        x = (x * 1103515245 + 12345) % 2147483648
+        out = out + "abcé"[bit.shr(x, 16) % kinds]
+    end
+    return out
+end
+
+found = 0
+tries = 0
+for each size in [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 40, 70]:
+    for each kinds in [1, 2, 3, 4]:
+        text = letters(size, kinds, size * 31 + kinds)
+        for each k in [1, 2, 3, 7, 8, 9, 10, 16, 17, 20]:
+            for each part in [letters(k, kinds, k + kinds), text.slice(size - k), text.slice(3, 3 + k)]:
+                if len(part) == 0: continue end
+                for each other in ["", "-", "a longer one, more than a word"]:
+                    want = by_hand(text, part, other)
+                    assert text.split(part) == want[0], "{text} {part}"
+                    assert text.replace(part, other) == want[1], "{text} {part} {other}"
+                    assert text.split(part).join(other) == want[1]
+                    assert text.contains(part) == (len(want[0]) > 1)
+                    tries += 1
+                end
+                found += len(places(text, part))
+            end
+        end
+    end
+end
+print "{tries} tries, {found} found"
+print ["a", "", "b"].join("")
+print [""].join("x") == ""
+print len(["", ""].join(""))
+half = "0123456789abcdef"
+while len(half) < 8388608: half = half + half end
+print len([half, half].join(""))
+try: [half, half].join("-") catch e: print e end
+try: [half, half, "x"].join("") catch e: print e end

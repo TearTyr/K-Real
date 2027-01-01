@@ -275,20 +275,42 @@ when rt_join_check(n, line):
     if raw.load(ROOTS[ROOT_SB], 8) + n > JOIN_MAX: rt_raise(raw.text("join() result exceeds 16 MiB limit"), line) end
 end
 
+# The length first, then each text goes straight to its place.
 when rt_list_join_texts(l, sep, line):
-    rt_sb_begin()
-    i = 0
-    while i < l[1]:
-        if i > 0:
-            rt_join_check(sep[1], line)
-            rt_sb_text(sep)
-        end
-        t = raw.loadx(l[3], i)
-        rt_join_check(t[1], line)
-        rt_sb_text(t)
-        i += 1
+    k = l[1]
+    e = l[3]
+    stop = e + 8 * k
+    n = 0
+    if k > 1: n = (k - 1) * sep[1] end
+    while e < stop:
+        n += raw.load(e[0], 8)
+        e += 8
     end
-    return rt_sb_end()
+    if n > JOIN_MAX: rt_raise(raw.text("join() result exceeds 16 MiB limit"), line) end
+    r = rt_text_new(n)
+    out = r + TEXT_HEAD
+    edge = out + n
+    e = l[3]
+    while e < stop:
+        out = rt_put_text(out, e[0], edge)
+        e += 8
+        if e < stop: out = rt_put_text(out, sep, edge) end
+    end
+    return r
+end
+
+# Writes the text t at `out`, in a place that ends at `edge`. The place after it.
+when rt_put_text(out, t, edge):
+    n = t[1]
+    p = t[3]
+    if n <= 16 and out + 16 <= edge:
+        # Whole words: what they hold beyond the text is written over next.
+        out[0] = p[0]
+        if n > 8: out[1] = p[1] end
+        return out + n
+    end
+    raw.copy(out, p, n)
+    return out + n
 end
 
 when rt_list_join(l, sep, line):
