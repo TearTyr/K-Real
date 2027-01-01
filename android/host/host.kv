@@ -351,6 +351,7 @@ model Surface:
     wide = 0
     high = 0
     shapes = 0
+    drawn = 0
     fresh = false
 
     to begin():
@@ -389,6 +390,11 @@ model Surface:
         GLES20.glClear(CLEAR)
         if self.drawing is 0: return end
         GLES30.glDrawArraysInstanced(4, 0, 6, self.shapes)
+        # Asking costs time, so only after the first pictures.
+        if self.drawn is less than 3:
+            self.drawn = self.drawn + 1
+            self.complain("draw {self.shapes} shapes")
+        end
         if self.fresh:
             self.fresh = false
             self.program.say("[\"tick\",{SystemClock.uptimeMillis()}]")
@@ -412,9 +418,13 @@ model Surface:
         self.shader(p, VERTEX, order.getString(1))
         self.shader(p, FRAGMENT, order.getString(2))
         GLES20.glLinkProgram(p)
+        why = GLES20.glGetProgramInfoLog(p)
+        if length of why is more than 0: Log.w(LOG, why) end
         GLES20.glUseProgram(p)
         GLES20.glUniform2i(GLES20.glGetUniformLocation(p, "u_screen"), self.wide, self.high)
-        GLES20.glBindBuffer(ARRAY, 1)
+        names = IntBuffer.allocate(1)
+        GLES20.glGenBuffers(1, names)
+        GLES20.glBindBuffer(ARRAY, names.get(0))
         i = 0
         while i is less than 6:
             GLES20.glEnableVertexAttribArray(i)
@@ -423,7 +433,8 @@ model Surface:
             i += 1
         end
         GLES20.glPixelStorei(3317, 1)       # rows of letters follow each other without a gap
-        GLES20.glBindTexture(TEXTURE, 1)
+        GLES20.glGenTextures(1, names)
+        GLES20.glBindTexture(TEXTURE, names.get(0))
         side = order.getInt(3)
         GLES20.glTexImage2D(TEXTURE, 0, RED_ONLY, side, side, 0, RED, BYTE, none)
         GLES20.glTexParameteri(TEXTURE, 10241, 9729)
@@ -431,6 +442,13 @@ model Surface:
         GLES20.glEnable(3042)
         GLES20.glBlendFunc(1, 771)
         self.drawing = p
+        self.complain("start")
+        Log.i(LOG, "a surface of {self.wide} by {self.high}")
+    end
+
+    to complain(where):
+        e = GLES20.glGetError()
+        if e is not 0: Log.e(LOG, "the surface cannot {where}: OpenGL says {e}") end
     end
 
     to obey(order):

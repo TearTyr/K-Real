@@ -119,6 +119,9 @@ class java.util.Calendar: Object
 class java.nio.Buffer: Object
 class java.nio.ByteBuffer: Buffer
   static wrap(bytes) ByteBuffer
+class java.nio.IntBuffer: Buffer
+  static allocate(int) IntBuffer
+  get(int) int
 
 class org.json.JSONArray: Object
   new(Text)
@@ -321,6 +324,10 @@ class android.opengl.GLES20: Object
   static glCreateProgram() int
   static glAttachShader(int, int)
   static glLinkProgram(int)
+  static glGetProgramInfoLog(int) Text
+  static glGetError() int
+  static glGenBuffers(int, IntBuffer)
+  static glGenTextures(int, IntBuffer)
   static glUseProgram(int)
   static glGetUniformLocation(int, Text) int
   static glUniform2i(int, int, int)
@@ -406,7 +413,9 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   wide int
   high int
   shapes int
+  drawn int
   fresh bool
+  complain(Text)
   begin() GLSurfaceView
   take(Text)
   shader(int, int, Text)
