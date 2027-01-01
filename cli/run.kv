@@ -1,9 +1,9 @@
 # `kravo run`: compiles a program, keeps the result and becomes it. The second start
 # costs no compile time. A .gec file and a program with --fuel run in the VM.
 #
-# A program of more than a few hundred lines gets the quick build. When it is started again
-# and nothing changed, it stays as it is, so the best build is made in the background and
-# is what runs from then on.
+# There is one build for the user. A program of more than about 700 lines starts at once with
+# code from one pass over each changed file (kit/), while the best code is made in the
+# background. That is what runs from then on.
 use sys
 use sys.fs
 use kit
@@ -20,9 +20,13 @@ use "./watch.kv"
 # So many programs are kept; with one more, those that were used longest ago go.
 const MOST = 500
 
-# Up to so many bytes of source the best build takes less than about 40 ms, so there is no
+# Up to so many bytes of source the best build takes less than about 80 ms, so there is no
 # need for another one.
-const SMALL = 8000
+const SMALL = 20000
+
+# So many ms after the last start the best build begins. Who changes a program and starts it
+# again and again does not pay for builds that nobody uses.
+const QUIET = 1000
 
 # {path, want, words, fuel}: what `run` and `test` get. `known` has the other flags of the
 # command, and collects those that are there.
@@ -86,7 +90,8 @@ when command(args):
 end
 
 # Goes on as the compiled program. `kind` keeps the programs of different commands apart;
-# `fail` tells what is wrong with the program; with `fast` it is the quick build.
+# `fail` tells what is wrong with the program; with `fast` the best
+# build is never made (--quick, for the tests of Kravo itself).
 when start(o, source, kind, fail, fast = false):
     folder = quick.private_folder()
     # The same words mean another file elsewhere.
@@ -99,7 +104,7 @@ when start(o, source, kind, fail, fast = false):
             r = quick.bring(file, folder, name, o.path, o.want, true)
             if r.error is none:
                 program.note_use("{folder}/{name}.plan")
-                if not r.changed and not fast: improve(o, source, folder, name, key, r.stamp) end
+                if not fast: improve(o, source, folder, name, key, r.stamp) end
                 become(file, o.words)
             end
         end
@@ -121,8 +126,8 @@ when become(file, words):
     errors.stop(errors.io("Could not start '{file}' (os error {-code})"))
 end
 
-# Makes the best build while the quick one runs. Once for each build: if it fails, or takes
-# long, starting the program again does not start it again.
+# Makes the best build while the program runs. Once for each version of it: if it fails, or
+# takes long, starting the program again does not start it again.
 when improve(o, source, folder, name, key, stamp):
     mark = "{folder}/{name}.best"
     try:
@@ -130,6 +135,11 @@ when improve(o, source, folder, name, key, stamp):
         fs.write(mark, "{stamp}")
     catch e: return end
     if kit.apart():
+        kit.changes(-1, QUIET)
+        # A newer version has another mark, and `clean` removes it.
+        try:
+            if fs.read(mark) != "{stamp}": sys.exit(0) end
+        catch e: sys.exit(0) end
         # Nobody hears about an error.
         make_best(o, source, folder, name, key, when(message): sys.exit(1) end)
         sys.exit(0)

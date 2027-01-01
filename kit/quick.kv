@@ -1716,7 +1716,7 @@ end
 
 # --- calls ---
 
-when call_window(window, argc, ip, of = 0):
+when call_window(window, argc, ip, of):
     kind = waits[window]
     id = which[window]
     check_window(window + 1, argc)
@@ -2250,7 +2250,7 @@ when body(f, id):
                 continue
             end
             if op == 31:
-                call_window(a, b, ip)
+                call_window(a, b, ip, 0)
                 store(c)
             elseif op == 39:
                 load(A, a)
@@ -2634,7 +2634,7 @@ when named_call(window, names, ip):
     if waits[window] == W_FN:
         id = which[window]
         if in_order(window, id, names):
-            call_window(window, len(prog.funcs[id].params), ip)
+            call_window(window, len(prog.funcs[id].params), ip, 0)
             return
         end
     end

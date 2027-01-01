@@ -66,7 +66,14 @@ one round is not enough: `scripts/build.sh` does it right.
 
 ### The quick build
 
-`kravo run` and `kravo build --quick` use another way from bytecode to machine code (`kit/`). It
+For the user there is one build. Inside there are two ways from bytecode to machine code, because the best code
+needs a look at the whole program: `kravo run` starts a large program with the code of `kit/`, and the best code
+takes its place once it is there. `--quick`, which `kravo help` does not name, is for the tests of Kravo itself:
+`run`, `test` and `build` then use only `kit/`. With `build --quick`, `--workers N` sets how many compile at once,
+`--why` tells for each file why it was compiled, and `--check` makes everything once more from nothing, compares,
+and ends with exit code 1 if anything differs (with `--json`: `why` and `checked`).
+
+The way of `kit/` is another one. It
 knows nothing about the whole program, only one file at a time, so a file can be kept as an
 *object* and used again. The machine code is slower than that of the usual build, and what it
 prints is the same.

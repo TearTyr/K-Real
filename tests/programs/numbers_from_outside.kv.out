@@ -1,0 +1,31 @@
+3: ["010110", "001101", "001101", "110001", "001101", "110001"]
+-1: ["110001", "110001", "010110", "110001", "001101", "110001"]
+0: ["110001", "110001", "001101", "110001", "001101", "110001"]
+2.5: ["110001", "010110", "001101", "110001", "001101", "110001"]
+3.0: ["010110", "001101", "001101", "110001", "001101", "110001"]
+4611686018427387903: ["001101", "001101", "001101", "110001", "001101", "110001"]
+4611686018427387904: ["001101", "001101", "001101", "010110", "001101", "110001"]
+-4611686018427387905: ["110001", "110001", "110001", "110001", "010110", "110001"]
+9223372036854775807: ["001101", "001101", "001101", "001101", "001101", "010110"]
+[8, 20, 8]
+[8, 20, 8]
+[10, 1.5, 30]
+[line:18] Index 3 out of bounds for length 3
+[line:18] Index -4 out of bounds for length 3
+[line:18] Cannot assign index float on list
+[line:18] Cannot assign index float on list
+[line:18] Index 4611686018427387904 out of bounds for length 3
+[line:18] Index 9223372036854775807 out of bounds for length 3
+[0, none, 2]
+[1, 9]
+[line:39] Cannot assign index int on map
+[line:39] Cannot assign index text on list
+{a: 9}
+[line:48] Cannot compare int and text
+false
+[line:48] Cannot compare int and none
+false
+[line:48] Cannot compare int and list
+false
+[line:48] Cannot compare int and bool
+false

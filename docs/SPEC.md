@@ -375,23 +375,13 @@ entry = "src/app.kv"
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
 - `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
   another folder), which only you can read, and start that the next time if nothing changed.
-- `kravo run` and `kravo test` give a program of more than 8 KB, with its files, the *quick build*, which is made
-  at once but runs slower. If nothing changed when you run it again, the best build is made in the
-  background and used from then on. Both print the same. `--quick` always uses the quick one.
+- There is one build. `kravo run` and `kravo test` start a program of more than 20 KB, with its files, at
+  once: what changed is compiled in one pass, and a second later its fastest code is made in the background
+  and used from the next start on. `kravo build` always makes the fastest code. All of it prints the same.
 - `kravo run --watch` starts the program, and starts it again each time one of its files is saved.
   A program that still runs is ended first. An error in the source is shown, and the next save
   tries again. Not for `.gec` files and `--fuel`.
-- `kravo build --quick` makes the quick build. What did not change since the last time is not compiled
-  again, and many files are compiled by several workers at once: as many as there are cores, or
-  `--workers N`. A program that it cannot do (with files of a language that must be compiled, for
-  example) gets the usual build, and the answer says why. The quick build also takes a few things that
-  the usual one refuses, such as an imported file as a value; `docs/NATIVE.md` lists them.
-  - `--why` tells for each file that it had to look at whether it was compiled, and why: it is new, its
-    text changed, or what was kept of it was gone or damaged.
-  - `--check` makes everything once more from nothing, in an empty folder, and compares: the parts of each
-    file, what is kept of them, and what holds them together. A difference is an error, exit code 1.
-    With `--json` the answer has `why`, a list of texts, and `checked`, the number of files.
-- What `run`, `test` and `--quick` keep has a limit: 2 GB for the programs and 2 GB for the parts, or twice what
+- What `run` and `test` keep has a limit: 2 GB for the programs and 2 GB for the parts, or twice what
   the program needs, and 500 programs. What was used longest ago goes first. `KRAVO_CACHE_MB` sets
   another limit in megabytes.
 - `kravo build --small` makes a file of a third to a sixth of the size, which unpacks itself
@@ -400,7 +390,7 @@ entry = "src/app.kv"
 - `kravo build --changed` caches in `.kravo/cache` and does not rewrite an identical
   output. `kravo clean [--dry-run]` deletes that cache, the entry's `.gec`, its
   executable if `kravo` made it, and what `run` and
-  `--quick` keep, and nothing else.
+  `test` keep, and nothing else.
 - `kravo doc [file.kv] [-o out.md]` lists public functions, models and constants with
   the comment lines directly above them. Names starting with `_` are left out.
 - Under `--json`, `check`, `build` and `test` print errors found in the program as

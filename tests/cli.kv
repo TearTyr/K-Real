@@ -490,15 +490,13 @@ when test_quick():
     check("what is new stays", kravo(d, ["build", "--quick", "--why", "why.kv", "-o", "why2"]).output.contains("0 of 3 files"))
     check("and what is old goes", kravo(d, ["build", "--quick", "--why", "big1.kv", "-o", "big"]).output.contains("compiled, "))
 
-    # `run` makes the quick build of a program that is not small, and the best one once it
-    # runs again without a change.
+    # `run` starts a program that is not small at once, and makes the best build meanwhile.
     long = []
-    for each i in range(400): long.add("when f{i}(x): return x + {i} end\n") end
+    for each i in range(900): long.add("when f{i}(x): return x + {i} end\n") end
     fs.write(d + "/long.kv", long.join("") + "print f7(f1(1))\n")
     names = when(ending): return fs.list_dir(kept).filter(when(n): return n.ends_with(ending) end) end
     equal("run of a long program", kravo(d, ["run", "long.kv"]).output, "9\n")
-    equal("is a quick build", [len(names(".quick")), len(names(".out"))], [1, 0])
-    equal("a second time", kravo(d, ["run", "long.kv"]).output, "9\n")
+    equal("starts at once", [len(names(".quick")), len(names(".out"))], [1, 0])
     tries = 0
     while len(names(".deps")) == 0 and tries < 100:
         sys.run("sleep", ["0.1"])
@@ -508,7 +506,7 @@ when test_quick():
     best = "{kept}/{names(".out")[0]}"
     works("the usual build", kravo(d, ["build", "long.kv", "-o", "long"]))
     check("the same as that of kravo build", fs.read_bytes(best) == fs.read_bytes(d + "/long"))
-    equal("a third time", kravo(d, ["run", "long.kv"]).output, "9\n")
+    equal("a second time", kravo(d, ["run", "long.kv"]).output, "9\n")
     fs.write(d + "/long.kv", long.join("") + "print f7(f2(1))\n")
     equal("a change", kravo(d, ["run", "long.kv"]).output, "10\n")
     fs.write(d + "/long.kv", long.join("") + "print f7(f1(1))\n")

@@ -1,0 +1,50 @@
+# What `num` gives can be a whole number or not, so the compiler cannot know it. In a loop small
+# whole numbers are compared and used as places without a call; all others must do the same.
+big = 4611686018427387904
+for each t in ["3", "-1", "0", "2.5", "3.0", "4611686018427387903", "4611686018427387904", "-4611686018427387905", "9223372036854775807"]:
+    x = num(t)
+    row = []
+    for each y in [num("3"), 2.5, num("-1"), big, -big - 1, num("9223372036854775807")]:
+        row.add("{x < y}{x <= y}{x > y}{x >= y}{x == y}{x != y}".replace("true", "1").replace("false", "0"))
+    end
+    print "{t}: {row}"
+end
+
+when fill(text, places):
+    xs = [10, 20, 30]
+    n = num(text)
+    for each p in places:
+        k = num(p)
+        xs[k] = n
+        xs[k] += 1
+    end
+    return xs
+end
+print fill("7", ["0", "2"])
+print fill("7", ["-1", "-3"])
+print fill("0.5", ["1"])
+for each bad in [["3"], ["-4"], ["1.5"], ["1.0"], ["4611686018427387904"], ["9223372036854775807"]]:
+    try: print fill("7", bad)
+    catch e: print e end
+end
+
+# A list that holds something else, and a map in the same place
+mixed = ["a", none, 2.5]
+for each i in [num("0"), num("2")]: mixed[i] = i end
+print mixed
+some = [[1, 2], {a: 1}]
+for each at in [num("1"), "a"]:
+    for each s in some:
+        try:
+            s[at] = 9
+            print s
+        catch e: print e end
+    end
+end
+
+# Two sides that cannot be compared
+for each other in ["x", none, [1], true]:
+    left = num("5")
+    try: print left < other catch e: print e end
+    print left == other
+end

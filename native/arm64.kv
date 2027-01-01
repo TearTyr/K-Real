@@ -822,7 +822,8 @@ when plan_test(c):
     if USED[c] == 1 and HOME[c] == here:
         if INT_CC.has(OP[c]) or FLOAT_CC.has(OP[c]):
             KIND[c] = 1
-            return plan_compare(c)
+            # `bor` makes a number of it, so that one copy of plan_compare is enough. So below.
+            return plan_compare(bit.bor(c, 0))
         end
         if OP[c] == "band" and ADDR[c] is none:
             KIND[c] = 1
@@ -1318,7 +1319,7 @@ end
 
 # Tests "c is not 0" and returns the condition.
 when emit_test(c, direct):
-    if KIND[c] == 1 and not is_const(c): return emit_compare(c, direct) end
+    if KIND[c] == 1 and not is_const(c): return emit_compare(bit.bor(c, 0), direct) end
     x = in_reg(c, T1)
     if direct:
         test_reg = x

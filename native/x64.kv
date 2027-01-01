@@ -905,7 +905,8 @@ when plan_test(c):
         # A load in it must not move past a write.
         if USED[c] == 1 and HOME[c] == here and (WRITES[c] < 0 or WRITES[c] == nwrites):
             KIND[c] = 1
-            return plan_compare(c)
+            # `bor` makes a number of it, so that one copy of plan_compare is enough. So below.
+            return plan_compare(bit.bor(c, 0))
         end
     elseif OP[c] == "band" and USED[c] == 1 and HOME[c] == here and whole(ARG[c]):
         x = ARG[c][0]
@@ -1638,7 +1639,7 @@ end
 
 # Sets the flags for "c is not 0" and returns the condition.
 when emit_test(c):
-    if KIND[c] == 1 and not is_const(c): return emit_compare(c) end
+    if KIND[c] == 1 and not is_const(c): return emit_compare(bit.bor(c, 0)) end
     l = LOC[c]
     if l < 0:
         into(R11, c)

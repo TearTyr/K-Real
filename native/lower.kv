@@ -689,8 +689,9 @@ when compare(l, v, o):
     tb = l.ty[b]
     k = "{o}"
     line = l.h.pos[v]
+    hot = l.h.loop_of[l.h.def_block[v]] >= 0
     if o == hir.H_EQ or o == hir.H_NOT_EQ:
-        x = equal(l, l.val[a], ta, l.val[b], tb)
+        x = equal(l, l.val[a], ta, l.val[b], tb, hot)
         if o == hir.H_NOT_EQ: x = flip(l, x) end
         l.val[v] = x
     elseif ta == infer.INT and tb == infer.INT:
@@ -700,8 +701,31 @@ when compare(l, v, o):
     elseif ta == infer.TEXT and tb == infer.TEXT:
         l.val[v] = op(l, INT_CMP[k], [rt(l, "rt_text_cmp", [l.val[a], l.val[b]]), int(l, 0)])
     else:
-        l.val[v] = rt(l, "rt_cmp", [any(l, a), any(l, b), int(l, CMP_CODE[k]), int(l, line)], line)
+        x = any(l, a)
+        y = any(l, b)
+        args = [x, y, int(l, CMP_CODE[k]), int(l, line)]
+        if hot and bit.band(bit.band(ta, tb), infer.INT) != 0:
+            l.val[v] = on_small(l, x, y, INT_CMP[k], "rt_cmp", args, line)
+        else:
+            l.val[v] = rt(l, "rt_cmp", args, line)
+        end
     end
+end
+
+# Most values that can be ints are small ones, whose words compare as they do. The runtime
+# has the rest. Only in loops: everywhere it would make `kravo` 43 KB larger.
+when on_small(l, x, y, code, call, args, line):
+    both = block(l)
+    slow = block(l)
+    done = block(l)
+    p = ir.add_param(l.f, done, "i")
+    branch(l, op(l, "band", [op(l, "band", [x, y]), int(l, 1)]), both, slow)
+    l.cur = both
+    jump(l, done, [op(l, code, [x, y])])
+    l.cur = slow
+    jump(l, done, [rt(l, call, args, line)])
+    l.cur = done
+    return p
 end
 
 # Can a value of type `ta` ever equal one of type `tb`?
@@ -714,7 +738,7 @@ when may_equal(ta, tb):
     return false
 end
 
-when equal(l, x, ta, y, tb):
+when equal(l, x, ta, y, tb, hot = false):
     if ta == infer.INT and tb == infer.INT or ta == infer.BOOL and tb == infer.BOOL: return op(l, "eq", [x, y]) end
     if pure_num(ta) and pure_num(tb):
         return op(l, "feq", [want_float(l, x, ta, "", 0), want_float(l, y, tb, "", 0)])
@@ -727,7 +751,10 @@ when equal(l, x, ta, y, tb):
     if ta == infer.NONE and bit.band(tb, infer.UNSET) == 0:
         return op(l, "eq", [as_rep(l, y, tb, ANY), int(l, rtsig.T_NONE)])
     end
-    return rt(l, "rt_eq", [as_rep(l, x, ta, ANY), as_rep(l, y, tb, ANY)])
+    x = as_rep(l, x, ta, ANY)
+    y = as_rep(l, y, tb, ANY)
+    if hot and bit.band(bit.band(ta, tb), infer.INT) != 0: return on_small(l, x, y, "eq", "rt_eq", [x, y], 0) end
+    return rt(l, "rt_eq", [x, y])
 end
 
 # 1 when the value counts as true.
@@ -1918,7 +1945,27 @@ when write_index(l, v):
         end
         # The runtime checks the kinds. A list or model keeps its kind of elements because
         # the types already count this value in.
-        rt(l, "rt_index_set", [as_rep(l, x, t, ANY), as_rep(l, i, ti, ANY), as_rep(l, y, ty, ANY), int(l, line)], line)
+        at = as_rep(l, i, ti, ANY)
+        cls = infer.list_of(t)
+        direct = cls != 0 and t == infer.list_type(cls) and bit.band(ti, infer.INT) != 0 and l.h.loop_of[l.h.def_block[v]] >= 0
+        if direct:
+            # In a loop, a small int goes to its place without a call.
+            small = block(l)
+            slow = block(l)
+            done = block(l)
+            branch(l, op(l, "band", [at, int(l, 1)]), small, slow)
+            l.cur = small
+            k = position(l, x, op(l, "sar", [at, int(l, 1)]), false, line)
+            r = elem_kind(l, cls)
+            write_elem(l, x, k, as_rep(l, y, ty, r), r)
+            jump(l, done, [])
+            l.cur = slow
+        end
+        rt(l, "rt_index_set", [as_rep(l, x, t, ANY), at, as_rep(l, y, ty, ANY), int(l, line)], line)
+        if direct:
+            jump(l, done, [])
+            l.cur = done
+        end
         return nothing(l)
     end)
 end
