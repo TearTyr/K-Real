@@ -280,7 +280,9 @@ end
 model Line:
     web
     code
-    to run(): self.web.evaluateJavascript(self.code, none) end
+    # A page that is still loading has no `kravo` yet. It has asked nothing, and when it stands it
+    # looks itself for what opened the app.
+    to run(): self.web.evaluateJavascript(\"if (typeof kravo !== \\\"undefined\\\") \{self.code\}\", none) end
 end
 
 model AskForPlace:

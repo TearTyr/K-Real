@@ -173,7 +173,7 @@ end
 
 # What android/compile.kv does not know it must refuse, with the line.
 to test_compiler(t):
-    line_ = "    to run(): self.web.evaluateJavascript(self.code, none) end\n"
+    line_ = "    to run(): self.web.evaluateJavascript(\"if (typeof kravo !== \\\"undefined\\\") \{self.code}\", none) end\n"
     for each c in [
         ["a method that Android does not have", "self.web.fly()", "fly"],
         ["a wrong number of arguments", "self.web.evaluateJavascript()", "evaluateJavascript"],
