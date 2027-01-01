@@ -1,0 +1,129 @@
+# Writes ZIP files. The entries are stored as they are, not made smaller. The same entries
+# always give the same file: each has the date 1 January 1980.
+#
+#   z = zip.Writer()
+#   z.add("notes/a.txt", "hello".bytes())
+#   fs.write_bytes("a.zip", z.finish().all())
+#
+# Made after APPNOTE.TXT of PKWARE, sections 4.3 and 4.4, without the 64-bit part.
+use "./bytes.kv"
+use "./crc32.kv"
+
+const DATE = 33                 # 1 January 1980
+const NAMES_UTF8 = 2048
+const ALIGN_FIELD = 55605       # 0xD935: "aligned", as Android's tools write it
+
+# The three parts of a file. Android signs each of them, and puts the signature between
+# the first two.
+model File:
+    entries
+    directory
+    count
+
+    # The last part, for a directory that starts at `at`.
+    to ending(at):
+        out = []
+        bytes.put(out, 101010256, 4)
+        bytes.put(out, 0, 4)
+        bytes.put(out, self.count, 2)
+        bytes.put(out, self.count, 2)
+        bytes.put(out, length of self.directory, 4)
+        bytes.put(out, at, 4)
+        bytes.put(out, 0, 2)
+        return out
+    end
+
+    to all():
+        return bytes.joined([self.entries, self.directory, self.ending(length of self.entries)])
+    end
+end
+
+model Writer:
+    out = []
+    directory = []
+    names = {}
+
+    # With `align`, the bytes of the entry start at a multiple of it in the file.
+    to add(name, data, align = 1):
+        name_bytes = name.bytes()
+        if name is empty or name.starts_with("/") or name.contains("\\") or ".." is in name.split("/"):
+            raise "'{name}' cannot be the name of a file in a ZIP file"
+        end
+        if length of name_bytes is more than 65535: raise "The name of a file in a ZIP file is too long" end
+        if self.names.has(name): raise "'{name}' is twice in the ZIP file" end
+        if length of self.names is 65535: raise "A ZIP file can hold 65535 files" end
+        self.names[name] = true
+        at = length of self.out
+        start = at + 30 + length of name_bytes
+        extra = []
+        if align is more than 1 and start % align is not 0:
+            gap = (align - (start + 6) % align) % align
+            bytes.put(extra, ALIGN_FIELD, 2)
+            bytes.put(extra, 2 + gap, 2)
+            bytes.put(extra, align, 2)
+            repeat gap times: extra.add(0) end
+        end
+        common = []
+        bytes.put(common, 10, 2)
+        bytes.put(common, NAMES_UTF8, 2)
+        bytes.put(common, 0, 2)         # stored
+        bytes.put(common, 0, 2)
+        bytes.put(common, DATE, 2)
+        bytes.put(common, crc32.of(data), 4)
+        bytes.put(common, length of data, 4)
+        bytes.put(common, length of data, 4)
+        bytes.put(common, length of name_bytes, 2)
+        bytes.put(self.out, 67324752, 4)
+        bytes.put_all(self.out, common)
+        bytes.put(self.out, length of extra, 2)
+        bytes.put_all(self.out, name_bytes)
+        bytes.put_all(self.out, extra)
+        bytes.put_all(self.out, data)
+        if length of self.out is more than 4294967295: raise "The ZIP file gets larger than 4 GB" end
+        bytes.put(self.directory, 33639248, 4)
+        bytes.put(self.directory, 10, 2)
+        bytes.put_all(self.directory, common)
+        bytes.put(self.directory, 0, 2)
+        bytes.put(self.directory, 0, 2)
+        bytes.put(self.directory, 0, 2)
+        bytes.put(self.directory, 0, 2)
+        bytes.put(self.directory, 0, 4)
+        bytes.put(self.directory, at, 4)
+        bytes.put_all(self.directory, name_bytes)
+    end
+
+    to finish(): return File(self.out, self.directory, length of self.names) end
+end
+
+test "the parts of a file, byte by byte":
+    z = Writer()
+    z.add("a", "hi".bytes())
+    f = z.finish()
+    assert bytes.to_hex(f.entries) is "504b03040a000008000000002100ac2a93d80200000002000000010000006168" + "69"
+    assert bytes.to_hex(f.directory) is "504b01020a000a000008000000002100ac2a93d8020000000200000001000000000000000000000000000000000061"
+    assert bytes.to_hex(f.ending(33)) is "504b050600000000010001002f0000002100000000" + "00"
+end
+
+test "entries stand where they are asked to":
+    z = Writer()
+    z.add("first", [1, 2, 3])
+    z.add("second", [7, 8, 9], 4)
+    z.add("lib/big", [5, 6], 16384)
+    assert z.out[16384] is 5
+    assert length of z.out is 16386
+    at = z.out.slice(38, 100)
+    found = false
+    for each i from 38 to 100:
+        if z.out[i] is 7 and z.out[i + 1] is 8 and i % 4 is 0: found = true end
+    end
+    assert found
+end
+
+test "names that reach out of the folder are refused":
+    for each name in ["", "/etc/x", "a/../b", "a\\b"]:
+        why = ""
+        z = Writer()
+        try: z.add(name, []) catch e: why = e end
+        assert why.contains("cannot be the name")
+    end
+end

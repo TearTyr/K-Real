@@ -1,0 +1,402 @@
+# ECDSA over the curve P-256 (FIPS 186-5 and SP 800-186) with SHA-256. The number that each
+# signature needs comes from the key and the message (RFC 6979), so the same message and
+# key always give the same signature.
+#
+# This is for signing your own builds on your own machine. It is NOT hardened: how long it
+# takes depends on the key, so do not sign with it where a stranger can measure the time.
+use bit
+use "./bytes.kv"
+use "./hash.kv"
+
+# --- large numbers ---
+#
+# A number below 2^260 is a list of ten parts of 26 bits, the lowest first. A product of
+# two parts has 52 bits, and the sum of twenty of them stays far below the 63 bits that an
+# int has.
+
+const PARTS = 10
+const PART_BITS = 26
+const MASK = 67108863
+
+to from_bytes(list):
+    out = []
+    value = 0
+    bits = 0
+    i = (length of list) - 1
+    while i is at least 0:
+        value += bit.shl(list[i], bits)
+        bits += 8
+        if bits is at least PART_BITS:
+            out.add(bit.band(value, MASK))
+            value = bit.shr(value, PART_BITS)
+            bits -= PART_BITS
+        end
+        i -= 1
+    end
+    while length of out is less than PARTS:
+        out.add(bit.band(value, MASK))
+        value = bit.shr(value, PART_BITS)
+    end
+    assert value is 0 and length of out is PARTS, "the number is too large"
+    return out
+end
+
+# 32 bytes, the highest first. The number must be below 2^256.
+to to_bytes(a):
+    low = []
+    value = 0
+    bits = 0
+    for each part in a:
+        value += bit.shl(part, bits)
+        bits += PART_BITS
+        while bits is at least 8:
+            low.add(bit.band(value, 255))
+            value = bit.shr(value, 8)
+            bits -= 8
+        end
+    end
+    low = low.slice(0, 32)
+    low.reverse()
+    return low
+end
+
+to from_digits(digits): return from_bytes(bytes.from_hex(digits)) end
+
+to is_zero(a):
+    for each part in a:
+        if part is not 0: return false end
+    end
+    return true
+end
+
+# -1, 0 or 1, as a is less than, the same as or more than b.
+to compare(a, b):
+    i = PARTS - 1
+    while i is at least 0:
+        if a[i] is less than b[i]: return -1 end
+        if a[i] is more than b[i]: return 1 end
+        i -= 1
+    end
+    return 0
+end
+
+# a - b, where a is at least b.
+to minus(a, b):
+    out = []
+    borrow = 0
+    i = 0
+    while i is less than PARTS:
+        d = a[i] - b[i] - borrow
+        borrow = 0
+        if d is less than 0:
+            d += MASK + 1
+            borrow = 1
+        end
+        out.add(d)
+        i += 1
+    end
+    assert borrow is 0, "minus: the second number is larger"
+    return out
+end
+
+# Calculates with the rest after dividing by `m`, an odd number. Numbers that go through
+# `product` are in Montgomery's form: a * 2^260 mod m.
+model Field:
+    m
+    negative        # -1/m modulo 2^26
+    square          # 2^520 mod m, which brings numbers into the form
+    one             # 1 in the form
+
+    to plus(a, b):
+        out = []
+        carry = 0
+        i = 0
+        while i is less than PARTS:
+            s = a[i] + b[i] + carry
+            out.add(bit.band(s, MASK))
+            carry = bit.shr(s, PART_BITS)
+            i += 1
+        end
+        if compare(out, self.m) is at least 0: return minus(out, self.m) end
+        return out
+    end
+
+    to less(a, b):
+        if compare(a, b) is at least 0: return minus(a, b) end
+        return minus(self.raised(a), b)
+    end
+
+    # a + m, not reduced.
+    to raised(a):
+        out = []
+        carry = 0
+        i = 0
+        while i is less than PARTS:
+            s = a[i] + self.m[i] + carry
+            out.add(bit.band(s, MASK))
+            carry = bit.shr(s, PART_BITS)
+            i += 1
+        end
+        return out
+    end
+
+    # a * b / 2^260 mod m
+    to product(a, b):
+        t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        m = self.m
+        for each x in a:
+            f = bit.band(bit.band(t[0] + x * b[0], MASK) * self.negative, MASK)
+            carry = bit.shr(t[0] + x * b[0] + f * m[0], PART_BITS)
+            i = 1
+            while i is less than PARTS:
+                s = t[i] + x * b[i] + f * m[i] + carry
+                t[i - 1] = bit.band(s, MASK)
+                carry = bit.shr(s, PART_BITS)
+                i += 1
+            end
+            s = t[PARTS] + carry
+            t[PARTS - 1] = bit.band(s, MASK)
+            t[PARTS] = bit.shr(s, PART_BITS)
+        end
+        assert t.pop() is 0
+        if compare(t, self.m) is at least 0: return minus(t, self.m) end
+        return t
+    end
+
+    to into(a): return self.product(a, self.square) end
+    to out_of(a): return self.product(a, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]) end
+
+    # 1/a, as a^(m - 2); m must be prime.
+    to inverse(a):
+        power = to_bytes(minus(self.m, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+        out = self.one
+        for each byte in power:
+            k = 7
+            while k is at least 0:
+                out = self.product(out, out)
+                if bit.band(bit.shr(byte, k), 1) is 1: out = self.product(out, a) end
+                k -= 1
+            end
+        end
+        return out
+    end
+end
+
+to field(digits):
+    m = from_digits(digits)
+    # Newton: each round doubles the bits of 1/m that are right.
+    x = 1
+    repeat 5 times: x = bit.band(x * bit.band(2 - bit.band(m[0] * x, MASK), MASK), MASK) end
+    f = Field(m, bit.band(-x, MASK), none, none)
+    # 2^260 and 2^520 by doubling 1
+    value = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    repeat 260 times: value = f.plus(value, value) end
+    f.one = value
+    repeat 260 times: value = f.plus(value, value) end
+    f.square = value
+    return f
+end
+
+# --- the curve y^2 = x^3 - 3x + b ---
+
+P = field("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+N = field("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+B = P.into(from_digits("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"))
+
+# A point as (x/z^2, y/z^3), each in the form of P. A z of 0 is the point at infinity.
+model Point:
+    x
+    y
+    z
+end
+
+G = Point(
+    P.into(from_digits("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")),
+    P.into(from_digits("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")),
+    P.one
+)
+
+to double(p):
+    if is_zero(p.z): return p end
+    zz = P.product(p.z, p.z)
+    yy = P.product(p.y, p.y)
+    s = P.product(p.x, yy)
+    s = P.plus(s, s)
+    s = P.plus(s, s)
+    # 3 * (x - z^2) * (x + z^2), because a is -3
+    t = P.product(P.less(p.x, zz), P.plus(p.x, zz))
+    t = P.plus(t, P.plus(t, t))
+    x = P.less(P.product(t, t), P.plus(s, s))
+    y4 = P.product(yy, yy)
+    repeat 3 times: y4 = P.plus(y4, y4) end
+    y = P.less(P.product(t, P.less(s, x)), y4)
+    z = P.product(p.y, p.z)
+    return Point(x, y, P.plus(z, z))
+end
+
+to add(p, q):
+    if is_zero(p.z): return q end
+    if is_zero(q.z): return p end
+    pz = P.product(p.z, p.z)
+    qz = P.product(q.z, q.z)
+    u = P.product(p.x, qz)
+    v = P.product(q.x, pz)
+    s = P.product(p.y, P.product(qz, q.z))
+    t = P.product(q.y, P.product(pz, p.z))
+    if compare(u, v) is 0:
+        if compare(s, t) is 0: return double(p) end
+        return Point(P.one, P.one, P.less(u, u))
+    end
+    h = P.less(v, u)
+    r = P.less(t, s)
+    hh = P.product(h, h)
+    hhh = P.product(h, hh)
+    w = P.product(u, hh)
+    x = P.less(P.less(P.product(r, r), hhh), P.plus(w, w))
+    y = P.less(P.product(r, P.less(w, x)), P.product(s, hhh))
+    return Point(x, y, P.product(h, P.product(p.z, q.z)))
+end
+
+# `number` (32 bytes) times the point.
+to multiply(number, p):
+    out = Point(P.one, P.one, P.less(P.one, P.one))
+    for each byte in number:
+        k = 7
+        while k is at least 0:
+            out = double(out)
+            if bit.band(bit.shr(byte, k), 1) is 1: out = add(out, p) end
+            k -= 1
+        end
+    end
+    return out
+end
+
+# The coordinates as two lists of 32 bytes.
+to coordinates(p):
+    assert not is_zero(p.z), "the point at infinity has no coordinates"
+    i = P.inverse(p.z)
+    ii = P.product(i, i)
+    return [to_bytes(P.out_of(P.product(p.x, ii))), to_bytes(P.out_of(P.product(p.y, P.product(ii, i))))]
+end
+
+to is_on_curve(x, y):
+    if compare(x, P.m) is at least 0 or compare(y, P.m) is at least 0: return false end
+    x = P.into(x)
+    y = P.into(y)
+    right = P.product(P.product(x, x), x)
+    repeat 3 times: right = P.less(right, x) end
+    return compare(P.product(y, y), P.plus(right, B)) is 0
+end
+
+# --- keys and signatures ---
+
+# Can these 32 bytes be a private key? It must be from 1 to n - 1.
+to is_private_key(secret):
+    if length of secret is not 32: return false end
+    d = from_bytes(secret)
+    return not is_zero(d) and compare(d, N.m) is less than 0
+end
+
+# The public key: 4, x and y, as SEC 1 writes it without compression.
+to public_key(secret):
+    assert is_private_key(secret), "this is not a private key of P-256"
+    at = coordinates(multiply(secret, G))
+    return bytes.joined([[4], at[0], at[1]])
+end
+
+# A number below 2^256 that is brought below n.
+to below_n(list):
+    a = from_bytes(list)
+    if compare(a, N.m) is at least 0: return minus(a, N.m) end
+    return a
+end
+
+# The signature of `message` as [r, s], 32 bytes each.
+to sign(secret, message):
+    assert is_private_key(secret), "this is not a private key of P-256"
+    digest = hash.hash(message)
+    d = from_bytes(secret)
+    e = below_n(digest)
+    # RFC 6979, section 3.2
+    seed = bytes.joined([secret, to_bytes(e)])
+    k = []
+    v = []
+    repeat 32 times:
+        k.add(0)
+        v.add(1)
+    end
+    k = hash.hmac(k, bytes.joined([v, [0], seed]))
+    v = hash.hmac(k, v)
+    k = hash.hmac(k, bytes.joined([v, [1], seed]))
+    v = hash.hmac(k, v)
+    while true:
+        v = hash.hmac(k, v)
+        if is_private_key(v):
+            r = below_n(coordinates(multiply(v, G))[0])
+            # s = (e + r * d) / v
+            rd = N.product(N.into(r), d)
+            s = N.product(N.inverse(N.into(from_bytes(v))), N.plus(e, rd))
+            if not is_zero(r) and not is_zero(s): return [to_bytes(r), to_bytes(s)] end
+        end
+        k = hash.hmac(k, bytes.joined([v, [0]]))
+        v = hash.hmac(k, v)
+    end
+end
+
+to verify(public, message, signature):
+    if length of public is not 65 or public[0] is not 4: return false end
+    x = from_bytes(public.slice(1, 33))
+    y = from_bytes(public.slice(33))
+    if not is_on_curve(x, y): return false end
+    if not is_private_key(signature[0]) or not is_private_key(signature[1]): return false end
+    r = from_bytes(signature[0])
+    w = N.inverse(N.into(from_bytes(signature[1])))
+    e = below_n(hash.hash(message))
+    a = to_bytes(N.product(w, e))
+    b = to_bytes(N.product(w, r))
+    at = add(multiply(a, G), multiply(b, Point(P.into(x), P.into(y), P.one)))
+    if is_zero(at.z): return false end
+    return compare(below_n(coordinates(at)[0]), r) is 0
+end
+
+# --- against the standards ---
+
+test "the key and the signatures of RFC 6979, A.2.5":
+    secret = bytes.from_hex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+    public = public_key(secret)
+    assert bytes.to_hex(public) is "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+    s = sign(secret, "sample".bytes())
+    assert bytes.to_hex(s[0]) is "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716"
+    assert bytes.to_hex(s[1]) is "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+    assert verify(public, "sample".bytes(), s)
+    assert not verify(public, "Sample".bytes(), s)
+    assert not verify(public, "sample".bytes(), [s[1], s[0]])
+    s = sign(secret, "test".bytes())
+    assert bytes.to_hex(s[0]) is "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367"
+    assert bytes.to_hex(s[1]) is "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083"
+    assert verify(public, "test".bytes(), s)
+end
+
+test "multiples of the base point, as NIST lists them":
+    k = []
+    repeat 31 times: k.add(0) end
+    at = coordinates(multiply(bytes.joined([k, [2]]), G))
+    assert bytes.to_hex(at[0]) is "7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978"
+    assert bytes.to_hex(at[1]) is "07775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1"
+    at = coordinates(multiply(bytes.joined([k, [5]]), G))
+    assert bytes.to_hex(at[0]) is "51590b7a515140d2d784c85608668fdfef8c82fd1f5be52421554a0dc3d033ed"
+    # n - 1 times the point is the point below it, and n times it is nowhere
+    last_ = minus(N.m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    at = coordinates(multiply(to_bytes(last_), G))
+    assert at[0] is to_bytes(P.out_of(G.x))
+    assert is_zero(multiply(to_bytes(N.m), G).z)
+end
+
+test "what is not a key is refused":
+    assert not is_private_key(to_bytes(N.m))
+    assert not is_private_key([1, 2, 3])
+    zero = []
+    repeat 32 times: zero.add(0) end
+    assert not is_private_key(zero)
+    assert not verify(bytes.joined([[4], zero, zero]), [], [zero, zero])
+end

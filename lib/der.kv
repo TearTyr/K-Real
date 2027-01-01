@@ -1,0 +1,80 @@
+# Writes ASN.1 in DER (ITU-T X.690), as keys, certificates and signatures use it. Each
+# function gives a list of bytes.
+use bit
+use "./bytes.kv"
+
+to item(tag, content):
+    n = length of content
+    out = [tag]
+    if n is less than 128:
+        out.add(n)
+    else:
+        size = []
+        while n is more than 0:
+            size.add(bit.band(n, 255))
+            n = bit.shr(n, 8)
+        end
+        size.reverse()
+        out.add(128 + length of size)
+        bytes.put_all(out, size)
+    end
+    bytes.put_all(out, content)
+    return out
+end
+
+to sequence(items): return item(48, bytes.joined(items)) end
+to set_of_one(content): return item(49, content) end
+to octets(content): return item(4, content) end
+to words(text_): return item(12, text_.bytes()) end
+to bits(content): return item(3, bytes.joined([[0], content])) end
+
+# A part with a number of its own, such as [0].
+to part(number, content): return item(160 + number, content) end
+
+# A whole number that is not negative, from its bytes, the highest first.
+to number(big):
+    at = 0
+    while at is less than (length of big) - 1 and big[at] is 0: at += 1 end
+    big = big.slice(at)
+    if big[0] is at least 128: big = bytes.joined([[0], big]) end
+    return item(2, big)
+end
+
+# An object identifier, from a text such as "1.2.840.10045.2.1".
+to object(name):
+    numbers = name.split(".").map(when(x): return num(x) end)
+    out = []
+    for each n in [[numbers[0] * 40 + numbers[1]], numbers.slice(2)]:
+        for each x in n:
+            seven = [bit.band(x, 127)]
+            x = bit.shr(x, 7)
+            while x is more than 0:
+                seven.add(128 + bit.band(x, 127))
+                x = bit.shr(x, 7)
+            end
+            seven.reverse()
+            bytes.put_all(out, seven)
+        end
+    end
+    return item(6, out)
+end
+
+# A time such as "20260101000000Z". Years up to 2049 are written with two digits (RFC 5280).
+to time(text_):
+    if text_.slice(0, 4) is less than "2050": return item(23, text_.slice(2).bytes()) end
+    return item(24, text_.bytes())
+end
+
+test "DER, the examples of X.690 and RFC 8017":
+    assert bytes.to_hex(object("1.2.840.113549")) is "06062a864886f70d"
+    assert bytes.to_hex(object("2.100.3")) is "0603813403"
+    assert bytes.to_hex(number([0, 0, 127])) is "02017f"
+    assert bytes.to_hex(number([128])) is "02020080"
+    assert bytes.to_hex(number([0])) is "020100"
+    assert time("20260101000000Z").slice(0, 2) is [23, 13]
+    assert time("20760101000000Z").slice(0, 2) is [24, 15]
+    long = []
+    repeat 300 times: long.add(7) end
+    assert bytes.to_hex(octets(long).slice(0, 5)) is "0482012c07"
+    assert bytes.to_hex(octets(long.slice(0, 200)).slice(0, 4)) is "0481c807"
+end

@@ -1,0 +1,65 @@
+# SHA-1 (FIPS 180-4). It is broken as a protection; some file formats still ask for it as a
+# plain check sum.
+use bit
+use "./bytes.kv"
+
+const WORD = 4294967295
+
+to turn(x, n): return bit.band(bit.bor(bit.shl(x, n), bit.shr(x, 32 - n)), WORD) end
+
+to hash(data):
+    data = data.slice(0)
+    size = length of data
+    data.add(128)
+    while length of data % 64 is not 56: data.add(0) end
+    bytes.put_big(data, size * 8, 8)
+    state = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+    w = []
+    repeat 80 times: w.add(0) end
+    at = 0
+    while at is less than length of data:
+        for each i from 0 to 15:
+            p = at + 4 * i
+            w[i] = data[p] * 16777216 + data[p + 1] * 65536 + data[p + 2] * 256 + data[p + 3]
+        end
+        for each i from 16 to 79:
+            w[i] = turn(bit.bxor(bit.bxor(w[i - 3], w[i - 8]), bit.bxor(w[i - 14], w[i - 16])), 1)
+        end
+        a = state[0]
+        b = state[1]
+        c = state[2]
+        d = state[3]
+        e = state[4]
+        for each i from 0 to 79:
+            if i is less than 20:
+                f = bit.bor(bit.band(b, c), bit.band(WORD - b, d)) + 1518500249
+            else if i is less than 40:
+                f = bit.bxor(bit.bxor(b, c), d) + 1859775393
+            else if i is less than 60:
+                f = bit.bor(bit.bor(bit.band(b, c), bit.band(b, d)), bit.band(c, d)) + 2400959708
+            else:
+                f = bit.bxor(bit.bxor(b, c), d) + 3395469782
+            end
+            next = bit.band(turn(a, 5) + f + e + w[i], WORD)
+            e = d
+            d = c
+            c = turn(b, 30)
+            b = a
+            a = next
+        end
+        i = 0
+        for each x in [a, b, c, d, e]:
+            state[i] = bit.band(state[i] + x, WORD)
+            i += 1
+        end
+        at += 64
+    end
+    out = []
+    for each x in state: bytes.put_big(out, x, 4) end
+    return out
+end
+
+test "SHA-1, the examples of FIPS 180":
+    assert bytes.to_hex(hash("abc".bytes())) is "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert bytes.to_hex(hash("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes())) is "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+end
