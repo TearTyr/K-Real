@@ -514,3 +514,12 @@ when rt_round_float(e, lost):
     # adding the exponent carries over when m became 2^53
     return m - HIDDEN + raw.shl(top + 1023, 52)
 end
+
+# math.floor(a / b) of whole numbers so large that the fraction a / b is not exact.
+when rt_floor_far(a, b):
+    f = raw.fdiv(raw.itof(a), raw.itof(b))
+    whole = raw.ftrunc(f)
+    n = raw.ftoi(whole)
+    if raw.flt(f, whole): n -= 1 end
+    return n
+end

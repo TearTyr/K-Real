@@ -193,6 +193,7 @@ SIGS = {
     # --- math (sqrt, floor and the like are IR ops) ---
     rt_fmod: ["ff", "f"],
     rt_fpow: ["ff", "f"],
+    rt_floor_far: ["ii", "i"],      # math.floor(a / b) of ints with |a| above 2^53 and |b| above 1
     rt_ipow: ["iii", "i"],          # (int, int, line) any: int, checked, or float for a negative or huge exponent
     rt_sin: ["f", "f"],
     rt_cos: ["f", "f"],

@@ -703,9 +703,9 @@ when floored(l, insts, i):
     u = insts[i + 1]
     x = l.val[h.args[v][0]]
     y = l.val[h.args[v][1]]
-    line = h.pos[v]
-    l.w.at = line
+    l.w.at = h.pos[v]
     l.w.at_func = h.id
+    line = h.pos[v]
     guard_div(l, x, y, h.args[v][0], h.args[v][1], "div_zero", "ovf_div", line)
     q = op(l, "sdiv", [x, y])
     rest = op(l, "srem", [x, y])
@@ -722,8 +722,7 @@ when floored(l, insts, i):
     # one less when the signs differ
     jump(l, done, [op(l, "add", [q, op(l, "sar", [op(l, "bxor", [x, y]), int(l, 63)])])])
     l.cur = large
-    f = op(l, "ffloor", [op(l, "fdiv", [op(l, "itof", [x]), op(l, "itof", [y])])])
-    jump(l, done, [to_int(l, f, "floor", h.pos[u])])
+    jump(l, done, [rt(l, "rt_floor_far", [x, y])])
     l.cur = done
     l.val[u] = p
 end
