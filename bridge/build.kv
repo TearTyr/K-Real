@@ -5,14 +5,17 @@
 use sys
 use sys.fs
 use bit
+use "../native/rtfiles.kv"
 use "../native/sha256.kv"
 use "./calls.kv"
 
 # Starts and ends the list of attached files, see native/rt/proc.kv.
 const PARTS_MARK = 6076010426186126923
 
+const ON_WINDOWS = rtfiles.HOST == "windows"
+
 model Builder:
-    target                  # "x64" or "arm64"
+    target                  # "x64", "arm64" or "windows"
     host
     adapter                 # name -> the text of an adapter
     jobs = []
@@ -148,6 +151,12 @@ end
 when cache_folder():
     base = sys.env("KRAVO_CACHE")
     if base is not none: return base end
+    if ON_WINDOWS:
+        base = sys.env("LOCALAPPDATA")
+        if base is none: base = sys.env("TEMP") end
+        if base is none: base = "." end
+        return base.replace("\\", "/") + "/kravo"
+    end
     base = sys.env("XDG_CACHE_HOME")
     if base is none:
         home = sys.env("HOME")
@@ -231,9 +240,16 @@ when shell(t): return "'" + t.replace("'", "'\\''") + "'" end
 when installed(names):
     dirs = sys.env("PATH")
     if dirs is none: return "" end
+    sign = ":"
+    ending = ""
+    if ON_WINDOWS:
+        sign = ";"
+        ending = ".exe"
+        dirs = dirs.replace("\\", "/")
+    end
     for each name in names:
-        for each d in dirs.split(":"):
-            if d != "" and fs.exists("{d}/{name}"): return "{d}/{name}" end
+        for each d in dirs.split(sign):
+            if d != "" and fs.exists("{d}/{name}{ending}"): return "{d}/{name}{ending}" end
         end
     end
     return ""
@@ -263,6 +279,7 @@ end
 # the files in it. It makes `out.0` and so on, and `uses` where the compiler can tell
 # which files it read.
 when plan(b, language, full, source, found):
+    if b.target == "windows": raise "cannot be part of a program for Windows yet, because it must be compiled first" end
     adapter = b.adapter
     flags = extra(source)
     cross = b.target != b.host

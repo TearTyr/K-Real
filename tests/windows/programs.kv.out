@@ -1,0 +1,20 @@
+[0, ""]
+true
+["", "a b", ""quoted"", "back\", "two words\", "\"", "a\\b", "ä€🎉", "%PATH%", "^&|<>", "tab	here", "'single'", "*.kv"]
+
+0
+7
+255
+[262145, 262146]
+<three>
+<one>
+<two>
+[0, 0]
+[line:54] sys.send: no program has this number, or it was finished
+none
+3
+[line:60] Cannot run 'no-such-program': No such file or directory (os error 2)
+[line:60] Cannot run './none': No such file or directory (os error 2)
+[line:60] Cannot run 'C:/': No such file or directory (os error 2)
+[line:60] Cannot run './a.bat': Exec format error (os error 8)
+[line:60] Cannot run './a.txt': Exec format error (os error 8)

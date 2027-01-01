@@ -15,6 +15,23 @@ const CACHE = ".kravo/cache"
 # Where `run` and `test` keep theirs, for all projects.
 when run_folder(): return "{workers.cache_folder()}/run" end
 
+# On Windows people write src\main.kv, and everything here src/main.kv. What stands after "--"
+# is for the program.
+when same_signs(args):
+    if not workers.ON_WINDOWS: return args end
+    for_program = false
+    return args.map(when(a):
+        if a == "--": for_program = true end
+        if for_program or a.starts_with("-"): return a end
+        return a.replace("\\", "/")
+    end)
+end
+
+when temp_folder():
+    if workers.ON_WINDOWS: return (sys.env("TEMP") otherwise ".").replace("\\", "/") end
+    return sys.env("TMPDIR") otherwise "/tmp"
+end
+
 # And where the quick build keeps what it made of each file.
 when objects_folder(): return "{workers.cache_folder()}/objects" end
 
@@ -383,10 +400,9 @@ end
 # --- doctor ---
 
 when find_on_path(tool):
-    for each folder in (sys.env("PATH") otherwise "").split(":"):
-        if folder != "" and is_file("{folder}/{tool}"): return "{folder}/{tool}" end
-    end
-    return none
+    place = workers.installed([tool])
+    if place == "": return none end
+    return place
 end
 
 # Looks at the project and the tools around it. Fails only on a project that it
@@ -398,6 +414,7 @@ when doctor(args, version):
     note = when(status, name, detail): checks.add({detail: detail, name: name, status: status}) end
     machine = "linux-x86_64"
     if rtfiles.HOST == "arm64": machine = "linux-aarch64" end
+    if workers.ON_WINDOWS: machine = "windows-x86_64" end
     note("ok", "platform", machine)
     if sys.env("TERMUX_VERSION") is not none or (sys.env("PREFIX") otherwise "").contains("/com.termux/"):
         note("ok", "environment", "Termux")
@@ -406,7 +423,7 @@ when doctor(args, version):
     end
     try: note("ok", "binary", fs.full_path("/proc/self/exe"))
     catch e: note("info", "binary", errors.plain(e)) end
-    temp = sys.env("TMPDIR") otherwise "/tmp"
+    temp = temp_folder()
     if fs.is_dir(temp): note("ok", "temp dir", temp) else: note("missing", "temp dir", temp) end
     m = read_manifest()
     if m is none:

@@ -3,8 +3,10 @@
 # itself is compiled, by the same steps that a program goes through.
 #
 #   prepare(files, arch)            the whole runtime as a module, optimized
-#   write(whole, parts, small)      what native/rtcode.kv holds for one machine
-#   read(text)                      a table from that, none from "" or an older form
+#   lines_of(whole, parts)          its functions and tables: name -> line
+#   write(lines, small, other)      what native/rtcode.kv holds for one machine. With the
+#                                   lines of an `other` one, only what differs from it
+#   read(text, other)               a table from that, none from "" or an older form
 #   add_functions(table, m, names)  as rawlower.add_functions, from such a table
 #
 # The text has one line per function, and before them a line with their names. A line has
@@ -136,10 +138,9 @@ when prepare(files, arch, os = "linux"):
     return Whole(m, lib, opt.run(m, 8))
 end
 
-when write(whole, parts, small):
+when lines_of(whole, parts):
     lib = whole.lib
-    out = []
-    names = []
+    out = {}
     for each part in parts:
         f = part.func
         needs = lib.needs[f.name]
@@ -162,13 +163,17 @@ when write(whole, parts, small):
             assert not need.what.contains("`"), "ready: a text with a '`' in {f.name}"
             items.add(need.what.replace("\n", "`n"))
         end
-        names.add(f.name)
-        out.add(items.join("`~"))
+        out[f.name] = items.join("`~")
     end
     for each name in lib.tables:
-        names.add("=" + name)
-        out.add(pack_numbers(rawlower.table_words(lib.consts[name])))
+        out["=" + name] = pack_numbers(rawlower.table_words(lib.consts[name]))
     end
+    return out
+end
+
+when write(lines, small, other = {}):
+    names = lines.keys().filter(when(n): return other.get(n, "") != lines[n] end)
+    out = names.map(when(n): return lines[n] end)
     out.add(names.join(" "))
     if small: s = short.as_they_are(out) else: s = short.shorten(out) end
     return FORM + "\n" + s[0] + "\n" + s[1].join("\n")
@@ -204,9 +209,10 @@ model Table:
     key
     lines = {}       # name -> its line, short
     open = {}        # name -> its parts, for those that were needed
+    other = none     # the table that has what this one does not
 end
 
-when read(text_):
+when read(text_, other = none):
     lines = text_.split("\n")
     if lines[0] != FORM: return none end
     table = Table(short.opened(lines[1]))
@@ -215,10 +221,17 @@ when read(text_):
         table.lines[name] = lines[i]
         i += 1
     end
+    table.other = other
     return table
 end
 
+when has(table, name):
+    if table.lines.has(name): return true end
+    return table.other is not none and table.other.lines.has(name)
+end
+
 when parts_of(table, name):
+    if not table.lines.has(name) and table.other is not none: return parts_of(table.other, name) end
     if not table.open.has(name): table.open[name] = short.expand(table.key, table.lines[name]).split("`~") end
     return table.open[name]
 end
@@ -232,7 +245,7 @@ end
 
 when declare(table, m, name):
     if m.func_index.has(name): return m.funcs[m.func_index[name]] end
-    if not table.lines.has(name): raise "the runtime has no function '{name}'" end
+    if not has(table, name): raise "the runtime has no function '{name}'" end
     types = []
     items = parts_of(table, name)
     n = unpack_numbers(items[1])[0]
@@ -267,7 +280,7 @@ when add_functions(table, m, names):
         name = work.pop()
         f = declare(table, m, name)
         if len(f.blocks) > 0: continue end
-        if not table.lines.has(name): raise "the runtime does not have '{name}' yet" end
+        if not has(table, name): raise "the runtime does not have '{name}' yet" end
         items = parts_of(table, name)
         numbers = unpack_numbers(items[1])
         if numbers[0] != len(f.ptypes): raise "{name} has {numbers[0]} parameters, native/rtsig.kv says {len(f.ptypes)}" end

@@ -16,7 +16,7 @@ concurrency:
 
 env:
   # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
-  KRAVO_MOST_BYTES: 3245000
+  KRAVO_MOST_BYTES: 3325000
 
 jobs:
   # The released compiler builds this source, and the result builds and tests everything.
@@ -130,3 +130,95 @@ jobs:
           set -euo pipefail
           ./kravo build tests/speed.kv -o speed --allow-fs --allow-env --allow-run
           ./speed ./kravo --limits benchmarks/limits.tsv | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The same for Windows. There is no released compiler for it yet, so the first one comes from
+  # Linux; from there on everything is made on Windows.
+  for-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: kravo.exe
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh
+          ./kravo build --target windows -o kravo.exe --allow-fs --allow-env --allow-run --allow-net
+
+      - name: Keep it for the next job
+        uses: actions/upload-artifact@v7
+        with:
+          name: kravo-windows
+          path: kravo.exe
+          retention-days: 7
+
+  windows:
+    needs: for-windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Git's shell would turn what looks like a path of Linux into one of Windows.
+      MSYS_NO_PATHCONV: 1
+      MSYS2_ARG_CONV_EXCL: "*"
+      MSYS2_ENV_CONV_EXCL: HOME
+    steps:
+      - name: Line endings stay as they are
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get kravo.exe
+        uses: actions/download-artifact@v8
+        with:
+          name: kravo-windows
+
+      - name: The command builds itself to the same file, and one for Linux
+        run: |
+          set -euo pipefail
+          echo "TMPDIR=$(cygpath -m "$RUNNER_TEMP")" >> "$GITHUB_ENV"
+          ./kravo.exe doctor
+          ./kravo.exe build -o kravo2.exe --allow-fs --allow-env --allow-run --allow-net
+          cmp kravo.exe kravo2.exe
+          ./kravo.exe build --target x64 -o kravo-linux --allow-fs --allow-env --allow-run --allow-net
+
+      - name: Programs do what is written beside them
+        run: |
+          set -euo pipefail
+          ./kravo.exe build tests/programs.kv --allow-fs --allow-env --allow-run
+          ./tests/programs.exe --build "./kravo.exe build" --strict
+          ./tests/programs.exe --run "./kravo.exe run" --strict
+
+      - name: The compiler gives the stored tokens, trees, bytecode and errors
+        if: success() || failure()
+        run: ./kravo.exe run --allow-fs tests/compiler.kv
+
+      - name: The kravo command
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          ./kravo.exe build tests/cli.kv --allow-fs --allow-env --allow-run
+          ./tests/cli.exe ./kravo.exe
+
+      - name: Random programs, native and in the small VM, and broken files
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          ./kravo.exe build tests/random.kv --allow-fs --allow-env --allow-run
+          ./tests/random.exe ./kravo.exe --count 300
+
+      - name: Tests that stand in the files of this repository
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          for f in $(git grep -lE '^ *(test "|example )' -- '*.kv' ':!tests'); do
+            ./kravo.exe test --allow-fs "$f" > out.txt || { echo "$f"; cat out.txt; exit 1; }
+          done

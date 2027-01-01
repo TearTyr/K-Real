@@ -1,0 +1,41 @@
+# What is different for files on Windows: both signs in a path, drives, names that differ only
+# in large and small letters, and its own errors. The rest is in native/tests/programs/files1.kv.
+# needs: --allow-fs --allow-env
+use sys
+use sys.fs
+
+to tell(f):
+    try: print f() catch e: print e end
+end
+
+fs.mkdir("one/two\\three")
+print fs.is_dir("one\\two/three")
+fs.write("one/two/Große Datei 🎉.txt", "ä\r\nb\n")
+print fs.list_dir("one\\two")
+print fs.read_lines("ONE/TWO/GROSSE DATEI 🎉.TXT".replace("SS", "ß"))
+print fs.size("one/two/große datei 🎉.txt")
+here = fs.full_path(".")
+print [here.slice(1, 3), here.contains("\\")]
+print fs.full_path("one/two/..\\two") is here + "/one/two"
+print [fs.exists(here + "/one"), fs.exists(here[0] + ":\\")]
+fs.append("one/a.txt", "1")
+fs.append("one/a.txt", "2")
+print fs.read("one/a.txt")
+for each i in range(300): fs.write("one/two/three/file{i}", "{i}") end
+print len(fs.list_dir("one/two/three"))
+for each name in fs.list_dir("one/two/three"): fs.remove("one/two/three/" + name) end
+
+for each p in ["none", "none/x", "one/a.txt/x", "one", "one/x?y", "one/a|b", ""]:
+    print "--- {p}"
+    tell(when(): return fs.read(p) end)
+    tell(when(): return fs.list_dir(p) end)
+    tell(when(): return fs.exists(p) end)
+    if p is not "none" and p is not "one": tell(when(): return fs.write(p, "x") end) end
+end
+tell(when(): return fs.remove("one") end)
+tell(when(): return fs.mkdir("one/a.txt") end)
+tell(when(): return fs.mkdir("one/a.txt/b") end)
+
+# variables of the environment have no large and small letters either
+print [sys.env("path") is sys.env("PATH"), sys.env("SystemRoot") is not none]
+print sys.env("KRAVO_NOT_THERE")

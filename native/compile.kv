@@ -97,11 +97,12 @@ end
 when packed_code(path, read, small):
     files = runtime_beside(path.slice(0, len(path) - len("code.kv")), read)
     w = ready.prepare(files, "x64")
-    x = ready.write(w, x64.parts(x64.compile(w.m), w.m), small)
+    lines = ready.lines_of(w, x64.parts(x64.compile(w.m), w.m))
+    x = ready.write(lines, small)
     w = ready.prepare(files, "arm64")
-    a = ready.write(w, arm64.parts(arm64.compile(w.m), w.m), small)
+    a = ready.write(ready.lines_of(w, arm64.parts(arm64.compile(w.m), w.m)), small)
     w = ready.prepare(files, "x64", "windows")
-    y = ready.write(w, x64.parts(x64.compile(w.m), w.m), small)
+    y = ready.write(ready.lines_of(w, x64.parts(x64.compile(w.m), w.m)), small, lines)
     return "const X64 = {bridge.quoted(x)}\nconst ARM64 = {bridge.quoted(a)}\nconst WINDOWS = {bridge.quoted(y)}\n"
 end
 
@@ -189,11 +190,17 @@ when target(name, opts):
     return opts
 end
 
-# The ready-made runtime for it, or "".
-when ready_code(opts):
-    if opts.get("os") == "windows": return rtcode.WINDOWS end
-    if opts.arch == "x64": return rtcode.X64 end
-    return rtcode.ARM64
+when name_of(opts):
+    if opts.get("os") == "windows": return "windows" end
+    return opts.arch
+end
+
+# The ready-made runtime for it, or none.
+when ready_table(opts):
+    if opts.arch == "arm64": return ready.read(rtcode.ARM64) end
+    table = ready.read(rtcode.X64)
+    if opts.get("os") == "windows": return ready.read(rtcode.WINDOWS, table) end
+    return table
 end
 
 when written(m, arch):
@@ -217,7 +224,7 @@ when module_of(source, path, opts):
         outer = when(tests): return around(tests, path, opts.tests == "json") end
     end
     r = bundler.compile_bundle(source, path, when(p):
-        if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, opts.arch, path, read, small), error: none} end
+        if p.ends_with("native/rtfiles.kv"): return {source: packed_files(p, name_of(opts), path, read, small), error: none} end
         if p.ends_with("native/rtcode.kv"): return {source: packed_code(p, read, small), error: none} end
         x = read_program(p)
         if foreign.is_foreign(p):
@@ -258,11 +265,8 @@ when module_of(source, path, opts):
         raise "internal error: {e}"
     end
     globals = m.state
-    code = ""
-    if opts.get("optimize", true) and not opts.get("check", false):
-        code = ready_code(opts)
-    end
-    table = ready.read(code)
+    table = none
+    if opts.get("optimize", true) and not opts.get("check", false): table = ready_table(opts) end
     made = table is not none
     if not made: lib = rawlower.lazy_library(runtime_files()) end
     needed = m.funcs.filter(when(f): return len(f.blocks) == 0 end).map(when(f): return f.name end)

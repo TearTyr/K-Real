@@ -1,0 +1,68 @@
+# Starts itself: arguments, what comes back, and talking with a program that runs.
+# needs: --allow-run --allow-fs
+use sys
+use sys.fs
+
+me = fs.full_path("/proc/self/exe")
+args = sys.args()
+
+to play(part):
+    if part is "echo":
+        line = input()
+        while line is not none:
+            print "<{line}>"
+            line = input()
+        end
+    else if part is "much":
+        long = "o"
+        repeat 18 times: long += long end
+        print long
+        sys.eprint(long + "e")
+    else if part is "code":
+        sys.exit(num(args[1]))
+    else if part is "wait":
+        line = input()
+    else:
+        print args.slice(1)
+    end
+end
+
+if length of args is more than 0:
+    play(args[0])
+    sys.exit(0)
+end
+
+words = ["words", "", "a b", "\"quoted\"", "back\\", "two words\\", "\\\"", "a\\\\b", "ä€🎉", "%PATH%", "^&|<>", "tab\there", "'single'", "*.kv"]
+r = sys.run(me, words)
+print [r.code, r.error]
+print r.output is "{words.slice(1)}\n"
+print r.output
+for each code in [0, 7, 255]: print sys.run(me, ["code", "{code}"]).code end
+r = sys.run(me, ["much"])
+print [len(r.output), len(r.error)]
+
+a = sys.start(me, ["echo"])
+b = sys.start(me, ["echo"])
+sys.send(a, "one\ntwo\n")
+sys.send(b, "three\n")
+print sys.receive(b)
+print sys.receive(a)
+print sys.receive(a)
+print [sys.finish(a), sys.finish(b)]
+c = sys.start(me, ["wait"])
+sys.stop(c)
+try: sys.send(c, "x") catch e: print e end
+d = sys.start(me, ["code", "3"])
+print sys.receive(d)
+print sys.finish(d)
+
+to tell(program, list):
+    try: print sys.run(program, list) catch e: print e end
+end
+tell("no-such-program", [])
+tell("./none", [])
+tell("C:/", [])
+fs.write("a.bat", "echo hi\n")
+fs.write("a.txt", "hi\n")
+tell("./a.bat", ["x"])
+tell("./a.txt", [])

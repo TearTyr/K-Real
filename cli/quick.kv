@@ -7,6 +7,7 @@ use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
 use "../compiler/packages.kv"
 use "../kit/program.kv"
+use "../kit/quick.kv" as quicker
 use "../native/compile.kv"
 use "../native/rtfiles.kv"
 use "../native/sha256.kv"
@@ -39,7 +40,7 @@ when private_folder():
     try: fs.mkdir(workers.cache_folder())
     catch e:
         # no home, or one that cannot be written to
-        folder = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-run-{sys.env("USER") otherwise "me"}"
+        folder = "{project.temp_folder()}/kravo-run-{sys.env("USER") otherwise "me"}"
     end
     check_private(folder)
     return folder
@@ -71,6 +72,7 @@ end
 # The program `out` from the file `input`, with its plan in `folder` under `name`. As
 # program.bring; `count` is how many workers may help, or 0.
 when bring(out, folder, name, input, want, aside, count = 0):
+    if want.target == "windows": return {error: "{quicker.UNSUPPORTED}programs for Windows", changed: false} end
     objects = objects_folder(folder)
     check_private(objects)
     limit()         # stops here if it is not a number

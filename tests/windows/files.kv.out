@@ -1,0 +1,47 @@
+true
+["Große Datei 🎉.txt", "three"]
+["ä", "b"]
+6
+[":/", false]
+true
+[true, true]
+12
+300
+--- none
+[line:30] Cannot open 'none': No such file or directory (os error 2)
+[line:31] Cannot list directory 'none': No such file or directory (os error 2)
+false
+--- none/x
+[line:30] Cannot open 'none/x': No such file or directory (os error 2)
+[line:31] Cannot list directory 'none/x': No such file or directory (os error 2)
+false
+[line:33] Cannot write 'none/x': No such file or directory (os error 2)
+--- one/a.txt/x
+[line:30] Cannot open 'one/a.txt/x': Not a directory (os error 20)
+[line:31] Cannot list directory 'one/a.txt/x': Not a directory (os error 20)
+false
+[line:33] Cannot write 'one/a.txt/x': Not a directory (os error 20)
+--- one
+[line:30] Cannot read 'one': Is a directory (os error 21)
+["a.txt", "two"]
+true
+--- one/x?y
+[line:30] Cannot open 'one/x?y': No such file or directory (os error 2)
+[line:31] Cannot list directory 'one/x?y': No such file or directory (os error 2)
+false
+[line:33] Cannot write 'one/x?y': No such file or directory (os error 2)
+--- one/a|b
+[line:30] Cannot open 'one/a|b': No such file or directory (os error 2)
+[line:31] Cannot list directory 'one/a|b': No such file or directory (os error 2)
+false
+[line:33] Cannot write 'one/a|b': No such file or directory (os error 2)
+--- 
+[line:30] 'fs.read' path cannot be empty
+[line:31] 'fs.list_dir' path cannot be empty
+[line:32] 'fs.exists' path cannot be empty
+[line:33] 'fs.write' path cannot be empty
+[line:35] Cannot remove directory 'one': Directory not empty (os error 39)
+[line:36] Cannot create directory 'one/a.txt': File exists (os error 17)
+[line:37] Cannot create directory 'one/a.txt/b': Not a directory (os error 20)
+[true, true]
+none

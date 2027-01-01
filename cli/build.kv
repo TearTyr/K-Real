@@ -29,7 +29,7 @@ PERMISSIONS = {
 
 # What a build is asked for.
 model Want:
-    target              # "x64", "arm64" or "gec"
+    target              # "x64", "arm64", "windows" or "gec"
     flags = 0           # permissions, added up
     memory = 0          # what the program may use, in bytes; 0 is the usual limit
     tests = none        # "text" or "json": it runs its tests and reports like this
@@ -92,8 +92,8 @@ when command(args):
                 cache = args[i]
             else:
                 want.target = args[i]
-                if not want.target in ["x64", "arm64", "gec"]:
-                    errors.stop(errors.io("Unsupported build target '{want.target}'. Expected x64, arm64 or gec."))
+                if not want.target in ["x64", "arm64", "windows", "gec"]:
+                    errors.stop(errors.io("Unsupported build target '{want.target}'. Expected x64, arm64, windows or gec."))
                 end
             end
         elseif arg == "--max-memory":
@@ -238,6 +238,7 @@ when permission_set(flags, one): return flags % (2 * one) >= one end
 when default_output(input, target):
     base = project.without_ending(input)
     if target == "gec": return base + ".gec" end
+    if target == "windows": return base + ".exe" end
     if base == input: return input + ".out" end
     return base
 end
@@ -279,7 +280,7 @@ when make(source, input, want):
         bytes = r.bytes
     else:
         others = quick.builder(target)
-        try: bytes = compile.executable(source, path, {arch: target, flags: want.flags, memory: want.memory, tests: want.tests, small: want.small, read: read, tools: quick.tools(others)})
+        try: bytes = compile.executable(source, path, compile.target(target, {flags: want.flags, memory: want.memory, tests: want.tests, small: want.small, read: read, tools: quick.tools(others)}))
         catch e:
             why = compile.plain(e)
             if not why.starts_with(compile.REFUSED): raise why end

@@ -21,7 +21,8 @@
 #                      keep them
 #
 # Without a file: tests/programs, native/tests/programs, benchmarks/suite, examples, apps, and
-# with "--quick" in the command also tests/quick, which the usual build refuses.
+# with "--quick" in the command also tests/quick, which the usual build refuses, and for Windows
+# tests/windows.
 # Beside a program FILE.kv:
 #
 #   FILE.kv.out    what it prints
@@ -51,6 +52,17 @@ NOT_TRANSLATED = {
     "native/tests/programs/cb.kv": "calls may go deeper there",
     "native/tests/programs/deepok.kv": "calls may go deeper there",
     "native/tests/programs/mutual.kv": "calls may go deeper there",
+}
+
+# Programs that cannot do the same on Windows, and why. tests/windows has its own.
+NOT_ON_WINDOWS = {
+    "native/tests/programs/files1.kv": "B and b are the same file there",
+}
+
+# ... and in wine64, which runs them on Linux.
+NOT_IN_WINE = {
+    "tests/programs/start_and_talk.kv": "it starts programs of Linux",
+    "tests/programs/arguments_and_environment.kv": "wine64 has its own HOME",
 }
 
 model Options:
@@ -111,6 +123,7 @@ to read_options(args):
     if o.files is empty:
         o.files = PLACES.filter(when(p): return fs.is_dir(p) and not (o.stress and p is "benchmarks/suite") end)
         if (o.build otherwise o.run).contains(" --quick"): o.files.add("tests/quick") end
+        if for_windows(o): o.files.add("tests/windows") end
     end
     if o.stress:
         if o.build is none: stop("programs: --stress goes with --build") end
@@ -139,10 +152,14 @@ to from_anywhere(command):
     return words.join(" ")
 end
 
+to on_windows(): return sys.env("OS") is "Windows_NT" end
+
+to for_windows(o): return o.target is "windows" or o.target is "" and o.to_ is none and on_windows() end
+
 to is_this_machine(target):
-    machine = sys.run("uname", ["-sm"]).output.trim()
-    if machine.contains("_NT"): return target is "" or target is "windows" end
-    return target is "" or target is "arm64" and machine.ends_with("aarch64") or target is "x64" and machine.ends_with("x86_64")
+    if on_windows(): return target is "" or target is "windows" end
+    machine = sys.run("uname", ["-m"]).output.trim()
+    return target is "" or target is "arm64" and machine is "aarch64" or target is "x64" and machine is "x86_64"
 end
 
 # The lines for the shell that make and start one program.
@@ -270,6 +287,9 @@ to main():
     end
     if o.stress: paths = paths.filter(when(p): return not fs.read(p).contains("# stress: no") end) end
     if o.to_ is not none: paths = paths.filter(when(p): return not NOT_TRANSLATED.has(p) end) end
+    if for_windows(o):
+        paths = paths.filter(when(p): return not NOT_ON_WINDOWS.has(p) and (on_windows() or not NOT_IN_WINE.has(p)) end)
+    end
     base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-programs-{math.floor(sys.time_ms())}"
     counts = {same: 0, refused: 0, wrong: 0}
     note = when(job, result):

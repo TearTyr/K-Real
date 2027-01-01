@@ -297,6 +297,13 @@ when rt_path_set(t):
     if n > 4300: return -36 end
     raw.copy(PATH, t[3], n)
     raw.storex8(PATH, n, 0)
+    if raw.os() == 1:
+        # Both signs are good there.
+        while n > 0:
+            n -= 1
+            if raw.loadx8(PATH, n) == 92: raw.storex8(PATH, n, 47) end
+        end
+    end
     return 0
 end
 
