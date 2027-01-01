@@ -26,7 +26,7 @@ kravo build                    # main.kv becomes ./main
 ./main
 ```
 
-`kravo run app.kv` runs a file at once, and `kravo run --watch app.kv` again after each save. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones and `--target gec` gives bytecode. `--small` packs the executable, which then starts a little later. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
+`kravo run app.kv` runs a file at once, and `kravo run --watch app.kv` again after each save. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones and `--target gec` gives bytecode. `kravo translate app.kv --to js` (or `python`) writes the program in that language. `--small` packs the executable, which then starts a little later. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
 
 ## The language in one program
 
@@ -308,6 +308,7 @@ Pick by what changed. Independent ones can run side by side.
 | `vm/` | `./random-tests ./kravo --count 1000` and `./cli-tests ./kravo` |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
 | speed of programs | `./speed ./kravo --old OLD_KRAVO` ([how](docs/BENCHMARKS.md)); drop the change if the gain is within the noise |
+| `translate/` | `./programs --translate ./kravo --to js`, the same with `python`, `./random-tests ./kravo --to js --count 500`, and with `python` |
 | the ARM64 part | CI, or `./programs --build "./k2 --target arm64"` with `qemu-aarch64` |
 
 Build the test programs first: `for t in programs cli:cli-tests random:random-tests keep:keep-tests speed; do ./kravo build tests/${t%:*}.kv -o ${t#*:} --allow-fs --allow-env --allow-run; done`

@@ -451,7 +451,9 @@ entry = "src/app.kv"
 - `kravo fmt [--write | --check] file.kv...` sets the indentation, trailing spaces and the
   final line break, and nothing else. It leaves a file alone when its blocks or brackets do
   not balance.
-
+- `kravo translate [file.kv] --to js|python [--allow-fs] [--allow-env] [--allow-run] [-o out]`
+  writes the program in that language, as one file that needs nothing else and prints the
+  same. What it cannot translate it refuses with the line ([TRANSLATE.md](TRANSLATE.md)).
 
 ### Packages
 

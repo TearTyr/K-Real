@@ -1,0 +1,331 @@
+# The variables of a program for translate.kv: where each belongs, and where the other
+# language can declare it. The rules are those of compiler/codegen.kv: a name set at the top
+# of a file is global there, a name set in a function is its own unless one around it has it.
+use "../compiler/codegen.kv"
+
+model Info:
+    name
+    kind = "var"            # or "param", "const", "function", "model", "module", "file"
+    node = none             # the statement that defines it, when it is the only one
+    sites = []              # statements that can declare it where they stand
+    hoisted = false         # declared at the start of the function or file
+    regional = false        # only used inside the loops or `catch` parts that set it
+    writes = 0
+    captured = false        # a function inside uses it
+end
+
+model Scope:
+    parent                  # of the function around it, or none
+    names = {}              # name -> Info
+    outer = {}              # names of scopes around this one that it sets
+end
+
+# The blocks of a statement that belong to the same function.
+to blocks_of(s):
+    k = s.kind
+    out = []
+    if k is "If":
+        for each branch in s.a: out.add(branch[1]) end
+        if s.b is not none: out.add(s.b) end
+    else if k is "Match":
+        for each arm in s.b: out.add([arm[1]]) end
+        if s.c is not none: out.add([s.c]) end
+    else if k is "ForEach": out.add(s.c)
+    else if k is "Repeat" or k is "While": out.add(s.b)
+    else if k is "Defer": out = [s.b, s.a]
+    else if k is "Try": out = [s.a, s.c] end
+    return out
+end
+
+# The expressions that a statement works out itself.
+to values_of(s):
+    k = s.kind
+    if k is "Assign":
+        if s.b.kind is "ToField": return [s.b.b, s.c] end
+        if s.b.kind is "ToIndex": return [s.b.a, s.b.b, s.c] end
+        return [s.c]
+    end
+    if k is "Const" or k is "ForEach": return [s.b] end
+    if k is "If": return s.a.map(when(branch): return branch[0] end) end
+    if k is "Match":
+        out = [s.a]
+        for each arm in s.b: out.add(arm[0]) end
+        return out
+    end
+    if k is "Model": return s.b.filter(when(f): return f[1] is not none end).map(when(f): return f[1] end) end
+    if k is "Assert" and s.b is not none: return [s.a, s.b] end
+    if k is "Return" and s.a is none: return [] end
+    if k is in ["Print", "Show", "Raise", "Expr", "Assert", "Repeat", "While", "Return"]: return [s.a] end
+    return []
+end
+
+to parts_of(e):
+    k = e.kind
+    if k is "Binary": return [e.b, e.c] end
+    if k is "Unary": return [e.b] end
+    if k is "Field": return [e.a] end
+    if k is "Index": return [e.a, e.b] end
+    if k is "List" or k is "Template": return e.a end
+    if k is "Map": return e.a.map(when(x): return x[1] end) end
+    if k is "Call":
+        out = [e.a]
+        for each x in e.b: out.add(x[1]) end
+        return out
+    end
+    if k is "MethodCall":
+        out = [e.a]
+        for each x in e.c: out.add(x) end
+        return out
+    end
+    return []
+end
+
+# The name that a statement sets, or none.
+to set_by(s):
+    k = s.kind
+    if k is "Assign" and s.b.kind is "ToVar": return s.b.a end
+    if k is in ["Const", "Function", "Model", "ForEach"]: return s.a end
+    if k is "Try": return s.b end
+    if k is "Use" or k is "UseFile": return codegen.use_binding_name(s).name end
+    return none
+end
+
+# All names that these statements set, without the functions in them.
+to all_set(stmts, out = {}):
+    for each s in stmts:
+        name = set_by(s)
+        if name is not none: out[name] = true end
+        for each b in blocks_of(s): all_set(b, out) end
+    end
+    return out
+end
+
+to is_around(scope, name):
+    while scope is not none:
+        if scope.names.has(name): return true end
+        scope = scope.parent
+    end
+    return false
+end
+
+# The names that only belong to this function: its parameters, and what it sets when nothing
+# around it has that name.
+to own_names(params, body, around):
+    out = {}
+    for each p in params: out[p[0]] = true end
+    always = {}
+    only_defined(body, always)
+    for each name in all_set(body):
+        if always.has(name) or not is_around(around, name): out[name] = true end
+    end
+    return out
+end
+
+to only_defined(stmts, out):
+    for each s in stmts:
+        if s.kind is not "Assign":
+            name = set_by(s)
+            if name is not none: out[name] = true end
+        end
+        for each b in blocks_of(s): only_defined(b, out) end
+    end
+end
+
+# --- counting ---
+
+# How often names of one scope are used: in all, in functions inside, and how often set.
+model Tally:
+    wanted                  # name -> true
+    around                  # the scope of these names, for functions inside
+    uses = {}
+    inner = {}
+    writes = {}
+end
+
+to one_more(counts, name): counts[name] = counts.get(name, 0) + 1 end
+
+to note(t, name, hidden, depth, is_write):
+    if hidden.has(name) or not t.wanted.has(name): return end
+    one_more(t.uses, name)
+    if depth is more than 0: one_more(t.inner, name) end
+    if is_write: one_more(t.writes, name) end
+end
+
+to count_block(t, stmts, hidden = {}, depth = 0):
+    for each s in stmts: count_statement(t, s, hidden, depth) end
+end
+
+to count_statement(t, s, hidden = {}, depth = 0):
+    name = set_by(s)
+    if name is not none: note(t, name, hidden, depth, true) end
+    for each e in values_of(s): count_value(t, e, hidden, depth) end
+    for each b in blocks_of(s): count_block(t, b, hidden, depth) end
+    if s.kind is "Function": count_function(t, s.b, s.c, hidden, depth) end
+    if s.kind is "Model":
+        for each m in s.c: count_function(t, [["self", none]] , m.c, hidden, depth, m.b) end
+    end
+end
+
+to count_value(t, e, hidden, depth):
+    if e.kind is "Var": note(t, e.a, hidden, depth, false)
+    else if e.kind is "Lambda": count_function(t, e.a, e.b, hidden, depth)
+    else if e.kind is not "Literal":
+        for each x in parts_of(e): count_value(t, x, hidden, depth) end
+    end
+end
+
+to count_function(t, params, body, hidden, depth, more = []):
+    all = params.slice(0)
+    for each p in more: all.add(p) end
+    below = {}
+    for each name in hidden: below[name] = true end
+    for each name in inner_names(all, body, t, hidden): below[name] = true end
+    for each p in all:
+        if p[1] is not none: count_value(t, p[1], below, depth + 1) end
+    end
+    count_block(t, body, below, depth + 1)
+end
+
+# What a function inside owns. Names that are seen from outside stay theirs.
+to inner_names(params, body, t, hidden):
+    out = {}
+    for each p in params: out[p[0]] = true end
+    always = {}
+    only_defined(body, always)
+    for each name in all_set(body):
+        seen = hidden.has(name) or t.wanted.has(name) or is_around(t.around, name)
+        if always.has(name) or not seen: out[name] = true end
+    end
+    return out
+end
+
+# --- places for declarations ---
+
+# The scope of a function or file whose own names are `names`.
+# `shown`: a file that others use, which gives all its names away at its end.
+to scope_of(names, params, body, around, is_file, shown = false):
+    scope = Scope(around)
+    for each name in names: scope.names[name] = Info(name) end
+    for each p in params: scope.names[p[0]].kind = "param" end
+    t = Tally(names, scope)
+    for each p in params:
+        if p[1] is not none: count_value(t, p[1], {}, 0) end
+    end
+    count_block(t, body)
+    open = {}
+    for each name in names:
+        info = scope.names[name]
+        info.writes = t.writes.get(name, 0)
+        info.captured = t.inner.has(name)
+        if info.kind is not "param":
+            info.regional = not info.captured and not shown and in_regions(body, name, scope) is t.uses.get(name, 0)
+            if not info.regional: open[name] = true end
+        end
+    end
+    define(body, scope)
+    place(body, open, t, scope, is_file, shown)
+    return scope
+end
+
+# How many of the uses are in loops and `catch` parts that set the name themselves; less
+# than none when one stands in another.
+to in_regions(stmts, name, scope):
+    n = 0
+    for each s in stmts:
+        if s.kind is "ForEach" and s.a is name or s.kind is "Try" and s.b is name:
+            if in_regions(s.c, name, scope) is not 0: return -1000000 end
+            t = Tally({}, scope)
+            t.wanted[name] = true
+            count_block(t, s.c)
+            n += 1 + t.uses.get(name, 0)
+            if s.kind is "Try": n += in_regions(s.a, name, scope) end
+        else:
+            for each b in blocks_of(s): n += in_regions(b, name, scope) end
+        end
+    end
+    return n
+end
+
+KINDS = {"Function": "function", "Model": "model", "Use": "module", "UseFile": "file", "Const": "const"}
+
+# Notes what the names are that are set once.
+to define(stmts, scope):
+    for each s in stmts:
+        name = set_by(s)
+        if name is not none and scope.names.has(name):
+            info = scope.names[name]
+            if KINDS.has(s.kind) and info.kind is "var":
+                if info.writes is 1 or s.kind is "Const":
+                    info.kind = KINDS[s.kind]
+                    info.node = s
+                end
+            end
+        end
+        for each b in blocks_of(s): define(b, scope) end
+    end
+end
+
+# Finds the place for the names of `open`, which are not used outside these statements.
+to place(stmts, open, all, scope, is_file, shown):
+    left = {}
+    for each name in open: left[name] = true end
+    for each s in stmts:
+        if left is empty: return end
+        t = Tally(left, scope)
+        count_statement(t, s)
+        inside = {}
+        for each name in t.uses:
+            info = scope.names[name]
+            # In a file, functions may use a name before it is set: that is an error there too.
+            if is_file and t.uses[name] is t.inner.get(name, 0) and not t.writes.has(name) and s.kind is "Function": continue end
+            left.remove(name)
+            if can_declare(s, name, t):
+                info.sites.add(s)
+            else if not shown and t.uses[name] is all.uses[name] and t.inner.get(name, 0) is 0:
+                inside[name] = true
+            else:
+                info.hoisted = true
+            end
+        end
+        if inside is not empty: place_inside(s, inside, all, scope, is_file) end
+    end
+    for each name in left: scope.names[name].hoisted = true end
+end
+
+to can_declare(s, name, t):
+    if set_by(s) is not name or s.kind is "ForEach" or s.kind is "Try": return false end
+    if s.kind is "Assign":
+        if s.a is not "=": return false end
+        return t.uses[name] is 1
+    end
+    if s.kind is "Function": return true end
+    return t.uses[name] is 1 or s.kind is "Model"
+end
+
+to place_inside(s, names, all, scope, is_file):
+    for each name in names:
+        home = none
+        for each b in blocks_of(s):
+            t = Tally({}, scope)
+            t.wanted[name] = true
+            count_block(t, b)
+            if t.uses.get(name, 0) is all.uses[name]: home = b end
+        end
+        if home is none:
+            scope.names[name].hoisted = true
+        else:
+            one = {}
+            one[name] = true
+            place(home, one, all, scope, is_file, false)
+        end
+    end
+end
+
+# The Info of a name, and the scope that it is in; none when nothing has it.
+to find(scope, name):
+    while scope is not none:
+        if scope.names.has(name): return scope.names[name] end
+        scope = scope.parent
+    end
+    return none
+end

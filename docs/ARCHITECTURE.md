@@ -24,6 +24,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `cli/vm.kv`, `repl.kv`, `look.kv` | What runs in the small VM; `kravo repl`; `kravo dis` and `kravo dump` |
 | `cli/project.kv` | `kravo.toml`, and `new`, `init`, `clean` and `doctor` |
 | `cli/fmt.kv` | `kravo fmt` |
+| `cli/translate.kv` | `kravo translate` |
 | `cli/doc.kv` | `kravo doc` |
 | `cli/errors.kv` | How a command fails: one line for people, or JSON with `--json` |
 
@@ -36,6 +37,14 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `check/needs.kv` | The clauses `needs` and `fails` |
 | `check/summary.kv` | What a file has, for `kravo map` |
 | `check/ownership.kv` | Which values leave their function |
+
+`translate/`, from the syntax tree to another language ([TRANSLATE.md](TRANSLATE.md)):
+
+| File | Does |
+|---|---|
+| `translate/translate.kv` | Writes the program in JavaScript or Python |
+| `translate/names.kv` | Where each name is declared, set and used |
+| `translate/runtime.js`, `runtime.py` | What Kravo's values need there |
 
 `compiler/`, from text to bytecode:
 

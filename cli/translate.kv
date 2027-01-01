@@ -1,0 +1,67 @@
+# `kravo translate`: a program in JavaScript or Python (translate/translate.kv).
+use sys.fs
+use "../compiler/bundler.kv"
+use "../compiler/foreign.kv"
+use "../native/compile.kv"
+use "../translate/translate.kv" as into
+use "./errors.kv"
+use "./project.kv"
+
+const USAGE = "Usage: kravo translate [file.kv] --to js|python [--allow-fs] [--allow-env] [--allow-run] [-o out]"
+NAMES = {js: "js", javascript: "js", py: "python", python: "python"}
+ENDINGS = {js: ".js", python: ".py"}
+
+when read(path):
+    if foreign.is_foreign(path): return {source: none, error: "Files of other languages cannot be translated"} end
+    if foreign.is_library(path):
+        if path == "kravo:together": return {source: "", error: none} end
+        return {source: compile.library_file(path), error: none}
+    end
+    return compile.read_source(path)
+end
+
+when command(args):
+    input = none
+    output = none
+    language = none
+    allowed = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--to" or arg == "-o":
+            i += 1
+            if i >= len(args): errors.stop(USAGE) end
+            if arg == "-o": output = args[i] else: language = args[i] end
+        elseif arg in ["--allow-fs", "--allow-env", "--allow-run"]:
+            allowed.add(arg.slice(8))
+        elseif arg.starts_with("-"):
+            errors.stop(errors.io("Unknown option '{arg}' for 'kravo translate'"))
+        elseif input is none:
+            input = arg
+        else:
+            errors.stop(USAGE)
+        end
+        i += 1
+    end
+    if language is none: errors.stop(USAGE) end
+    if not NAMES.has(language): errors.stop(errors.io("'{language}' is not a language that Kravo translates to; there are js and python")) end
+    language = NAMES[language]
+    if input is none: input = project.entry() end
+    name = bundler.split_path_segments(input)[-1]
+    if output is none: output = name.slice(0, len(name) - len(name.split(".")[-1]) - 1) + ENDINGS[language] end
+    if fs.exists(output):
+        if fs.full_path(output) == fs.full_path(input): errors.stop(errors.io("'{output}' is the program itself")) end
+    end
+    source = compile.read_source(input)
+    if source.error is not none: errors.stop(source.error) end
+    path = input
+    if "/{input}".contains("/../"): path = fs.full_path(input) end
+    made = bundler.compile_bundle(source.source, path, read, none, {})
+    if made.error is not none: errors.stop(made.error) end
+    again = "kravo translate {name} --to {language}"
+    for each a in allowed: again += " --allow-{a}" end
+    out = into.translate(source.source, path, read, language, allowed.join(" "), compile.other_file("../translate/runtime{ENDINGS[language]}"), again)
+    if out.error is not none: errors.stop(out.error) end
+    fs.write(output, out.text)
+    print "Wrote {output}"
+end

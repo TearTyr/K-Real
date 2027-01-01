@@ -1,0 +1,1137 @@
+# `kravo translate`: a program in another language that prints the same. It goes from the
+# syntax tree of compiler/parser.kv to text; what Kravo does differently from the other
+# language is in the runtime beside this file, which comes along (docs/TRANSLATE.md).
+use bit
+use json
+use "../compiler/bundler.kv"
+use "../compiler/lexer.kv"
+use "../compiler/parser.kv"
+use "../vm/library.kv"
+use "./names.kv"
+
+const REFUSED = "refused: "
+
+JS_WORDS = ["arguments", "await", "case", "catch", "class", "const", "debugger", "delete", "do", "enum", "eval", "export", "extends", "finally", "function", "implements", "import", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "static", "super", "switch", "this", "throw", "typeof", "undefined", "var", "void", "with", "yield"]
+PY_WORDS = ["None", "True", "False", "Exception", "as", "async", "await", "class", "def", "del", "elif", "except", "finally", "from", "global", "import", "lambda", "nonlocal", "pass", "raise", "with", "yield", "super"]
+
+# What the two languages call things.
+JS = {
+    name: "js", words: JS_WORDS, none_: "null", yes: "true", no: "false", end_: ";",
+    calls: {len: "kv.len", type_of: "kv.type", text: "kv.str", num: "kv.num", range: "kv.range", input: "kv.input"},
+    values: {len: "kv.builtins.len", type_of: "kv.builtins.type_of", text: "kv.builtins.text", num: "kv.builtins.num", range: "kv.builtins.range", input: "kv.builtins.input"},
+    str: "kv.str", pow: "kv.pow", "print": "kv.print", raise_: "kv.raise",
+    lacking: {sys: ["start", "send", "receive", "finish", "stop"]}, without: []
+}
+PYTHON = {
+    name: "python", words: PY_WORDS, none_: "None", yes: "True", no: "False", end_: "",
+    calls: {len: "kv.length", type_of: "kv.type_of", text: "kv.str_", num: "kv.num", range: "kv.range_", input: "kv.input_"},
+    values: {len: "kv.len_", type_of: "kv.type_", text: "kv.text_", num: "kv.num_", range: "kv.all_range", input: "kv.all_input"},
+    str: "kv.str_", pow: "kv.pow_", "print": "kv.print_", raise_: "kv.throw",
+    lacking: {}, without: ["web.dom"]
+}
+LANGUAGES = {js: JS, python: PYTHON}
+
+OPERATORS = {Add: "kv.add", Sub: "kv.sub", Mul: "kv.mul", Div: "kv.div", Mod: "kv.mod", Lt: "kv.lt", LtEq: "kv.le", Gt: "kv.gt", GtEq: "kv.ge", Eq: "kv.eq", In: "kv.within"}
+ALWAYS_BOOL = ["Eq", "NotEq", "Lt", "LtEq", "Gt", "GtEq", "In"]
+
+# Marks in the text that is being made: a new line that belongs to another line of the
+# source, and where a function begins and ends.
+LINE = bit.chr(1)
+FUNCTION = bit.chr(2)
+DONE = bit.chr(3)
+STOP = bit.chr(4)
+
+to refuse(why, line = 0): raise "{REFUSED}{line}{STOP}{why}" end
+
+to spaces(n):
+    out = ""
+    repeat n times: out += "    " end
+    return out
+end
+
+model Writer:
+    to_                     # JS or PYTHON
+    file                    # the number of the source file
+    path
+    links                   # what the `use "..."` of this file become
+    may_run                 # it is allowed to start other programs
+    lines = []              # the finished lines
+    depth = 1
+    line = 0                # of the statement that is being written
+    scope = none
+    temps = 0
+    before = []             # Python: lines that must stand before the statement
+
+    to js(): return self.to_.name is "js" end
+
+    to fresh():
+        self.temps += 1
+        if self.js(): return "t${self.temps}" end
+        return "kv_t{self.temps}"
+    end
+
+    # A line of the result.
+    to put(text, line = none):
+        for each b in self.before: self.lines.add(b) end
+        self.before = []
+        if line is none: line = self.line end
+        self.lines.add("{LINE}{line}{STOP}{spaces(self.depth)}{text}")
+    end
+
+    to stop(why, line): refuse(why, line) end
+
+    # --- names ---
+
+    to spelled(name):
+        bare = name
+        while bare.ends_with("_"): bare = bare.slice(0, -1) end
+        if name.ends_with("_") or bare is in self.to_.words or name.starts_with("kv"): return name + "_" end
+        return name
+    end
+
+    to read(name):
+        info = names.find(self.scope, name)
+        if info is none:
+            if name is in library.BUILTINS: return self.to_.values[name] end
+            if self.js(): return "kv.got(undefined, {quoted(name)})" end
+            return "kv.missing({quoted(name)})"
+        end
+        if self.js() and info.hoisted and self.is_of_file(name) and not name is in library.BUILTINS: return "kv.got({self.spelled(name)}, {quoted(name)})" end
+        return self.spelled(name)
+    end
+
+    to is_of_file(name):
+        s = self.scope
+        while s.parent is not none:
+            if s.names.has(name): return false end
+            s = s.parent
+        end
+        return true
+    end
+
+    # Sets a name, and declares it where that is possible. `s` is the statement.
+    to set(name, value, s):
+        info = names.find(self.scope, name)
+        word = self.spelled(name)
+        if info.kind is "const" and info.writes is more than 1 and self.is_of_file(name):
+            old = word
+            if not self.js(): old = "lambda: {word}" end
+            if s.kind is "Const" and info.sites is not empty: old = ""
+            else if s.kind is "Const": value = "kv.once({old}, {value}, {quoted(name)})" else: value = "kv.fixed({value}, {quoted(name)})" end
+        end
+        if not self.js(): return "{word} = {value}" end
+        for each site in info.sites:
+            if site == s:
+                if info.writes is 1: return "const {word} = {value};" end
+                return "let {word} = {value};"
+            end
+        end
+        return "{word} = {value};"
+    end
+
+    # --- values ---
+
+    # Arguments, each on a line of its own where the source has them so.
+    to list(parts, line):
+        out = []
+        for each p in parts:
+            made = self.value(p)
+            if p.line is not line and p.line is not 0 and p.kind is not "Literal":
+                made = "\n{LINE}{p.line}{STOP}{spaces(self.depth + 1)}{made}"
+            end
+            out.add(made)
+        end
+        return out.join(", ").replace(", \n", ",\n")
+    end
+
+    to value(e):
+        k = e.kind
+        if k is "Int":
+            if e.a is more than 9007199254740991 or e.a is less than -9007199254740991:
+                if self.js(): return "{e.a}n" end
+            end
+            if e.a is less than 0: return "({e.a})" end
+            return "{e.a}"
+        end
+        if k is "Float": return self.float(bit.float_from_bits(e.a)) end
+        if k is "Text": return quoted(e.a) end
+        if k is "Bool":
+            if e.a: return self.to_.yes end
+            return self.to_.no
+        end
+        if k is "None": return self.to_.none_ end
+        if k is "Var": return self.read(e.a) end
+        if k is "Template": return self.template(e) end
+        if k is "List": return "[{self.list(e.a, e.line)}]" end
+        if k is "Map": return self.map(e) end
+        if k is "Unary":
+            if e.a is "Neg": return "kv.neg({self.value(e.b)})" end
+            return self.condition(e)
+        end
+        if k is "Binary": return self.binary(e) end
+        if k is "Field": return self.field(e) end
+        if k is "Index": return "kv.item({self.list([e.a, e.b], e.line)})" end
+        if k is "Lambda": return self.lambda(e) end
+        if k is "Call": return self.call(e) end
+        return self.method(e)
+    end
+
+    to float(v):
+        t = text(v)
+        if t is in ["inf", "-inf", "NaN"]: self.stop("a number that is not finite", self.line) end
+        if not t.ends_with(".0"):
+            if v is less than 0: return "({t})" end
+            return t
+        end
+        if not self.js(): return "({t})" end
+        return "kv.float({t.slice(0, -2)})"
+    end
+
+    to template(e):
+        if e.a is empty: return "\"\"" end
+        if self.js():
+            out = []
+            for each p in e.a:
+                if p.kind is "Literal": out.add(quoted(p.a).slice(1, -1).replace("\\\"", "\"").replace("`", "\\`").replace("$\{", "\\$\{"))
+                else: out.add("$\{kv.str({self.value(p)})\}") end
+            end
+            return "`{out.join("")}`"
+        end
+        out = e.a.map(when(p):
+            if p.kind is "Literal": return quoted(p.a) end
+            return "kv.str_({self.value(p)})"
+        end)
+        if length of out is 1: return out[0] end
+        return "({out.join(" + ")})"
+    end
+
+    to map(e):
+        pairs = []
+        for each en in e.a:
+            made = self.list([en[1]], e.line)
+            start = ""
+            if made.starts_with("\n"):
+                start = made.split(STOP)[0] + STOP + spaces(self.depth + 1)
+                made = made.slice(length of start)
+            end
+            if self.js(): pairs.add("{start}[{quoted(en[0])}, {made}]") else: pairs.add("{start}{quoted(en[0])}: {made}") end
+        end
+        all = pairs.join(", ").replace(", \n", ",\n")
+        if self.js(): return "kv.map({all})" end
+        return "\{{all}\}"
+    end
+
+    to is_bool(e):
+        if e.kind is "Bool": return true end
+        if e.kind is "Unary": return e.a is not "Neg" end
+        if e.kind is "Binary":
+            if e.a is "And" or e.a is "Or": return self.is_bool(e.b) and self.is_bool(e.c) end
+            return e.a is in ALWAYS_BOOL
+        end
+        return false
+    end
+
+    # A value where only its truth counts: as the other language's own true or false.
+    to condition(e):
+        if e.kind is "Binary" and (e.a is "And" or e.a is "Or"):
+            left = self.condition(e.b)
+            right = self.condition(e.c)
+            if e.a is "And":
+                if self.js(): return "({left} && {right})" end
+                return "({left} and {right})"
+            end
+            if self.js(): return "({left} || {right})" end
+            return "({left} or {right})"
+        end
+        if e.kind is "Unary":
+            if e.a is "Not":
+                if self.js(): return "!{self.condition(e.b)}" end
+                return "(not {self.condition(e.b)})"
+            end
+            if e.a is "IsNone" or e.a is "IsNotNone": return self.same_none(e.b, e.a is "IsNone") end
+        end
+        if self.is_bool(e): return self.value(e) end
+        return "kv.truth({self.value(e)})"
+    end
+
+    to same_none(e, wanted):
+        # Python warns when a value written in place is compared with `is`.
+        if not self.js() and e.kind in ["Int", "Float", "Text"]:
+            if wanted: return "False" end
+            return "True"
+        end
+        v = self.value(e)
+        if self.js():
+            if wanted: return "({v} === null)" end
+            return "({v} !== null)"
+        end
+        if wanted: return "({v} is None)" end
+        return "({v} is not None)"
+    end
+
+    to equal(e):
+        wanted = e.a is "Eq"
+        if e.c.kind is "None": return self.same_none(e.b, wanted) end
+        if e.c.kind is "Text" and e.b.line is e.c.line:
+            sign = "=="
+            if not wanted: sign = "!=" end
+            if self.js(): sign += "=" end
+            return "({self.value(e.b)} {sign} {self.value(e.c)})"
+        end
+        made = "kv.eq({self.list([e.b, e.c], e.line)})"
+        if wanted: return made end
+        if self.js(): return "!{made}" end
+        return "(not {made})"
+    end
+
+    to binary(e):
+        op = e.a
+        if op is "Eq" or op is "NotEq": return self.equal(e) end
+        if op is "And" or op is "Or":
+            if self.is_bool(e): return self.condition(e) end
+            left = self.value(e.b)
+            if self.js():
+                right = self.value(e.c)
+                if op is "And": return "kv.and({left}, () => {right})" end
+                return "kv.or({left}, () => {right})"
+            end
+            t = self.fresh()
+            right = self.value(e.c)
+            if op is "And": return "({right} if kv.truth({t} := {left}) else {t})" end
+            return "({t} if kv.truth({t} := {left}) else {right})"
+        end
+        if op is "Otherwise":
+            left = self.path(e.b)
+            if self.js(): return "({left} ?? {self.value(e.c)})" end
+            t = self.fresh()
+            return "({t} if ({t} := {left}) is not None else {self.value(e.c)})"
+        end
+        name = self.to_.pow
+        if op is not "Pow": name = OPERATORS[op] end
+        return "{name}({self.list([e.b, e.c], e.line)})"
+    end
+
+    # The left side of `otherwise`: none where a step finds nothing.
+    to path(e):
+        make = "lambda: "
+        if self.js(): make = "() => " end
+        if e.kind is "Field": return "kv.find({self.path(e.a)}, {quoted(e.b)})" end
+        if e.kind is "Index": return "kv.find_item({self.path(e.a)}, {make}{self.value(e.b)})" end
+        if e.kind is "MethodCall": return "kv.ask({self.path(e.a)}, {quoted(e.b)}, {make}[{self.list(e.c, e.line)}])" end
+        return self.value(e)
+    end
+
+    # The built-in module that a value is for certain, or none.
+    to module_of(e):
+        if e.kind is not "Var": return none end
+        info = names.find(self.scope, e.a)
+        if info is none or info.kind is not "module" or info.hoisted: return none end
+        return info.node.a[-1]
+    end
+
+    to field(e):
+        if self.module_of(e.a) is "math" and e.b is in ["PI", "E"]: return "{self.read(e.a.a)}.{e.b}" end
+        return "kv.field({self.value(e.a)}, {quoted(e.b)})"
+    end
+
+    to method(e):
+        module = self.module_of(e.a)
+        if module is not none:
+            if self.may_run and e.b is in (self.to_.lacking.get(module) otherwise []): self.stop("{module}.{e.b} does not work in {self.to_.name}", e.line) end
+            good = module is "sys" and e.b is "exit" and length of e.c is less than 2
+            if library.COUNTS.has(module): good = good or library.COUNTS[module].get(e.b) is length of e.c end
+            if good: return "{self.read(e.a.a)}.{e.b}({self.list(e.c, e.line)})" end
+        end
+        args = self.list(e.c, e.line)
+        if args is not "" and not args.starts_with("\n"): args = " " + args end
+        if args is not "": args = "," + args end
+        return "kv.send({self.value(e.a)}, {quoted(e.b)}{args})"
+    end
+
+    to call(e):
+        args = e.b
+        plain = args.filter(when(a): return a[0] is not none end) is empty
+        values = args.map(when(a): return a[1] end)
+        if e.a.kind is "Var" and names.find(self.scope, e.a.a) is none and plain:
+            n = length of args
+            name = e.a.a
+            if self.to_.calls.has(name) and (n is 1 or name is "range" and n is 2 or name is "input" and n is 0):
+                return "{self.to_.calls[name]}({self.list(values, e.line)})"
+            end
+        end
+        direct = self.direct(e)
+        if direct is not none: return direct end
+        if plain:
+            all = self.list(values, e.line)
+            if all is not "" and not all.starts_with("\n"): all = " " + all end
+            if all is not "": all = "," + all end
+            return "kv.call({self.value(e.a)}{all})"
+        end
+        words = args.map(when(a):
+            if a[0] is none: return self.to_.none_ end
+            return quoted(a[0])
+        end)
+        return "kv.named({self.value(e.a)}, [{words.join(", ")}], [{self.list(values, e.line)}])"
+    end
+
+    # A call of a function or model that is known and gets what it needs, or none.
+    to direct(e):
+        if e.a.kind is not "Var": return none end
+        info = names.find(self.scope, e.a.a)
+        if info is none or info.hoisted: return none end
+        if info.kind is not "function" and info.kind is not "model": return none end
+        params = info.node.b
+        given = params.map(when(p): return none end)
+        last = -1
+        next = 0
+        for each a in e.b:
+            at = next
+            if a[0] is none:
+                next += 1
+            else:
+                at = -1
+                for each i in range(length of params):
+                    if params[i][0] is a[0]: at = i end
+                end
+            end
+            # In another order, the arguments would be worked out in another order too.
+            if at <= last or at >= length of params: return none end
+            given[at] = a[1]
+            last = at
+        end
+        for each i in range(length of params):
+            if given[i] is none and params[i][1] is none: return none end
+        end
+        gap = "undefined"
+        if not self.js(): gap = "kv.unset" end
+        made = []
+        for each i in range(last + 1):
+            if given[i] is none: made.add(gap) else: made.add(self.list([given[i]], e.line)) end
+        end
+        return "{self.spelled(e.a.a)}({made.join(", ").replace(", \n", ",\n")})"
+    end
+
+    # --- functions ---
+
+    # Writes a body in a scope of its own, and gives its lines.
+    to inside(params, body, name):
+        own = names.own_names(params, body, self.scope)
+        old = [self.scope, self.lines, self.before, self.line]
+        self.scope = names.scope_of(own, params, body, self.scope, false)
+        self.lines = []
+        self.before = []
+        self.depth += 1
+        first = []
+        if self.js():
+            words = self.hoisted(false).map(when(n): return "{self.spelled(n)} = null" end)
+            if words is not empty: self.put("let {words.join(", ")};") end
+        else:
+            self.outer_names(body)
+            for each p in params:
+                if p[1] is not none:
+                    self.put("if {self.spelled(p[0])} is kv.unset:")
+                    self.before = []
+                    self.depth += 1
+                    v = self.value(p[1])
+                    self.put("{self.spelled(p[0])} = {v}")
+                    self.depth -= 1
+                end
+            end
+            words = self.hoisted(false)
+            if words is not empty: self.put("{words.map(when(n): return self.spelled(n) end).join(" = ")} = None") end
+        end
+        self.block(body)
+        if not self.js() and self.lines is empty: self.put("pass") end
+        out = self.lines
+        self.depth -= 1
+        self.scope = old[0]
+        self.lines = old[1]
+        self.before = old[2]
+        self.line = old[3]
+        return out
+    end
+
+    to hoisted(of_file):
+        out = []
+        for each name in self.scope.names:
+            info = self.scope.names[name]
+            if info.hoisted and info.kind is not "param": out.add(name) end
+        end
+        return out
+    end
+
+    # Python must be told which names a function sets that are not its own.
+    to outer_names(body):
+        out = []
+        for each name in names.all_set(body):
+            if not self.scope.names.has(name) and names.is_around(self.scope.parent, name): out.add(self.spelled(name)) end
+        end
+        if out is not empty: self.put("nonlocal {out.join(", ")}") end
+    end
+
+    to params(all, of):
+        out = []
+        late = false
+        for each p in all:
+            word = self.spelled(p[0])
+            if p[1] is not none:
+                late = true
+                if self.js(): word += " = " + self.inner_value(p[1], all) else: word += "=kv.unset" end
+            else if late:
+                if self.js(): word += " = kv.lacks({quoted(p[0])}, {quoted(of)})" else: self.stop("a parameter without a default after one that has one", self.line) end
+            end
+            out.add(word)
+        end
+        return out.join(", ")
+    end
+
+    # A default: it may use the parameters before it.
+    to inner_value(e, params):
+        own = {}
+        for each p in params: own[p[0]] = true end
+        old = self.scope
+        self.scope = names.Scope(old)
+        for each name in own: self.scope.names[name] = names.Info(name, "param") end
+        out = self.value(e)
+        self.scope = old
+        return out
+    end
+
+    to need(params):
+        n = 0
+        while n is less than length of params:
+            if params[n][1] is not none: return n end
+            n += 1
+        end
+        return n
+    end
+
+    to has_defaults(params): return self.need(params) is less than length of params end
+
+    # `head {`, the body and `}` as one text, for JavaScript.
+    to braces(head, params, body, name):
+        lines = self.inside(params, body, name)
+        if lines is empty: return "{FUNCTION}{name}{STOP}{head} \{\}{DONE}" end
+        return "{FUNCTION}{name}{STOP}{head} \{\n{lines.join("\n")}\n{LINE}0{STOP}{spaces(self.depth)}\}{DONE}"
+    end
+
+    to noted(params, made):
+        if not self.has_defaults(params): return made end
+        words = params.map(when(p): return quoted(p[0]) end).join(", ")
+        return "kv.takes({self.need(params)}, [{words}], {made})"
+    end
+
+    # A `def` before the statement, for Python.
+    to write_def(word, params, body, name, to_before):
+        head = "def {word}({self.params(params, name)}):"
+        lines = self.inside(params, body, name)
+        out = ["{LINE}{self.line}{STOP}{spaces(self.depth)}{FUNCTION}{name}{STOP}{head}"]
+        for each x in lines: out.add(x) end
+        out[-1] = out[-1] + DONE
+        if to_before:
+            for each x in out: self.before.add(x) end
+        else:
+            self.put("", none)
+            self.lines.pop()
+            for each x in out: self.lines.add(x) end
+        end
+    end
+
+    to lambda(e):
+        params = e.a
+        body = e.b
+        short = length of body is 1 and not self.has_defaults(params)
+        if short: short = body[0].kind is "Return" and body[0].a is not none and body[0].line is self.line end
+        if short:
+            own = names.own_names(params, body, self.scope)
+            old = self.scope
+            self.scope = names.scope_of(own, params, body, old, false)
+            kept = length of self.before
+            v = self.value(body[0].a)
+            self.scope = old
+            if self.js():
+                if v.starts_with("\{"): v = "({v})" end
+                return "({self.params(params, "<lambda>")}) => {v}"
+            end
+            # A `def` before the statement could not see the parameters.
+            if length of self.before is kept: return "(lambda {self.params(params, "<lambda>")}: {v})" end
+            while length of self.before is more than kept: self.before.pop() end
+        end
+        if self.js(): return self.noted(params, self.braces("({self.params(params, "<lambda>")}) =>", params, body, "<lambda>")) end
+        word = "kv_f{self.fresh().slice(4)}"
+        self.write_def(word, params, body, "<lambda>", true)
+        return word
+    end
+
+    # --- statements ---
+
+    to block(stmts):
+        for each s in stmts: self.statement(s) end
+    end
+
+    # The block of an `if`, a loop and the like.
+    to body(stmts):
+        self.depth += 1
+        n = length of self.lines
+        self.block(stmts)
+        if not self.js() and length of self.lines is n: self.put("pass") end
+        self.depth -= 1
+    end
+
+    to head(t):
+        if self.js(): self.put("{t} \{") else: self.put("{t}:") end
+    end
+
+    to tail(t = ""):
+        if self.js(): self.put("\}{t}", 0) end
+    end
+
+    to if_(s):
+        first = true
+        opened = 0
+        for each branch in s.a:
+            self.line = branch[0].line
+            c = self.condition(branch[0])
+            if not self.js():
+                # Lines that must come first cannot stand before an `elif`.
+                if first: self.head("if {c}")
+                else if self.before is empty: self.head("elif {c}")
+                else:
+                    kept = self.before
+                    self.before = []
+                    self.head("else")
+                    self.depth += 1
+                    opened += 1
+                    for each b in kept: self.lines.add(b.replace(STOP + spaces(self.depth - 1), STOP + spaces(self.depth))) end
+                    self.head("if {c}")
+                end
+            else if first: self.head("if ({c})")
+            else: self.head("\} else if ({c})") end
+            first = false
+            self.body(branch[1])
+        end
+        if s.b is not none:
+            if self.js(): self.head("\} else") else: self.head("else") end
+            self.body(s.b)
+        end
+        self.tail()
+        self.depth -= opened
+    end
+
+    to match_(s):
+        t = self.fresh()
+        v = self.value(s.a)
+        if self.js(): self.put("const {t} = {v};") else: self.put("{t} = {v}") end
+        first = true
+        for each arm in s.b:
+            self.line = arm[0].line
+            c = "kv.eq({t}, {self.value(arm[0])})"
+            word = "if"
+            if self.js():
+                if not first: word = "\} else if" end
+                self.head("{word} ({c})")
+            else:
+                if not first: word = "elif" end
+                self.head("{word} {c}")
+            end
+            first = false
+            self.body([arm[1]])
+        end
+        if s.c is not none:
+            if first: self.block([s.c])
+            else:
+                if self.js(): self.head("\} else") else: self.head("else") end
+                self.body([s.c])
+            end
+        end
+        if not first: self.tail() end
+    end
+
+    # `start` is what comes before the value of a loop.
+    to for_(s):
+        name = self.spelled(s.a)
+        over = s.b
+        made = ""
+        is_range = over.kind is "Call"
+        if is_range: is_range = over.a.kind is "Var" and over.a.a is "range" and names.find(self.scope, "range") is none end
+        if is_range: is_range = length of over.b is in [1, 2] and over.b.filter(when(a): return a[0] is not none end) is empty end
+        if is_range: made = "kv.numbers({self.list(over.b.map(when(a): return a[1] end), s.line)})"
+        else: made = "kv.each({self.list([over], s.line)})" end
+        info = names.find(self.scope, s.a)
+        if info.kind is "const" and info.writes is more than 1 and self.is_of_file(s.a):
+            t = self.fresh()
+            if self.js(): self.head("for (const {t} of {made})") else: self.head("for {t} in {made}") end
+            self.depth += 1
+            self.put("kv.fixed({t}, {quoted(s.a)}){self.to_.end_}")
+            self.depth -= 1
+            self.tail()
+            return
+        end
+        if self.js():
+            word = "let "
+            if info.regional and info.writes is 1: word = "const " end
+            if not info.regional: word = "" end
+            self.head("for ({word}{name} of {made})")
+        else:
+            self.head("for {name} in {made}")
+        end
+        self.body(s.c)
+        self.tail()
+    end
+
+    to try_(s):
+        self.head("try")
+        self.body(s.a)
+        t = self.fresh()
+        name = self.spelled(s.b)
+        if self.js():
+            self.head("\} catch ({t})")
+            word = ""
+            if names.find(self.scope, s.b).regional: word = "let " end
+            self.depth += 1
+            self.put("{word}{name} = kv.caught({t});")
+        else:
+            self.head("except Exception as {t}")
+            self.depth += 1
+            self.put("{name} = kv.caught({t})")
+        end
+        self.block(s.c)
+        self.depth -= 1
+        self.tail()
+    end
+
+    # `first = value` once, when the value is not just a name.
+    to once(e):
+        if e.kind is "Var" or e.kind is "Int" or e.kind is "Text": return self.value(e) end
+        t = self.fresh()
+        v = self.value(e)
+        if self.js(): self.put("const {t} = {v};") else: self.put("{t} = {v}") end
+        return t
+    end
+
+    # What `x += a` and `x = x + a` add to a local x when it can be a text, for Python only.
+    to added(s):
+        if self.js(): return none end
+        more = none
+        if s.a is "Add": more = s.c
+        elseif s.a is "=" and s.c.kind is "Binary":
+            if s.c.a is "Add" and s.c.b.kind is "Var" and s.c.b.a is s.b.a: more = s.c.c end
+        end
+        if more is none or more.kind in ["Int", "Float"]: return none end
+        info = names.find(self.scope, s.b.a)
+        if info is none or info.captured or info.kind is "const" or not self.scope.names.has(s.b.a): return none end
+        return more
+    end
+
+    # Python adds to a text in place, but only where the variable itself stands in the line.
+    to grow(name, more):
+        word = self.spelled(name)
+        if more.kind is not "Text" and more.kind is not "Var": self.put(word) end
+        t = self.fresh()
+        v = self.value(more)
+        self.put("{t} = {v}")
+        self.head("if type({word}) is str is type({t})")
+        self.depth += 1
+        self.put("{word} += {t}")
+        self.depth -= 1
+        self.head("else")
+        self.depth += 1
+        self.put("{word} = kv.add({word}, {t})")
+        self.depth -= 1
+    end
+
+    to assign(s):
+        to_ = s.b
+        e = self.to_.end_
+        if to_.kind is "ToVar":
+            added = self.added(s)
+            if added is not none:
+                self.grow(to_.a, added)
+                return
+            end
+            value = ""
+            if s.a is "=": value = self.value(s.c)
+            else:
+                info = names.find(self.scope, to_.a)
+                old = self.read(to_.a)
+                new = self.list([s.c], s.line)
+                # A local is read after the value is worked out.
+                if info.captured and not self.is_of_file(to_.a) and self.scope.names.has(to_.a) and s.c.kind is not "Int" and s.c.kind is not "Var": new = self.once(s.c) end
+                value = "{OPERATORS[s.a]}({old}, {new})"
+            end
+            self.put(self.set(to_.a, value, s))
+            return
+        end
+        if to_.kind is "ToField":
+            if s.a is "=":
+                self.put("kv.set_field({self.value(to_.b)}, {quoted(to_.a)}, {self.list([s.c], s.line)}){e}")
+                return
+            end
+            on = self.once(to_.b)
+            self.put("kv.set_field({on}, {quoted(to_.a)}, {OPERATORS[s.a]}(kv.field({on}, {quoted(to_.a)}), {self.list([s.c], s.line)})){e}")
+            return
+        end
+        if s.a is "=":
+            self.put("kv.set_item({self.list([to_.a, to_.b, s.c], s.line)}){e}")
+            return
+        end
+        on = self.once(to_.a)
+        at = self.once(to_.b)
+        self.put("kv.set_item({on}, {at}, {OPERATORS[s.a]}(kv.item({on}, {at}), {self.list([s.c], s.line)})){e}")
+    end
+
+    to function_(s, quiet):
+        info = names.find(self.scope, s.a)
+        word = self.spelled(s.a)
+        if not self.js():
+            self.write_def(word, s.b, s.c, s.a, false)
+            return
+        end
+        here = false
+        for each site in info.sites:
+            if site == s: here = true end
+        end
+        if here and info.writes is 1 and (quiet or self.scope.parent is not none):
+            self.put(self.braces("function {word}({self.params(s.b, s.a)})", s.b, s.c, s.a))
+            if self.has_defaults(s.b):
+                self.put("{self.noted(s.b, word)};")
+            end
+            return
+        end
+        self.put(self.set(s.a, "kv.named_function({self.need(s.b)}, {quoted(s.a)}, [{s.b.map(when(p): return quoted(p[0]) end).join(", ")}], {self.braces("({self.params(s.b, s.a)}) =>", s.b, s.c, s.a)})", s))
+    end
+
+    to model_(s):
+        fields = []
+        for each f in s.b:
+            if f[1] is none: fields.add("[{quoted(f[0])}]") else: fields.add("[{quoted(f[0])}, {self.list([f[1]], s.line)}]") end
+        end
+        methods = []
+        for each m in s.c:
+            params = m.b
+            has_self = params is not empty
+            if has_self: has_self = params[0][0] is "self" end
+            if not has_self:
+                params = [["self", none]]
+                for each p in m.b: params.add(p) end
+            end
+            self.line = m.line
+            of = "{s.a}.{m.a}"
+            if self.js():
+                line = "\n{LINE}{m.line}{STOP}{spaces(self.depth + 1)}"
+                self.depth += 1
+                if self.has_defaults(params): methods.add("{line}{m.a}: {self.noted(params, self.braces("({self.params(params, of)}) =>", params, m.c, of))}")
+                else: methods.add(line + self.braces("{m.a}({self.params(params, of)})", params, m.c, of)) end
+                self.depth -= 1
+            else:
+                self.write_def("kv_{s.a}_{m.a}", params, m.c, of, false)
+                methods.add("{quoted(m.a)}: kv_{s.a}_{m.a}")
+            end
+        end
+        self.line = s.line
+        more = ""
+        if methods is not empty:
+            if self.js(): more = ", \{{methods.join(",")},\n{LINE}0{STOP}{spaces(self.depth)}\}" else: more = ", \{{methods.join(", ")}\}" end
+        end
+        self.put(self.set(s.a, "kv.model({quoted(s.a)}, [{fields.join(", ")}]{more})", s))
+    end
+
+    to use_(s):
+        name = names.set_by(s)
+        module = names.find(self.scope, name)
+        if s.kind is "Use":
+            full = s.a.join(".")
+            if full is "py" or full is "sys.net" or full is "kit" and self.path.starts_with("kravo:"): self.stop("'use {full}' cannot be translated", s.line) end
+            if full is in self.to_.without: self.stop("'use {full}' does not work in {self.to_.name}", s.line) end
+            if not bundler.WRITTEN.has(full):
+                self.put(self.set(name, "kv.{s.a[-1]}", s))
+                return
+            end
+        end
+        self.put(self.set(name, "{self.links[spec_of(s)]}()", s))
+    end
+
+    to statement(s, quiet = false):
+        self.line = s.line
+        k = s.kind
+        e = self.to_.end_
+        if k is "Assign": self.assign(s)
+        else if k is "Const": self.put(self.set(s.a, self.value(s.b), s))
+        else if k is "Print": self.put("{self.to_["print"]}({self.list([s.a], s.line)}){e}")
+        else if k is "Show": self.put("kv.show({self.list([s.a], s.line)}){e}")
+        else if k is "Expr": self.put("{self.value(s.a)}{e}")
+        else if k is "Raise": self.put("{self.to_.raise_}({self.list([s.a], s.line)}){e}")
+        else if k is "Assert":
+            all = [s.a]
+            if s.b is not none: all.add(s.b) end
+            self.put("kv.check({self.list(all, s.line)}){e}")
+        else if k is "Break": self.put("break{e}")
+        else if k is "Continue": self.put("continue{e}")
+        else if k is "If": self.if_(s)
+        else if k is "Match": self.match_(s)
+        else if k is "ForEach": self.for_(s)
+        else if k is "Repeat":
+            n = self.value(s.a)
+            t = self.fresh()
+            if self.js(): self.head("for (const {t} of kv.times({n}))") else: self.head("for {t} in kv.times({n})") end
+            self.body(s.b)
+            self.tail()
+        else if k is "While":
+            c = self.condition(s.a)
+            if self.js(): self.head("while ({c})") else: self.head("while {c}") end
+            self.body(s.b)
+            self.tail()
+        else if k is "Defer":
+            self.head("try")
+            self.body(s.b)
+            if self.js(): self.head("\} finally") else: self.head("finally") end
+            self.body(s.a)
+            self.tail()
+        else if k is "Try": self.try_(s)
+        else if k is "Return":
+            if s.a is none: self.put("return {self.to_.none_}{e}") else: self.put("return {self.value(s.a)}{e}") end
+        else if k is "Use" or k is "UseFile": self.use_(s)
+        else if k is "Function": self.function_(s, quiet)
+        else if k is "Model": self.model_(s)
+        else if k is not "Test": self.stop("'{k}' cannot be translated", s.line) end
+    end
+
+    # All statements of a file.
+    to whole(stmts, is_main):
+        own = names.all_set(stmts)
+        if is_main:
+            # A name that is always there can be set from anywhere in the main file.
+            set_anywhere(stmts, own)
+        end
+        self.scope = names.scope_of(own, [], stmts, none, true, not is_main)
+        for each n in own:
+            if n is in library.BUILTINS:
+                self.scope.names[n].hoisted = true
+                self.scope.names[n].sites = []
+            end
+        end
+        if self.js():
+            words = self.hoisted(true).map(when(n):
+                if n is in library.BUILTINS: return "{self.spelled(n)} = {self.to_.values[n]}" end
+                return self.spelled(n)
+            end)
+            if words is not empty: self.put("let {words.join(", ")};", 1) end
+        else:
+            for each n in self.hoisted(true):
+                if n is in library.BUILTINS: self.put("{self.spelled(n)} = {self.to_.values[n]}", 1) end
+            end
+        end
+        quiet = true
+        for each s in stmts:
+            self.statement(s, quiet)
+            if not is_quiet(s): quiet = false end
+        end
+        if is_main:
+            if self.lines is empty and not self.js(): self.put("pass", 1) end
+            return
+        end
+        if self.js():
+            pairs = own.keys().map(when(n): return "[{quoted(n)}, {self.spelled(n)}]" end)
+            self.put("return [{pairs.join(", ")}];", 0)
+        else:
+            pairs = own.keys().map(when(n): return "kv_{n}=lambda: {self.spelled(n)}" end)
+            self.put("return kv.names({pairs.join(", ")})", 0)
+        end
+    end
+end
+
+to quoted(t): return json.stringify(t) end
+
+# Nothing in it can call a function of the program.
+to is_quiet(s):
+    if s.kind is in ["Function", "Use", "Test"]: return true end
+    if s.kind is "Model": return s.b.filter(when(f): return not (f[1] is none or is_plain(f[1])) end) is empty end
+    if s.kind is "Assign": return s.b.kind is "ToVar" and is_plain(s.c) end
+    return s.kind is "Const" and is_plain(s.b)
+end
+
+to is_plain(e):
+    if e.kind is in ["Int", "Float", "Text", "Bool", "None", "Lambda"]: return true end
+    if e.kind is "List" or e.kind is "Map": return names.parts_of(e).filter(when(x): return not is_plain(x) end) is empty end
+    return false
+end
+
+# Adds the names of built-ins that a function of the main file sets.
+to set_anywhere(x, out):
+    if type_of(x) is "list":
+        for each y in x: set_anywhere(y, out) end
+    else if type_of(x) is "instance":
+        if x.kind is "ToVar" and x.a is in library.BUILTINS: out[x.a] = true end
+        for each y in [x.a, x.b, x.c, x.d]: set_anywhere(y, out) end
+    end
+end
+
+to spec_of(s):
+    if s.kind is "Use": return bundler.WRITTEN[s.a.join(".")] end
+    return s.a
+end
+
+# The files that are used, in all functions too.
+to uses_in(x, out):
+    if type_of(x) is "list":
+        for each y in x: uses_in(y, out) end
+    else if type_of(x) is "instance":
+        if x.kind is "UseFile" or x.kind is "Use" and bundler.WRITTEN.has(x.a.join(".")): out.add(x) end
+        for each y in [x.a, x.b, x.c, x.d]: uses_in(y, out) end
+    end
+end
+
+# --- the whole program ---
+
+model File:
+    path
+    name                    # in an error
+    word                    # of the function that stands for it
+    stmts
+    links = {}
+end
+
+to tree(source): return parser.parse(lexer.tokenize(source).tokens).stmts end
+
+# The program in `language`. `read(path)` gives {source, error}; the program must have no
+# error that the compiler finds. `allowed` is "fs env ...". Gives {text, error}.
+to translate(source, path, read, language, allowed, runtime, command):
+    to_ = LANGUAGES[language]
+    main = bundler.normalize_path(path)
+    home = bundler.parent_dir(main)
+    files = [File(main, bundler.split_path_segments(main)[-1], "", tree(source))]
+    finder = bundler.Bundler(read, {}, [], {}, home)
+    i = 0
+    while i is less than length of files:
+        f = files[i]
+        i += 1
+        found = []
+        uses_in(f.stmts, found)
+        for each s in found:
+            spec = spec_of(s)
+            if spec is "kravo:together":
+                text = source
+                if f.word is not "": text = read(f.path).source end
+                return refused(f, "'at the same time' cannot be translated", line_of(text, "at the same time"))
+            end
+            if spec is in ["kravo:bridge", "kravo:py"]: return refused(f, "files of other languages cannot be translated", s.line) end
+            if spec is "kravo:net": return refused(f, "'use sys.net' cannot be translated", s.line) end
+            at = finder.find_module(f.path, spec)
+            known = files.filter(when(x): return x.path is at end)
+            if known is empty:
+                r = read(at)
+                if r.error is not none: return refused(f, r.error, s.line) end
+                name = bundler.seen_from(home, at)
+                if at.starts_with("kravo:"): name = at end
+                word = name.split("").map(when(c): return letter(c) end).join("")
+                known = [File(at, name, "{word}_{length of files}", tree(r.source))]
+                files.add(known[0])
+            end
+            f.links[spec] = "kv_use_{known[0].word}"
+        end
+    end
+    texts = []
+    i = length of files - 1
+    while i is at least 0:
+        f = files[i]
+        w = Writer(to_, i, f.path, f.links, allowed.contains("run"))
+        try: w.whole(f.stmts, i is 0)
+        catch e:
+            parts = e.split(REFUSED)
+            if length of parts is 1: raise e end
+            return refused(f, parts[1].split(STOP)[1], num(parts[1].split(STOP)[0]))
+        end
+        name = "kv_use_{f.word}"
+        # An error in a file of Kravo itself belongs to the line that uses it.
+        number = i
+        if f.path.starts_with("kravo:"): number = -1 end
+        if language is "js":
+            if i is 0: texts.add(["kv.start(() => \{", w.lines, "\});", i])
+            else: texts.add(["const {name} = kv.file(() => \{", w.lines, "\});", number]) end
+        else if i is 0: texts.add(["def kv_main():", w.lines, "", i])
+        else: texts.add(["@kv.file\ndef {name}():", w.lines, "", number]) end
+        i -= 1
+    end
+    first = 7
+    if language is "python": first = length of runtime.split("\n") + 3 end
+    made = joined(texts, first)
+    title = "Made from {files[0].name} by Kravo: {command}"
+    table = "{made.places} {made.end_}:-1:0|{files.map(when(f): return in_table(f.name) end).join(":")}{made.functions}"
+    if language is "js":
+        text = "// {title}\n\"use strict\";\n(() => \{\n\nconst kv = kravo({quoted(table)}, {quoted(allowed)});\n\n{made.text}\n{runtime}\n\})();\n"
+    else:
+        text = "# {title}\n{runtime}\n\n{made.text}\n\nkv.start(kv_main, {quoted(table)}, {quoted(allowed)})\n"
+    end
+    return {text: text, error: none}
+end
+
+# The first line that begins with these words.
+to line_of(text, words):
+    n = 1
+    for each row in text.split("\n"):
+        if row.trim().starts_with(words): return n end
+        n += 1
+    end
+    return 1
+end
+
+# The signs that divide the table stand for themselves only there.
+to in_table(name): return name.replace("%", "%0").replace(":", "%1").replace(" ", "%2").replace("|", "%3") end
+
+to letter(c):
+    if c >= "a" and c <= "z" or c >= "A" and c <= "Z" or c >= "0" and c <= "9": return c end
+    return "_"
+end
+
+to refused(f, why, line):
+    name = f.name
+    if f.word is "": name = "" end
+    return {text: none, error: bundler.in_file(bundler.compile_err(why, line), name)}
+end
+
+# Takes the marks out of the text and makes the table from them: which line of the result
+# stands for which line of which file, and the functions.
+to joined(texts, first):
+    out = []
+    places = []
+    functions = []
+    open = []
+    at = first
+    for each t in texts:
+        for each x in t[0].split("\n"): out.add(x) end
+        at = first + length of out
+        last = [0, 0]
+        file = t[3]
+        places.add("{at}:{file}:0")
+        for each row in t[1].join("\n").split("\n"):
+            parts = row.split(LINE)
+            if length of parts is 2:
+                line = num(parts[1].split(STOP)[0])
+                row = parts[0] + parts[1].slice(length of parts[1].split(STOP)[0] + 1)
+                if line is more than 0:
+                    if line is not last[1] + at - last[0]: places.add("{at}:{file}:{line}") end
+                    last = [at, line]
+                end
+            end
+            while row.contains(FUNCTION) or row.contains(DONE):
+                a = row.split(FUNCTION)[0]
+                b = row.split(DONE)[0]
+                if length of a is less than length of b:
+                    name = row.slice(length of a + 1).split(STOP)[0]
+                    open.add([at, name])
+                    row = a + row.slice(length of a + length of name + 2)
+                else:
+                    f = open.pop()
+                    if at is not f[0]: functions.add(" {f[0]}:{at}:{f[1]}") end
+                    row = b + row.slice(length of b + 1)
+                end
+            end
+            out.add(row)
+            at += 1
+        end
+        if t[2] is not "": out.add(t[2]) end
+        out.add("")
+        at = first + length of out
+    end
+    return {text: out.join("\n"), places: places.join(" "), functions: functions.join(""), end_: at}
+end

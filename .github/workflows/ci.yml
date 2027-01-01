@@ -16,7 +16,7 @@ concurrency:
 
 env:
   # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
-  KRAVO_MOST_BYTES: 3020000
+  KRAVO_MOST_BYTES: 3245000
 
 jobs:
   # The released compiler builds this source, and the result builds and tests everything.
@@ -71,6 +71,12 @@ jobs:
           ./programs --build "./kravo build --quick" --strict
           ./programs --build "./kravo build --quick" --stress --strict
 
+      - name: Programs do the same in JavaScript and Python
+        run: |
+          set -euo pipefail
+          ./programs --translate ./kravo --to js
+          ./programs --translate ./kravo --to python
+
       - name: The compiler gives the stored tokens, trees, bytecode and errors
         run: ./kravo run --allow-fs tests/compiler.kv
 
@@ -94,6 +100,8 @@ jobs:
           ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
           ./random-tests ./kravo --count 1000
           ./random-tests ./kravo --quick --count 1000
+          ./random-tests ./kravo --to js --count 300
+          ./random-tests ./kravo --to python --count 300
 
       - name: A program of 1,000 files is changed, and only what changed is compiled
         run: |

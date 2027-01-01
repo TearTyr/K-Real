@@ -4,9 +4,13 @@
 #   ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
 #   ./programs --build "./kravo build" [FILE.kv | FOLDER]...
 #   ./programs --run "./kravo run" [FILE.kv | FOLDER]...
+#   ./programs --translate ./kravo --to js|python [FILE.kv | FOLDER]...
 #
 #   --build COMMAND    makes an executable of each program, then starts that
 #   --run COMMAND      starts each program with this
+#   --translate KRAVO  translates each program, then runs it with node or python3. Leaves out
+#                      NOT_TRANSLATED; docs/TRANSLATE.md says what may
+#                      differ, and that is not compared
 #   --target NAME      x64 or arm64; one for another machine runs in qemu
 #   --stress           with a compiler that has this option (k2), each program collects
 #                      memory at every allocation. Leaves out the programs that would take
@@ -37,9 +41,23 @@ const LONGEST = 120
 
 const PLACES = ["tests/programs", "native/tests/programs", "benchmarks/suite", "examples", "apps"]
 
+# Programs that cannot do the same in another language, and why.
+NOT_TRANSLATED = {
+    "tests/programs/at_the_same_time.kv": "refused: workers",
+    "tests/programs/network.kv": "refused: the network",
+    "tests/programs/start_and_talk.kv": "refused for JavaScript: it talks with programs",
+    "tests/programs/memory_runs_out.kv": "the other language sets the limit",
+    "tests/programs/errors_caught.kv": "calls may go deeper there",
+    "native/tests/programs/cb.kv": "calls may go deeper there",
+    "native/tests/programs/deepok.kv": "calls may go deeper there",
+    "native/tests/programs/mutual.kv": "calls may go deeper there",
+}
+
 model Options:
     build = none
     run = none
+    translate = none
+    to_ = none
     target = ""
     strict = false
     stress = false
@@ -63,11 +81,13 @@ to read_options(args):
     i = 0
     while i is less than length of args:
         arg = args[i]
-        if arg is in ["--build", "--run", "--target"]:
+        if arg is in ["--build", "--run", "--target", "--translate", "--to"]:
             i += 1
             value = args[i] otherwise ""
             if arg is "--build": o.build = value
             else if arg is "--run": o.run = value
+            else if arg is "--translate": o.translate = value
+            else if arg is "--to": o.to_ = value
             else: o.target = value end
         else if arg is "--strict":
             o.strict = true
@@ -82,7 +102,12 @@ to read_options(args):
         end
         i += 1
     end
-    if (o.build is none) is (o.run is none): stop("usage: programs --build COMMAND | --run COMMAND [--target x64|arm64] [--strict] [--stress] [--save] [FILE.kv | FOLDER]...") end
+    if o.translate is not none:
+        if not o.to_ in ["js", "python"] or o.build is not none or o.run is not none: stop("usage: programs --translate KRAVO --to js|python [FILE.kv | FOLDER]...") end
+        o.build = "{o.translate} translate --to {o.to_}"
+        o.strict = true
+    end
+    if (o.build is none) is (o.run is none): stop("usage: programs --build COMMAND | --run COMMAND | --translate KRAVO --to js|python [--target x64|arm64] [--strict] [--stress] [--save] [FILE.kv | FOLDER]...") end
     if o.files is empty:
         o.files = PLACES.filter(when(p): return fs.is_dir(p) and not (o.stress and p is "benchmarks/suite") end)
         if (o.build otherwise o.run).contains(" --quick"): o.files.add("tests/quick") end
@@ -128,6 +153,7 @@ to script(o, job, emulator):
     if fs.exists(job.path + ".in"): input = shell(fs.full_path(job.path + ".in")) end
     lines = ["cd {shell(job.folder)} && mkdir home || exit 1"]
     allow = permissions(job.path)
+    if o.to_ is not none: allow = allow.split(" ").filter(when(w): return w is in ["--allow-fs", "--allow-env", "--allow-run"] end).join(" ") end
     start = "{o.run} {allow} {path} -- {args}"
     if o.build is not none:
         target = ""
@@ -136,6 +162,7 @@ to script(o, job, emulator):
         # name the file.
         lines.add("(cd {shell(fs.full_path("."))} && {o.build} {allow} {target} {path} -o {shell(job.folder)}/app) > made 2>&1 || \{ echo refused; exit; \}")
         start = "{emulator} ../app {args}"
+        if o.to_ is not none: start = {js: "node ../app", python: "python3 ../app"}[o.to_] + " " + args end
     end
     lines.add("cd home && HOME=/home/kreal timeout {LONGEST} {start} < {input} > ../out 2> ../err")
     lines.add("echo $?")
@@ -155,6 +182,18 @@ to without_times(t):
         return "[time]" + parts.slice(1).join("ms]")
     end)
     return lines.join("\n")
+end
+
+# What a translated program does not do: the excerpt below an error, the guess at a name,
+# and the numbers of functions.
+to without_extras(t):
+    lines = t.split("\n")
+    if lines[0].starts_with("exit "): lines = lines.slice(0, 2) end
+    return lines.map(when(line):
+        line = line.split(" (Did you mean '")[0]
+        parts = line.split("<fn#")
+        return parts[0] + parts.slice(1).map(when(p): return "<fn" + p.slice(len(p.split(">")[0])) end).join("")
+    end).join("\n")
 end
 
 # "" or the first line that differs.
@@ -189,14 +228,16 @@ to judge(o, job, answer):
         text = without_times(fs.read("{job.folder}/err"))
     catch e: return "its output cannot be read: {e}" end
     if code is not "0" or text is not "": text = "exit {code}\n{text}" end
+    compared = when(t): return t end
+    if o.to_ is not none: compared = without_extras end
     if not fs.exists(job.path + ".out"):
         if not o.save: return "there is no {job.path}.out; make it with --save" end
         fs.write(job.path + ".out", output)
         if text is not "": fs.write(job.path + ".err", text) end
         return "saved"
     end
-    wrong = difference("exit code and error text", content(job.path + ".err"), text) + difference("output", fs.read(job.path + ".out"), output)
-    if wrong is "" and o.strict and o.build is not none:
+    wrong = difference("exit code and error text", compared(content(job.path + ".err")), compared(text)) + difference("output", compared(fs.read(job.path + ".out")), compared(output))
+    if wrong is "" and o.strict and o.to_ is none and o.build is not none:
         made = content("{job.folder}/made")
         if made.contains(", not quick: "): return made.trim() end
     end
@@ -227,6 +268,7 @@ to main():
         end
     end
     if o.stress: paths = paths.filter(when(p): return not fs.read(p).contains("# stress: no") end) end
+    if o.to_ is not none: paths = paths.filter(when(p): return not NOT_TRANSLATED.has(p) end) end
     base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-programs-{math.floor(sys.time_ms())}"
     counts = {same: 0, refused: 0, wrong: 0}
     note = when(job, result):

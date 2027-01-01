@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | S2 (of step 0, the run on a phone is open) |
+| Current step | G10 (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -177,9 +177,9 @@ pages = links.map(fetch) at the same time
 
 **Done when** both forms above work in both builds, four equal pieces of work take less than half of the time on four cores, an error in one piece names its line, and `SPEC.md` has the rules.
 
-### B3. Translate
+### B3. Translate *(done, 1 January 2027)*
 
-`kravo translate app.kv --to js` (then Python and others). Every program here must print the same in the target language as its `.out` file.
+`kravo translate app.kv --to js|python` writes one file that needs nothing else ([TRANSLATE.md](TRANSLATE.md)). Of the 173 programs here with a `.out` file, 165 print the same in both languages, also the line of an error. The other 8 are left out, each with its reason in `tests/programs.kv`: three start workers or use the network, one has its limit of memory from outside, and four call more than 10,000 deep, which the other languages allow. 1,600 random programs did the same as in the small VM. The compiler and the small VM can be translated too, which step 11 uses.
 
 ### B4. Later
 
@@ -491,10 +491,25 @@ What the first run showed (x86-64, best build): `binary_trees` 1.3 to 2.7 times 
 
 **Done when** the 12 programs run on GitHub and print the same in all languages. A program that is more than twice as slow as Rust says why, here.
 
-### S2. Kinds known per block
+### H2. As fast as Rust in loops over numbers *(for after 0.6.0)*
 
-- Where the best build cannot tell the kind of a value for a whole function, it tests it each time. With up to two versions of a block, one for the kind that was just tested, most of these tests go ([Static Basic Block Versioning](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28)).
-- First count how many tests of kinds are left in the programs of `apps/` and `benchmarks/suite`. If they take less than 5% of the time, drop this step and write that down here.
+The owner asked on 1 January 2027 what it would take to beat Rust. On GitHub that day Kravo was 2.3 to 2.7 times as fast in `binary_trees`, and Rust 1.5 to 1.9 times as fast in `fannkuch` and `spectral_norm`. There is no single trick. Rust does less work in such loops, so Kravo must do less too. In this order, each measured first and dropped if it brings nothing:
+
+1. **Tests before the loop, not in it:** that an index is inside its list, and that a whole number still fits, where the loop proves it.
+2. **Packed lists:** a list of bytes takes 1 byte for each and not 8, a list of floats lies in one piece.
+3. **Several numbers in one instruction** (SSE2 and NEON, which every x86-64 and ARM64 has), for loops over packed lists. In the compiler, never by hand for one program.
+4. **What a run has shown:** `kravo run` builds large programs a second time in the background anyway; that build could know which kinds and branches really came up.
+5. **Rules that are found, not written** (superoptimization): a Kravo program tries all short sequences of instructions, keeps those that do the same as what the compiler writes today but faster, and proves that they are the same. What it finds goes into the compiler as rules, so a user pays nothing for the search.
+6. **Many forms at the same time** (e-graphs): keep all equal forms of an expression and choose the cheapest at the end, instead of one change after the other. Only if 5 finds rules that stand in each other's way.
+
+The owner's idea for 5 and 6, also on 1 January 2027: tools of our own, with what is new, and not a copy of what Rust uses. Read the published work on both before the first line, and compare with it.
+
+**Done when** the loops of `benchmarks/hard` take at most 1.2 times as long as in Rust, and programs with many small values stay ahead of it. Faster *everywhere* is not a goal: Rust may use the same steps.
+
+### S2. Kinds known per block *(counted and dropped, 1 January 2027)*
+
+- The idea: where the best build cannot tell the kind of a value for a whole function, keep up to two versions of a block, so that a kind is tested once and not each time ([Static Basic Block Versioning](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28)).
+- Counted in the 25 programs of `benchmarks/suite` and the 6 of `apps/`: with 3 instructions for each test, they are less than 1% of all instructions in 29 programs, 9% in `trees` and 13% in `dispatch_poly`, where the kinds really change. The average is 1%; the limit for this step was 5%. The compiler knows nearly all kinds already.
 
 ### M1. Records in the quick build
 
@@ -566,8 +581,8 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 4 | [M3](#m3-free-at-once-what-nobody-needs-any-more-counted-and-decided-1-january-2027) | *(decided)* less memory without giving up speed | an eighth of the memory for programs with much garbage, and a quarter less time |
 | 5 | [G9](#g9-projects-and-packages-done-1-january-2027) | *(done)* projects and packages, before others use Kravo | two projects share a package |
 | 6 | [N1](#n1-https-and-zip-files-done-1-january-2027) | *(done)* programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
-| 7 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
-| 8 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
+| 7 | [S2](#s2-kinds-known-per-block-counted-and-dropped-1-january-2027) | *(dropped)* the tests it would save are 1% of the work | counted first, then done or dropped |
+| 8 | [B3](#b3-translate-done-1-january-2027) *(done)*, then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
 | 9 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
 | 10 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
 | 11 | [M1](#m1-records-in-the-quick-build) | moved back: only the first start of a large program meets it | at most 1.3 times the best build |

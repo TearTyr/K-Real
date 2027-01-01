@@ -46,7 +46,8 @@ end
 OTHER_FILES = ["bridge.kv", "together.kv", "in_turn.kv", "testing.kv", "py.kv", "py.py", "adapters/python.py", "adapters/javascript.js", "adapters/lua.lua", "adapters/ruby.rb",
     "adapters/php.php", "adapters/perl.pl", "adapters/shell.sh", "adapters/c.c", "adapters/c.h", "adapters/cpp.cpp",
     "adapters/rust.rs", "adapters/go.go", "adapters/zig.zig", "adapters/java.java", "adapters/csharp.cs",
-    "../lib/net.kv", "../lib/address.kv", "../lib/tls.kv", "../lib/certificate.kv", "../lib/secret.kv", "../lib/hash.kv", "../lib/numbers.kv", "../lib/zip.kv", "../native/sha256.kv"]
+    "../lib/net.kv", "../lib/address.kv", "../lib/tls.kv", "../lib/certificate.kv", "../lib/secret.kv", "../lib/hash.kv", "../lib/numbers.kv", "../lib/zip.kv", "../native/sha256.kv",
+    "../translate/runtime.js", "../translate/runtime.py"]
 
 when other_file(name):
     for each f in rtfiles.OTHERS:

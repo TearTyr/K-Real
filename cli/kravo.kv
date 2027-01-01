@@ -16,6 +16,7 @@ use "./project.kv"
 use "./repl.kv"
 use "./run.kv"
 use "./test.kv" as tests
+use "./translate.kv"
 
 const VERSION = "0.6.0-dev"         # as in kravo.toml
 
@@ -31,6 +32,7 @@ Usage:
   kravo map --sig|--own|--caps <file.kv>
   kravo map --diff <old.kv> <new.kv>
   kravo fmt [--write | --check] <file.kv>...
+  kravo translate [file.kv] --to js|python [--allow-fs] [--allow-env] [--allow-run] [-o out]
   kravo doc [file.kv] [-o out.md]
   kravo dis <file.kv|file.gec>
   kravo dump --tokens|--ast <file.kv>
@@ -57,7 +59,8 @@ map shows what a file has (--sig), what becomes of its variables (--own), what i
 use (--caps), and whether a new version uses more than the old one (--diff).
 get brings the packages that kravo.toml names, or adds one. run, test and build do the steps
 in kravo.toml whose files have changed if you pass --allow-steps.
-With no file, run, test, check, build and doc use 'entry' from kravo.toml, or main.kv.
+translate writes the program in another language, in one file that needs nothing else.
+With no file, run, test, check, build, doc and translate use 'entry' from kravo.toml, or main.kv.
 "
 
 const GUIDE = "Syntax:  # comment | blocks end with 'end' | strict types (5 + \"hi\" errors)
@@ -74,7 +77,7 @@ Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
 CLI:     new(--template) init run(--watch|--fuel) test(--json|--mutate|--fuel) repl fmt
          build(--target|--small|--cache|--changed|--json) check(--json) map(--sig|--own|--caps|--diff)
-         dis dump(--tokens|--ast) doc get clean doctor(--json) explain version help guide
+         translate(--to js|python) dis dump(--tokens|--ast) doc get clean doctor(--json) explain version help guide
 "
 
 ENTRIES = [
@@ -132,6 +135,8 @@ when main(args):
         map.command(rest)
     elseif word == "build":
         build.command(rest)
+    elseif word == "translate":
+        translate.command(rest)
     elseif word == "fmt":
         fmt.command(rest)
     elseif word == "new":

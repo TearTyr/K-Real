@@ -1057,7 +1057,7 @@ when test_spoken():
     works("build speak", kravo(top, ["build", "tools/speak.kv", "-o", d + "/speak", "--allow-fs"]))
     words = ["--write"]
     files = []
-    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "vm", "kit", "tests"]:
+    for each at in ["apps", "apps/lib", "examples", "benchmarks/suite", "compiler", "native", "native/rt", "native/tests/programs", "native/tests/programs/lib", "tools", "bridge", "cli", "check", "vm", "kit", "translate", "tests"]:
         fs.mkdir("{d}/new/{at}")
         for each n in fs.list_dir("{top}/{at}"):
             if n.ends_with(".kv"):
@@ -1426,6 +1426,45 @@ when test_texts():
     equal("lets those run a file who can read it", sys.run("stat", ["-c", "%a", d + "/a.kv"]).output, "750\n")
 end
 
+# --- translate ---
+
+when test_translate():
+    d = folder("translate")
+    fs.mkdir(d + "/lib")
+    fs.write(d + "/lib/two.kv", "when two(): return 2 end\n")
+    fs.write(d + "/app.kv", "use \"./lib/two.kv\"\nprint two.two() * 21\nprint 1 / 0\n")
+    fs.write(d + "/lib/a 1%1.kv", "when bad(): return 1 + \"x\" end\n")
+    fs.write(d + "/odd.kv", "use zip\nuse \"./lib/a 1%1.kv\" as a\na.bad()\n")
+    for each one in [["js", "node", "odd.js"], ["python", "python3", "odd.py"]]:
+        kravo(d, ["translate", "odd.kv", "--to", one[0]])
+        equal("an error in another file, in {one[0]}", run_in(d, one[1], [one[2]]).error, "RuntimeError at line 1:1 — lib/a 1%1.kv: Cannot apply '+' to int and text\n  in bad (line 1 of lib/a 1%1.kv)\n  in <script> (line 3)\n")
+    end
+    for each one in [["js", "node", "app.js"], ["python", "python3", "app.py"]]:
+        equal("translate says where it wrote", kravo(d, ["translate", "app.kv", "--to", one[0]]).output, "Wrote {one[2]}\n")
+        r = run_in(d, one[1], [one[2]])
+        equal("the program in {one[0]}", [r.code, r.output, r.error.split("\n")[0]], [1, "42\n", "RuntimeError at line 3:1 — Division by zero"])
+    end
+    fs.write(d + "/files.kv", "use sys.fs\nprint fs.exists(\"app.kv\")\n")
+    kravo(d, ["translate", "files.kv", "--to", "python"])
+    equal("no files without permission", run_in(d, "python3", ["files.py"]).error.split("\n")[0], "RuntimeError at line 2:1 — File access disabled — pass --allow-fs to enable sys.fs")
+    kravo(d, ["translate", "files.kv", "--to", "python", "--allow-fs", "-o", "may.py"])
+    equal("files with permission", run_in(d, "python3", ["may.py"]).output, "true\n")
+    for each one in [
+        ["print 1\nat the same time:\n    x = 2\nend\n", "CompileError at line 2:1 — 'at the same time' cannot be translated"],
+        ["use sys.net\nprint 1\n", "CompileError at line 1:1 — 'use sys.net' cannot be translated"],
+        ["x = (\n", "ParseError at line 2:1"],
+        ]:
+        fs.write(d + "/no.kv", one[0])
+        r = kravo(d, ["translate", "no.kv", "--to", "js"])
+        equal("translate refuses {one[0].split("\n")[0]}", [r.code, r.error.slice(0, len(one[1]))], [1, one[1]])
+        equal("and writes nothing", fs.exists(d + "/no.js"), false)
+    end
+    r = kravo(d, ["translate", "app.kv", "--to", "cobol"])
+    equal("another language", [r.code, r.error], [1, "IoError — 'cobol' is not a language that Kravo translates to; there are js and python\n"])
+    r = kravo(d, ["translate", "app.kv", "--to", "js", "-o", "app.kv"])
+    equal("the program is not overwritten", [r.code, r.error], [1, "IoError — 'app.kv' is the program itself\n"])
+end
+
 # --- the documentation ---
 
 # Every example compiles. In SKILL.md, the box after an example is what it prints.
@@ -1540,6 +1579,7 @@ TESTS = {
     apps: test_apps,
     texts: test_texts,
     docs: test_docs,
+    translate: test_translate,
     answers: test_answers,
     formatting: test_formatting
 }

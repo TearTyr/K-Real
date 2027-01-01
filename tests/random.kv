@@ -2,9 +2,10 @@
 # nothing may crash, whatever is in a source file or a .gec file.
 #
 #   ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
-#   ./random-tests ./kravo [--count 300] [--seed 1] [--only KIND] [--vm OTHER_KRAVO] [--quick] [--print]
+#   ./random-tests ./kravo [--count 300] [--seed 1] [--only KIND] [--vm OTHER_KRAVO] [--quick | --to js|python] [--print]
 #
 # --quick: with the quick build in the place of the usual one.
+# --to: with the program translated to that language (docs/TRANSLATE.md says what may differ).
 # Kinds: typed, mixed, loops, grammar, broken.
 # The numbers from --seed on choose the programs, so each one can be made again. A
 # program that shows a difference is made smaller before it is printed.
@@ -610,7 +611,7 @@ MAKERS = {typed: typed, mixed: mixed, loops: loops, grammar: grammar}
 KINDS = ["typed", "mixed", "loops", "grammar", "broken"]
 const FUEL = "200000"
 const TOO_MUCH = -1    # instead of the exit code: it prints without end
-const USAGE = "usage: random-tests KRAVO [--count N] [--seed N] [--only typed|mixed|loops|grammar|broken] [--quick] [--print]"
+const USAGE = "usage: random-tests KRAVO [--count N] [--seed N] [--only typed|mixed|loops|grammar|broken] [--quick | --to js|python] [--print]"
 
 model Options:
     kravo = ""
@@ -621,6 +622,7 @@ model Options:
     only = none
     show_them = false
     quick = false
+    to_ = none
     part = 0            # this process takes every number that leaves this rest
     parts = 0           # when it is divided by the number of processes; 0: it starts them
 end
@@ -643,6 +645,7 @@ to read_options(args):
         else if arg is "--quick":
             o.quick = true
             i -= 1
+        else if arg is "--to": o.to_ = value
         else if arg is "--count": o.count = num(value)
         else if arg is "--seed": o.seed = num(value)
         else if arg is "--only": o.only = value
@@ -656,6 +659,7 @@ to read_options(args):
     end
     if o.kravo is "" and not o.show_them: stop(USAGE) end
     if o.vm is "": o.vm = o.kravo end
+    if o.to_ is not none and not o.to_ in ["js", "python"]: stop(USAGE) end
     if o.only is not none and not o.only is in KINDS: stop(USAGE) end
     return o
 end
@@ -705,7 +709,18 @@ to try_out(o, source, file):
     if slow.error.contains("Fuel budget exhausted"): return {word: "endless", text: ""} end
     words = ["run", file]
     if o.quick: words = ["run", "--quick", file] end
-    fast = did(o, words)
+    if o.to_ is not none:
+        made = did(o, ["translate", file, "--to", o.to_, "-o", file + ".out"])
+        if made.code is 0: fast = did(o, [file + ".out"], {js: "node", python: "python3"}[o.to_]) else: fast = made end
+        # A call that goes too deep is found later there.
+        if "{slow.output}{slow.error}".contains("Maximum call depth"): return {word: "endless", text: ""} end
+        for each r in [slow, fast]:
+            r.output = without_part(without_part(r.output, " (Did you mean '", "'?)"), "#", ">")
+            r.error = without_part(r.error, " (Did you mean '", "'?)").split("\n")[0]
+        end
+    else:
+        fast = did(o, words)
+    end
     why = crash(fast)
     if why is not "": return {word: "WRONG", text: "native: {why}"} end
     if fast.error.contains("is not supported by the native compiler"): return {word: "refused", text: fast.error} end
@@ -713,6 +728,12 @@ to try_out(o, source, file):
     if fast.output is not slow.output: return {word: "WRONG", text: "outputs differ{first_difference(fast.output, slow.output)}"} end
     if fast.error is not slow.error: return {word: "WRONG", text: "errors differ{first_difference(fast.error, slow.error)}"} end
     return {word: "same", text: ""}
+end
+
+# Without what stands between two marks, and without the marks.
+to without_part(t, from, until):
+    parts = t.split(from)
+    return parts[0] + parts.slice(1).map(when(p): return p.slice(len(p.split(until)[0]) + len(until)) end).join("")
 end
 
 to first_difference(a, b):
