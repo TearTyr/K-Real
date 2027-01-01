@@ -525,6 +525,16 @@ never be compiled wrongly instead.
 | A function of an imported file called `len`, `keys`, `values`, `has`, `get` or `remove` | Another name |
 | A `model` inside a function or loop whose defaults are worked out: `size = 2 * n` | Move the model to the top of the file, or use plain values as defaults |
 
+### Kinds that are only known while it runs
+
+Where the best build cannot tell the kind of a number, it does not always call the runtime:
+
+- **In a loop**, a comparison, or a place in a list, looks at once whether its values are small whole numbers, and
+  calls the runtime only when they are not. Outside loops it always calls, because the code is smaller.
+- **After a division.** `a / b` of two whole numbers is whole or not. Up to eight steps after it in the same block
+  (`+ - * / %` and comparisons of numbers) are compiled twice, once for each (`two_versions` in
+  `native/lower.kv`). Not where a `catch` of the same function may need the values.
+
 ### Speed
 
 31 December 2026, x86-64, least CPU time in ms. Run it with `bash benchmarks/versus/run.sh`. The VM is that of

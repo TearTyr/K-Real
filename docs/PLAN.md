@@ -53,7 +53,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (about 2,864,000 on x86-64 and 2,882,000 on ARM64 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (about 2,871,000 on x86-64 and 2,889,000 on ARM64 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -455,7 +455,7 @@ The owner's wish: Kravo is there to be fast, so nobody should have to choose bet
 What is left, one after the other:
 
 1. **Measure fairly** *(done)*. The programs take 1 to 10 ms, and Kravo's start counted while Python's did not. Now `benchmarks/versus/suite.py` repeats the work of each program for 60 ms in one process, in both languages. All averages went up: the best build from 11x to about 16x, the quick one from 5x to 6.5x. So the goals above went up too. Single numbers still differ by a quarter from run to run on a shared machine. Count instructions when a step is small.
-2. **Keep room.** The ARM64 file is the larger one and has 18 KB left under the limit in CI, so look at both before a push: `./kravo build -o out --target arm64`. The cheapest bytes are functions that the compiler makes twice because two calls give them different kinds of values. Found with `./k2 cli/kravo.kv --emit sizes` and repaired: `hir.build`, `hir.expand`, `plan_compare`, `emit_compare` and `call_window`, 55 KB together. Left: `Flow.stmt`, `FnCompiler.compile_expr_into`, `command`.
+2. **Keep room.** The ARM64 file is the larger one and has 11 KB left under the limit in CI, so look at both before a push: `./kravo build -o out --target arm64`. The cheapest bytes are functions that the compiler makes twice because two calls give them different kinds of values. Found with `./k2 cli/kravo.kv --emit sizes` and repaired: `hir.build`, `hir.expand`, `plan_compare`, `emit_compare` and `call_window`, 55 KB together. Left: `Flow.stmt`, `FnCompiler.compile_expr_into`, `command`.
 3. **Texts:** `split`, `find`, `replace` and `join` in `native/rt/text.kv` and `list.kv`. This is where `text_ops` (1.3x to 1.7x) and `log_scan` (2.3x) spend their time, in both builds.
 4. **Maps:** `map_ops` is at 2.9x, `map_churn` at 2.9x to 3.4x.
 5. **`sort` with a function**, for `list_ops`.
@@ -474,8 +474,8 @@ The owner's wish: a true benchmark, on GitHub, with programs that others use too
 
 What the first run showed (x86-64, best build): `binary_trees` 1.3 to 2.7 times as fast as Rust, `spectral_norm` and `fannkuch` about 4 times slower; 4 to 26 times as fast as Python.
 
-- `fannkuch`: 0.86 s, now 0.27 to 0.33 s; Rust 0.21 s. *(repaired)* A number that comes from outside may be whole or not, and the best build called the runtime each time such a number was compared or named a place in a list. In a loop, small whole numbers now need no call.
-- `spectral_norm` is next: `a / b` of two whole numbers can be whole or not, so everything after it is dealt with as both.
+- `fannkuch`: 0.86 s, now 0.27 to 0.33 s; Rust 0.17 to 0.21 s. *(repaired)* A number that comes from outside may be whole or not, and the best build called the runtime each time such a number was compared or named a place in a list. In a loop, small whole numbers now need no call.
+- `spectral_norm`: 0.19 s, now 0.09 s; Rust 0.05 s. *(repaired)* `a / b` of two whole numbers can be whole or not, so each step after it asked again which one it was. Now up to eight steps after a division are compiled once for each.
 - Then the tests that an index is inside its list, where the loop already proves it.
 
 **What is possible.** Rust knows every kind when it compiles; a dynamic language must find out. So *faster than Rust everywhere* is not a goal that can be reached honestly. Faster where memory is asked for and given back all the time is possible, and so is at most twice as slow in most others.

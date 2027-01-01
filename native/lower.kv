@@ -681,6 +681,138 @@ end
 
 when flip(l, x): return op(l, "bxor", [x, int(l, 1)]) end
 
+# --- both versions of a division ---
+
+const MOST_AFTER = 8        # so many steps after a division are made twice
+
+when is_number(o): return o == hir.H_KINT or o == hir.H_KFLOAT end
+
+# The type of a step when its two sides have types `ta` and `tb`, or 0 when it is not one that
+# can stand in a version.
+when type_after(o, ta, tb):
+    if not pure_num(ta) or not pure_num(tb): return 0 end
+    if o >= hir.H_EQ and o <= hir.H_GT_EQ: return infer.BOOL end
+    if o < hir.H_ADD or o > hir.H_MOD: return 0 end
+    if ta == infer.FLOAT or tb == infer.FLOAT: return infer.FLOAT end
+    if o == hir.H_DIV: return infer.NUM end
+    return infer.INT
+end
+
+# `a / b` of two whole numbers is whole or not. How many of the steps after step `i` of a block
+# may be made once for each, so that none of them has to ask again which one it is. 0: no step
+# uses the result.
+when steps_after(l, insts, i):
+    h = l.h
+    v = insts[i]
+    if l.ty[v] != infer.NUM or l.ty[h.args[v][0]] != infer.INT or l.ty[h.args[v][1]] != infer.INT: return 0 end
+    whole = {}
+    other = {}
+    uses = {}
+    whole["{v}"] = infer.INT
+    other["{v}"] = infer.FLOAT
+    uses["{v}"] = true
+    last = 0
+    n = 0
+    j = i + 1
+    while j < len(insts) and n < MOST_AFTER:
+        u = insts[j]
+        o = h.op[u]
+        if not is_number(o):
+            if o < hir.H_ADD or o > hir.H_GT_EQ or l.ty[u] == 0: return last end
+            a = h.args[u][0]
+            b = h.args[u][1]
+            t = type_after(o, whole.get("{a}", l.ty[a]), whole.get("{b}", l.ty[b]))
+            f = type_after(o, other.get("{a}", l.ty[a]), other.get("{b}", l.ty[b]))
+            if t == 0 or f == 0: return last end
+            whole["{u}"] = t
+            other["{u}"] = f
+            if uses.has("{a}") or uses.has("{b}"):
+                uses["{u}"] = true
+                last = j - i
+            end
+            n += 1
+        end
+        j += 1
+    end
+    return last
+end
+
+when two_versions(l, insts, i, last):
+    h = l.h
+    v = insts[i]
+    a = h.args[v][0]
+    b = h.args[v][1]
+    line = h.pos[v]
+    steps = []
+    for each u in insts.slice(i + 1, last + 1):
+        if is_number(h.op[u]): lower_value(l, u) else: steps.add(u) end
+    end
+    l.w.at = line
+    l.w.at_func = h.id
+    # What others use has one place in the end, with the type that it has for them.
+    inside = {}
+    for each u in steps:
+        for each x in h.args[u]: inside["{x}"] = inside.get("{x}", 0) + 1 end
+    end
+    done = block(l)
+    out = []
+    places = []
+    types = []
+    for each u in insts.slice(i, last + 1):
+        if h.uses[u] > inside.get("{u}", 0) and not is_unit(l, l.ty[u]):
+            out.add(u)
+            places.add(ir.add_param(l.f, done, type_name(infer.rep(l.ty[u]))))
+        end
+    end
+    for each u in steps: types.add(l.ty[u]) end
+    x = l.val[a]
+    y = l.val[b]
+    guard_div(l, x, y, a, b, "div_zero", "ovf_div", line)
+    q = op(l, "sdiv", [x, y])
+    even = block(l)
+    odd = block(l)
+    branch(l, op(l, "srem", [x, y]), odd, even)
+    for each t in [infer.INT, infer.FLOAT]:
+        if t == infer.INT:
+            l.cur = even
+            l.val[v] = q
+        else:
+            l.cur = odd
+            l.val[v] = op(l, "fdiv", [op(l, "itof", [x]), op(l, "itof", [y])])
+        end
+        l.ty[v] = t
+        for each u in steps:
+            l.ty[u] = type_after(h.op[u], l.ty[h.args[u][0]], l.ty[h.args[u][1]])
+            lower_value(l, u)
+        end
+        given = []
+        for each u in out:
+            to = infer.NUM
+            k = 0
+            for each w in steps:
+                if w == u: to = types[k] end
+                k += 1
+            end
+            given.add(as_rep(l, l.val[u], l.ty[u], infer.rep(to)))
+        end
+        jump(l, done, given)
+        l.ty[v] = infer.NUM
+        k = 0
+        for each u in steps:
+            l.ty[u] = types[k]
+            k += 1
+        end
+    end
+    l.cur = done
+    l.val[v] = -1
+    for each u in steps: l.val[u] = -1 end
+    k = 0
+    for each u in out:
+        l.val[u] = places[k]
+        k += 1
+    end
+end
+
 when compare(l, v, o):
     vs = l.h.args[v]
     a = vs[0]
@@ -2803,13 +2935,24 @@ when lower_copy(s, c):
             stop(l, "internal", 0)
             continue
         end
-        for each v in h.binsts[b]:
-            lower_value(l, v)
-            if l.cur < 0: break end
-            if c.ty[v] == 0:
-                stop(l, "internal", h.pos[v])
-                break
+        insts = h.binsts[b]
+        i = 0
+        while i < len(insts):
+            v = insts[i]
+            n = 0
+            if h.op[v] == hir.H_DIV and h.handler[b] < 0: n = steps_after(l, insts, i) end
+            if n > 0:
+                two_versions(l, insts, i, i + n)
+                i += n
+            else:
+                lower_value(l, v)
+                if l.cur < 0: break end
+                if c.ty[v] == 0:
+                    stop(l, "internal", h.pos[v])
+                    break
+                end
             end
+            i += 1
         end
         if l.cur >= 0: finish_block(l, b) end
     end

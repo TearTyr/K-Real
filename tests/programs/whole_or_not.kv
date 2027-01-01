@@ -1,0 +1,93 @@
+# `a / b` of two whole numbers is whole or not. What is done with the result in the same block is
+# compiled once for each, and must give what it gives one step at a time.
+when chain(a, b):
+    return 1.0 / (a / b + a + 1)
+end
+
+when steps(a, b):
+    half = a / b
+    more = half * 2 + 1
+    less = more - 0.5
+    return [half, more, less, half is more, half < b, -half]
+end
+
+when after(a, b, c):
+    x = a / b + c
+    y = x * 3
+    return y % 4
+end
+
+when twice(a, b): return a / b / b + a / b end
+
+when compared(a, b, c):
+    if a / b > c: return "more" end
+    if a / b == c: return "same" end
+    return "less"
+end
+
+when in_loop(n):
+    sum = 0
+    i = 1
+    while i <= n:
+        sum = sum + (i * (i + 1) / 2 + 1) * 2 / 3
+        i += 1
+    end
+    return sum
+end
+
+for each a in [7, 8, -7, -8, 0, 1]:
+    for each b in [2, -2, 3]:
+        print "{a}/{b}: {steps(a, b)} {after(a, b, 1)} {twice(a, b)} {compared(a, b, 2)}"
+    end
+end
+print [chain(3, 2), chain(4, 2), in_loop(1), in_loop(10), in_loop(1000)]
+
+# An error stays at its step and its line, whichever version runs.
+when largest(a, b):
+    x = a / b
+    y = x + 9223372036854775807
+    return y
+end
+
+when rest(a, b, c):
+    x = a / b
+    y = c - 1
+    return x % y
+end
+
+when again(a, b, c):
+    x = a / b
+    return 5 / (x - c)
+end
+
+when attempt(f):
+    try: print f() catch e: print e end
+end
+attempt(when(): return largest(4, 2) end)
+attempt(when(): return largest(5, 2) end)
+attempt(when(): return largest(-4, 2) end)
+attempt(when(): return largest(4, 0) end)
+attempt(when(): return rest(4, 2, 1) end)
+attempt(when(): return rest(5, 2, 1) end)
+attempt(when(): return rest(9, 2, 4) end)
+attempt(when(): return again(4, 2, 2) end)
+attempt(when(): return again(5, 2, 2) end)
+attempt(when(): return again(5, 2, 2.5) end)
+attempt(when(): return steps(-9223372036854775807 - 1, -1) end)
+attempt(when(): return steps(9223372036854775807, 2) end)
+attempt(when(): return steps(9223372036854775806, 2) end)
+
+# Inside `try` the values must be there when the error is caught.
+when kept(a, b, c):
+    x = 0
+    try:
+        x = a / b
+        x = x + 1
+        x = x % c
+        x = x * 10
+    catch e:
+        return [x, e]
+    end
+    return x
+end
+print [kept(7, 2, 3), kept(8, 2, 3), kept(7, 2, 0), kept(8, 2, 0), kept(7, 0, 1)]

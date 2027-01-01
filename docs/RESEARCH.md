@@ -45,6 +45,9 @@ What was tried, and what it brought:
 | Lists and maps of a known size in one piece of memory, texts with a smaller head | our own measurements | Used. See the memory table |
 | Fewer reads in inline caches | [The false lead of optimizing inline caches](https://arxiv.org/abs/2502.20547) | Not done: the authors found no gain on today's processors, and that code which never runs can move a time by 5% |
 | Up to two versions of each block, by the kinds of its values | [Static Basic Block Versioning, ECOOP 2024](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ECOOP.2024.28) | Planned as [S2](PLAN.md#s2-kinds-known-per-block). For compilers like ours; removes more than half of the tests of kinds, about 10% faster |
+| The steps after a division once for a whole result and once for another | the same paper, in its smallest form | Used in the best build. `spectral_norm` 0.47 of the time |
+| Giving back at once what never leaves its function | [GoFree](https://homes.cs.washington.edu/~mernst/pubs/explicit-free-cgo2025-abstract.html): 14% of the memory on average in Go programs | Planned as [M3](PLAN.md#m3-free-at-once-what-nobody-needs-any-more) |
+| Counting references, and using memory again in place | [Perceus](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/), for Koka | Not used: each assignment gets dearer, and things that point at each other stay |
 | The key that was found last is kept, with its entry | our own measurements: `m[k] = m.get(k, 0) + 1` asks three times for the same | Used. `map_churn` in the quick build 0.80 of the time |
 | Arguments with names are put in order while compiling | our own measurements | Used in the quick build; a call by name took 201 instructions in the runtime |
 | One pass that also places registers | [TPDE](https://arxiv.org/abs/2505.22610) | A later choice for the quick build |
