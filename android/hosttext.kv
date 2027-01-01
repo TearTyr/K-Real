@@ -37,6 +37,12 @@ const TEXTURE = 3553
 const BYTE = 5121
 const RED = 6403
 const RGBA = 6408
+const BLEND = 3042
+const FRAME = 36160                     # GL_FRAMEBUFFER
+const FIRST = 33984                     # GL_TEXTURE0
+const SECOND = 33985
+const EFFECTS = 32
+const SHEETS = 9                        # the letters, the scene and seven steps
 const RED_ONLY = 33321                  # GL_R8
 const SHAPE = 96                        # bytes of one shape: six times four whole numbers
 const ALARM = \"kravo.REMINDER\"
@@ -342,7 +348,9 @@ end
 # and from it, behind the word \"gpu\":
 #   [\"start\", shader for the corners, shader for the dots, side of the letters' picture]
 #   [\"letters\", x, y, width, height, bytes]
-#   [\"draw\", how many shapes, bytes]
+#   [\"effect\", its number below 32, shader for the corners, shader for the dots]
+#   [\"draw\", how many shapes, bytes, steps]    a step: number of the effect, how many times less
+#                                              wide and high its picture is, eight whole numbers
 #   [\"leave\"]
 # Bytes are written in base64. Dots and times are whole numbers, in milliseconds.
 model Surface:
@@ -356,6 +364,12 @@ model Surface:
     shapes = 0
     drawn = 0
     fresh = false
+    steps = none            # of effects, in JSON
+    effects = none          # their programs
+    sheets = none           # pictures in between: the letters, the scene, what each step made
+    smaller = none          # how much smaller each one is, 0 while there is none
+    others = none           # the buffer of the shapes
+    painter = none          # what draws into a sheet
 
     to begin():
         view = GLSurfaceView(self.screen)
@@ -389,10 +403,14 @@ model Surface:
     end
 
     to onDrawFrame(gl):
-        GLES20.glViewport(0, 0, self.wide, self.high)
+        if self.drawing is 0:
+            GLES20.glClear(CLEAR)
+            return
+        end
+        if self.steps.length() is 0: self.onto_screen() else: self.onto(1, 1) end
         GLES20.glClear(CLEAR)
-        if self.drawing is 0: return end
         GLES30.glDrawArraysInstanced(4, 0, 6, self.shapes)
+        if self.steps.length() is more than 0: self.change() end
         # Asking costs time, so only after the first pictures.
         if self.drawn is less than 3:
             self.drawn = self.drawn + 1
@@ -407,6 +425,57 @@ model Surface:
         end
     end
 
+    to onto_screen():
+        GLES20.glBindFramebuffer(FRAME, 0)
+        GLES20.glViewport(0, 0, self.wide, self.high)
+    end
+
+    # What is drawn next goes onto sheet `i`.
+    to onto(i, smaller):
+        wide = Math.max(1, Math.floorDiv(self.wide, smaller))
+        high = Math.max(1, Math.floorDiv(self.high, smaller))
+        sheet = self.sheets.get(i)
+        if self.smaller.get(i) is not smaller:
+            self.smaller.put(i, smaller)
+            GLES20.glActiveTexture(SECOND)
+            GLES20.glBindTexture(TEXTURE, sheet)
+            GLES20.glTexImage2D(TEXTURE, 0, RGBA, wide, high, 0, RGBA, BYTE, none)
+            GLES20.glTexParameteri(TEXTURE, 10241, 9729)
+            GLES20.glTexParameteri(TEXTURE, 10240, 9729)
+            GLES20.glTexParameteri(TEXTURE, 10242, 33071)
+            GLES20.glTexParameteri(TEXTURE, 10243, 33071)
+            GLES20.glActiveTexture(FIRST)
+        end
+        GLES20.glBindFramebuffer(FRAME, self.painter.get(0))
+        GLES20.glFramebufferTexture2D(FRAME, 36064, TEXTURE, sheet, 0)
+        GLES20.glViewport(0, 0, wide, high)
+    end
+
+    # The steps of the effects, each from the sheet before onto the next, the last one onto
+    # the screen. The letters stay the first texture.
+    to change():
+        GLES20.glDisable(BLEND)
+        count = self.steps.length()
+        i = 0
+        while i is less than count:
+            step = self.steps.getJSONArray(i)
+            if i is count - 1: self.onto_screen() else: self.onto(i + 2, step.getInt(1)) end
+            p = self.effects.get(step.getInt(0))
+            GLES20.glUseProgram(p)
+            GLES20.glActiveTexture(SECOND)
+            GLES20.glBindTexture(TEXTURE, self.sheets.get(1))
+            GLES20.glActiveTexture(SECOND + 1)
+            GLES20.glBindTexture(TEXTURE, self.sheets.get(i + 1))
+            GLES20.glUniform4i(GLES20.glGetUniformLocation(p, \"u_a\"), step.getInt(2), step.getInt(3), step.getInt(4), step.getInt(5))
+            GLES20.glUniform4i(GLES20.glGetUniformLocation(p, \"u_b\"), step.getInt(6), step.getInt(7), step.getInt(8), step.getInt(9))
+            GLES20.glDrawArrays(4, 0, 3)
+            i += 1
+        end
+        GLES20.glActiveTexture(FIRST)
+        GLES20.glUseProgram(self.drawing)
+        GLES20.glEnable(BLEND)
+    end
+
     to take(line): self.view.queueEvent(Order(self, JSONArray(line))) end
 
     # From here on in the thread of the graphics card.
@@ -419,18 +488,42 @@ model Surface:
         GLES20.glAttachShader(program, s)
     end
 
-    to start(order):
+    to linked(points, piece):
         p = GLES20.glCreateProgram()
-        self.shader(p, VERTEX, order.getString(1))
-        self.shader(p, FRAGMENT, order.getString(2))
+        self.shader(p, VERTEX, points)
+        self.shader(p, FRAGMENT, piece)
         GLES20.glLinkProgram(p)
         why = GLES20.glGetProgramInfoLog(p)
         if length of why is more than 0: Log.w(LOG, why) end
         GLES20.glUseProgram(p)
+        return p
+    end
+
+    to start(order):
+        # After a turn of the phone the old ones still lie there.
+        if self.drawing is not 0:
+            GLES20.glDeleteTextures(SHEETS, self.sheets)
+            GLES20.glDeleteBuffers(1, self.others)
+            GLES20.glDeleteFramebuffers(1, self.painter)
+            GLES20.glDeleteProgram(self.drawing)
+            i = 0
+            while i is less than EFFECTS:
+                GLES20.glDeleteProgram(self.effects.get(i))
+                i += 1
+            end
+        end
+        self.sheets = IntBuffer.allocate(SHEETS)
+        self.smaller = IntBuffer.allocate(SHEETS)
+        self.effects = IntBuffer.allocate(EFFECTS)
+        self.others = IntBuffer.allocate(1)
+        self.painter = IntBuffer.allocate(1)
+        self.steps = JSONArray(\"[]\")
+        GLES20.glGenTextures(SHEETS, self.sheets)
+        GLES20.glGenBuffers(1, self.others)
+        GLES20.glGenFramebuffers(1, self.painter)
+        p = self.linked(order.getString(1), order.getString(2))
         GLES20.glUniform2i(GLES20.glGetUniformLocation(p, \"u_screen\"), self.wide, self.high)
-        names = IntBuffer.allocate(1)
-        GLES20.glGenBuffers(1, names)
-        GLES20.glBindBuffer(ARRAY, names.get(0))
+        GLES20.glBindBuffer(ARRAY, self.others.get(0))
         i = 0
         while i is less than 6:
             GLES20.glEnableVertexAttribArray(i)
@@ -439,13 +532,12 @@ model Surface:
             i += 1
         end
         GLES20.glPixelStorei(3317, 1)       # rows of letters follow each other without a gap
-        GLES20.glGenTextures(1, names)
-        GLES20.glBindTexture(TEXTURE, names.get(0))
+        GLES20.glBindTexture(TEXTURE, self.sheets.get(0))
         side = order.getInt(3)
         GLES20.glTexImage2D(TEXTURE, 0, RED_ONLY, side, side, 0, RED, BYTE, none)
         GLES20.glTexParameteri(TEXTURE, 10241, 9729)
         GLES20.glTexParameteri(TEXTURE, 10240, 9729)
-        GLES20.glEnable(3042)
+        GLES20.glEnable(BLEND)
         GLES20.glBlendFunc(1, 771)
         self.drawing = p
         self.drawn = 0
@@ -465,10 +557,18 @@ model Surface:
             bytes_ = Base64.decode(order.getString(2), 0)
             GLES20.glBufferData(ARRAY, length of bytes_, ByteBuffer.wrap(bytes_), DYNAMIC)
             self.shapes = order.getInt(1)
+            self.steps = order.getJSONArray(3)
             self.fresh = true
             self.view.requestRender()
         else if what is \"letters\":
             GLES20.glTexSubImage2D(TEXTURE, 0, order.getInt(1), order.getInt(2), order.getInt(3), order.getInt(4), RED, BYTE, ByteBuffer.wrap(Base64.decode(order.getString(5), 0)))
+        else if what is \"effect\":
+            p = self.linked(order.getString(2), order.getString(3))
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(p, \"u_scene\"), 1)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(p, \"u_last\"), 2)
+            self.effects.put(order.getInt(1), p)
+            GLES20.glUseProgram(self.drawing)
+            self.complain(\"use effect \{order.getInt(1)\}\")
         else if what is \"start\":
             self.start(order)
         else if what is \"leave\":
@@ -806,6 +906,8 @@ class java.lang.StringBuilder: Object
   append(Text) StringBuilder
 class java.lang.Math: Object
   static min(int, int) int
+  static max(int, int) int
+  static floorDiv(int, int) int
   static max(long, long) long
   static addExact(int, int) int
   static addExact(long, long) long
@@ -892,11 +994,14 @@ class java.lang.Integer: Object
 class java.nio.IntBuffer: Buffer
   static allocate(int) IntBuffer
   get(int) int
+  put(int, int) IntBuffer
 
 class org.json.JSONArray: Object
   new(Text)
+  length() int
   getInt(int) int
   getString(int) Text
+  getJSONArray(int) JSONArray
 class org.json.JSONObject: Object
   new(Text)
   new(Map)
@@ -1099,6 +1204,18 @@ class android.opengl.GLES20: Object
   static glReadPixels(int, int, int, int, int, int, Buffer)
   static glGenBuffers(int, IntBuffer)
   static glGenTextures(int, IntBuffer)
+  static glGenFramebuffers(int, IntBuffer)
+  static glDeleteTextures(int, IntBuffer)
+  static glDeleteBuffers(int, IntBuffer)
+  static glDeleteFramebuffers(int, IntBuffer)
+  static glDeleteProgram(int)
+  static glBindFramebuffer(int, int)
+  static glFramebufferTexture2D(int, int, int, int, int)
+  static glActiveTexture(int)
+  static glUniform1i(int, int)
+  static glUniform4i(int, int, int, int, int)
+  static glDrawArrays(int, int, int)
+  static glDisable(int)
   static glUseProgram(int)
   static glGetUniformLocation(int, Text) int
   static glUniform2i(int, int, int)
@@ -1185,6 +1302,16 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   high int
   shapes int
   drawn int
+  steps JSONArray
+  effects IntBuffer
+  sheets IntBuffer
+  smaller IntBuffer
+  others IntBuffer
+  painter IntBuffer
+  onto_screen()
+  onto(int, int)
+  change()
+  linked(Text, Text) int
   fresh bool
   complain(Text)
   begin() GLSurfaceView

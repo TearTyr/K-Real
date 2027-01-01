@@ -40,6 +40,8 @@ class java.lang.StringBuilder: Object
   append(Text) StringBuilder
 class java.lang.Math: Object
   static min(int, int) int
+  static max(int, int) int
+  static floorDiv(int, int) int
   static max(long, long) long
   static addExact(int, int) int
   static addExact(long, long) long
@@ -126,11 +128,14 @@ class java.lang.Integer: Object
 class java.nio.IntBuffer: Buffer
   static allocate(int) IntBuffer
   get(int) int
+  put(int, int) IntBuffer
 
 class org.json.JSONArray: Object
   new(Text)
+  length() int
   getInt(int) int
   getString(int) Text
+  getJSONArray(int) JSONArray
 class org.json.JSONObject: Object
   new(Text)
   new(Map)
@@ -333,6 +338,18 @@ class android.opengl.GLES20: Object
   static glReadPixels(int, int, int, int, int, int, Buffer)
   static glGenBuffers(int, IntBuffer)
   static glGenTextures(int, IntBuffer)
+  static glGenFramebuffers(int, IntBuffer)
+  static glDeleteTextures(int, IntBuffer)
+  static glDeleteBuffers(int, IntBuffer)
+  static glDeleteFramebuffers(int, IntBuffer)
+  static glDeleteProgram(int)
+  static glBindFramebuffer(int, int)
+  static glFramebufferTexture2D(int, int, int, int, int)
+  static glActiveTexture(int)
+  static glUniform1i(int, int)
+  static glUniform4i(int, int, int, int, int)
+  static glDrawArrays(int, int, int)
+  static glDisable(int)
   static glUseProgram(int)
   static glGetUniformLocation(int, Text) int
   static glUniform2i(int, int, int)
@@ -419,6 +436,16 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   high int
   shapes int
   drawn int
+  steps JSONArray
+  effects IntBuffer
+  sheets IntBuffer
+  smaller IntBuffer
+  others IntBuffer
+  painter IntBuffer
+  onto_screen()
+  onto(int, int)
+  change()
+  linked(Text, Text) int
   fresh bool
   complain(Text)
   begin() GLSurfaceView
