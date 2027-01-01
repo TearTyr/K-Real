@@ -481,6 +481,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   onto(int, int)
   change()
   linked(Text, Text) int
+  edged(Text)
   fresh bool
   complain(Text)
   begin() GLSurfaceView
