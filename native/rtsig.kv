@@ -222,6 +222,16 @@ SIGS = {
     rt_kit_queue: ["ii", "i"],      # (n, line) a queue of 0 to n - 1
     rt_kit_next: ["i", "i"],        # (queue) the next of them, or -1
     rt_kit_queue_end: ["i", "-"],
+    rt_net_open: ["iiiii", "i"],    # (address, port, kind, milliseconds, line) a file, or an error below 0
+    rt_net_accept: ["ii", "i"],     # (file, milliseconds) the same
+    rt_net_port: ["i", "i"],        # (file) the port of this side
+    rt_net_time: ["ii", "-"],       # (file, milliseconds)
+    rt_net_read: ["ii", "i"],       # (file, line) list of ints; [an error below 0]
+    rt_net_write: ["iii", "i"],     # (file, any list, line) 0 or an error below 0
+    rt_net_wait: ["iii", "i"],      # (list of files, milliseconds, line) a place in it, or -1
+    rt_net_close: ["i", "-"],
+    rt_net_random: ["ii", "i"],     # (how many, line) list of ints
+    rt_net_file: ["ii", "i"],       # (which, line) text
     rt_kit_alive: ["i", "i"],       # (number) 1 when that program is this one's
     rt_kit_fail: ["ii", "-"],       # (text, line) raises
     rt_cores: ["", "i"],
@@ -342,7 +352,7 @@ const INFO_GLOBALS = 2      # address of the global variables in the state area 
 const INFO_NGLOBALS = 3     # ... and how many words; roots, scanned like the stack
 const INFO_LINES = 4        # address of pairs of 32 bits, by line: the line, and where its text is
 const INFO_NLINES = 5       # ... for the source line in an error report; a line may be missing. Line -K: the name of file K
-const INFO_FLAGS = 6        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run, 16 --allow-py
+const INFO_FLAGS = 6        # 1 --allow-fs, 2 --allow-env, 4 --stress, 8 --allow-run, 16 --allow-py, 32 --allow-net
 const INFO_MEMORY = 7       # memory limit in bytes
 const INFO_WORDS = 8
 

@@ -1,0 +1,14 @@
+use sys.net
+use sys
+at = sys.args()[0]
+r = net.fetch(at + "/hi", {headers: {"X-A": "me"}})
+print [r.status, r.headers["content-type"], r.text()]
+print net.fetch(at + "/back", {body: "é"}).text()
+r = net.fetch(at + "/move/a", {body: "gone after the move"})
+print [r.text(), r.address == at + "/hi"]
+print len(net.fetch(at + "/big").bytes)
+print [net.fetch(at + "/x").status, net.fetch(at + "/hi", {method: "HEAD"}).bytes]
+for each place in ["/around", "/big"]:
+    try: net.fetch(at + place, {most: 99999})
+    catch e: print e.split("] ")[1].replace(at, "") end
+end

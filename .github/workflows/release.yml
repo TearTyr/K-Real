@@ -90,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build.sh
-          ./kravo build -o kravo2 --allow-fs --allow-env --allow-run
+          ./kravo build -o kravo2 --allow-fs --allow-env --allow-run --allow-net
           cmp kravo kravo2
           ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
           ./programs --run "./kravo run" --strict

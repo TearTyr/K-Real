@@ -1,0 +1,197 @@
+# Sockets, for lib/net.kv, which makes them fit for a program. An error is its number below 0.
+
+const MAY_NET = 32                          # as compile.ALLOW_NET
+const PLACE = raw.state("net place", 32)    # the address and port of the other side
+const NET_BYTES = 65536                     # most that one call reads
+
+when rt_net_allowed(line):
+    if raw.band(INFO[0][INFO_FLAGS], MAY_NET) == 0: rt_raise(raw.text("Network access disabled — pass --allow-net to enable sys.net"), line) end
+end
+
+# Each call has two numbers: the one for x86-64 and the one for ARM64.
+when rt_net_call(x64, arm64, a, b, c, d, e):
+    while true:
+        if raw.arch() == 0: r = raw.syscall(x64, a, b, c, d, e, 0) else: r = raw.syscall(arm64, a, b, c, d, e, 0) end
+        if r != -4: return r end
+    end
+end
+
+when rt_net_close(fd):
+    rt_close(fd)
+end
+
+# Writes an address of 4 or 16 bytes and a port to PLACE. The size of it there.
+when rt_net_place(address, port, line):
+    n = rt_sb_numbers(address, line)
+    from = ROOTS[ROOT_SB] + 16
+    i = 0
+    while i < 4:
+        PLACE[i] = 0
+        i += 1
+    end
+    raw.storex8(PLACE, 2, raw.shr(port, 8))
+    raw.storex8(PLACE, 3, raw.band(port, 255))
+    if n == 4:
+        raw.storex8(PLACE, 0, 2)
+        raw.copy(PLACE + 4, from, 4)
+        return 16
+    end
+    if n != 16: rt_raise(raw.text("An address has 4 or 16 bytes"), line) end
+    raw.storex8(PLACE, 0, 10)
+    raw.copy(PLACE + 8, from, 16)
+    return 28
+end
+
+# kind 0: a connection to that place, 1: one that waits for others there, 2: single messages
+when rt_net_open(address, port, kind, ms, line):
+    rt_net_allowed(line)
+    size = rt_net_place(address, port, line)
+    fd = rt_net_call(41, 198, raw.loadx8(PLACE, 0), 524289 + (kind == 2), 0, 0, 0)
+    if fd < 0: return fd end
+    rt_net_time(fd, ms)
+    if kind != 1:
+        r = rt_net_call(42, 203, fd, PLACE, size, 0, 0)
+        # Every packet goes at once; this program sends whole messages.
+        if kind == 0: rt_net_option(fd, 6, 1) end
+    else:
+        rt_net_option(fd, 1, 2)
+        r = rt_net_call(49, 200, fd, PLACE, size, 0, 0)
+        if r >= 0: r = rt_net_call(50, 201, fd, 128, 0, 0, 0) end
+    end
+    if r >= 0: return fd end
+    rt_close(fd)
+    return r
+end
+
+when rt_net_option(fd, level, name):
+    NUMBUF[0] = 1
+    rt_net_call(54, 208, fd, level, name, NUMBUF, 4)
+end
+
+# How long reading and writing may take; 0 is without an end.
+when rt_net_time(fd, ms):
+    NUMBUF[0] = ms / 1000
+    NUMBUF[1] = ms % 1000 * 1000
+    rt_net_call(54, 208, fd, 1, 20, NUMBUF, 16)
+    rt_net_call(54, 208, fd, 1, 21, NUMBUF, 16)
+end
+
+# What was printed is seen before this waits for somebody else.
+when rt_net_accept(fd, ms):
+    rt_flush()
+    r = rt_net_call(288, 242, fd, 0, 0, 524288, 0)
+    if r >= 0:
+        rt_net_time(r, ms)
+        rt_net_option(r, 6, 1)
+    end
+    return r
+end
+
+when rt_net_port(fd):
+    NUMBUF[0] = 32
+    r = rt_net_call(51, 204, fd, PLACE, NUMBUF, 0, 0)
+    if r < 0: return r end
+    return raw.loadx8(PLACE, 2) * 256 + raw.loadx8(PLACE, 3)
+end
+
+# A list with what came, an empty one at the end, or one with the error.
+when rt_net_read(fd, line):
+    rt_flush()
+    rt_sb_begin()
+    b = rt_sb_need(NET_BYTES + 1)
+    return rt_net_list(rt_read_fd(fd, b + 16, NET_BYTES))
+end
+
+# The first n bytes in the builder as a list.
+when rt_net_list(n):
+    if n < 0:
+        r = rt_list_new(INT, 1)
+        r[3][0] = n
+        r[1] = 1
+        return r
+    end
+    r = rt_list_new(INT, n)
+    p = ROOTS[ROOT_SB] + 16
+    to = r[3]
+    i = 0
+    while i < n:
+        to[i] = raw.loadx8(p, i)
+        i += 1
+    end
+    r[1] = n
+    return r
+end
+
+when rt_net_write(fd, list, line):
+    n = rt_sb_numbers(list, line)
+    p = ROOTS[ROOT_SB] + 16
+    while n > 0:
+        # No signal when the other side is gone.
+        r = rt_net_call(44, 206, fd, p, n, 16384, 0)
+        if r < 0: return r end
+        p += r
+        n -= r
+    end
+    return 0
+end
+
+# The place in the list of one that has something, or -1 after that time.
+when rt_net_wait(list, ms, line):
+    rt_flush()
+    n = list[1]
+    if n > CHILD_MAX: rt_raise(raw.text("No more than 256 connections can be waited for"), line) end
+    i = 0
+    while i < n:
+        v = rt_list_get(list, i)
+        if rt_list_kind(list) == ANY: v = raw.sar(v, 1) end
+        POLL[i] = raw.band(v, 2147483647) + 4294967296
+        i += 1
+    end
+    if ms >= 0: ms = ms * 1000000 end
+    while true:
+        r = rt_poll(n, ms)
+        if r != -4: break end
+    end
+    i = 0
+    while i < n and r > 0:
+        if raw.shr(POLL[i], 48) != 0: return i end
+        i += 1
+    end
+    return -1
+end
+
+# Numbers from 0 to 255 that nobody can guess.
+when rt_net_random(n, line):
+    rt_sb_begin()
+    b = rt_sb_need(n + 1)
+    done = 0
+    while done < n:
+        r = rt_net_call(318, 278, b + 16 + done, n - done, 0, 0, 0)
+        if r < 0: rt_raise(raw.text("The system gives no random numbers"), line) end
+        done += r
+    end
+    return rt_net_list(n)
+end
+
+# What the system says about the network, such as its name servers: a few files that a program
+# may read without --allow-fs. An empty text when there is none.
+when rt_net_file(which, line):
+    rt_net_allowed(line)
+    t = raw.text("/etc/hosts")
+    if which == 1: t = raw.text("/etc/resolv.conf") end
+    if which == 2: t = raw.text("/data/data/com.termux/files/usr/etc/resolv.conf") end
+    if which == 3: t = raw.text("/etc/ssl/certs/ca-certificates.crt") end
+    if which == 4: t = raw.text("/etc/pki/tls/certs/ca-bundle.crt") end
+    if which == 5: t = raw.text("/etc/ssl/cert.pem") end
+    if which == 6: t = raw.text("/data/data/com.termux/files/usr/etc/tls/cert.pem") end
+    if which == 7:
+        t = rt_kit_env(raw.text("SSL_CERT_FILE"), line)
+        if t == T_NONE: return raw.text("") end
+    end
+    if rt_path_set(t) != 0: return raw.text("") end
+    if rt_stat() != 0: return raw.text("") end
+    n = rt_read_file(t, line)
+    b = ROOTS[ROOT_SB] + 16
+    if rt_is_utf8(b, b + n) == 0: return raw.text("") end
+    return rt_sb_end()
+end

@@ -28,6 +28,7 @@ const ALLOW_ENV = 2
 const STRESS = 4            # for tests: it collects at every allocation
 const ALLOW_RUN = 8
 const ALLOW_PY = 16
+const ALLOW_NET = 32
 
 when read_source(path):
     try: return {source: fs.read(path), error: none}
@@ -41,10 +42,11 @@ when runtime_files():
 end
 
 # What programs carry that use files of other languages or run their tests, from the
-# folder bridge/.
+# folder bridge/, and the modules written in Kravo.
 OTHER_FILES = ["bridge.kv", "together.kv", "in_turn.kv", "testing.kv", "py.kv", "py.py", "adapters/python.py", "adapters/javascript.js", "adapters/lua.lua", "adapters/ruby.rb",
     "adapters/php.php", "adapters/perl.pl", "adapters/shell.sh", "adapters/c.c", "adapters/c.h", "adapters/cpp.cpp",
-    "adapters/rust.rs", "adapters/go.go", "adapters/zig.zig", "adapters/java.java", "adapters/csharp.cs"]
+    "adapters/rust.rs", "adapters/go.go", "adapters/zig.zig", "adapters/java.java", "adapters/csharp.cs",
+    "../lib/net.kv", "../lib/address.kv", "../lib/tls.kv", "../lib/certificate.kv", "../lib/secret.kv", "../lib/hash.kv", "../lib/numbers.kv", "../lib/zip.kv", "../native/sha256.kv"]
 
 when other_file(name):
     for each f in rtfiles.OTHERS:
@@ -54,11 +56,20 @@ when other_file(name):
     catch e: raise "{REFUSED}cannot find bridge/{name}; run this from the folder that holds it" end
 end
 
+# The source of a file that comes with the compiler, such as "kravo:bridge".
+when library_file(path):
+    name = path.split(":")[1]
+    for each f in OTHER_FILES:
+        if f.ends_with("/{name}.kv"): return other_file(f) end
+    end
+    return other_file("{name}.kv")
+end
+
 # Reads the files of a program. One in another language becomes a module that calls it.
 when program_reader(read, opts):
     return when(p):
         if foreign.is_library(p):
-            library = other_file("{p.split(":")[1]}.kv")
+            library = library_file(p)
             if p == "kravo:py": library += "const CODE = {bridge.quoted(other_file("py.py"))}\n" end
             return {source: library, error: none}
         end

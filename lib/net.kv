@@ -1,0 +1,603 @@
+# `use sys.net`: connections to other computers, servers, and what an https:// address has.
+use bit
+use kit
+use "kravo:address" as address
+use "kravo:certificate" as certificate
+use "kravo:hash" as hash
+use "kravo:tls" as tls
+
+const MOST_HEAD = 65536             # bytes of the lines before the content
+const MOST_TURNS = 10               # from one address to the next
+
+WRONG = {
+    "11": "it took too long", "13": "not allowed", "32": "the other side is gone", "98": "this port is in use", "99": "this computer does not have that address",
+    "101": "there is no network", "103": "the connection was ended", "104": "the other side ended it", "110": "it took too long", "111": "nobody answers there",
+    "112": "that computer is off", "113": "there is no way there", "115": "it took too long"
+}
+
+to why(error): return WRONG.get("{-error}", "error {-error}") end
+
+to milliseconds(seconds):
+    if seconds is none: return 0 end
+    k = type_of(seconds)
+    if k != "int" and k != "float" or seconds <= 0 or seconds > 1000000: raise "A time must be a number of seconds above 0" end
+    return num("{seconds * 1000}".split(".")[0]) + 1
+end
+
+to check_port(port, least):
+    if type_of(port) != "int": raise "A port is a number, not a value of type {type_of(port)}" end
+    if port < least or port > 65535: raise "A port is a number from {least} to 65535, not {port}" end
+end
+
+to as_bytes(data):
+    if type_of(data) == "text": return data.bytes() end
+    if type_of(data) != "list": raise "Only text and lists of bytes can be sent, not a value of type {type_of(data)}" end
+    for each b in data:
+        if type_of(b) != "int" or b < 0 or b > 255: raise "Only text and lists of bytes can be sent: {b} is no byte" end
+    end
+    return data
+end
+
+to as_text(bytes):
+    t = none
+    try: t = text_of(bytes)
+    catch e: t = none end
+    if t is none: raise "This is no text: it is not in UTF-8" end
+    return t
+end
+
+# A text of bytes in UTF-8.
+to text_of(bytes):
+    out = []
+    i = 0
+    n = len(bytes)
+    while i < n:
+        b = bytes[i]
+        i += 1
+        if b < 128:
+            out.add(bit.chr(b))
+            continue
+        end
+        more = 1
+        least = 128
+        if b >= 224:
+            more = 2
+            least = 2048
+        end
+        if b >= 240:
+            more = 3
+            least = 65536
+        end
+        if b < 194 or b > 244 or i + more > n: raise "no text" end
+        code = bit.band(b, bit.shr(63, more))
+        repeat more times:
+            if bit.band(bytes[i], 192) != 128: raise "no text" end
+            code = code * 64 + bit.band(bytes[i], 63)
+            i += 1
+        end
+        if code < least or code > 1114111 or code >= 55296 and code < 57344: raise "no text" end
+        out.add(bit.chr(code))
+    end
+    return out.join("")
+end
+
+# --- connections ---
+
+# The plain bytes that go over the network.
+model Wire:
+    id
+    host
+
+    to write(data):
+        r = kit.net_write(self.id, data)
+        if r < 0: raise "Cannot send to {self.host}: {why(r)}" end
+    end
+
+    to read():
+        got = kit.net_read(self.id)
+        if len(got) > 0:
+            if got[0] < 0: raise "Cannot read from {self.host}: {why(got[0])}" end
+        end
+        return got
+    end
+
+    to close(): kit.net_close(self.id) end
+end
+
+model Connection:
+    wire
+    through             # the wire, or what protects it
+    host
+    rest = []           # what came and was not asked for yet
+    is_open = true
+
+    to write(data):
+        self.check()
+        self.through.write(as_bytes(data))
+    end
+
+    # The bytes that came, as soon as there are some. An empty list: the other side has ended.
+    to read():
+        self.check()
+        if len(self.rest) > 0:
+            out = self.rest
+            self.rest = []
+            return out
+        end
+        return self.through.read()
+    end
+
+    # A line without its end, or none when the other side has ended.
+    to read_line():
+        bytes = []
+        while true:
+            got = self.read()
+            if got == []:
+                if bytes == []: return none end
+                return as_text(bytes)
+            end
+            i = 0
+            for each b in got:
+                i += 1
+                if b == 10:
+                    self.rest = got.slice(i)
+                    if len(bytes) > 0 and bytes[-1] == 13: bytes.pop() end
+                    return as_text(bytes)
+                end
+                bytes.add(b)
+            end
+            if len(bytes) > 16777216: raise "A line from {self.host} is longer than 16 MiB" end
+        end
+    end
+
+    to close():
+        if self.is_open:
+            self.is_open = false
+            if self.through != self.wire: self.through.close() end
+            self.wire.close()
+        end
+    end
+
+    to check():
+        if not self.is_open: raise "This connection is closed" end
+    end
+end
+
+to check_host(host):
+    if type_of(host) != "text": raise "The name of a computer is a text, not a value of type {type_of(host)}" end
+end
+
+# A connection to a computer. `secure`: with TLS, as https:// has it.
+to connect(host, port, secure = false, seconds = 30):
+    check_host(host)
+    check_port(port, 1)
+    ms = milliseconds(seconds)
+    wire = none
+    last = -113
+    for each a in address.find(host):
+        id = kit.net_open(a, port, 0, ms)
+        if id >= 0:
+            wire = Wire(id, host)
+            break
+        end
+        last = id
+    end
+    if wire is none: raise "Cannot reach {host} at port {port}: {why(last)}" end
+    c = Connection(wire, wire, host)
+    if secure: protect(c, host) end
+    return c
+end
+
+TRUST = {}
+
+# The certificates that this system trusts.
+to trust():
+    if not TRUST.has("all"):
+        source = ""
+        # Who names a file wants no other.
+        places = [3, 4, 5, 6]
+        if setting("SSL_CERT_FILE") != "": places = [7] end
+        for each file in places:
+            if source == "": source = kit.net_file(file) end
+        end
+        if source == "": raise "there is no list of certificates to trust (SSL_CERT_FILE names one)" end
+        TRUST.all = certificate.trusted(source)
+    end
+    return TRUST.all
+end
+
+to protect(c, host):
+    good = false
+    defer:
+        if not good: c.close() end
+    end
+    try: c.through = tls.connect(c.wire, host, address.numbers_of(host), trust)
+    catch e: raise "No secure connection to {host}: {e.slice(len(e.split("] ")[0]) + 2)}" end
+    good = true
+end
+
+# --- servers ---
+
+model Listener:
+    id
+    port
+    is_open = true
+
+    # Waits for the next connection. None after `seconds`, if they are given.
+    to accept(seconds = none):
+        if not self.is_open: raise "This server is closed" end
+        if seconds is not none:
+            if kit.net_wait([self.id], milliseconds(seconds)) < 0: return none end
+        end
+        while true:
+            id = kit.net_accept(self.id, 30001)
+            if id >= 0:
+                wire = Wire(id, "the other side")
+                return Connection(wire, wire, wire.host)
+            end
+            # One that left before its turn
+            if id != -103: raise "Cannot wait for a connection: {why(id)}" end
+        end
+    end
+
+    to close():
+        if self.is_open:
+            self.is_open = false
+            kit.net_close(self.id)
+        end
+    end
+end
+
+# Waits for others at a port; 0 takes a free one. Only this computer can connect, unless
+# `host` is "0.0.0.0" or an address of this computer in its network.
+to listen(port, host = "127.0.0.1"):
+    check_host(host)
+    check_port(port, 0)
+    id = kit.net_open(address.find(host)[0], port, 1, 0)
+    if id < 0: raise "Cannot listen at port {port}: {why(id)}" end
+    return Listener(id, kit.net_port(id))
+end
+
+# The first of these connections and servers that has something, or none after `seconds`.
+to wait(all, seconds = none):
+    for each c in all:
+        if c.is_open and c.has("rest"):
+            if len(c.rest) > 0: return c end
+            if c.through != c.wire:
+                if len(c.through.came) > 0: return c end
+            end
+        end
+    end
+    ms = -1
+    if seconds is not none: ms = milliseconds(seconds) end
+    i = kit.net_wait(all.map(when(c): return place_of(c) end), ms)
+    if i < 0: return none end
+    return all[i]
+end
+
+to place_of(c):
+    if not c.is_open: raise "One of them is closed" end
+    if c.has("wire"): return c.wire.id end
+    return c.id
+end
+
+# --- HTTP ---
+
+model Answer:
+    status              # 200 when all is well
+    headers             # names in small letters
+    bytes
+    address             # where it came from at last
+
+    to text(): return as_text(self.bytes) end
+end
+
+# What `serve` gets.
+model Request:
+    method
+    path                # with what follows "?"
+    headers
+    bytes
+
+    to text(): return as_text(self.bytes) end
+end
+
+# The lines before the content, up to the empty one.
+to read_head(c):
+    lines = []
+    size = 0
+    while true:
+        line = c.read_line()
+        if line is none:
+            if lines == []: return none end
+            raise "{c.host} ended in the middle of an answer"
+        end
+        if line == "": return lines end
+        size += len(line)
+        if size > MOST_HEAD or len(lines) > 1000: raise "{c.host} sent too many headers" end
+        lines.add(line)
+    end
+end
+
+to read_headers(c, lines):
+    headers = {}
+    for each line in lines:
+        name = line.split(":")[0]
+        if name == "" or name.trim() != name or not line.contains(":"): raise "{c.host} sent a wrong header" end
+        value = line.slice(len(name) + 1).trim()
+        name = name.lower()
+        if headers.has(name):
+            if name == "content-length" and headers[name] != value: raise "{c.host} sent two lengths" end
+            if name != "content-length": headers[name] = "{headers[name]}, {value}" end
+        else:
+            headers[name] = value
+        end
+    end
+    return headers
+end
+
+to exactly(c, out, size, most):
+    if len(out) + size > most: raise "{c.host} has more than {most} bytes; 'most' can allow more" end
+    while size > 0:
+        got = c.read()
+        if got == []: raise "{c.host} ended in the middle of an answer" end
+        if len(got) > size:
+            c.rest = got.slice(size)
+            got = got.slice(0, size)
+        end
+        for each b in got: out.add(b) end
+        size -= len(got)
+    end
+end
+
+to read_content(c, headers, most, to_end):
+    out = []
+    if headers.has("transfer-encoding"):
+        if headers["transfer-encoding"].lower() != "chunked": raise "{c.host} sent its content in an unknown form" end
+        while true:
+            line = c.read_line()
+            if line is none: raise "{c.host} ended in the middle of an answer" end
+            size = 0
+            digits = line.split(";")[0].trim().lower()
+            if digits == "" or len(digits) > 12: raise "{c.host} sent a wrong length" end
+            for each d in digits.split(""):
+                n = address.hex_number(d)
+                if n is none: raise "{c.host} sent a wrong length" end
+                size = size * 16 + n
+            end
+            if size == 0:
+                read_head(c)
+                return out
+            end
+            exactly(c, out, size, most)
+            if c.read_line() != "": raise "{c.host} sent a wrong length" end
+        end
+    end
+    if headers.has("content-length"):
+        size = headers["content-length"]
+        if not address.is_digits(size) or len(size) > 15: raise "{c.host} sent a wrong length" end
+        exactly(c, out, num(size), most)
+        return out
+    end
+    if not to_end: return out end
+    while true:
+        got = c.read()
+        if got == []: return out end
+        if len(out) + len(got) > most: raise "{c.host} has more than {most} bytes; 'most' can allow more" end
+        for each b in got: out.add(b) end
+    end
+end
+
+# No line may end in a header, or a program could be made to send another request.
+to checked(what, value):
+    value = "{value}"
+    for each b in value.bytes():
+        if b < 32 or b == 127: raise "{what} must not have a control character" end
+    end
+    return value
+end
+
+to setting(name):
+    value = kit.env(name)
+    if value is none: value = "" end
+    return value
+end
+
+# The proxy that this computer uses for that host, or none.
+to proxy_for(a):
+    name = "http_proxy"
+    if a.is_secure: name = "https_proxy" end
+    value = setting(name)
+    if value == "" and a.is_secure: value = setting("HTTPS_PROXY") end
+    if value == "" or a.host == "localhost" or a.host == "127.0.0.1" or a.host == "::1": return none end
+    without = setting("no_proxy")
+    if without == "": without = setting("NO_PROXY") end
+    for each one in without.split(","):
+        one = one.trim().lower()
+        if one.starts_with("*"): one = one.slice(1) end
+        if one == "" and without.trim() == "*": return none end
+        if one == "": continue end
+        if a.host == one or a.host.ends_with(one) and one.starts_with(".") or a.host.ends_with("." + one): return none end
+    end
+    if not value.contains("://"): value = "http://" + value end
+    return address.read(value)
+end
+
+to open(a, seconds):
+    host = a.host
+    proxy = proxy_for(a)
+    if proxy is none: return connect(host, a.port, a.is_secure, seconds) end
+    c = connect(proxy.host, proxy.port, proxy.is_secure, seconds)
+    if not a.is_secure: return c end
+    good = false
+    defer:
+        if not good: c.close() end
+    end
+    place = "{in_brackets(a)}:{a.port}"
+    c.write("CONNECT {place} HTTP/1.1\r\nHost: {place}\r\n\r\n")
+    head = read_head(c)
+    if head is none: raise "The proxy does not answer" end
+    status = head[0].split(" ")
+    if len(status) < 2 or status[1] != "200": raise "The proxy does not connect to {host}: {status.slice(1).join(" ")}" end
+    if len(c.rest) > 0: raise "The proxy sent something out of order" end
+    c.host = host
+    c.wire.host = host
+    protect(c, host)
+    good = true
+    return c
+end
+
+to in_brackets(a):
+    if a.host.contains(":"): return "[{a.host}]" end
+    return a.host
+end
+
+OPTIONS = ["method", "headers", "body", "seconds", "most"]
+
+# What an address has: an Answer, whatever its status is.
+#   options: method, headers, body, seconds (to wait for each part), most (bytes)
+to fetch(place, options = {}):
+    if type_of(place) != "text": raise "An address is a text, not a value of type {type_of(place)}" end
+    for each name in options:
+        if not name in OPTIONS: raise "'fetch' has no option '{name}'" end
+    end
+    a = address.read(place)
+    body = []
+    if options.has("body"): body = as_bytes(options.body) end
+    usual = "GET"
+    if options.has("body"): usual = "POST" end
+    method = checked("A method", options.get("method", usual))
+    if method == "" or method.contains(" "): raise "'{method}' is no method" end
+    headers = {"user-agent": "kravo", accept: "*/*"}
+    given = options.get("headers", {})
+    for each name in given:
+        if checked("The name of a header", name) == "" or name.contains(":") or name.contains(" "): raise "'{name}' is no name of a header" end
+        if name.lower() in ["host", "content-length", "transfer-encoding", "connection"]: raise "'fetch' sets the header '{name}' itself" end
+        headers[name.lower()] = checked("A header", given[name])
+    end
+    turns = 0
+    while true:
+        r = ask(a, method, headers, body, options)
+        if not r.status in [301, 302, 303, 307, 308] or not r.headers.has("location"): return r end
+        turns += 1
+        if turns > MOST_TURNS: raise "{place} leads from one address to the next without an end" end
+        next = follow(a, r.headers.location)
+        if a.is_secure and not next.is_secure: raise "{a.host} leads to an address that is not secure: {r.headers.location}" end
+        # What is secret is for the first computer only.
+        if next.host != a.host or next.port != a.port:
+            for each name in ["authorization", "cookie"]: headers.remove(name) end
+        end
+        if r.status == 303 or r.status < 303 and method == "POST":
+            if method != "HEAD": method = "GET" end
+            body = []
+        end
+        a = next
+    end
+end
+
+to follow(a, place):
+    if place.contains("://"): return address.read(place) end
+    way = "http"
+    if a.is_secure: way = "https" end
+    if place.starts_with("//"): return address.read("{way}:{place}") end
+    before = "{way}://{in_brackets(a)}:{a.port}"
+    if place.starts_with("/"): return address.read(before + place) end
+    path = a.path.split("?")[0]
+    if place.starts_with("?"): return address.read("{before}{path}{place}") end
+    parts = path.split("/")
+    parts.pop()
+    for each part in place.split("?")[0].split("/"):
+        if part == "..":
+            if len(parts) > 1: parts.pop() end
+        elseif part != ".": parts.add(part) end
+    end
+    after_ = place.slice(len(place.split("?")[0]))
+    return address.read("{before}{parts.join("/")}{after_}")
+end
+
+to ask(a, method, headers, body, options):
+    c = open(a, options.get("seconds", 30))
+    defer c.close()
+    usual = 80
+    if a.is_secure: usual = 443 end
+    host = in_brackets(a)
+    if a.port != usual: host += ":{a.port}" end
+    what = a.path
+    if not a.is_secure and proxy_for(a) is not none: what = "http://{host}{a.path}" end
+    lines = ["{method} {what} HTTP/1.1", "Host: {host}", "Connection: close"]
+    for each name in headers: lines.add("{name}: {headers[name]}") end
+    if len(body) > 0 or method == "POST" or method == "PUT": lines.add("Content-Length: {len(body)}") end
+    c.write(hash.both((lines.join("\r\n") + "\r\n\r\n").bytes(), body))
+    while true:
+        head = read_head(c)
+        if head is none: raise "{a.host} ended without an answer" end
+        first = head[0].split(" ")
+        status = none
+        if len(first) > 1 and first[0].starts_with("HTTP/1."):
+            if len(first[1]) == 3 and address.is_digits(first[1]): status = num(first[1]) end
+        end
+        if status is none: raise "{a.host} does not speak HTTP" end
+        got = read_headers(c, head.slice(1))
+        # "Go on", which says nothing yet
+        if status >= 200: break end
+    end
+    bytes = []
+    if method != "HEAD" and status != 204 and status != 304: bytes = read_content(c, got, options.get("most", 268435456), true) end
+    port = ""
+    if a.port != usual: port = ":{a.port}" end
+    way = "http"
+    if a.is_secure: way = "https" end
+    return Answer(status, got, bytes, "{way}://{in_brackets(a)}{port}{a.path}")
+end
+
+REASONS = {"200": "OK", "301": "Moved Permanently", "302": "Found", "400": "Bad Request", "403": "Forbidden", "404": "Not Found", "500": "Internal Server Error"}
+
+# Answers requests, one after the other, without an end. `answer` gets a Request, and gives
+# text, a list of bytes, or a map with `status`, `headers` and `body`.
+to serve(port, answer, host = "127.0.0.1"):
+    server = listen(port, host)
+    defer server.close()
+    while true: serve_one(server.accept(), answer) end
+end
+
+to serve_one(c, answer):
+    defer c.close()
+    request = none
+    # Who sends nonsense, or leaves, must not end the server.
+    try: request = read_request(c)
+    catch e:
+        try: reply(c, 400, {}, "This is no request.\n".bytes(), false)
+        catch e: return end
+        return
+    end
+    if request is none: return end
+    a = answer(request)
+    if type_of(a) != "map": a = {body: a} end
+    body = a.get("body", "")
+    headers = {}
+    if type_of(body) == "text": headers["content-type"] = "text/plain; charset=utf-8" end
+    given = a.get("headers", {})
+    for each name in given: headers[checked("The name of a header", name).lower()] = checked("A header", given[name]) end
+    body = as_bytes(body)
+    try: reply(c, a.get("status", 200), headers, body, request.method == "HEAD")
+    catch e: return end
+end
+
+to read_request(c):
+    head = read_head(c)
+    if head is none: return none end
+    first = head[0].split(" ")
+    if len(first) != 3 or not first[2].starts_with("HTTP/1."): raise "no request" end
+    headers = read_headers(c, head.slice(1))
+    if headers.has("transfer-encoding") and headers.has("content-length"): raise "two lengths" end
+    return Request(first[0], first[1], headers, read_content(c, headers, 268435456, false))
+end
+
+to reply(c, status, headers, body, only_head):
+    lines = ["HTTP/1.1 {status} {REASONS.get("{status}", "Answer")}", "connection: close", "content-length: {len(body)}"]
+    for each name in headers:
+        if not name in ["connection", "content-length"]: lines.add("{name}: {headers[name]}") end
+    end
+    c.write(lines.join("\r\n") + "\r\n\r\n")
+    if not only_head: c.write(body) end
+end

@@ -1,0 +1,722 @@
+# `use zip`: reads and writes ZIP files (APPNOTE.TXT of PKWARE), with Deflate (RFC 1951).
+#
+#   files = zip.files(fs.read_bytes("a.zip"))      {"notes/a.txt": [104, 105]}
+#   zip.unpack(fs.read_bytes("a.zip"), "folder")
+#   fs.write_bytes("a.zip", zip.pack({"notes/a.txt": "hi"}))
+use bit
+use sys.fs
+
+to fail(why): raise "This ZIP file is damaged or no ZIP file: {why}" end
+
+# --- CRC-32 ---
+
+CRC = []
+
+to crc(data):
+    if CRC == []:
+        for each n from 0 to 255:
+            repeat 8 times:
+                if bit.band(n, 1) == 1: n = bit.bxor(bit.shr(n, 1), 3988292384) else: n = bit.shr(n, 1) end
+            end
+            CRC.add(n)
+        end
+    end
+    table = CRC
+    c = 4294967295
+    i = 0
+    while i < len(data):
+        c = bit.bxor(bit.shr(c, 8), table[bit.band(bit.bxor(c, data[i]), 255)])
+        i += 1
+    end
+    return 4294967295 - c
+end
+
+# --- Deflate ---
+#
+# Lengths and distances are written as a code and some more bits.
+
+LENGTHS = []                # of each code from 257 on: the smallest length
+LENGTH_BITS = []
+DISTANCES = []
+DISTANCE_BITS = []
+const ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+to fill():
+    if len(LENGTHS) > 0: return end
+    n = 3
+    for each i from 0 to 27:
+        bits = 0
+        if i > 7: bits = bit.shr(i, 2) - 1 end
+        LENGTHS.add(n)
+        LENGTH_BITS.add(bits)
+        n += bit.shl(1, bits)
+    end
+    LENGTHS.add(258)
+    LENGTH_BITS.add(0)
+    n = 1
+    for each i from 0 to 29:
+        bits = 0
+        if i > 3: bits = bit.shr(i, 1) - 1 end
+        DISTANCES.add(n)
+        DISTANCE_BITS.add(bits)
+        n += bit.shl(1, bits)
+    end
+end
+
+# A code as a table: the next `bits` bits say which sign comes (times 16) and how many bits
+# it has. 0 stands for no sign.
+model Code:
+    bits
+    table
+end
+
+to turned(x, bits):
+    out = 0
+    repeat bits times:
+        out = out * 2 + bit.band(x, 1)
+        x = bit.shr(x, 1)
+    end
+    return out
+end
+
+# The code of each sign, already turned round, from how many bits each has.
+to codes_of(sizes):
+    count = []
+    repeat 17 times: count.add(0) end
+    for each s in sizes: count[s] += 1 end
+    count[0] = 0
+    next = [0]
+    code = 0
+    for each bits from 1 to 15:
+        code = (code + count[bits - 1]) * 2
+        next.add(code)
+    end
+    out = []
+    for each s in sizes:
+        if s == 0:
+            out.add(0)
+        else:
+            out.add(turned(next[s], s))
+            next[s] += 1
+        end
+    end
+    return out
+end
+
+to code_of(sizes):
+    most = 1
+    left = 32768
+    for each s in sizes:
+        if s > most: most = s end
+        if s > 0: left -= bit.shr(32768, s) end
+    end
+    if left < 0: fail("it has a code that cannot be") end
+    table = []
+    repeat bit.shl(1, most) times: table.add(0) end
+    codes = codes_of(sizes)
+    sign = 0
+    for each s in sizes:
+        if s > 0:
+            at = codes[sign]
+            step = bit.shl(1, s)
+            while at < len(table):
+                table[at] = sign * 16 + s
+                at += step
+            end
+        end
+        sign += 1
+    end
+    return Code(most, table)
+end
+
+# Bits from a list, the lowest of each byte first.
+model Bits:
+    data
+    at
+    stop
+    value = 0
+    have = 0
+
+    to need(n):
+        while self.have < n:
+            b = 0
+            # What is asked for may reach over the end; what is used may not.
+            if self.at < self.stop: b = self.data[self.at] end
+            self.at += 1
+            self.value += bit.shl(b, self.have)
+            self.have += 8
+        end
+    end
+
+    to take(n):
+        self.need(n)
+        out = bit.band(self.value, bit.shl(1, n) - 1)
+        self.value = bit.shr(self.value, n)
+        self.have -= n
+        return out
+    end
+
+    to sign(code):
+        self.need(code.bits)
+        x = code.table[bit.band(self.value, bit.shl(1, code.bits) - 1)]
+        if x == 0: fail("it has a code that cannot be") end
+        self.value = bit.shr(self.value, bit.band(x, 15))
+        self.have -= bit.band(x, 15)
+        return bit.shr(x, 4)
+    end
+
+    to is_over(): return self.at - bit.shr(self.have, 3) > self.stop end
+end
+
+to usual_codes():
+    sizes = []
+    for each i from 0 to 287:
+        s = 8
+        if i > 143: s = 9 end
+        if i > 255: s = 7 end
+        if i > 279: s = 8 end
+        sizes.add(s)
+    end
+    far = []
+    repeat 30 times: far.add(5) end
+    return [sizes, far]
+end
+
+# Reads the sizes of the two codes of a block.
+to read_codes(b):
+    signs = b.take(5) + 257
+    far = b.take(5) + 1
+    count = b.take(4) + 4
+    if signs > 286 or far > 30: fail("it has a code that cannot be") end
+    sizes = []
+    repeat 19 times: sizes.add(0) end
+    i = 0
+    while i < count:
+        sizes[ORDER[i]] = b.take(3)
+        i += 1
+    end
+    code = code_of(sizes)
+    all = []
+    while len(all) < signs + far:
+        s = b.sign(code)
+        value = 0
+        n = 1
+        if s < 16: value = s
+        elseif s == 16:
+            if all == []: fail("it has a code that cannot be") end
+            value = all[-1]
+            n = 3 + b.take(2)
+        elseif s == 17: n = 3 + b.take(3)
+        else: n = 11 + b.take(7) end
+        repeat n times: all.add(value) end
+    end
+    if len(all) != signs + far or all[256] == 0: fail("it has a code that cannot be") end
+    return [all.slice(0, signs), all.slice(signs)]
+end
+
+# `size` bytes from the packed ones in `data` from `at` to `stop`.
+to inflate(data, at, stop, size):
+    fill()
+    b = Bits(data, at, stop)
+    out = []
+    last = 0
+    while last == 0:
+        last = b.take(1)
+        kind = b.take(2)
+        if kind == 3 or b.is_over(): fail("it ends too early") end
+        if kind == 0:
+            b.take(bit.band(b.have, 7))
+            n = b.take(16)
+            if b.take(16) != 65535 - n: fail("it has a wrong length") end
+            if len(out) + n > size: fail("a file is longer than it says") end
+            repeat n times: out.add(b.take(8)) end
+            continue
+        end
+        if kind == 1: sizes = usual_codes() else: sizes = read_codes(b) end
+        signs = code_of(sizes[0])
+        far = code_of(sizes[1])
+        while true:
+            s = b.sign(signs)
+            if s < 256:
+                out.add(s)
+                continue
+            end
+            if s == 256 or b.is_over(): break end
+            if s > 285: fail("it has a code that cannot be") end
+            n = LENGTHS[s - 257] + b.take(LENGTH_BITS[s - 257])
+            s = b.sign(far)
+            if s > 29: fail("it has a code that cannot be") end
+            from = len(out) - DISTANCES[s] - b.take(DISTANCE_BITS[s])
+            if from < 0: fail("it repeats what was not there") end
+            if len(out) + n > size: fail("a file is longer than it says") end
+            repeat n times:
+                out.add(out[from])
+                from += 1
+            end
+        end
+        if b.is_over(): fail("it ends too early") end
+    end
+    if len(out) != size: fail("a file is not as long as it says") end
+    return out
+end
+
+# --- packing ---
+
+# How many bits each sign gets, at most `most`, from how often it comes.
+to sizes_for(counts, most):
+    while true:
+        sizes = []
+        # Each node: [how often, its signs]
+        nodes = []
+        sign = 0
+        for each n in counts:
+            sizes.add(0)
+            if n > 0: nodes.add([n * 512 + sign, sign, none, none]) end
+            sign += 1
+        end
+        if len(nodes) == 0: return sizes end
+        if len(nodes) == 1:
+            sizes[nodes[0][1]] = 1
+            return sizes
+        end
+        nodes.sort(when(x): return x[0] end)
+        # Two queues: the signs, and what was joined, which grows too.
+        joined = []
+        i = 0
+        j = 0
+        repeat len(nodes) - 1 times:
+            pair = []
+            repeat 2 times:
+                take = i < len(nodes)
+                if take and j < len(joined): take = nodes[i][0] <= joined[j][0] end
+                if take:
+                    pair.add(nodes[i])
+                    i += 1
+                else:
+                    pair.add(joined[j])
+                    j += 1
+                end
+            end
+            joined.add([pair[0][0] + pair[1][0], -1, pair[0], pair[1]])
+        end
+        longest = 0
+        todo = [[joined[-1], 0]]
+        while len(todo) > 0:
+            x = todo.pop()
+            if x[0][1] >= 0:
+                sizes[x[0][1]] = x[1]
+                if x[1] > longest: longest = x[1] end
+            else:
+                todo.add([x[0][2], x[1] + 1])
+                todo.add([x[0][3], x[1] + 1])
+            end
+        end
+        if longest <= most: return sizes end
+        # Less difference between often and seldom makes the longest shorter.
+        counts = counts.map(when(n):
+            if n == 0: return 0 end
+            return bit.shr(n, 1) + 1
+        end)
+    end
+end
+
+model Writer:
+    out = []
+    value = 0
+    have = 0
+
+    to put(x, n):
+        self.value += bit.shl(x, self.have)
+        self.have += n
+        while self.have >= 8:
+            self.out.add(bit.band(self.value, 255))
+            self.value = bit.shr(self.value, 8)
+            self.have -= 8
+        end
+    end
+
+    to end_byte():
+        if self.have > 0: self.put(0, 8 - self.have) end
+    end
+end
+
+const MOST_BACK = 32768
+const MOST_LOOKS = 48       # earlier places that are compared
+const BLOCK = 40000         # signs in a block
+
+to packed(data):
+    fill()
+    w = Writer()
+    length_code = []
+    repeat 259 times: length_code.add(0) end
+    i = 0
+    while i < 29:
+        n = LENGTHS[i]
+        stop = n + bit.shl(1, LENGTH_BITS[i])
+        while n < stop and n < 259:
+            length_code[n] = i
+            n += 1
+        end
+        i += 1
+    end
+    last_at = []            # of each three bytes: where they came last, and before[] of that
+    repeat 32768 times: last_at.add(-1) end
+    before = []
+    repeat MOST_BACK times: before.add(-1) end
+    signs = []
+    size = len(data)
+    at = 0
+    while at < size:
+        best = 2
+        where = -1
+        if at + 2 < size:
+            h = bit.band(bit.bxor(bit.bxor(data[at] * 1024, data[at + 1] * 32), data[at + 2]), 32767)
+            p = last_at[h]
+            looks = MOST_LOOKS
+            most = size - at
+            if most > 258: most = 258 end
+            while p >= 0 and at - p <= MOST_BACK and looks > 0:
+                if best < most:
+                    if data[p + best] == data[at + best]:
+                        n = 0
+                        while n < most and data[p + n] == data[at + n]: n += 1 end
+                        if n > best:
+                            best = n
+                            where = p
+                        end
+                    end
+                end
+                p = before[bit.band(p, 32767)]
+                looks -= 1
+            end
+        end
+        if where < 0:
+            signs.add(data[at])
+            best = 1
+        else:
+            signs.add(65536 * (at - where) + best + 256)
+        end
+        stop = at + best
+        while at < stop:
+            if at + 2 < size:
+                h = bit.band(bit.bxor(bit.bxor(data[at] * 1024, data[at + 1] * 32), data[at + 2]), 32767)
+                before[bit.band(at, 32767)] = last_at[h]
+                last_at[h] = at
+            end
+            at += 1
+        end
+        if len(signs) >= BLOCK or at == size:
+            write_block(w, signs, length_code, at == size)
+            signs = []
+        end
+    end
+    if size == 0: write_block(w, [], length_code, true) end
+    w.end_byte()
+    return w.out
+end
+
+to distance_code(d):
+    if d < 5: return d - 1 end
+    d -= 1
+    bits = 0
+    while bit.shr(d, bits) > 3: bits += 1 end
+    return 2 * bits + bit.shr(d, bits)
+end
+
+to write_block(w, signs, length_code, is_last):
+    counts = []
+    repeat 286 times: counts.add(0) end
+    far = []
+    repeat 30 times: far.add(0) end
+    for each s in signs:
+        if s < 256:
+            counts[s] += 1
+        else:
+            counts[257 + length_code[bit.band(s, 65535) - 256]] += 1
+            far[distance_code(bit.shr(s, 16))] += 1
+        end
+    end
+    counts[256] = 1
+    # Every reader takes a code of two signs; not every one takes less.
+    if far.filter(when(n): return n > 0 end) == []: far[0] = 1 end
+    sizes = sizes_for(counts, 15)
+    far_sizes = sizes_for(far, 15)
+    while len(sizes) > 257 and sizes[-1] == 0: sizes.pop() end
+    while len(far_sizes) > 1 and far_sizes[-1] == 0: far_sizes.pop() end
+    # The sizes themselves, with a code for those that repeat: [sign, more, bits of it]
+    all = sizes.slice(0)
+    for each s in far_sizes: all.add(s) end
+    short = []
+    i = 0
+    while i < len(all):
+        n = 1
+        while i + n < len(all) and all[i + n] == all[i]: n += 1 end
+        x = all[i]
+        i += n
+        if x > 0:
+            short.add([x, 0, 0])
+            n -= 1
+        end
+        while n > 2:
+            if x == 0 and n > 10:
+                take = n
+                if take > 138: take = 138 end
+                short.add([18, take - 11, 7])
+            elseif x == 0:
+                take = n
+                short.add([17, take - 3, 3])
+            else:
+                take = n
+                if take > 6: take = 6 end
+                short.add([16, take - 3, 2])
+            end
+            n -= take
+        end
+        repeat n times: short.add([x, 0, 0]) end
+    end
+    small = []
+    repeat 19 times: small.add(0) end
+    for each s in short: small[s[0]] += 1 end
+    small = sizes_for(small, 7)
+    count = 19
+    while count > 4 and small[ORDER[count - 1]] == 0: count -= 1 end
+    if is_last: w.put(1, 1) else: w.put(0, 1) end
+    w.put(2, 2)
+    w.put(len(sizes) - 257, 5)
+    w.put(len(far_sizes) - 1, 5)
+    w.put(count - 4, 4)
+    for each k in ORDER.slice(0, count): w.put(small[k], 3) end
+    codes = codes_of(small)
+    for each s in short:
+        w.put(codes[s[0]], small[s[0]])
+        w.put(s[1], s[2])
+    end
+    codes = codes_of(sizes)
+    far_codes = codes_of(far_sizes)
+    for each s in signs:
+        if s < 256:
+            w.put(codes[s], sizes[s])
+        else:
+            n = bit.band(s, 65535) - 256
+            k = length_code[n]
+            w.put(codes[257 + k], sizes[257 + k])
+            w.put(n - LENGTHS[k], LENGTH_BITS[k])
+            d = bit.shr(s, 16)
+            k = distance_code(d)
+            w.put(far_codes[k], far_sizes[k])
+            w.put(d - DISTANCES[k], DISTANCE_BITS[k])
+        end
+    end
+    w.put(codes[256], sizes[256])
+end
+
+# --- the file ---
+
+to number(data, at, size):
+    if at < 0 or at + size > len(data): fail("it ends too early") end
+    n = 0
+    while size > 0:
+        size -= 1
+        n = n * 256 + data[at + size]
+    end
+    return n
+end
+
+to put_number(out, n, size):
+    repeat size times:
+        out.add(bit.band(n, 255))
+        n = bit.shr(n, 8)
+    end
+end
+
+model Entry:
+    name
+    method
+    crc
+    packed_size
+    size
+    at                  # where its part of the file begins
+    runs                # a program
+end
+
+# The names that no computer takes as a way out of a folder.
+to is_safe(name):
+    if name == "" or name.starts_with("/") or name.contains("\\") or name.contains(":"): return false end
+    for each part in name.split("/"):
+        if part == ".." or part == "." or part == "": return false end
+        for each b in part.bytes():
+            if b < 32: return false end
+        end
+    end
+    return true
+end
+
+to entries(data):
+    if type_of(data) != "list": raise "A ZIP file is a list of bytes, not a value of type {type_of(data)}" end
+    at = len(data) - 22
+    least = at - 65535
+    while at >= 0 and at >= least:
+        if data[at] == 80 and data[at + 1] == 75 and data[at + 2] == 5 and data[at + 3] == 6: break end
+        at -= 1
+    end
+    if at < 0 or at < least: fail("it has no end") end
+    count = number(data, at + 10, 2)
+    if number(data, at + 4, 4) != 0 or number(data, at + 8, 2) != count: fail("it is a part of several") end
+    place = number(data, at + 16, 4)
+    if count == 65535 or place == 4294967295: raise "ZIP files of 4 GB or with 65535 files are not supported" end
+    out = []
+    seen = {}
+    total = 0
+    at = place
+    repeat count times:
+        if number(data, at, 4) != 33639248: fail("its list of files is wrong") end
+        flags = number(data, at + 8, 2)
+        n = number(data, at + 28, 2)
+        name = name_of(data, at + 46, n, flags)
+        e = Entry(name, number(data, at + 10, 2), number(data, at + 16, 4), number(data, at + 20, 4), number(data, at + 24, 4), number(data, at + 42, 4), false)
+        if number(data, at + 5, 1) == 3: e.runs = bit.band(number(data, at + 40, 1), 73) != 0 end
+        at += 46 + n + number(data, at + 30, 2) + number(data, at + 32, 2)
+        folder = name.ends_with("/")
+        if folder: name = name.slice(0, len(name) - 1) end
+        if not is_safe(name): raise "This ZIP file has a name that could leave its folder: '{name}'" end
+        if seen.has(name): fail("'{name}' is in it twice") end
+        seen[name] = true
+        if folder: continue end
+        if bit.band(flags, 1) == 1: raise "'{name}' in this ZIP file is protected by a password, which is not supported" end
+        if e.method != 0 and e.method != 8: raise "'{name}' in this ZIP file is packed in a way that is not supported ({e.method})" end
+        total += e.packed_size
+        # Small files that say they are packed in the same place would grow without an end.
+        if total > len(data): fail("its files overlap") end
+        out.add(e)
+    end
+    return out
+end
+
+to name_of(data, at, n, flags):
+    if at + n > len(data): fail("it ends too early") end
+    bytes = data.slice(at, at + n)
+    name = ""
+    plain = true
+    for each b in bytes:
+        if b > 127: plain = false end
+    end
+    if plain:
+        return bytes.map(when(b): return bit.chr(b) end).join("")
+    end
+    if bit.band(flags, 2048) == 0: raise "This ZIP file has a name that is not in UTF-8" end
+    i = 0
+    while i < n:
+        b = bytes[i]
+        more = 0
+        if b >= 192: more = 1 end
+        if b >= 224: more = 2 end
+        if b >= 240: more = 3 end
+        if b >= 128 and b < 192 or i + more >= n: fail("it has a wrong name") end
+        if more > 0: b = bit.band(b, bit.shr(63, more)) end
+        repeat more times:
+            i += 1
+            b = b * 64 + bit.band(bytes[i], 63)
+        end
+        if b > 1114111 or b >= 55296 and b < 57344: fail("it has a wrong name") end
+        name += bit.chr(b)
+        i += 1
+    end
+    return name
+end
+
+to content(data, e):
+    if number(data, e.at, 4) != 67324752: fail("'{e.name}' is not where it should be") end
+    at = e.at + 30 + number(data, e.at + 26, 2) + number(data, e.at + 28, 2)
+    stop = at + e.packed_size
+    if stop > len(data): fail("it ends too early") end
+    if e.method == 8:
+        out = inflate(data, at, stop, e.size)
+    else:
+        if e.size != e.packed_size: fail("a file is not as long as it says") end
+        out = data.slice(at, stop)
+    end
+    if crc(out) != e.crc: fail("'{e.name}' has changed") end
+    return out
+end
+
+# What is in a ZIP file: the bytes of each file by its name.
+to files(data):
+    out = {}
+    for each e in entries(data): out[e.name] = content(data, e) end
+    return out
+end
+
+# Writes the files into a folder, and gives their names. All are checked before the first.
+to unpack(data, folder):
+    all = entries(data)
+    ready = all.map(when(e): return content(data, e) end)
+    fs.mkdir(folder)
+    home = fs.full_path(folder)
+    i = 0
+    for each e in all:
+        place = folder
+        parts = e.name.split("/")
+        last = parts.pop()
+        for each part in parts:
+            place = "{place}/{part}"
+            fs.mkdir(place)
+        end
+        # A link that was there before could lead out.
+        if parts != [] and not fs.full_path(place).starts_with(home + "/"): raise "'{place}' leads out of '{folder}'" end
+        place = "{place}/{last}"
+        if fs.exists(place): fs.remove(place) end
+        fs.write_bytes(place, ready[i])
+        if e.runs: fs.make_runnable(place) end
+        i += 1
+    end
+    return all.map(when(e): return e.name end)
+end
+
+# A ZIP file with these files: text or bytes by the name of each. The same files always
+# give the same bytes.
+to pack(all):
+    out = []
+    list = []
+    for each name in all:
+        if not is_safe(name): raise "'{name}' is no name for a file in a ZIP file" end
+        data = all[name]
+        if type_of(data) == "text": data = data.bytes() end
+        if type_of(data) != "list": raise "A file is text or a list of bytes, not a value of type {type_of(data)}" end
+        for each b in data:
+            if type_of(b) != "int" or b < 0 or b > 255: raise "A file is text or a list of bytes: {b} is no byte" end
+        end
+        method = 8
+        small = packed(data)
+        if len(small) >= len(data):
+            method = 0
+            small = data
+        end
+        bytes = name.bytes()
+        # Version 2, names in UTF-8, and 1 January 1980
+        head = [20, 0, 0, 8, method, 0, 0, 0, 33, 0]
+        put_number(head, crc(data), 4)
+        put_number(head, len(small), 4)
+        put_number(head, len(data), 4)
+        put_number(head, len(bytes), 2)
+        put_number(head, 0, 2)
+        for each b in [80, 75, 1, 2, 20, 3]: list.add(b) end
+        for each b in head: list.add(b) end
+        put_number(list, 0, 6)
+        put_number(list, 2175008768, 4)     # a usual file that its owner may write
+        put_number(list, len(out), 4)
+        for each b in bytes: list.add(b) end
+        for each b in [80, 75, 3, 4]: out.add(b) end
+        for each b in head: out.add(b) end
+        for each b in bytes: out.add(b) end
+        for each b in small: out.add(b) end
+    end
+    if len(out) + len(list) > 4294967294 or len(all) > 65534: raise "ZIP files of 4 GB or with 65535 files are not supported" end
+    place = len(out)
+    for each b in list: out.add(b) end
+    for each b in [80, 75, 5, 6, 0, 0, 0, 0]: out.add(b) end
+    repeat 2 times: put_number(out, len(all), 2) end
+    put_number(out, len(list), 4)
+    put_number(out, place, 4)
+    put_number(out, 0, 2)
+    return out
+end

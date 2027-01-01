@@ -1,0 +1,25 @@
+true
+["a/b.txt", "é.bin", "empty", "one", "a/c"]
+true
+true
+true
+true
+true
+{}
+true
+{h: [104, 101, 108, 108, 111]}
+This ZIP file is damaged or no ZIP file: 'h' has changed
+This ZIP file is damaged or no ZIP file: its list of files is wrong
+This ZIP file has a name that could leave its folder: '\'
+'h' in this ZIP file is protected by a password, which is not supported
+'h' in this ZIP file is packed in a way that is not supported (12)
+This ZIP file is damaged or no ZIP file: a file is not as long as it says
+This ZIP file is damaged or no ZIP file: it has no end
+This ZIP file is damaged or no ZIP file: its files overlap
+'../x' is no name for a file in a ZIP file
+'/x' is no name for a file in a ZIP file
+'a/../b' is no name for a file in a ZIP file
+'a//b' is no name for a file in a ZIP file
+'' is no name for a file in a ZIP file
+'c:x' is no name for a file in a ZIP file
+'a\b' is no name for a file in a ZIP file

@@ -8,8 +8,8 @@
 use "./summary.kv"
 use "./tree.kv"
 
-const CAPS = ["clock", "dom", "env", "fs", "io", "py", "rand", "run"]
-const HOST_MODULES = ["dom", "fs", "py", "random", "sys"]
+const CAPS = ["clock", "dom", "env", "fs", "io", "net", "py", "rand", "run"]
+const HOST_MODULES = ["dom", "fs", "net", "py", "random", "sys", "zip"]
 const PURE_MODULES = ["bit", "json", "math", "path"]
 const PURE_BUILTINS = ["len", "num", "range", "text", "type_of"]
 const ONLY = "A file using 'needs' or 'fails'"
@@ -296,7 +296,8 @@ model File:
                 cap = module
                 if module == "random": cap = "rand" end
                 if module == "sys": cap = SYS_CAPS.get(e.b, "env") end
-                scope.need(cap, line)
+                if module == "zip": cap = "fs" end
+                if module != "zip" or e.b == "unpack": scope.need(cap, line) end
             end
             for each arg in e.c: self.expr(arg, scope, line) end
             return

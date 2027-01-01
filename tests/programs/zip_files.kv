@@ -1,0 +1,51 @@
+# `use zip`: what is packed comes back, and what is damaged is an error.
+use zip
+
+text_ = ""
+repeat 300 times: text_ += "the cat sat on the mat, " end
+noise = []
+x = 1
+repeat 3000 times:
+    x = x * 1103515245 % 2147483648 + 12345
+    noise.add(x % 251)
+end
+all = {"a/b.txt": text_, "é.bin": noise, empty: "", one: [7], "a/c": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}
+packed = zip.pack(all)
+print len(packed) < 4000
+back = zip.files(packed)
+print back.keys()
+for each name in all:
+    data = all[name]
+    if type_of(data) == "text": data = data.bytes() end
+    print back[name] == data
+end
+print zip.files(zip.pack({}))
+print zip.pack(all) == packed
+
+# Made by another program: `printf hello > h; zip -X`
+other = [80, 75, 3, 4, 10, 0, 0, 0, 0, 0, 0, 0, 33, 0, 134, 166, 16, 54, 5, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 104, 104, 101, 108, 108, 111,
+    80, 75, 1, 2, 20, 0, 10, 0, 0, 0, 0, 0, 0, 0, 33, 0, 134, 166, 16, 54, 5, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 104,
+    80, 75, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, 47, 0, 0, 0, 36, 0, 0, 0, 0, 0]
+print zip.files(other)
+
+to damaged(at, value):
+    bad = other.slice(0)
+    bad[at] = value
+    try: print zip.files(bad)
+    catch e: print e.split("] ")[1] end
+end
+damaged(31, 106)            # the content
+damaged(36, 0)              # the list
+damaged(82, 92)             # the name "\"
+damaged(44, 1)              # a password
+damaged(46, 12)             # another way to pack
+damaged(60, 6)              # the size
+damaged(83, 0)              # the end
+damaged(56, 255)            # more than there is
+
+for each name in ["../x", "/x", "a/../b", "a//b", "", "c:x", "a\\b"]:
+    one = {}
+    one[name] = "x"
+    try: zip.pack(one)
+    catch e: print e.split("] ")[1] end
+end

@@ -3,6 +3,7 @@
 # only the number of arguments, permissions, and what a value of the VM may be.
 use bit
 use json
+use kit
 use math
 use path
 use random
@@ -18,6 +19,7 @@ model Host:
     run = false
     words = []
     quiet = false           # prints nothing, has no input, and its clocks stand still
+    net = false
     files = none            # files in memory, see files.kv
     stopped = false         # clocks stand still
 end
@@ -293,6 +295,22 @@ when sys_call(host, name, full, args):
     if name == "receive": return sys.receive(args[0]) end
     if name == "finish": return sys.finish(args[0]) end
     if name == "send": sys.send(args[0], args[1]) else: sys.stop(args[0]) end
+    return none
+end
+
+# What lib/net.kv needs of the computer.
+when net_call(host, name, args):
+    if name == "env": return kit.env(args[0]) end
+    if name == "net_random": return kit.net_random(args[0]) end
+    if not host.net: raise "Network access disabled — pass --allow-net to enable sys.net" end
+    if name == "net_open": return kit.net_open(args[0], args[1], args[2], args[3]) end
+    if name == "net_accept": return kit.net_accept(args[0], args[1]) end
+    if name == "net_port": return kit.net_port(args[0]) end
+    if name == "net_read": return kit.net_read(args[0]) end
+    if name == "net_write": return kit.net_write(args[0], args[1]) end
+    if name == "net_wait": return kit.net_wait(args[0], args[1]) end
+    if name == "net_file": return kit.net_file(args[0]) end
+    if name == "net_time": kit.net_time(args[0], args[1]) else: kit.net_close(args[0]) end
     return none
 end
 

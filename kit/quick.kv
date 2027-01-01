@@ -11,6 +11,7 @@
 # values; r14 x20 the table of kit/library.kv; r15 x28 the call depth that is left. Every
 # other register is free between two instructions, but A may hold what slot `acc` holds.
 use bit
+use "../compiler/bundler.kv"
 use "../compiler/codegen.kv"
 use "../native/infer.kv"
 use "./library.kv"
@@ -2415,7 +2416,7 @@ LIKE = [26, 28, 27, 29]        # the comparisons with a constant, as the usual o
 when imported(op, name):
     if op == 64: return name end
     if name == "py": return "kravo:py" end
-    return ""
+    return bundler.WRITTEN.get(name, "")
 end
 
 # The place of a module as a value.

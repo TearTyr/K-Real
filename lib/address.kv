@@ -1,0 +1,263 @@
+# Names and numbers of computers: reads addresses, and asks the name servers (RFC 1035).
+use bit
+use kit
+use "kravo:hash" as hash
+
+model Address:
+    is_secure           # https
+    host
+    port
+    path                # with what follows "?"
+    numbers             # the bytes of an IP address if `host` is one, or none
+end
+
+to is_digits(t):
+    for each b in t.bytes():
+        if b < 48 or b > 57: return false end
+    end
+    return t != ""
+end
+
+# The port in a text, or none.
+to port_of(t):
+    if not is_digits(t) or len(t) > 5: return none end
+    n = num(t)
+    if n < 1 or n > 65535: return none end
+    return n
+end
+
+# Reads "https://a.org:8080/b?c". Raises what is wrong.
+to read(t):
+    for each b in t.bytes():
+        if b < 33 or b > 126: raise "'{t}' is no address: it has a character that must be written with %" end
+    end
+    way = t.split("://")[0]
+    if not t.contains("://") or way.lower() != "http" and way.lower() != "https": raise "'{t}' is no address: it must start with https:// or http://" end
+    rest = t.slice(len(way) + 3).split("#")[0]
+    place = rest.split("/")[0].split("?")[0]
+    path = rest.slice(len(place))
+    if not path.starts_with("/"): path = "/" + path end
+    if place.contains("@"): raise "'{t}': a name and password in an address are not supported" end
+    is_secure = way.lower() == "https"
+    port = 80
+    if is_secure: port = 443 end
+    host = place
+    if place.starts_with("["):
+        host = place.slice(1).split("]")[0]
+        place = place.slice(len(host) + 2)
+        if place != "": place = "x" + place end
+    end
+    if place.contains(":"):
+        after_ = place.slice(len(place.split(":")[0]) + 1)
+        port = port_of(after_)
+        if port is none: raise "'{t}' is no address: '{after_}' is no port" end
+        if not host.contains("]") and host.contains(":") and numbers_of(host) is none: host = place.split(":")[0] end
+    end
+    numbers = numbers_of(host)
+    if numbers is none and not is_name(host): raise "'{t}' is no address: '{host}' is no name of a computer" end
+    return Address(is_secure, host.lower(), port, path, numbers)
+end
+
+to is_name(host):
+    if host.ends_with("."): host = host.slice(0, len(host) - 1) end
+    if host == "" or len(host) > 253: return false end
+    for each part in host.split("."):
+        if part == "" or len(part) > 63 or part.starts_with("-"): return false end
+        for each b in part.bytes():
+            if not (b >= 97 and b <= 122 or b >= 65 and b <= 90 or b >= 48 and b <= 57 or b == 45 or b == 95): return false end
+        end
+    end
+    # "1.2.3" is neither a name nor a whole number of a computer.
+    parts = host.split(".")
+    return not is_digits(parts[-1])
+end
+
+# The 4 or 16 bytes of an IP address, or none.
+to numbers_of(t):
+    if not t.contains(":"):
+        out = []
+        for each part in t.split("."):
+            if not is_digits(part) or len(part) > 3 or num(part) > 255 or len(part) > 1 and part.starts_with("0"): return none end
+            out.add(num(part))
+        end
+        if len(out) != 4: return none end
+        return out
+    end
+    halves = t.split("::")
+    if len(halves) > 2: return none end
+    out = []
+    for each half in halves:
+        bytes = []
+        if half != "":
+            parts = half.split(":")
+            for each part in parts:
+                if part.contains(".") and part == parts[-1] and half == halves[-1]:
+                    old = numbers_of(part)
+                    if old is none: return none end
+                    bytes = hash.both(bytes, old)
+                    continue
+                end
+                n = hex_number(part)
+                if n is none: return none end
+                bytes.add(bit.shr(n, 8))
+                bytes.add(bit.band(n, 255))
+            end
+        end
+        out.add(bytes)
+    end
+    if len(halves) == 1:
+        if len(out[0]) != 16: return none end
+        return out[0]
+    end
+    missing = 16 - len(out[0]) - len(out[1])
+    if missing < 2: return none end
+    all = out[0]
+    repeat missing times: all.add(0) end
+    return hash.both(all, out[1])
+end
+
+to hex_number(t):
+    if t == "" or len(t) > 4: return none end
+    n = 0
+    for each b in t.lower().bytes():
+        d = b - 48
+        if b >= 97: d = b - 87 end
+        if d < 0 or d > 15 or b > 57 and b < 97: return none end
+        n = n * 16 + d
+    end
+    return n
+end
+
+to words_of(line): return line.split("#")[0].replace("\t", " ").replace("\r", "").split(" ").filter(when(w): return w != "" end) end
+
+# --- asking a name server ---
+
+# A question for the addresses of a host; kind 1 has 4 bytes, kind 28 has 16.
+to question(host, kind, id):
+    out = [id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    for each part in host.split("."):
+        if part != "":
+            out.add(len(part))
+            for each b in part.bytes(): out.add(b) end
+        end
+    end
+    for each b in [0, 0, kind, 0, 1]: out.add(b) end
+    return out
+end
+
+# After the name at this place in an answer.
+to after_name(a, at):
+    while true:
+        if at >= len(a): raise "it is too short" end
+        n = a[at]
+        if n == 0: return at + 1 end
+        if n >= 192: return at + 2 end
+        at += n + 1
+    end
+end
+
+# {code, addresses, is_cut}, or none if this is no answer to the question.
+to read_answer(a, asked, kind):
+    if len(a) < len(asked) or a[0] != asked[0] or a[1] != asked[1] or a[2] < 128: return none end
+    if a.slice(12, len(asked)).map(small_letter) != asked.slice(12).map(small_letter): return none end
+    out = {code: bit.band(a[3], 15), addresses: [], is_cut: bit.band(a[2], 2) != 0}
+    size = 16
+    if kind == 1: size = 4 end
+    at = len(asked)
+    try:
+        repeat a[6] * 256 + a[7] times:
+            at = after_name(a, at)
+            if at + 10 > len(a): break end
+            n = a[at + 8] * 256 + a[at + 9]
+            if at + 10 + n > len(a): break end
+            if a[at] == 0 and a[at + 1] == kind and n == size: out.addresses.add(a.slice(at + 10, at + 10 + n)) end
+            at += 10 + n
+        end
+    catch e: return out end
+    return out
+end
+
+to small_letter(b):
+    if b >= 65 and b <= 90: return b + 32 end
+    return b
+end
+
+to ask(server, host, kind):
+    asked = question(host, kind, kit.net_random(2))
+    id = kit.net_open(server, 53, 2, 3000)
+    if id < 0: return none end
+    defer kit.net_close(id)
+    kit.net_write(id, asked)
+    repeat 4 times:
+        got = kit.net_read(id)
+        if len(got) == 1: return none end
+        r = read_answer(got, asked, kind)
+        if r is none: continue end
+        if not r.is_cut: return r end
+        return ask_long(server, asked, kind)
+    end
+    return none
+end
+
+# The same with a connection, for an answer that is too long for one message.
+to ask_long(server, asked, kind):
+    id = kit.net_open(server, 53, 0, 5000)
+    if id < 0: return none end
+    defer kit.net_close(id)
+    kit.net_write(id, hash.both([bit.shr(len(asked), 8), bit.band(len(asked), 255)], asked))
+    all = []
+    while len(all) < 2 or len(all) < 2 + all[0] * 256 + all[1]:
+        got = kit.net_read(id)
+        if got == [] or got[0] < 0: return none end
+        for each b in got: all.add(b) end
+    end
+    return read_answer(all.slice(2), asked, kind)
+end
+
+to servers():
+    out = []
+    for each file in [1, 2]:
+        for each line in kit.net_file(file).split("\n"):
+            w = words_of(line)
+            if len(w) > 1 and w[0] == "nameserver":
+                n = numbers_of(w[1])
+                if n is not none: out.add(n) end
+            end
+        end
+        if len(out) > 0: break end
+    end
+    return out.slice(0, 3)
+end
+
+# The addresses of a computer with this name, at least one. Raises why there is none.
+to find(host):
+    numbers = numbers_of(host)
+    if numbers is not none: return [numbers] end
+    host = host.lower()
+    out = []
+    for each line in kit.net_file(0).split("\n"):
+        w = words_of(line)
+        if len(w) > 1 and host in w.slice(1):
+            n = numbers_of(w[0])
+            if n is not none: out.add(n) end
+        end
+    end
+    if host == "localhost" and out == []: out = [[127, 0, 0, 1]] end
+    if len(out) > 0: return out end
+    if not is_name(host): raise "'{host}' is no name of a computer" end
+    all = servers()
+    if all == []: raise "this system names no server to ask for '{host}' (/etc/resolv.conf)" end
+    known = false
+    for each server in hash.both(all, all):
+        for each kind in [1, 28]:
+            r = ask(server, host, kind)
+            if r is none: break end
+            if r.code == 3: raise "there is no computer with the name '{host}'" end
+            if r.code == 0: known = true end
+            for each a in r.addresses: out.add(a) end
+        end
+        if len(out) > 0: return out end
+        if known: raise "'{host}' has no address" end
+    end
+    raise "no name server answers for '{host}'"
+end

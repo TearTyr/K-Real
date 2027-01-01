@@ -161,7 +161,11 @@ when in_file(error, name):
 end
 
 # What `use` knows by name. `kit` is for the files of this repository only.
-MODULES = ["bit", "json", "kit", "math", "path", "py", "random", "sys", "sys.fs", "web.dom"]
+MODULES = ["bit", "json", "kit", "math", "path", "py", "random", "sys", "sys.fs", "sys.net", "web.dom", "zip"]
+
+# Those of them that are written in Kravo, in the folder lib/.
+WRITTEN = {"sys.net": "kravo:net", "zip": "kravo:zip"}
+WRITTEN_FILES = ["address", "certificate", "hash", "net", "numbers", "secret", "sha256", "tls", "zip"].map(when(n): return "kravo:{n}" end)
 
 when no_module(name):
     for each full in MODULES:
@@ -204,6 +208,7 @@ model Bundler:
                 if op == codegen.OP_IMPORT:
                     module = prog.consts[code[ip + 1]].value
                     file = self.instead.get(module)
+                    if file is none: file = WRITTEN.get(module) end
                     if file is none and not module in MODULES:
                         line = 0
                         if ip < len(spans): line = spans[ip].line end

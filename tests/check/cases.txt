@@ -272,6 +272,17 @@ when load(p) needs {fs}:
 end
 --- check
 OK: a.kv
+=== needs: the network, and a ZIP file that goes to a folder
+use sys.net
+use zip
+when load(a) needs {net}:
+    return zip.files(net.fetch(a).bytes)
+end
+when save(a) needs {net}:
+    zip.unpack(net.fetch(a).bytes, "x")
+end
+--- check [1]
+CompileError at line 7:0 — 'save' uses 'fs' but does not declare it in needs
 === needs: printing
 when say(x) needs {io}:
     print x

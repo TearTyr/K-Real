@@ -30,5 +30,5 @@ mv "$copy/k1" k1
 
 ./k1 native/build.kv -o k2 --allow-fs
 echo "k2 is the compiler of this source"
-./k2 cli/kravo.kv -o kravo --allow-fs --allow-env --allow-run
+./k2 cli/kravo.kv -o kravo --allow-fs --allow-env --allow-run --allow-net
 echo "$(./kravo version) is ready: ./kravo"

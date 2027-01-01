@@ -1,0 +1,4 @@
+use sys.net
+use sys
+try: print net.fetch(sys.args()[0]).text()
+catch e: print e.split("] ")[1].replace("No secure connection to localhost: ", "").replace("the certificate of localhost is refused: ", "refused: ") end

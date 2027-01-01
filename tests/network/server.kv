@@ -1,0 +1,16 @@
+use sys.net
+use sys
+
+to answer(r):
+    if r.path == "/hi": return "hi, {r.method} {r.headers.get("x-a", "nobody")}" end
+    if r.path == "/back": return r.bytes end
+    if r.path == "/move/a": return {status: 302, headers: {Location: "../hi"}} end
+    if r.path == "/around": return {status: 302, headers: {location: "/around"}} end
+    if r.path == "/big": return range(100000).map(when(i): return 120 end) end
+    return {status: 404, body: "nothing here"}
+end
+
+server = net.listen(0)
+print server.port
+server.close()
+net.serve(server.port, answer)

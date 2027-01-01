@@ -1,6 +1,6 @@
 # The `kravo` command.
 #
-#   ./k2 cli/kravo.kv -o kravo --allow-fs --allow-env --allow-run     (docs/PLAN.md, Start here)
+#   ./k2 cli/kravo.kv -o kravo --allow-fs --allow-env --allow-run --allow-net     (docs/PLAN.md, Start here)
 #
 # It holds the whole compiler, so it can build itself: kravo build cli/kravo.kv
 use sys
@@ -23,10 +23,10 @@ const HELP = "
 Usage:
   kravo new [--template app|cli|lib] <dir>
   kravo init
-  kravo run [--watch] [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [file.kv|file.gec] [-- args...]
-  kravo test [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--fuel N] [--json] [--mutate] [file.kv]
-  kravo repl [--allow-fs] [--allow-env] [--allow-run]
-  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--allow-py] [--max-memory MB] [--small] [--cache dir] [--changed] [--json] [file.kv] [-o out]
+  kravo run [--watch] [--allow-fs] [--allow-env] [--allow-run] [--allow-net] [--allow-py] [--max-memory MB] [--fuel N] [file.kv|file.gec] [-- args...]
+  kravo test [--allow-fs] [--allow-env] [--allow-run] [--allow-net] [--allow-py] [--max-memory MB] [--fuel N] [--json] [--mutate] [file.kv]
+  kravo repl [--allow-fs] [--allow-env] [--allow-run] [--allow-net]
+  kravo build [--target x64|arm64|gec] [--allow-fs] [--allow-env] [--allow-run] [--allow-net] [--allow-py] [--max-memory MB] [--small] [--cache dir] [--changed] [--json] [file.kv] [-o out]
   kravo check [--json] [file.kv]
   kravo map --sig|--own|--caps <file.kv>
   kravo map --diff <old.kv> <new.kv>
@@ -69,7 +69,7 @@ Ask:     is | is not | is at least | is at most | is more than | is less than
 Flow:    if/else if/else/end | match v: p -> s default -> s end | try/catch/end
 Loops:   for each x in xs: | for each n from 1 to 9: | repeat n times: | while cond: | break | continue
 Models:  model M: field; status = \"open\"; to m(): self.field end end
-Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs)
+Stdlib:  math bit json path random sys(--allow-env, --allow-run) sys.fs(--allow-fs) sys.net(--allow-net) zip
 Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
 CLI:     new(--template) init run(--watch|--fuel) test(--json|--mutate|--fuel) repl fmt

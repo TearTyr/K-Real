@@ -78,7 +78,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `text.kv`, `unicode.kv`, `num.kv` | Text, letters, numbers to text and back |
 | `list.kv`, `map.kv`, `json.kv` | Lists, maps, JSON |
 | `math.kv`, `mathtab.kv` | Powers, logarithms, sine and the like |
-| `path.kv`, `sys.kv` | `use path`; random numbers, clocks, input, files |
+| `path.kv`, `sys.kv`, `net.kv` | `use path`; random numbers, clocks, input, files; sockets |
 | `proc.kv` | Other programs, and the internal module `kit` |
 | `unpack.kv` | The start of a program built with `--small` |
 | `tests.kv` | What only a program under test has: catching its exit, and the stand-ins of `provide` |
@@ -111,6 +111,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `bridge/build.kv`, `bridge.kv` | Run the other compilers; talk to the workers from inside the program |
 | `bridge/py.kv`, `py.py` | `use py` ([PYTHON.md](PYTHON.md)) |
 | `compiler/packages.kv`, `cli/get.kv`, `cli/steps.kv` | Packages: which file `use "shapes"` means, `kravo get` and `kravo.lock`; the steps in `kravo.toml` |
+| `lib/` | Modules written in Kravo, which programs carry when they use them: `net.kv` (`use sys.net`), with `address.kv` (names and IP addresses), `tls.kv`, `certificate.kv`, `secret.kv` (ciphers), `numbers.kv` (signatures), `hash.kv`; and `zip.kv` |
 | `bridge/together.kv`, `in_turn.kv` | What `at the same time` becomes, in an executable and in the small VM |
 | `bridge/testing.kv` | Runs the tests of a file, for `kravo test` |
 | `bridge/adapters/` | What each language needs on its side |

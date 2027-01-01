@@ -16,8 +16,8 @@ K = [
 
 when turn(x, n): return bit.band(bit.bor(bit.shr(x, n), bit.shl(x, 32 - n)), WORD) end
 
-# The hash of a list of bytes, as 64 hexadecimal digits.
-when hex(bytes):
+# The hash of a list of bytes, as eight numbers of 32 bits.
+when words(bytes):
     data = bytes.slice(0)
     size = len(data)
     data.add(128)
@@ -74,9 +74,14 @@ when hex(bytes):
         end
         at += 64
     end
+    return state
+end
+
+# The hash of a list of bytes, as 64 hexadecimal digits.
+when hex(bytes):
     digits = "0123456789abcdef".split("")
     out = []
-    for each x in state:
+    for each x in words(bytes):
         for each k in [28, 24, 20, 16, 12, 8, 4, 0]: out.add(digits[bit.band(bit.shr(x, k), 15)]) end
     end
     return out.join("")

@@ -30,7 +30,7 @@ MODULES = {
 }
 BUILTINS = library.BUILTINS.map(when(name): return v.Named(v.BUILTIN, name) end)
 RANGE_FUNCTION = BUILTINS[4]
-KIT = v.Named(v.MODULE, "kit")     # for bridge/in_turn.kv
+KIT = v.Named(v.MODULE, "kit")     # for bridge/in_turn.kv and lib/net.kv
 unset = v.unset
 
 model Func:
@@ -556,7 +556,8 @@ when call_method(vm, name, a, n, ret):
         if tag != v.MODULE: raise "{v.type_name(x)} has no method '{name}'" end
         args = regs.slice(a + 1, a + n + 1)
         if name == "exit" and x.name == "sys": leave(vm, args) end
-        if x.name == "kit": regs[ret] = in_a_copy(vm, args[0])
+        if x.name == "kit":
+            if name == "alone": regs[ret] = in_a_copy(vm, args[0]) else: regs[ret] = library.net_call(vm.host, name, args) end
         else: regs[ret] = library.module_call(vm.host, x.name, name, args) end
         return false
     end

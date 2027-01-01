@@ -36,6 +36,7 @@ end
 
 when read_source(path):
     if path == "kravo:together": return {source: compile.other_file("in_turn.kv"), error: none} end
+    if path in bundler.WRITTEN_FILES: return {source: compile.library_file(path), error: none} end
     if foreign.is_library(path) or foreign.is_foreign(path): return {source: none, error: build.OTHER_LANGUAGE} end
     return compile.read_source(path)
 end
@@ -54,7 +55,7 @@ end
 
 when host_of(want, words):
     has = when(flag): return build.permission_set(want.flags, build.PERMISSIONS[flag]) end
-    return library.Host(has("--allow-fs"), has("--allow-env"), has("--allow-run"), words)
+    return library.Host(has("--allow-fs"), has("--allow-env"), has("--allow-run"), words, false, has("--allow-net"))
 end
 
 when no_memory_limit(want):

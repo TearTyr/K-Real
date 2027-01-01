@@ -1,0 +1,96 @@
+# The ciphers and signatures of `use sys.net`, with the values that their documents give.
+use bit
+use "kravo:hash" as hash
+use "kravo:secret" as secret
+use "kravo:numbers" as numbers
+use "kravo:certificate" as certificate
+
+to bytes(digits): return numbers.from_hex(digits.lower().replace(" ", "")) end
+
+to digits(list):
+    out = ""
+    for each b in list:
+        for each x in [bit.shr(b, 4), bit.band(b, 15)]: out += "0123456789abcdef"[x] end
+    end
+    return out
+end
+
+# FIPS 180-4
+print digits(hash.sha_256("abc".bytes()))
+print digits(hash.sha_384("abc".bytes()))
+print digits(hash.sha_512("abc".bytes()))
+print digits(hash.sha_512([])).slice(0, 32)
+long = []
+repeat 1000 times: long.add(97) end
+print digits(hash.sha_512(long)).slice(0, 32)
+
+# RFC 4231, case 2
+print digits(hash.hmac("Jefe".bytes(), "what do ya want for nothing?".bytes()))
+
+# RFC 8448, 3: the first secrets
+none_ = []
+repeat 32 times: none_.add(0) end
+early = hash.hmac(none_, none_)
+print digits(early)
+print digits(hash.labelled(early, "derived", hash.sha_256([]), 32))
+
+# RFC 7748, 5.2 and 6.1
+print digits(secret.x25519(bytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), bytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")))
+alice = bytes("77076d0a7318a57d3c16c17251b26645df4c2f92ebc0992ac177fba51db92c2a")
+bob = bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+print digits(secret.x25519(bob, secret.base_point()))
+print secret.x25519(alice, secret.x25519(bob, secret.base_point())) == secret.x25519(bob, secret.x25519(alice, secret.base_point()))
+
+# RFC 8439, 2.8.2
+key = bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+nonce = bytes("070000004041424344454647")
+extra = bytes("50515253c0c1c2c3c4c5c6c7")
+message = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".bytes()
+chacha = secret.cipher(key, false)
+closed = chacha.close(nonce, extra, message)
+print [digits(closed.slice(0, 16)), digits(closed.slice(-16))]
+print chacha.open(nonce, extra, closed) == message
+
+# The document of GCM, case 4
+aes = secret.cipher(bytes("feffe9928665731c6d6a8f9467308308"), true)
+nonce = bytes("cafebabefacedbaddecaf888")
+extra = bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+message = bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+closed = aes.close(nonce, extra, message)
+print [digits(closed.slice(0, 16)), digits(closed.slice(-16))]
+print aes.open(nonce, extra, closed) == message
+
+# One bit that is wrong anywhere is noticed.
+noticed = 0
+for each i from 0 to len(closed) - 1:
+    closed[i] = bit.bxor(closed[i], 1)
+    if aes.open(nonce, extra, closed) is none: noticed += 1 end
+    closed[i] = bit.bxor(closed[i], 1)
+end
+extra[0] = 0
+if aes.open(nonce, extra, closed) is none: noticed += 1 end
+print [noticed, len(closed)]
+
+# RFC 6979, A.2.5 and A.2.6: the message "sample"
+sample = "sample".bytes()
+point = bytes("04 60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6 7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299")
+r = bytes("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716")
+s = bytes("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")
+print [numbers.ecdsa("P-256", point, 256, sample, r, s), numbers.ecdsa("P-256", point, 256, "simple".bytes(), r, s), numbers.ecdsa("P-256", point, 256, sample, s, r)]
+print numbers.ecdsa("P-256", point, 256, sample, [0], s)
+point[40] = 0
+try: numbers.ecdsa("P-256", point, 256, sample, r, s)
+catch e: print e end
+point = bytes("04 EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13 8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720")
+r = bytes("94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46")
+s = bytes("99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8")
+print [numbers.ecdsa("P-384", point, 384, sample, r, s), numbers.ecdsa("P-384", point, 256, sample, r, s)]
+
+# Days from 1970
+print [certificate.days(1970, 1, 1), certificate.days(2000, 2, 29), certificate.days(2000, 3, 1), certificate.days(2026, 12, 31)]
+
+# What is no certificate gives a reason.
+for each wrong in ["", "30", "3003", "30800000", "300502010230", "3082ffff", "1f1f00"]:
+    try: certificate.read(bytes(wrong))
+    catch e: print e end
+end

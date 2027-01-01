@@ -238,6 +238,8 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 | `use path` | `join(a, b)`, `dirname(p)`, `basename(p)`, `ext(p)`, `normalize(p)` |
 | `use sys` | `args()`, `write(text)`, `eprint(text)`, `read_line()`, `time_ms()`, `monotonic_ms()`, `exit(code)`, `env(name)`, `run(program, args)` |
 | `use sys.fs` | as `fs`: `read`, `read_lines`, `write`, `append`, `read_bytes`, `write_bytes`, `exists`, `is_dir`, `size`, `list_dir`, `mkdir`, `remove`, `make_runnable`, `full_path` |
+| `use sys.net` | as `net`, with `--allow-net`: `fetch("https://…")` gives `status`, `headers`, `bytes`, `text()`; `serve(port, answer)`, `connect(host, port)`, `listen(port)`, `wait(list)` |
+| `use zip` | `files(bytes)`, `unpack(bytes, folder)`, `pack({"a.txt": "hi"})` |
 | `use "./lib/str.kv" as str` | another file; the path is relative to the file that says `use` |
 
 `sys.run("git", ["status"])` waits and gives `{code, output, error}`. No shell is involved. `random` gives the same numbers in every run until you call `seed`. What each function does is in [`docs/SPEC.md`](docs/SPEC.md#6-built-ins--standard-modules).

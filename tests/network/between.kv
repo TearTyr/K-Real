@@ -1,0 +1,48 @@
+# Someone on the way who changes one byte of what the server sends, or cuts it off at the
+# end (place -1): all but the last 24 bytes, in which the server says that it ends.
+use sys.net
+use sys
+use bit
+to between(server, to_port, place):
+    a = server.accept()
+    b = net.connect("127.0.0.1", to_port)
+    seen = 0
+    while true:
+        which = net.wait([a, b], 5)
+        if which is none: return 0 end
+        data = []
+        try: data = which.read()
+        catch e: return 0 end
+        if data == []: return 0 end
+        try:
+            if which == a: b.write(data)
+            else:
+                if place >= seen and place < seen + len(data): data[place - seen] = bit.bxor(data[place - seen], 1) end
+                seen += len(data)
+                # The last message is the only one of this size.
+                if place < 0 and len(data) >= 24 and data.slice(-24, -19) == [23, 3, 3, 0, 19]:
+                    a.write(data.slice(0, len(data) - 24))
+                    return 0
+                end
+                a.write(data)
+            end
+        catch e: return 0 end
+    end
+end
+to ask(port):
+    try: return net.fetch("https://localhost:{port}/hi.txt").text()
+    catch e: return "an error" end
+end
+out = {}
+places = [999999, -1]
+for each i from 0 to 1280: if i % 50 is 7: places.add(i) end end
+for each place in places:
+    server = net.listen(0)
+    at the same time:
+        x = between(server, num(sys.args()[0]), place)
+        got = ask(server.port)
+    end
+    server.close()
+    out[got] = out.get(got, 0) + 1
+end
+print out

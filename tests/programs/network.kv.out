@@ -1,0 +1,26 @@
+true
+none
+["one", "two"]
+[116, 104, 114, 101, 101]
+true
+[195, 169]
+none
+60000
+[[], none]
+[line:29] This connection is closed
+true
+A port is a number from 1 to 65535, not 0
+A port is a number, not a value of type text
+The name of a computer is a text, not a value of type int
+A time must be a number of seconds above 0
+'1.2.3' is no name of a computer
+This server is closed
+'example.org' is no address: it must start with https:// or http://
+'http://a.org/b c' is no address: it has a character that must be written with %
+'http://a.org:99999/' is no address: '99999' is no port
+'http://u:p@a.org/': a name and password in an address are not supported
+'ftp://a.org/' is no address: it must start with https:// or http://
+'fetch' has no option 'header'
+A header must not have a control character
+'fetch' sets the header 'Host' itself
+Only text and lists of bytes can be sent, not a value of type int

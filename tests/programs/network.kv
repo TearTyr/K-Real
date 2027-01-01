@@ -1,0 +1,62 @@
+# needs: --allow-net
+# Both sides of a connection in one program, on this computer only.
+use sys.net
+
+server = net.listen(0)
+print server.port > 1023
+print server.accept(0.01)
+a = net.connect("127.0.0.1", server.port)
+b = server.accept()
+a.write("one\r\ntwo\nthr")
+a.write([101, 101])
+print [b.read_line(), b.read_line()]
+print b.read()
+b.write("é")
+print net.wait([server, b, a]) == a
+print a.read()
+print net.wait([server, a, b], 0.01)
+
+# A long message comes in parts.
+long = []
+repeat 60000 times: long.add(7) end
+b.write(long)
+size = 0
+while size < 60000: size += len(a.read()) end
+print size
+
+b.close()
+print [a.read(), a.read_line()]
+try: b.write("x")
+catch e: print e end
+a.close()
+a.close()
+server.close()
+try: net.connect("localhost", server.port)
+catch e: print e.contains("nobody answers there") end
+
+# An address by its name, and another kind of address
+server = net.listen(0, "localhost")
+a = net.connect("LOCALHOST", server.port)
+a.close()
+server.close()
+
+for each wrong in [
+    when(): return net.connect("localhost", 0) end,
+    when(): return net.connect("localhost", "80") end,
+    when(): return net.connect(7, 80) end,
+    when(): return net.connect("localhost", 80, false, 0) end,
+    when(): return net.connect("1.2.3", 80) end,
+    when(): return server.accept() end,
+    when(): return net.fetch("example.org") end,
+    when(): return net.fetch("http://a.org/b c") end,
+    when(): return net.fetch("http://a.org:99999/") end,
+    when(): return net.fetch("http://u:p@a.org/") end,
+    when(): return net.fetch("ftp://a.org/") end,
+    when(): return net.fetch("http://a.org/", {header: 1}) end,
+    when(): return net.fetch("http://a.org/", {headers: {a: "b\r\nc: d"}}) end,
+    when(): return net.fetch("http://a.org/", {headers: {Host: "b"}}) end,
+    when(): return net.fetch("http://a.org/", {body: 7}) end
+]:
+    try: wrong()
+    catch e: print e.split("] ")[1] end
+end

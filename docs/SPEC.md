@@ -248,13 +248,45 @@ The rest comes with `use`:
 | `make_runnable(path)` | Whoever may read the file may also run it |
 | `full_path(path)` | The path from `/`, without links |
 
+**`use sys.net`** gives the name `net` (all of it needs `--allow-net`)
+
+```ruby
+page = net.fetch("https://example.org")
+print page.status
+print page.headers["content-type"]
+print page.text()
+```
+
+| Function | Does |
+|---|---|
+| `fetch(address, options = {})` | What an `https://` or `http://` address has: `status`, `headers` (names in small letters), `bytes`, `address` (where it came from at last) and `text()` |
+| `serve(port, answer, host = "127.0.0.1")` | Answers requests without an end. `answer` gets `method`, `path`, `headers`, `bytes` and `text()`, and gives text, a list of bytes, or `{status: 404, headers: {}, body: "no"}` |
+| `connect(host, port, secure = false, seconds = 30)` | A connection to another computer, with TLS if `secure` is `true` |
+| `listen(port, host = "127.0.0.1")` | Waits for connections; port 0 takes a free one, which `.port` tells. Only this computer can connect, unless `host` is `"0.0.0.0"` or an address of this computer in its network |
+| `wait(list, seconds = none)` | The first of these connections and servers that has something, or `none` after that time |
+
+- A connection has `write(text or bytes)`, `read()` (the bytes that came, `[]` when the other side has ended), `read_line()` (`none` at the end) and `close()`. A server has `accept(seconds = none)` and `close()`.
+- `fetch` has the options `method`, `headers`, `body`, `seconds` (to wait for each part, 30) and `most` (bytes, 268435456). It follows up to 10 redirects, but never from `https` to `http`. A status such as 404 is no error; no answer, or half of one, is. It uses the proxy of `https_proxy`, `http_proxy` and `no_proxy`.
+- TLS is version 1.3 only, and the certificates are those that the system trusts, or those in the file that `SSL_CERT_FILE` names. A certificate that is too old, for another name or signed by a stranger is an error, and nothing turns that off. Whether a certificate was called back is not checked. Kravo's TLS is its own work, and nobody from outside has examined it yet.
+- Files with many bytes need much memory: a list has 8 bytes for each.
+
+**`use zip`** reads and writes ZIP files
+
+| Function | Does |
+|---|---|
+| `files(bytes)` | The bytes of each file in it by its name: `{"a/b.txt": [104, 105]}` |
+| `unpack(bytes, folder)` | Writes them into a folder and gives their names (needs `--allow-fs`) |
+| `pack(files)` | The bytes of a ZIP file with these files: text or bytes by name. The same files always give the same bytes |
+
+A damaged file is an error, and so is a name that leads out of the folder. Passwords, files in several parts and ZIP files over 4 GB are not supported.
+
 **`use py`** calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)).
 
 **Only in the browser**, `use web.dom` has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
 
 ## 7. Interactive REPL
 
-`kravo repl [--allow-fs] [--allow-env] [--allow-run]` runs what you type, line by line.
+`kravo repl [--allow-fs] [--allow-env] [--allow-run] [--allow-net]` runs what you type, line by line.
 
 - Keeps variables, constants, functions, and models across prompts.
 - Waits for the `end` of a block before it runs it.
@@ -278,13 +310,13 @@ The rest comes with `use`:
 ## 9. `needs` (capability clauses)
 
 `to load(path) needs {fs}:` declares what a top-level function may reach:
-`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `py`, `rand` or `run`
+`clock`, `dom`, `env`, `fs`, `io` (`print`, `show`, `input`), `net`, `py`, `rand` or `run`
 (`sys.run` and the rest that starts programs).
 `needs {}` means no host access. It does not mean the function leaves lists or
 globals unchanged.
 
 `kravo check` enforces it. Running and building do not. What a
-program may really do is decided by `--allow-fs`, `--allow-env` and `--allow-run`.
+program may really do is decided by `--allow-fs`, `--allow-env`, `--allow-run` and `--allow-net`.
 
 A file that uses `needs` must keep every call visible:
 

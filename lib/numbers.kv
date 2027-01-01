@@ -1,0 +1,431 @@
+# Checks signatures of RSA (RFC 8017) and ECDSA (FIPS 186-5) on the curves P-256 and P-384.
+# Everything that goes in is public, so the steps may depend on it. Nothing here signs.
+#
+# A large number is a list of parts of 26 bits, the lowest first. A product of two has 52
+# bits, and the sums below stay under the 63 bits that an int has.
+use bit
+use math
+use "kravo:hash" as hash
+
+const BITS = 26
+const MASK = 67108863
+
+# Of bytes, the highest first, in `count` parts.
+to number(bytes, count):
+    out = []
+    value = 0
+    bits = 0
+    i = len(bytes) - 1
+    while i >= 0:
+        value += bit.shl(bytes[i], bits)
+        bits += 8
+        if bits >= BITS:
+            out.add(bit.band(value, MASK))
+            value = bit.shr(value, BITS)
+            bits -= BITS
+        end
+        i -= 1
+    end
+    out.add(value)
+    while len(out) < count: out.add(0) end
+    while len(out) > count:
+        if out.pop() != 0: raise "a number is too large" end
+    end
+    return out
+end
+
+# As `size` bytes, the highest first.
+to bytes_of(a, size):
+    out = []
+    value = 0
+    bits = 0
+    for each part in a:
+        value += bit.shl(part, bits)
+        bits += BITS
+        while bits >= 8:
+            out.add(bit.band(value, 255))
+            value = bit.shr(value, 8)
+            bits -= 8
+        end
+    end
+    while len(out) < size: out.add(0) end
+    out = out.slice(0, size)
+    out.reverse()
+    return out
+end
+
+to is_zero(a):
+    for each part in a:
+        if part != 0: return false end
+    end
+    return true
+end
+
+to is_less(a, b):
+    i = len(a) - 1
+    while i >= 0:
+        if a[i] != b[i]: return a[i] < b[i] end
+        i -= 1
+    end
+    return false
+end
+
+# a - b, where a is at least b, or where a whole round is taken away anyway.
+to minus(a, b):
+    out = []
+    borrow = 0
+    i = 0
+    while i < len(a):
+        d = a[i] - b[i] - borrow
+        borrow = 0
+        if d < 0:
+            d += MASK + 1
+            borrow = 1
+        end
+        out.add(d)
+        i += 1
+    end
+    return out
+end
+
+# Calculates modulo m, an odd number with a highest part that is not full. Numbers that go
+# through `product` are in Montgomery's form: a * 2^(26 * parts) mod m.
+model Field:
+    m
+    negative            # -1/m modulo 2^26
+    one = none          # 1 in the form
+    square = none       # brings numbers into the form
+
+    to plus(a, b):
+        out = []
+        carry = 0
+        i = 0
+        while i < len(a):
+            s = a[i] + b[i] + carry
+            out.add(bit.band(s, MASK))
+            carry = bit.shr(s, BITS)
+            i += 1
+        end
+        if carry == 0 and is_less(out, self.m): return out end
+        return minus(out, self.m)
+    end
+
+    to less(a, b):
+        if is_less(a, b): return self.plus(a, minus(self.m, b)) end
+        return minus(a, b)
+    end
+
+    to product(a, b):
+        m = self.m
+        n = len(m)
+        t = []
+        repeat n + 1 times: t.add(0) end
+        for each x in a:
+            s = t[0] + x * b[0]
+            f = bit.band(bit.band(s, MASK) * self.negative, MASK)
+            carry = bit.shr(s + f * m[0], BITS)
+            i = 1
+            while i < n:
+                s = t[i] + x * b[i] + f * m[i] + carry
+                t[i - 1] = bit.band(s, MASK)
+                carry = bit.shr(s, BITS)
+                i += 1
+            end
+            s = t[n] + carry
+            t[n - 1] = bit.band(s, MASK)
+            t[n] = bit.shr(s, BITS)
+        end
+        high = t.pop()
+        if high == 0 and is_less(t, m): return t end
+        return minus(t, m)
+    end
+
+    to into(a): return self.product(a, self.square) end
+
+    to out_of(a):
+        one = [1]
+        while len(one) < len(a): one.add(0) end
+        return self.product(a, one)
+    end
+
+    # a^e, where e is bytes, the highest first
+    to power(a, e):
+        out = self.one
+        for each byte in e:
+            k = 7
+            while k >= 0:
+                out = self.product(out, out)
+                if bit.band(bit.shr(byte, k), 1) == 1: out = self.product(out, a) end
+                k -= 1
+            end
+        end
+        return out
+    end
+
+    # 1/a, if m is a prime
+    to inverse(a):
+        two = [2]
+        while len(two) < len(a): two.add(0) end
+        return self.power(a, bytes_of(minus(self.m, two), bit.shr(len(a) * BITS + 7, 3)))
+    end
+end
+
+to field(bytes):
+    while len(bytes) > 0 and bytes[0] == 0: bytes = bytes.slice(1) end
+    if bytes == [] or bit.band(bytes[-1], 1) == 0: raise "a number that must be odd is not" end
+    count = math.floor(len(bytes) * 8 / BITS) + 1
+    m = number(bytes, count)
+    # Each round doubles the bits of 1/m that are right.
+    x = 1
+    repeat 5 times: x = bit.band(x * bit.band(2 - bit.band(m[0] * x, MASK), MASK), MASK) end
+    f = Field(m, bit.band(-x, MASK))
+    value = [1]
+    while len(value) < count: value.add(0) end
+    repeat count * BITS times: value = f.plus(value, value) end
+    f.one = value
+    repeat count * BITS times: value = f.plus(value, value) end
+    f.square = value
+    return f
+end
+
+# --- RSA ---
+
+# What the signature holds, as many bytes as the key has, or none.
+to rsa_opened(key, signature):
+    n = key.n
+    while len(n) > 0 and n[0] == 0: n = n.slice(1) end
+    if len(n) < 256: raise "an RSA key has fewer than 2048 bits" end
+    if len(n) > 1024: raise "an RSA key has more than 8192 bits" end
+    if len(key.e) > 4 or key.e == [] or bit.band(key.e[-1], 1) == 0 or key.e == [1]: raise "an RSA key has an exponent that nobody uses" end
+    if len(signature) != len(n): return none end
+    f = field(n)
+    s = number(signature, len(f.m))
+    if not is_less(s, f.m): return none end
+    return bytes_of(f.out_of(f.power(f.into(s), key.e)), len(n))
+end
+
+# What stands before the hash in the older form.
+NAMES = {
+    "256": [48, 49, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 5, 0, 4, 32],
+    "384": [48, 65, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 2, 5, 0, 4, 48],
+    "512": [48, 81, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 3, 5, 0, 4, 64]
+}
+
+to hashed(bits, data):
+    if bits == 256: return hash.sha_256(data) end
+    if bits == 384: return hash.sha_384(data) end
+    return hash.sha_512(data)
+end
+
+to rsa_old(key, bits, data, signature):
+    opened = rsa_opened(key, signature)
+    if opened is none: return false end
+    end_ = hash.both(NAMES["{bits}"], hashed(bits, data))
+    right = [0, 1]
+    repeat len(opened) - len(end_) - 3 times: right.add(255) end
+    right.add(0)
+    return opened == hash.both(right, end_)
+end
+
+# RSASSA-PSS with a salt as long as the hash, as TLS 1.3 wants it.
+to rsa_pss(key, bits, data, signature):
+    opened = rsa_opened(key, signature)
+    if opened is none: return false end
+    # One bit less than the key has; those of a whole number of bytes only.
+    first = key.n.slice(0)
+    while first[0] == 0: first = first.slice(1) end
+    top = 255
+    while bit.shr(top, 1) >= first[0]: top = bit.shr(top, 1) end
+    top = bit.shr(top, 1)
+    if top == 0:
+        if opened[0] != 0: return false end
+        opened = opened.slice(1)
+        top = 255
+    end
+    size = bit.shr(bits, 3)
+    room = len(opened) - size - 1
+    if opened[-1] != 188 or opened[0] > top: return false end
+    inside = opened.slice(room, room + size)
+    mask = []
+    count = 0
+    while len(mask) < room:
+        mask = hash.both(mask, hashed(bits, hash.both(inside, [0, 0, bit.shr(count, 8), bit.band(count, 255)])))
+        count += 1
+    end
+    db = []
+    i = 0
+    while i < room:
+        db.add(bit.bxor(opened[i], mask[i]))
+        i += 1
+    end
+    db[0] = bit.band(db[0], top)
+    i = 0
+    while i < room - size - 1:
+        if db[i] != 0: return false end
+        i += 1
+    end
+    if db[i] != 1: return false end
+    all = [0, 0, 0, 0, 0, 0, 0, 0]
+    return hashed(bits, hash.both(hash.both(all, hashed(bits, data)), db.slice(i + 1))) == inside
+end
+
+# --- the curves y^2 = x^3 - 3x + b ---
+
+to from_hex(digits):
+    out = []
+    high = -1
+    for each c in digits.bytes():
+        c -= 48
+        if c > 9: c -= 39 end       # a to f
+        if high < 0:
+            high = c
+        else:
+            out.add(high * 16 + c)
+            high = -1
+        end
+    end
+    return out
+end
+
+model Curve:
+    size            # bytes of a number
+    p
+    n
+    b
+    g = none
+
+    to double(a):
+        p = self.p
+        if is_zero(a.z): return a end
+        zz = p.product(a.z, a.z)
+        yy = p.product(a.y, a.y)
+        s = p.product(a.x, yy)
+        s = p.plus(s, s)
+        s = p.plus(s, s)
+        t = p.product(p.less(a.x, zz), p.plus(a.x, zz))
+        t = p.plus(t, p.plus(t, t))
+        x = p.less(p.product(t, t), p.plus(s, s))
+        y4 = p.product(yy, yy)
+        repeat 3 times: y4 = p.plus(y4, y4) end
+        y = p.less(p.product(t, p.less(s, x)), y4)
+        z = p.product(a.y, a.z)
+        return Point(x, y, p.plus(z, z))
+    end
+
+    to sum(a, b):
+        p = self.p
+        if is_zero(a.z): return b end
+        if is_zero(b.z): return a end
+        za = p.product(a.z, a.z)
+        zb = p.product(b.z, b.z)
+        u1 = p.product(a.x, zb)
+        u2 = p.product(b.x, za)
+        s1 = p.product(a.y, p.product(zb, b.z))
+        s2 = p.product(b.y, p.product(za, a.z))
+        h = p.less(u2, u1)
+        r = p.less(s2, s1)
+        if is_zero(h):
+            if is_zero(r): return self.double(a) end
+            return Point(p.one, p.one, h)
+        end
+        hh = p.product(h, h)
+        hhh = p.product(h, hh)
+        v = p.product(u1, hh)
+        x = p.less(p.less(p.product(r, r), hhh), p.plus(v, v))
+        y = p.less(p.product(r, p.less(v, x)), p.product(s1, hhh))
+        return Point(x, y, p.product(h, p.product(a.z, b.z)))
+    end
+
+    # The point of a key: 4, x, y.
+    to point(bytes):
+        if len(bytes) != 2 * self.size + 1 or bytes[0] != 4: raise "a key is no point in the usual form" end
+        p = self.p
+        x = number(bytes.slice(1, self.size + 1), len(p.m))
+        y = number(bytes.slice(self.size + 1), len(p.m))
+        if not is_less(x, p.m) or not is_less(y, p.m): raise "a key is no point of its curve" end
+        x = p.into(x)
+        y = p.into(y)
+        right = p.less(p.product(p.product(x, x), x), p.plus(x, p.plus(x, x)))
+        if p.product(y, y) != p.plus(right, self.b): raise "a key is no point of its curve" end
+        return Point(x, y, p.one)
+    end
+
+    # u * the curve's own point + v * q
+    to both(u, v, q):
+        together = self.sum(self.g, q)
+        out = Point(self.p.one, self.p.one, self.p.less(self.p.one, self.p.one))
+        i = 0
+        while i < len(u):
+            k = 7
+            while k >= 0:
+                out = self.double(out)
+                a = bit.band(bit.shr(u[i], k), 1)
+                b = bit.band(bit.shr(v[i], k), 1)
+                if a + b == 2: out = self.sum(out, together)
+                elseif a == 1: out = self.sum(out, self.g)
+                elseif b == 1: out = self.sum(out, q) end
+                k -= 1
+            end
+            i += 1
+        end
+        return out
+    end
+end
+
+model Point:
+    x           # x / z^2
+    y           # y / z^3
+    z           # 0 for the point at infinity
+end
+
+to curve(size, p, n, b, x, y):
+    p = field(from_hex(p))
+    read = when(digits): return p.into(number(from_hex(digits), len(p.m))) end
+    c = Curve(size, p, field(from_hex(n)), read(b))
+    c.g = Point(read(x), read(y), p.one)
+    return c
+end
+
+CURVES = {}
+
+to curve_of(name):
+    if not CURVES.has(name):
+        if name == "P-256":
+            CURVES[name] = curve(32, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+                "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+                "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+                "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+                "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+        else:
+            CURVES[name] = curve(48, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+                "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+                "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+                "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+        end
+    end
+    return CURVES[name]
+end
+
+# r and s are bytes, the highest first.
+to ecdsa(name, key, bits, data, r, s):
+    c = curve_of(name)
+    n = c.n
+    count = len(n.m)
+    q = c.point(key)
+    r = number(r, count)
+    s = number(s, count)
+    if is_zero(r) or is_zero(s) or not is_less(r, n.m) or not is_less(s, n.m): return false end
+    h = number(hashed(bits, data).slice(0, c.size), count)
+    if not is_less(h, n.m): h = minus(h, n.m) end
+    w = n.inverse(n.into(s))
+    u = n.out_of(n.product(n.into(h), w))
+    v = n.out_of(n.product(n.into(r), w))
+    point = c.both(bytes_of(u, c.size), bytes_of(v, c.size), q)
+    if is_zero(point.z): return false end
+    p = c.p
+    z = p.inverse(point.z)
+    x = p.out_of(p.product(point.x, p.product(z, z)))
+    while not is_less(x, n.m): x = minus(x, n.m) end
+    return x == r
+end

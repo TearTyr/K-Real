@@ -16,7 +16,7 @@ concurrency:
 
 env:
   # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
-  KRAVO_MOST_BYTES: 2940000
+  KRAVO_MOST_BYTES: 3020000
 
 jobs:
   # The released compiler builds this source, and the result builds and tests everything.
@@ -49,7 +49,7 @@ jobs:
           env -i ./k2 native/build.kv -o k3 --allow-fs
           env -i ./k3 native/build.kv -o k4 --allow-fs
           cmp k3 k4
-          env -i ./kravo build -o kravo2 --allow-fs --allow-env --allow-run
+          env -i ./kravo build -o kravo2 --allow-fs --allow-env --allow-run --allow-net
           cmp kravo kravo2
           size=$(wc -c < kravo)
           echo "kravo: ${size} bytes (at most ${KRAVO_MOST_BYTES})" | tee -a "$GITHUB_STEP_SUMMARY"

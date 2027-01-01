@@ -1,0 +1,180 @@
+# SHA-256, SHA-384 and SHA-512 (FIPS 180-4), and the keys that TLS makes with them: HMAC
+# (RFC 2104) and HKDF (RFC 5869). Everything is a list of bytes.
+use bit
+use "kravo:sha256" as sha256
+
+const WORD = 4294967295
+
+to split(words):
+    out = []
+    for each x in words:
+        for each k in [24, 16, 8, 0]: out.add(bit.band(bit.shr(x, k), 255)) end
+    end
+    return out
+end
+
+to sha_256(data): return split(sha256.words(data)) end
+
+# The round numbers of SHA-512, as the first half and the second half of each.
+ROUND = [
+    1116352408, 3609767458, 1899447441, 602891725, 3049323471, 3964484399, 3921009573, 2173295548,
+    961987163, 4081628472, 1508970993, 3053834265, 2453635748, 2937671579, 2870763221, 3664609560,
+    3624381080, 2734883394, 310598401, 1164996542, 607225278, 1323610764, 1426881987, 3590304994,
+    1925078388, 4068182383, 2162078206, 991336113, 2614888103, 633803317, 3248222580, 3479774868,
+    3835390401, 2666613458, 4022224774, 944711139, 264347078, 2341262773, 604807628, 2007800933,
+    770255983, 1495990901, 1249150122, 1856431235, 1555081692, 3175218132, 1996064986, 2198950837,
+    2554220882, 3999719339, 2821834349, 766784016, 2952996808, 2566594879, 3210313671, 3203337956,
+    3336571891, 1034457026, 3584528711, 2466948901, 113926993, 3758326383, 338241895, 168717936,
+    666307205, 1188179964, 773529912, 1546045734, 1294757372, 1522805485, 1396182291, 2643833823,
+    1695183700, 2343527390, 1986661051, 1014477480, 2177026350, 1206759142, 2456956037, 344077627,
+    2730485921, 1290863460, 2820302411, 3158454273, 3259730800, 3505952657, 3345764771, 106217008,
+    3516065817, 3606008344, 3600352804, 1432725776, 4094571909, 1467031594, 275423344, 851169720,
+    430227734, 3100823752, 506948616, 1363258195, 659060556, 3750685593, 883997877, 3785050280,
+    958139571, 3318307427, 1322822218, 3812723403, 1537002063, 2003034995, 1747873779, 3602036899,
+    1955562222, 1575990012, 2024104815, 1125592928, 2227730452, 2716904306, 2361852424, 442776044,
+    2428436474, 593698344, 2756734187, 3733110249, 3204031479, 2999351573, 3329325298, 3815920427,
+    3391569614, 3928383900, 3515267271, 566280711, 3940187606, 3454069534, 4118630271, 4000239992,
+    116418474, 1914138554, 174292421, 2731055270, 289380356, 3203993006, 460393269, 320620315,
+    685471733, 587496836, 852142971, 1086792851, 1017036298, 365543100, 1126000580, 2618297676,
+    1288033470, 3409855158, 1501505948, 4234509866, 1607167915, 987167468, 1816402316, 1246189591
+]
+
+# The first half of the number (h, l) turned right by n below 32; with the halves the other
+# way round, the second half.
+to turn(h, l, n): return bit.band(bit.bor(bit.shr(h, n), bit.shl(l, 32 - n)), WORD) end
+
+to long(data, start, count):
+    data = data.slice(0)
+    size = len(data)
+    data.add(128)
+    while len(data) % 128 != 112: data.add(0) end
+    repeat 8 times: data.add(0) end
+    for each k in [56, 48, 40, 32, 24, 16, 8, 0]: data.add(bit.band(bit.shr(size * 8, k), 255)) end
+    s = start.slice(0)
+    w = []
+    repeat 160 times: w.add(0) end
+    at = 0
+    while at < len(data):
+        i = 0
+        while i < 32:
+            p = at + 4 * i
+            w[i] = data[p] * 16777216 + data[p + 1] * 65536 + data[p + 2] * 256 + data[p + 3]
+            i += 1
+        end
+        while i < 160:
+            h = w[i - 30]
+            l = w[i - 29]
+            h0 = bit.bxor(bit.bxor(turn(h, l, 1), turn(h, l, 8)), bit.shr(h, 7))
+            l0 = bit.bxor(bit.bxor(turn(l, h, 1), turn(l, h, 8)), turn(l, h, 7))
+            h = w[i - 4]
+            l = w[i - 3]
+            h1 = bit.bxor(bit.bxor(turn(h, l, 19), turn(l, h, 29)), bit.shr(h, 6))
+            l1 = bit.bxor(bit.bxor(turn(l, h, 19), turn(h, l, 29)), turn(l, h, 6))
+            l = w[i - 31] + l0 + w[i - 13] + l1
+            w[i] = bit.band(w[i - 32] + h0 + w[i - 14] + h1 + bit.shr(l, 32), WORD)
+            w[i + 1] = bit.band(l, WORD)
+            i += 2
+        end
+        v = s.slice(0)
+        i = 0
+        while i < 160:
+            eh = v[8]
+            el = v[9]
+            h1 = bit.bxor(bit.bxor(turn(eh, el, 14), turn(eh, el, 18)), turn(el, eh, 9))
+            l1 = bit.bxor(bit.bxor(turn(el, eh, 14), turn(el, eh, 18)), turn(eh, el, 9))
+            ph = bit.bxor(bit.band(eh, v[10]), bit.band(WORD - eh, v[12]))
+            pl = bit.bxor(bit.band(el, v[11]), bit.band(WORD - el, v[13]))
+            tl = v[15] + l1 + pl + ROUND[i + 1] + w[i + 1]
+            th = v[14] + h1 + ph + ROUND[i] + w[i] + bit.shr(tl, 32)
+            tl = bit.band(tl, WORD)
+            ah = v[0]
+            al = v[1]
+            h0 = bit.bxor(bit.bxor(turn(ah, al, 28), turn(al, ah, 2)), turn(al, ah, 7))
+            l0 = bit.bxor(bit.bxor(turn(al, ah, 28), turn(ah, al, 2)), turn(ah, al, 7))
+            mh = bit.bxor(bit.bxor(bit.band(ah, v[2]), bit.band(ah, v[4])), bit.band(v[2], v[4]))
+            ml = bit.bxor(bit.bxor(bit.band(al, v[3]), bit.band(al, v[5])), bit.band(v[3], v[5]))
+            k = 15
+            while k > 1:
+                v[k] = v[k - 2]
+                k -= 1
+            end
+            l = v[9] + tl
+            v[9] = bit.band(l, WORD)
+            v[8] = bit.band(v[8] + th + bit.shr(l, 32), WORD)
+            l = tl + l0 + ml
+            v[1] = bit.band(l, WORD)
+            v[0] = bit.band(th + h0 + mh + bit.shr(l, 32), WORD)
+            i += 2
+        end
+        i = 0
+        while i < 16:
+            l = s[i + 1] + v[i + 1]
+            s[i] = bit.band(s[i] + v[i] + bit.shr(l, 32), WORD)
+            s[i + 1] = bit.band(l, WORD)
+            i += 2
+        end
+        at += 128
+    end
+    return split(s).slice(0, count)
+end
+
+to sha_512(data):
+    return long(data, [1779033703, 4089235720, 3144134277, 2227873595, 1013904242, 4271175723, 2773480762, 1595750129,
+        1359893119, 2917565137, 2600822924, 725511199, 528734635, 4215389547, 1541459225, 327033209], 64)
+end
+
+to sha_384(data):
+    return long(data, [3418070365, 3238371032, 1654270250, 914150663, 2438529370, 812702999, 355462360, 4144912697,
+        1731405415, 4290775857, 2394180231, 1750603025, 3675008525, 1694076839, 1203062813, 3204075428], 48)
+end
+
+# --- keys ---
+
+to both(a, b):
+    out = a.slice(0)
+    for each x in b: out.add(x) end
+    return out
+end
+
+to hmac(key, data):
+    if len(key) > 64: key = sha_256(key) end
+    inner = []
+    outer = []
+    for each i from 0 to 63:
+        x = 0
+        if i < len(key): x = key[i] end
+        inner.add(bit.bxor(x, 54))
+        outer.add(bit.bxor(x, 92))
+    end
+    return sha_256(both(outer, sha_256(both(inner, data))))
+end
+
+# A key for one purpose, made from `secret` (RFC 8446, 7.1).
+to labelled(secret, label, context, size):
+    label = "tls13 {label}".bytes()
+    info = [bit.shr(size, 8), bit.band(size, 255), len(label)]
+    for each x in label: info.add(x) end
+    info.add(len(context))
+    for each x in context: info.add(x) end
+    out = []
+    block = []
+    i = 1
+    while len(out) < size:
+        block = hmac(secret, both(both(block, info), [i]))
+        for each x in block: out.add(x) end
+        i += 1
+    end
+    return out.slice(0, size)
+end
+
+# Compares without telling by its time where the difference is.
+to same(a, b):
+    if len(a) != len(b): return false end
+    wrong = 0
+    i = 0
+    while i < len(a):
+        wrong = bit.bor(wrong, bit.bxor(a[i], b[i]))
+        i += 1
+    end
+    return wrong == 0
+end

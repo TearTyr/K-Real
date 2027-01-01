@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | N1 (of step 0, the run on a phone is open) |
+| Current step | S2 (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -476,7 +476,7 @@ The owner's wish: a true benchmark, on GitHub, with programs that others use too
 
 1. From the [Benchmarks Game](https://en.wikipedia.org/wiki/The_Computer_Language_Benchmarks_Game): `fannkuch`, `spectral_norm` and `binary_trees` *(there)*, then `k_nucleotide`, `mandelbrot`, `reverse_complement` and `pi_digits`, which needs large whole numbers.
 2. From [Are We Fast Yet](https://stefan-marr.de/papers/dls-marr-et-al-cross-language-compiler-benchmarking-are-we-fast-yet/), made for comparing languages: `richards` (a small operating system), `deltablue` (solves constraints), `havlak` (finds loops), `cd` (airplanes that may collide) and `json`. Written here from their descriptions; look at the license of each file before taking code over.
-3. Programs as people write them: a server that answers requests (with [N1](#n1-https-and-zip-files)), a large text file searched and sorted, and one that calls Python and C through the [Bridge](#bridge-every-language-in-one-program).
+3. Programs as people write them: a server that answers requests (with [N1](#n1-https-and-zip-files-done-1-january-2027)), a large text file searched and sorted, and one that calls Python and C through the [Bridge](#bridge-every-language-in-one-program).
 4. Go and JavaScript (Node) beside Rust and Python.
 
 What the first run showed (x86-64, best build): `binary_trees` 1.3 to 2.7 times as fast as Rust, `spectral_norm` and `fannkuch` about 4 times slower; 4 to 26 times as fast as Python.
@@ -524,15 +524,13 @@ The owner asked on 1 January 2027 for memory to be given back as in Rust, which 
 
 Medians of 25 runs in turns on x86-64. `tickets` and `gc_large_live`, which keep what they make, take 0.1 ms longer. A program with much live data works as before.
 
-### N1. HTTPS and ZIP files
+### N1. HTTPS and ZIP files *(done, 1 January 2027)*
 
-Own work only, so in this order, each with a test of its own:
-
-1. `use sys.net` with a permission of its own, `--allow-net`, and plain HTTP.
-2. ZIP files: read and write, with the unpacking in Kravo. A damaged file is an error, and a path in it cannot leave the folder.
-3. TLS 1.3 for programs that fetch something: its ciphers checked with the published test values, certificates with those of the system. This is the part where a mistake is dangerous. A certificate that is wrong, old or for another name must be refused, and the owner hears before the release that nobody from outside has checked it.
-
-**Done when** a program fetches a ZIP file over HTTPS, its hash is the same as with `curl`, its files are the same as with `unzip`, and wrong certificates are refused.
+- `use sys.net` with `--allow-net`: `fetch`, `serve`, `connect`, `listen`. The runtime has only sockets (`native/rt/net.kv`); names, HTTP, TLS 1.3, certificates and ciphers are Kravo programs in `lib/`, so the best build, the quick one and the small VM run the same code.
+- `use zip` reads and writes, with Deflate in both directions. 246 files of 4 MB come out in 72 ms, the same as with `unzip`; what it packs is 1% larger than what `zip` makes.
+- **Checked:** the ciphers and signatures with the values in their documents and, for about 190 random cases, against OpenSSL. 11 pages and files from 11 servers have the hash that `curl` gets. Of 19 servers with OpenSSL, 7 good ones are accepted, and 12 are refused for the right reason: another name, too old, a stranger, for another use, signed by who may not sign, TLS 1.2. Of 27 connections with one changed byte or a cut end, none gave a page. 4,000 damaged ZIP files gave an error or the right content.
+- **Not checked:** nobody from outside has looked at the TLS code. The owner decides with this in mind whether it is in a release. Certificates that were called back are not noticed.
+- **Later:** lists of bytes with 1 byte for each instead of 8, keys that a quantum computer cannot break (ML-KEM), TLS for servers.
 
 ### M2. Short pauses *(when app screens need it)*
 
@@ -567,7 +565,7 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 3 | [B2](#b2-at-the-same-time-done-1-january-2027) | *(done)* all cores for a program's own work | `at the same time` works, and four cores halve the time at least |
 | 4 | [M3](#m3-free-at-once-what-nobody-needs-any-more-counted-and-decided-1-january-2027) | *(decided)* less memory without giving up speed | an eighth of the memory for programs with much garbage, and a quarter less time |
 | 5 | [G9](#g9-projects-and-packages-done-1-january-2027) | *(done)* projects and packages, before others use Kravo | two projects share a package |
-| 6 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
+| 6 | [N1](#n1-https-and-zip-files-done-1-january-2027) | *(done)* programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
 | 7 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
 | 8 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
 | 9 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |

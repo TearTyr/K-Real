@@ -24,7 +24,7 @@ const OTHER_LANGUAGE = "Files of other languages only work in a compiled program
 
 PERMISSIONS = {
     "--allow-fs": compile.ALLOW_FS, "--allow-env": compile.ALLOW_ENV, "--allow-run": compile.ALLOW_RUN,
-    "--allow-py": compile.ALLOW_PY
+    "--allow-py": compile.ALLOW_PY, "--allow-net": compile.ALLOW_NET
 }
 
 # What a build is asked for.
@@ -265,6 +265,7 @@ when make(source, input, want):
     read = when(p):
         if target == "gec":
             if p == "kravo:together": return {source: compile.other_file("in_turn.kv"), error: none} end
+            if p in bundler.WRITTEN_FILES: return {source: compile.library_file(p), error: none} end
             if foreign.is_library(p) or foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
         end
         r = compile.read_source(p)

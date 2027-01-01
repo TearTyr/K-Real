@@ -1201,6 +1201,53 @@ when test_bridge():
     equal("and its run", kravo(d, ["run", "p.gec"]).output, "[2, 4]\n")
 end
 
+# --- the network ---
+
+when test_network():
+    d = folder("network")
+    sys.run("sh", ["-c", "cp {top}/tests/network/* {d}"])
+    works("a server", kravo(d, ["build", "--allow-net", "server.kv"]))
+    id = sys.start(d + "/server", [])
+    port = sys.receive(id)
+    want = "[200, \"text/plain; charset=utf-8\", \"hi, GET me\"]\né\n[\"hi, GET nobody\", true]\n100000\n[404, []]\n/around leads from one address to the next without an end\n127.0.0.1 has more than 99999 bytes; 'most' can allow more\n"
+    for each way in [["run"], ["run", "--quick"], ["run", "--fuel", "100000000"]]:
+        words = way.slice(0)
+        for each w in ["--allow-net", "ask.kv", "--", "http://127.0.0.1:{port}"]: words.add(w) end
+        r = kravo(d, words)
+        equal("{way} a page", [r.output, r.error], [want, ""])
+    end
+    fails("the network without permission", kravo(d, ["run", "ask.kv", "--", "http://127.0.0.1:{port}"]), "Network access disabled — pass --allow-net to enable sys.net")
+    sys.stop(id)
+
+    r = kravo(d, ["run", "--allow-net", "wrong.kv"])
+    equal("wrong answers", [r.output, r.error], ["127.0.0.1 ended without an answer\n127.0.0.1 does not speak HTTP\n127.0.0.1 ended in the middle of an answer\n127.0.0.1 sent a wrong length\n127.0.0.1 sent two lengths\n127.0.0.1 sent a wrong length\nabc0123456789\n127.0.0.1 sent a wrong length\n127.0.0.1 sent a wrong header\nall of it\n'ftp://x/' is no address: it must start with https:// or http://\n", ""])
+
+    if not installed("openssl"):
+        print "not checked, openssl is not installed: https"
+        return
+    end
+    works("certificates", run_in(d, "bash", ["certificates.sh"]))
+    works("a program for https", kravo(d, ["build", "--allow-net", "secure.kv"]))
+    here = "hello from here"
+    signer_ = "refused: the one who signed it cannot be trusted: "
+    port = 21000 + math.floor(sys.time_ms()) % 11000
+    for each l in [["good", "", here], ["rsa", "", here], ["p384", "", here], ["below", "", here], ["good", "-ciphersuites TLS_AES_128_GCM_SHA256", here], ["good", "-verify 1 -CAfile ca.pem", here],
+        ["good", "-num_tickets 4", here], ["name", "", "refused: it is for *.test.org, other.test, not for localhost"], ["client", "", "refused: it is not for servers"],
+        ["rule", "", "refused: it has the rule 1.2.3.4, which Kravo does not know"], ["nobody", "", "refused: it is for no name, not for localhost"], ["old", "", "refused: it is too old"],
+        ["stranger", "", "refused: nobody whom this system trusts has signed it"], ["short", "", "refused: nobody whom this system trusts has signed it"],
+        ["deep", "", signer_ + "it may not sign for that many others"], ["under", "", signer_ + "it may not sign others"], ["limited", "", signer_ + "it may not speak for localhost"],
+        ["good", "-tls1_2", "the server ended it: TLS 1.3 is not supported"], ["good", "-groups P-256", "the server ended it: no common way to talk"]]:
+        port += 1
+        line = "env -u https_proxy -u HTTPS_PROXY SSL_CERT_FILE=ca.pem ./secure https://localhost:{port}/hi.txt"
+        r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key {l[0]}.key -cert {l[0]}.pem -cert_chain {l[0]}.chain -WWW -quiet {l[1]} >/dev/null 2>&1 & for i in $(seq 50); do (: < /dev/tcp/127.0.0.1/{port}) 2>/dev/null && break; sleep 0.1; done; {line}; kill $!"])
+        equal("https, {l[0]} {l[1]}", r.output, l[2] + "\n")
+    end
+
+    port += 1
+    r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key good.key -cert good.pem -WWW -quiet >/dev/null 2>&1 & sleep 0.3; env -u https_proxy -u HTTPS_PROXY SSL_CERT_FILE=ca.pem {kravo_path} run --allow-net between.kv -- {port}; kill $!"])
+    equal("someone who changes bytes", [r.output, r.error], ["\{hello from here: 1, an error: 27\}\n", ""])
+end
+
 # --- packages and steps ---
 
 when test_packages():
@@ -1489,6 +1536,7 @@ TESTS = {
     spoken: test_spoken,
     bridge: test_bridge,
     packages: test_packages,
+    network: test_network,
     apps: test_apps,
     texts: test_texts,
     docs: test_docs,

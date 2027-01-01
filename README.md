@@ -83,16 +83,17 @@ Change `main.kv`, run it again, and you are programming. `kravo run --watch` doe
 - **It reads aloud.** It has words for asking, looping and naming, and signs for arithmetic.
 - **A program is one small file.** It needs nothing else on the machine it runs on. "Hello, world!" is less than 3 KB.
 - **It does not guess.** `5 + "hi"` is an error, and so is a whole number that grows past 64 bits. Every error names its line.
-- **You decide what a program may do.** It can use files, environment variables or other programs only if you run or build it with `--allow-fs`, `--allow-env` or `--allow-run`.
+- **You decide what a program may do.** It can use files, environment variables, other programs or the network only if you run or build it with `--allow-fs`, `--allow-env`, `--allow-run` or `--allow-net`.
 - **It speaks with other languages.** `use "./stats.py" as stats` and call its functions. This works with files in Python, JavaScript, TypeScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java and C#, if that language is installed. It is new; [here](docs/LANGUAGES.md) is an example of each.
 - **It is fast.** In [12 small test programs](docs/NATIVE.md#speed) it is 4 to 100 times as fast as Python, and about as fast as C that makes the same safety checks, compiled with Clang `-O3`.
+- **It speaks with the web.** `net.fetch("https://example.org").text()` gets a page, and `net.serve(8080, answer)` is a server. TLS, certificates and ZIP files are its own work too, and [nobody from outside has examined them yet](docs/SPEC.md).
 - **It uses all cores when you say so.** `pages = links.map(fetch) at the same time`. The pieces of work cannot get in each other's way, so nobody needs locks.
 - **It needs little memory.** A program that keeps a million values took [less than the same one](docs/RESEARCH.md#little-memory) in Python, Node and Ruby, for all seven kinds of values that were tried.
 - **It builds itself.** The compiler is written in Kravo and compiles itself in about 3 seconds, without LLVM, an assembler or a linker.
 
 ## Status
 
-Kravo is young and changes often. This is where it stands on 31 December 2026, in version 0.6.0-dev:
+Kravo is young and changes often. This is where it stands on 1 January 2027, in version 0.6.0-dev:
 
 | | |
 |---|---|

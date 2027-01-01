@@ -1,0 +1,439 @@
+# TLS 1.3 (RFC 8446), the side that connects. It speaks only this version, with a key of
+# X25519 and ChaCha20-Poly1305 or AES-128-GCM, and shows no certificate of its own.
+#
+# `wire` has `write(bytes)` and `read()`, which gives [] at the end.
+use bit
+use kit
+use math
+use sys
+use "kravo:certificate" as certificate
+use "kravo:hash" as hash
+use "kravo:secret" as secret
+
+const ALERT = 21
+const HANDSHAKE = 22
+const DATA = 23
+
+# The alerts that a server sends when something is wrong.
+ALERTS = {
+    "10": "unexpected message", "20": "damaged message", "40": "no common way to talk", "42": "bad certificate", "43": "unsupported certificate",
+    "44": "certificate called back", "45": "certificate too old", "46": "certificate not accepted", "47": "wrong parameter", "48": "unknown signer",
+    "49": "access denied", "50": "message not understood", "51": "message not decrypted", "70": "TLS 1.3 is not supported", "71": "not secure enough",
+    "80": "internal error", "86": "older version", "90": "canceled", "109": "missing extension", "110": "unsupported extension",
+    "112": "it does not know this name", "115": "unknown key", "116": "it wants a certificate", "120": "no common protocol"
+}
+
+to add_number(out, n, size):
+    while size > 0:
+        size -= 1
+        out.add(bit.band(bit.shr(n, 8 * size), 255))
+    end
+end
+
+to add_all(out, more):
+    for each x in more: out.add(x) end
+end
+
+# `data` with its length before it, as a number of `size` bytes.
+to sized(data, size):
+    out = []
+    add_number(out, len(data), size)
+    add_all(out, data)
+    return out
+end
+
+to extension(kind, data):
+    out = []
+    add_number(out, kind, 2)
+    add_all(out, sized(data, 2))
+    return out
+end
+
+# Takes numbers and parts from a message, and refuses one that is too short.
+model Reader:
+    bytes
+    at = 0
+
+    to number(size):
+        if self.at + size > len(self.bytes): raise "a message of the server is too short" end
+        n = 0
+        repeat size times:
+            n = n * 256 + self.bytes[self.at]
+            self.at += 1
+        end
+        return n
+    end
+
+    to take(size):
+        if self.at + size > len(self.bytes): raise "a message of the server is too short" end
+        self.at += size
+        return self.bytes.slice(self.at - size, self.at)
+    end
+
+    to part(size): return self.take(self.number(size)) end
+    to is_done(): return self.at == len(self.bytes) end
+    to done():
+        if self.at != len(self.bytes): raise "a message of the server is too long" end
+    end
+end
+
+# What protects one direction.
+model Keys:
+    secret_
+    is_aes
+    cipher
+    start               # what the number of a message is mixed into
+    count = 0
+
+    to nonce():
+        out = self.start.slice(0)
+        i = 0
+        while i < 8:
+            out[11 - i] = bit.bxor(out[11 - i], bit.band(bit.shr(self.count, 8 * i), 255))
+            i += 1
+        end
+        self.count += 1
+        return out
+    end
+end
+
+to keys(secret_, is_aes):
+    size = 32
+    if is_aes: size = 16 end
+    return Keys(secret_, is_aes, secret.cipher(hash.labelled(secret_, "key", [], size), is_aes), hash.labelled(secret_, "iv", [], 12))
+end
+
+to next_keys(k): return keys(hash.labelled(k.secret_, "traffic upd", [], 32), k.is_aes) end
+
+model Secure:
+    wire
+    sends = none        # Keys
+    reads = none
+    came = []           # not used yet: of the wire
+    messages = []       # of the handshake
+    log = []            # all messages of the handshake so far
+    ended = false
+    closed = false
+
+    # --- records ---
+
+    to send(kind, data):
+        at = 0
+        while at < len(data) or at == 0:
+            part = data.slice(at, at + 16384)
+            at += 16384
+            if self.sends is none:
+                head = [kind, 3, 3]
+                add_number(head, len(part), 2)
+            else:
+                part.add(kind)
+                head = [DATA, 3, 3]
+                add_number(head, len(part) + 16, 2)
+                part = self.sends.cipher.close(self.sends.nonce(), head, part)
+            end
+            self.wire.write(hash.both(head, part))
+        end
+    end
+
+    to alert(number): self.send(ALERT, [2, number]) end
+
+    # At least n bytes of the wire in `came`; false if it ended.
+    to fill(n):
+        while len(self.came) < n:
+            more = self.wire.read()
+            if more == []: return false end
+            add_all(self.came, more)
+        end
+        return true
+    end
+
+    # The next record: [kind, content]. None when the wire ended between two.
+    to record():
+        if not self.fill(5):
+            if self.came == []: return none end
+            raise "the connection ended in a message"
+        end
+        head = self.came.slice(0, 5)
+        size = head[3] * 256 + head[4]
+        if head[1] != 3 or size > 16640 or head[0] < 20 or head[0] > 23: raise "the server does not speak TLS" end
+        if not self.fill(5 + size): raise "the connection ended in a message" end
+        data = self.came.slice(5, 5 + size)
+        self.came = self.came.slice(5 + size)
+        if self.reads is none or head[0] == 20: return [head[0], data] end
+        if head[0] != DATA: raise "the server sent a message that is not protected" end
+        data = self.reads.cipher.open(self.reads.nonce(), head, data)
+        if data is none:
+            self.alert(20)
+            raise "a message was changed on its way"
+        end
+        # Zeros may follow the kind.
+        while len(data) > 0 and data[-1] == 0: data.pop() end
+        if data == []: raise "the server sent an empty message" end
+        kind = data.pop()
+        if len(data) > 16384: raise "the server sent a message that is too long" end
+        return [kind, data]
+    end
+
+    to handle_alert(data):
+        if len(data) != 2: raise "the server sent a wrong alert" end
+        if data[1] == 0:
+            self.ended = true
+            return
+        end
+        raise "the server ended it: {ALERTS.get("{data[1]}", "alert {data[1]}")}"
+    end
+
+    # The next message of the handshake: [kind, content].
+    to message():
+        while true:
+            m = self.messages
+            if len(m) >= 4:
+                size = m[1] * 65536 + m[2] * 256 + m[3]
+                if size > 262144: raise "the server sent a message that is too long" end
+                if len(m) >= 4 + size:
+                    self.messages = m.slice(4 + size)
+                    one = m.slice(0, 4 + size)
+                    self.heard = one
+                    return [one[0], one.slice(4)]
+                end
+            end
+            r = self.record()
+            if r is none: raise "the server ended the connection" end
+            if r[0] == ALERT:
+                self.handle_alert(r[1])
+                raise "the server ended the connection"
+            end
+            # A leftover of older versions, which says nothing
+            if r[0] == 20 and r[1] == [1]: continue end
+            if r[0] != HANDSHAKE or r[1] == []: raise "the server sent something out of order" end
+            add_all(self.messages, r[1])
+        end
+    end
+    heard = []
+
+    to expect(kind, name):
+        m = self.message()
+        if m[0] != kind: raise "the server sent something else than its {name}" end
+        return Reader(m[1])
+    end
+
+    to keep(): add_all(self.log, self.heard) end
+
+    # No message may go on under another key.
+    to between_keys():
+        if self.messages != []: raise "the server sent something out of order" end
+    end
+
+    # --- reading and writing ---
+
+    to write(data):
+        if len(data) > 0: self.send(DATA, data) end
+    end
+
+    # What came next, or [] when the server said that it ends.
+    to read():
+        while not self.ended:
+            r = self.record()
+            if r is none: raise "the connection ended before the server said so" end
+            if r[0] == DATA:
+                if r[1] != []: return r[1] end
+            elseif r[0] == ALERT:
+                self.handle_alert(r[1])
+            elseif r[0] == HANDSHAKE:
+                add_all(self.messages, r[1])
+                while len(self.messages) > 0: self.after() end
+            else:
+                raise "the server sent something out of order"
+            end
+        end
+        return []
+    end
+
+    # A message of the handshake after its end.
+    to after():
+        m = self.message()
+        # A ticket for a next time
+        if m[0] == 4: return end
+        if m[0] != 24 or len(m[1]) != 1 or m[1][0] > 1: raise "the server sent something out of order" end
+        self.between_keys()
+        self.reads = next_keys(self.reads)
+        if m[1][0] == 1:
+            self.send(HANDSHAKE, [24, 0, 0, 1, 0])
+            self.sends = next_keys(self.sends)
+        end
+    end
+
+    to close():
+        if not self.closed:
+            self.closed = true
+            try: self.send(ALERT, [1, 0])
+            catch e: return end
+        end
+    end
+end
+
+# The kinds of signature that are known: [number, kind, bits]. The older form of RSA is for
+# certificates only.
+SCHEMES = [[1027, "ec", 256], [1283, "ec", 384], [2052, "pss", 256], [2053, "pss", 384], [2054, "pss", 512], [1025, "rsa", 256], [1281, "rsa", 384], [1537, "rsa", 512]]
+
+to hello(host, address, random_, session, public):
+    out = [3, 3]
+    add_all(out, random_)
+    add_all(out, sized(session, 1))
+    add_all(out, [0, 4, 19, 3, 19, 1])      # ChaCha20 first, then AES
+    add_all(out, [1, 0])
+    more = []
+    if address is none: add_all(more, extension(0, sized(hash.both([0], sized(host.bytes(), 2)), 2))) end
+    add_all(more, extension(10, [0, 2, 0, 29]))
+    list = []
+    for each s in SCHEMES: add_number(list, s[0], 2) end
+    add_all(more, extension(13, sized(list, 2)))
+    add_all(more, extension(16, sized(sized("http/1.1".bytes(), 1), 2)))
+    add_all(more, extension(43, [2, 3, 4]))
+    add_all(more, extension(51, sized(hash.both([0, 29], sized(public, 2)), 2)))
+    add_all(out, sized(more, 2))
+    return hash.both([1], sized(out, 3))
+end
+
+# What a server sends instead of its random number when it wants another key first.
+AGAIN = [207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145, 194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156]
+
+# The answer: [whether it is AES, the server's key]
+to read_hello(r, session):
+    r.number(2)
+    if r.take(32) == AGAIN: raise "the server wants a kind of key that Kravo does not have" end
+    if r.part(1) != session: raise "the server answers someone else" end
+    suite = r.number(2)
+    r.number(1)
+    version = 0
+    key = none
+    if not r.is_done():
+        list = Reader(r.part(2))
+        r.done()
+        while not list.is_done():
+            kind = list.number(2)
+            x = Reader(list.part(2))
+            if kind == 43: version = x.number(2) end
+            if kind == 51:
+                if x.number(2) != 29: raise "the server wants a kind of key that Kravo does not have" end
+                key = x.part(2)
+                x.done()
+            end
+        end
+    end
+    if version != 772: raise "the server speaks only an older version than TLS 1.3, which Kravo does not" end
+    if suite != 4867 and suite != 4865: raise "the server chose a cipher that was not offered" end
+    if key is none or len(key) != 32: raise "the server sent no key" end
+    return [suite == 4865, key]
+end
+
+to read_certificates(r):
+    if r.part(1) != []: raise "the server answers a question that was not asked" end
+    list = Reader(r.part(3))
+    r.done()
+    chain = []
+    while not list.is_done():
+        chain.add(list.part(3))
+        list.part(2)
+    end
+    return chain
+end
+
+to finished(secret_, log): return hash.hmac(hash.labelled(secret_, "finished", [], 32), hash.sha_256(log)) end
+
+# Gives a Secure. `address`: the bytes of an IP address if `host` is one, or none. `trust`
+# gives the certificates of the system when they are needed.
+to connect(wire, host, address, trust):
+    c = Secure(wire)
+    private = kit.net_random(32)
+    session = kit.net_random(32)
+    first = hello(host, address, kit.net_random(32), session, secret.x25519(private, secret.base_point()))
+    c.send(HANDSHAKE, first)
+    c.log = first
+    answer = read_hello(c.expect(2, "greeting"), session)
+    c.keep()
+    c.between_keys()
+    is_aes = answer[0]
+    shared = secret.x25519(private, answer[1])
+    none_ = []
+    repeat 32 times: none_.add(0) end
+    if hash.same(shared, none_): raise "the server sent a key that hides nothing" end
+    empty_ = hash.sha_256([])
+    early = hash.hmac(none_, none_)
+    middle = hash.hmac(hash.labelled(early, "derived", empty_, 32), shared)
+    so_far = hash.sha_256(c.log)
+    mine = hash.labelled(middle, "c hs traffic", so_far, 32)
+    theirs = hash.labelled(middle, "s hs traffic", so_far, 32)
+    c.sends = keys(mine, is_aes)
+    c.reads = keys(theirs, is_aes)
+
+    r = c.expect(8, "extensions")
+    r.part(2)
+    r.done()
+    c.keep()
+    m = c.message()
+    asked = none
+    if m[0] == 13:
+        # It asks who this is, and gets no answer.
+        asked = Reader(m[1]).part(1)
+        c.keep()
+        m = c.message()
+    end
+    if m[0] != 11: raise "the server sent something else than its certificate" end
+    chain = read_certificates(Reader(m[1]))
+    c.keep()
+    signed = []
+    repeat 64 times: signed.add(32) end
+    add_all(signed, "TLS 1.3, server CertificateVerify".bytes())
+    signed.add(0)
+    add_all(signed, hash.sha_256(c.log))
+    r = c.expect(15, "signature")
+    scheme = r.number(2)
+    signature = r.part(2)
+    r.done()
+    key = none
+    try: key = certificate.check(chain, host, address, math.floor(sys.time_ms() / 1000), trust())
+    catch e:
+        c.alert(42)
+        raise "the certificate of {host} is refused: {e.slice(len(e.split("] ")[0]) + 2)}"
+    end
+    good = false
+    for each s in SCHEMES:
+        if s[0] == scheme and s[1] != "rsa":
+            # The number for P-256 is for no other curve.
+            if s[1] == "pss" or key.kind == "P-{s[2]}":
+                try: good = certificate.is_signed(key, s[1], s[2], signed, signature)
+                catch e: good = false end
+            end
+        end
+    end
+    if not good:
+        c.alert(51)
+        raise "the server could not prove that the certificate is its own"
+    end
+    c.keep()
+    right = finished(theirs, c.log)
+    r = c.expect(20, "end")
+    if not hash.same(r.bytes, right):
+        c.alert(51)
+        raise "the beginning was changed on its way"
+    end
+    c.keep()
+    c.between_keys()
+
+    last = hash.hmac(hash.labelled(middle, "derived", empty_, 32), none_)
+    so_far = hash.sha_256(c.log)
+    if asked is not none:
+        # No certificate
+        body = sized(asked, 1)
+        add_all(body, [0, 0, 0])
+        body = hash.both([11], sized(body, 3))
+        c.send(HANDSHAKE, body)
+        add_all(c.log, body)
+    end
+    c.send(HANDSHAKE, hash.both([20], sized(finished(mine, c.log), 3)))
+    c.sends = keys(hash.labelled(last, "c ap traffic", so_far, 32), is_aes)
+    c.reads = keys(hash.labelled(last, "s ap traffic", so_far, 32), is_aes)
+    c.log = []
+    return c
+end

@@ -1,0 +1,29 @@
+use sys.net
+use sys
+# Answers that no good server gives.
+answers = ["", "nonsense\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcd\r\n0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;x=y\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+    "HTTP/1.1 200 OK\r\n no: x\r\n\r\n", "HTTP/1.1 100 Go on\r\n\r\nHTTP/1.1 200 OK\r\n\r\nall of it", "HTTP/1.1 302 Go\r\nLocation: ftp://x/\r\n\r\n"]
+to all_of(server):
+    for each a in answers:
+        c = server.accept()
+        c.read()
+        c.write(a)
+        c.close()
+    end
+    return 0
+end
+to ask(port):
+    return answers.map(when(a):
+        try: return net.fetch("http://127.0.0.1:{port}/").text()
+        catch e: return e.split("] ")[1] end
+    end)
+end
+
+server = net.listen(0)
+at the same time:
+    served = all_of(server)
+    asked = ask(server.port)
+end
+for each a in asked: print a end
