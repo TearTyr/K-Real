@@ -168,6 +168,7 @@ when test_repl():
     check("the first line", run_in(d, "sh", ["-c", "\"$0\" repl < /dev/null", kravo_path]).output.ends_with(" REPL — type ':help' for commands, ':quit' to exit.\nkv> "))
     equal("values", ask("1 + 2\nx = \"a\"\nx\n[1, x, none]\nnone\nprint x\n"), ["=> 3\n=> \"a\"\n=> [1, \"a\", none]\na\n", ""])
     equal("blocks over lines", ask("when f(n):\n    if n > 1:\n        return n * f(n - 1)\n    end\n    return 1\nend\nf(5)\n"), ["=> 120\n", ""])
+    equal("spoken blocks over lines", ask("to f(x):\nif x: return 1\nelse if false: return 3\nelse: return 2 end\nend\nat the same time:\na = f(true)\nb = f(false)\nend\n[a, b]\n"), ["=> [1, 2]\n", ""])
     equal("models", ask("model P: x; y = 2 end\np = P(3)\np.y = 5\np.x + p.y\n"), ["=> 8\n", ""])
     equal(":vars and :reset", ask("b = 2\na = [1]\n:vars\n:reset\n:vars\n:quit\nprint 3\n"), ["  a = [1]\n  b = 2\nSession reset.\n(no variables defined)\n", ""])
     equal(":help", ask(":help\n:exit\n1\n"), ["REPL commands: :help, :vars, :reset, :quit\n", ""])
@@ -261,8 +262,8 @@ when test_fmt():
     fails("fmt of a broken file", kravo(d, ["fmt", "--write", "a.kv"]), "unclosed")
     equal("which stays as it was", fs.read(f), "if true:\n  print 1\n")
     # Blocks that begin and end within lines
-    lines = "to f(a): return a end\nto g(a):\nif a: return 1\nelse if a is none: return 2\nelse: return 3 end\nend\ntry: f(1)\ncatch e: print e end\ndefer:\nto = 1\nend\nxs = f(when(x): return \{a: 1\} end)\nif f(1): try: g(1) catch e: g(2) end\nend\nx.end.if.when\nmatch v:\n1 -> if f(2):\ng(1) end\nend\n"
-    neat = "to f(a): return a end\nto g(a):\n    if a: return 1\n    else if a is none: return 2\n    else: return 3 end\nend\ntry: f(1)\ncatch e: print e end\ndefer:\n    to = 1\nend\nxs = f(when(x): return \{a: 1\} end)\nif f(1): try: g(1) catch e: g(2) end\nend\nx.end.if.when\nmatch v:\n    1 -> if f(2):\n        g(1) end\nend\n"
+    lines = "to f(a): return a end\nto g(a):\nif a: return 1\nelse if a is none: return 2\nelse: return 3 end\nend\ntry: f(1)\ncatch e: print e end\ndefer:\nto = 1\nend\nxs = f(when(x): return \{a: 1\} end)\nif f(1): try: g(1) catch e: g(2) end\nend\nx.end.if.when\nmatch v:\n1 -> if f(2):\ng(1) end\nend\nat the  same time:\na = 1\nend\n"
+    neat = "to f(a): return a end\nto g(a):\n    if a: return 1\n    else if a is none: return 2\n    else: return 3 end\nend\ntry: f(1)\ncatch e: print e end\ndefer:\n    to = 1\nend\nxs = f(when(x): return \{a: 1\} end)\nif f(1): try: g(1) catch e: g(2) end\nend\nx.end.if.when\nmatch v:\n    1 -> if f(2):\n        g(1) end\nend\nat the  same time:\n    a = 1\nend\n"
     fs.write(f, lines)
     equal("fmt of short blocks", kravo(d, ["fmt", "a.kv"]).output, neat)
     fails("fmt without a file", kravo(d, ["fmt"]), "Usage: kravo fmt")
@@ -1144,6 +1145,18 @@ when test_bridge():
         end
     end
 
+    # Asked first, answered later.
+    if installed("python3") and installed("node"):
+        fs.write(d + "/nap.py", "import time\ncount = 0\ndef nap(n):\n    global count\n    count += 1\n    time.sleep(n)\n    return count\ndef bad():\n    raise ValueError('oh no')\n")
+        fs.write(d + "/wait.js", "export function wait(n) \{ const t = Date.now() + n * 1000; while (Date.now() < t); return [n] \}\n")
+        fs.write(d + "/p.kv", "use \"./nap.py\"\nuse \"./wait.js\" as js\nuse py\nuse sys\nnap.nap(0)\njs.wait(0)\nt = sys.monotonic_ms()\nto own(n): return n + nap.nap(0) end\nat the same time:\n    a = nap.nap(0.6)\n    b = js.wait(0.6)\n    c = own(10)\n    d = py.call(\"math.sqrt\", [16])\nend\nt = sys.monotonic_ms() - t\nprint [a, b, c, d]\nif t > 1150: print \"too slow: \{t}\" end\ntry:\n    at the same time:\n        x = js.wait(0)\n        y = nap.bad()\n    end\ncatch e: print e end\nprint py.call(\"math.sqrt\", [9])\n")
+        for each more in [["build", "p.kv", "--allow-run", "--allow-py"], ["build", "--quick", "p.kv", "--allow-run", "--allow-py"]]:
+            works("at the same time in other languages", kravo(d, more))
+            r = run_in(d, "./p", [])
+            equal("at the same time in other languages {more}", [r.code, r.output], [0, "[2, [0.6], 11, 4.0]\n[line:21] nap.py:9: ValueError: oh no\n3.0\n"])
+        end
+    end
+
     # The examples of docs/LANGUAGES.md: "**C**, `them.c`." and then its text.
     NEEDS = {js: "node", ts: "node", lua: "lua", rb: "ruby", php: "php", pl: "perl", sh: "bash", c: "gcc", cpp: "g++", rs: "rustc", go: "go", zig: "zig", java: "javac", cs: "dotnet"}
     n = 0
@@ -1183,6 +1196,9 @@ when test_bridge():
     for each words in [["build", "--target", "gec", "p.kv"], ["run", "--fuel", "1000", "p.kv"]]:
         fails("{words} with a Python file", kravo(d, words), "Files of other languages only work in a compiled program")
     end
+    fs.write(d + "/p.kv", "print [1, 2].map(when(x): return x * 2 end) at the same time\n")
+    works("build of a .gec that works at the same time", kravo(d, ["build", "--target", "gec", "p.kv"]))
+    equal("and its run", kravo(d, ["run", "p.gec"]).output, "[2, 4]\n")
 end
 
 # --- the programs in apps/ and tools/ ---

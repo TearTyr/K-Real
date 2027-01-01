@@ -35,7 +35,8 @@ when gec_bytes(path):
 end
 
 when read_source(path):
-    if foreign.is_foreign(path): return {source: none, error: build.OTHER_LANGUAGE} end
+    if path == "kravo:together": return {source: compile.other_file("in_turn.kv"), error: none} end
+    if foreign.is_library(path) or foreign.is_foreign(path): return {source: none, error: build.OTHER_LANGUAGE} end
     return compile.read_source(path)
 end
 

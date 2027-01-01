@@ -266,3 +266,24 @@ tests/programs/start_and_talk.kv	514b04234454c91a05b4d90b20893d81	e976f92a3200b3
 tests/programs/use_in_a_function.kv	ff9cafdc6b011d83014798d16faa7543	776b7dee1868b974e55ca59f2736a796	8e18161af900d2e6e9dc1945c5eded96
 tests/programs/whole_numbers_at_the_edge.kv	9af0daaf9ba0740a46342905ee4cfa4e	a003beca0904e9e56213a3972904a9cf	abe1f92f30a9abf8999b709cb27a2868
 native/tests/programs/big.kv	d142556f206619b3ad70c09a7b54c819	25fd3bbdb024cc7039f2830034c04fa6	27cbaceed5c93c1dd2e0f70d19466846
+at the same time	4c6283d9ee433275f54a03105f5ed6b1	cfcd1919b47d95af7c384d57a8f3a412	CompileError at line 1:1 — Cannot read 'kravo:together'
+at the same time with a file of another language	12c43126f174cdb6aa73cc8e52df161f	4edad178603ef6dfed2a42bb3ec9ab74	CompileError at line 1:1 — Cannot read 'kravo:together'
+at the same time, another statement	fb1c0c419e072c940c28003e2b163bd4	ParseError at line 2:1 — Only lines such as 'name = ...' can stand in 'at the same time': the work is done in a copy, and only results come back
+at the same time, a sum	fbd3f8afacbc55597e3e5ae8f35a9612	ParseError at line 2:1 — Only lines such as 'name = ...' can stand in 'at the same time': the work is done in a copy, and only results come back
+at the same time, twice the same name	fc9cdf222aa95b93c9f8a6c2b62e0d7d	ParseError at line 3:1 — 'a' is set twice in 'at the same time'
+at the same time, a name of another line	979961a5b0cdd2db35d784d067458663	ParseError at line 3:1 — This line needs 'a' from another line, so they cannot run at the same time
+at the same time, a change	538adfe2a4030f14685dc4d4085172f4	ParseError at line 2:1 — 'xs.pop(...)' would change only a copy of 'xs'
+at the same time without a list	3b8a5970b142463340222cb45a92b958	ParseError at line 1:10 — 'at the same time' stands after '.map(...)', or alone in front of ':'
+at the same time without an end	5362c1e0efd3c26eedf2e19bd0015dce	ParseError at line 3:1 — Expected 'end', found Eof
+tests/programs/changing_names.kv	e4cdb7c93761fe61d448830d33fb0bee	9245bce46c31ff0d8104acabcba5d1f3	4fa7f8df7b90847fceda0027b89d69c0
+tests/programs/file_names_stay.kv	5bc17fe8623865b3cd950e46e9ce3a1e	87d0ff24595517765e129ac1f87f9f10	4a7c9951b28ed715a3bb096fa836f902
+tests/programs/files_as_values.kv	aa645c40a61f3ba9eff0cc261e02d626	03eb2d15e6266df333eb69b30762a195	6552ae8c75f0ac3f123c140d5cf94d37
+tests/programs/find_split_join.kv	21d17a8688fc44743e996a605405f963	ca5c2c78c282053def2f26aadf50594e	d8d02f7738f9b92d2162469d71831350
+tests/programs/list_as_queue.kv	94d87b3b849214f95bb4d39976910de5	4be018f304de90d917f60c0a223233bd	b0380a0a0363732fd36fa47d38fec477
+tests/programs/methods_as_values.kv	c2bcf149bad23c85d904924ee514b435	9e488c6c30af136483ed029b5307176c	661f0501b455593b76591c4d48797b37
+tests/programs/numbers_from_outside.kv	4232c2a8766bd541880ee7b67ff69885	94deeb0d8a6e172f3addd2a382debc07	746e27e03b0cf4d45faca576bd2ab73e
+tests/programs/sort_by.kv	d21f61caaeb8e87e8b0d262109336026	7666f6a9b0c03f41d05c40ea93c93fb7	edb20ce0bc17d56bced60028af05b5d6
+tests/programs/the_same_key_again.kv	fb0223a0c9c1758f8e418dffca913513	a61a17df9d97249963678295009cb406	fd3d205898d10e8cc6c980c662f6d03a
+tests/programs/types_in_errors.kv	0d10826d3aba1a8c1f34eb925858dabf	0411d5e191e7aa36421446de8ce97797	8e4a79059799f915035e4695a7d3d718
+tests/programs/use_anywhere.kv	03158a27fc7959bf4045e79ddfd070b9	441587a0b416eb6c4c6b057a1f97d3ae	e09d2ccf8077240807f1ad4fc57d4608
+tests/programs/whole_or_not.kv	3adba4bd5a2e31691db50ce15985ea9d	ce481cb9b093a11a712367851ed35ba9	b118cfbd702469d83e09083ceec70bc9

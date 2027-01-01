@@ -10,6 +10,15 @@ model Files:
     used = 0
 end
 
+# The same files, apart from these.
+when another(f):
+    out = Files()
+    for each p in f.bytes: out.bytes[p] = f.bytes[p].slice(0) end
+    for each p in f.folders: out.folders[p] = f.folders[p] end
+    out.used = f.used
+    return out
+end
+
 when clean(path):
     if path.starts_with("./"): return path.slice(2) end
     return path

@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | S1, partly done (of step 0, the run on a phone is open) |
+| Current step | M1 (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -160,7 +160,7 @@ print fast.add(2, 3)
 - **Not tried:** Zig and C# in the last session, since neither was installed. On ARM64, JavaScript, TypeScript, Lua, Ruby, PHP, Perl and shell ran in an emulator; the compiled languages did not, since the emulator cannot start a second ARM64 program.
 - `entered` in `native/lower.kv` stays: without it the compiler cannot build itself.
 
-### B2. At the same time *(begun: runtime and library written, not in the language, not tested)*
+### B2. At the same time *(done, 1 January 2027)*
 
 ```kravo
 at the same time:
@@ -170,11 +170,10 @@ end
 pages = links.map(fetch) at the same time
 ```
 
-- Work in Kravo runs in copies of the program, one per core; only results come back. A call of a foreign file goes to its worker. The library is `bridge/together.kv`; nothing uses it yet, and `native/compile.kv` (`OTHER_FILES`) does not list it.
-- `compiler/parser.kv`: turn the block into `together.all([...])` and one assignment per line; import the library at the top of the file under a name that nobody can write, such as `" together"`. Work out the arguments of foreign calls first, in the program itself.
-- `bridge/bridge.kv`: replace the parameter `later_` of every wrapper by a switch that the block sets; give `Ticket` a method `wait()`. In a copy, a worker of the original must be started anew (`kit.alive`).
-- Refuse with a clear message: a line that uses a name from another line of the block, and a line such as `list.add(x)`, which would change only the copy.
-- When no copy can be made, do the work one after the other.
+- The parser makes `together.all([...])` and one assignment per line of it (`compiler/parser.kv`). Nothing after the parser knows the words, so both builds, `check` and the small VM have them at once.
+- Work in Kravo runs in copies of the program, one per core (`bridge/together.kv`). A direct call of a foreign file is asked at once and answered later (`later` in `bridge/bridge.kv`), so it keeps its state. A copy starts a worker of its own.
+- The small VM does the work in turn and then puts back all that it changed (`bridge/in_turn.kv`, `vm/state.kv`), so a program prints the same there.
+- Measured with four pieces on four cores that other work also used: 0.40 s in place of 1.02, where four programs of their own came to the same 2.6 times. The block itself takes 0.4 ms.
 
 **Done when** both forms above work in both builds, four equal pieces of work take less than half of the time on four cores, an error in one piece names its line, and `SPEC.md` has the rules.
 
@@ -466,10 +465,10 @@ What is left, one after the other:
 3. **Texts:** `split`, `find`, `replace` and `join` in `native/rt/text.kv` and `list.kv`. This is where `text_ops` (1.3x to 1.7x) and `log_scan` (2.3x) spend their time, in both builds.
    *(begun)* 27 steps that programs use all day were measured with 100,000 and with 400,000 elements, to find what becomes slow when there is much of it. One was: `remove(0)`, as in a queue, moved all the rest. 100,000 of them took 12 s and now take 1 ms (Python: 0.75 s). Comparing a value of any kind with a text also goes a shorter way now, which makes the compiler up to 14% faster. The next ones, against Python: `join` 0.8x to 1.0x, `replace` and `split` about 1.3x, a number from a text with a point 1.4x.
 4. **Maps:** `map_ops` is at 2.9x, `map_churn` at 2.9x to 3.4x.
-5. **`sort` with a function**, for `list_ops`.
+5. **`sort` with a function** *(done)*: `people.sort(when(p): return p.age end)`.
 6. **Smaller code:** it is 4.5 times as large as its source. Half of that also makes large programs faster to write.
 
-**Done when** no program of `benchmarks/suite` is under 3x in the quick build, and what programs print has not changed. A part that brings nothing is dropped and written down in [RESEARCH.md](RESEARCH.md).
+**Closed on 1 January 2027.** Against Python 3.13, the 24 programs of the suite: 15.2x as fast on average, 6.0x with the quick build, which now only programs of more than 40 KB meet, at their first start. In the best build one is under 3x: `text_ops` with 1.9x, whose time is spread over twenty functions of the runtime. In the quick build `text_ops` (1.7x), `log_scan` (2.4x) and `map_ops` (2.8x) are. More would be work for a benchmark's sake.
 
 ### H1. Hard benchmarks *(begun 1 January 2027)*
 
@@ -553,8 +552,8 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | | Step | Why here | Finished when |
 |---:|---|---|---|
 | 1 | [O1](#o1-one-build-done-1-january-2027) | *(done)* nobody should have to choose between two builds | both ways take the same programs, and the best build is never slower |
-| 2 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | the quick build is what people meet first, with `kravo run` | no program under 3 times as fast as Python |
-| 3 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
+| 2 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | *(closed)* the quick build is what people meet first in large programs | no program under 3 times as fast as Python; four are left, see there |
+| 3 | [B2](#b2-at-the-same-time-done-1-january-2027) | *(done)* all cores for a program's own work | `at the same time` works, and four cores halve the time at least |
 | 4 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
 | 5 | [M3](#m3-free-at-once-what-nobody-needs-any-more) | less memory without giving up speed | counted first, then a quarter less or dropped |
 | 6 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |

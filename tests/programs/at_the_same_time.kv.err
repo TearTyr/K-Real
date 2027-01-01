@@ -1,0 +1,5 @@
+exit 1
+RuntimeError at line 55:1 — no 3
+    55 |     if n is 3: raise "no {n}" end
+       | ^
+  in <script> (line 145)

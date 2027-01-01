@@ -1,0 +1,149 @@
+# Work that runs in copies of the program: results, order, errors, and what comes back.
+use json
+use random
+
+to slow(n):
+    x = 0
+    for each i from 1 to 20000 + n: x = (x * 31 + i) % 1000003 end
+    print "slow {n}"
+    return [n, x]
+end
+
+at the same time:
+    a = slow(1)
+    b = slow(2)
+    c = slow(3)
+    d = slow(4)
+    e = slow(5)
+    f = slow(6)
+end
+print [a, b, c, d, e, f]
+
+# what the lines around the block know
+to both_ways(list, by):
+    at the same time:
+        scaled = list.map(when(x): return x * by end)
+        parsed = json.parse("[1, 2.0, null, \{\"a\": \"é\"}]")
+        more = by + 1
+    end
+    return [scaled, parsed, more]
+end
+print both_ways([1, 2], 3)
+
+# within a block, within a loop, one within another
+if true:
+    n = 4
+    at the same time:
+        k = n * 2
+        m = range(3).map(when(j): return j * n end) at the same time
+    end
+    print [k, m]
+end
+for each i in range(3):
+    xs = range(4).map(when(j): return "{i}{j}" end) at the same time
+    print xs.join(" ")
+end
+
+# more elements than places in the queue
+squares = range(10000).map(when(i): return i * i end) at the same time
+print [length of squares, squares[4095], squares[4096], last of squares]
+print [].map(slow) at the same time
+
+# what is printed comes in the order of the list
+to told(n):
+    print "told {n}"
+    if n is 3: raise "no {n}" end
+    return n
+end
+print [1, 2].map(told) at the same time
+
+# The first error in the order of the lines counts, and nothing after it is printed.
+try:
+    at the same time:
+        p = told(1)
+        q = told(3)
+        r = told(4)
+    end
+catch why: print why end
+try: print [2, 3, 4, 3].map(told) at the same time
+catch why: print why end
+try: print [1, 0].map(when(x): return 1 / x end) at the same time
+catch why: print why end
+
+# only values come back
+model Point:
+    x
+    y = 2
+end
+at the same time:
+    point = Point(7)
+    whole = 2.0
+    texts = ["a\nb", "", "\{x}"]
+end
+print [point, type_of(point), whole, type_of(whole), texts]
+to get(): return get end
+try:
+    at the same time:
+        p = 1
+        q = get()
+    end
+catch why: print why end
+try: print [1, 2].map(when(x): return get end) at the same time
+catch why: print why end
+try: print 5.map(get) at the same time
+catch why: print why end
+
+# a change stays in the copy
+count = 0
+to raise_it():
+    count += 1
+    return count
+end
+at the same time:
+    p = raise_it()
+    q = raise_it()
+end
+print [p, q, count]
+
+# so does one in a list, a model, or a variable of a function
+kept = {list: [], point: Point(1)}
+kept.itself = [kept.list]
+counter = when():
+    mine = [0]
+    return when():
+        mine[0] += 1
+        kept.list.add(mine[0])
+        kept.point.x += 1
+        return [mine[0], length of kept.itself[0], kept.point.x]
+    end
+end
+step = counter()
+at the same time:
+    p = [step(), step()]
+    q = step()
+end
+print [p, q, step(), kept.list, kept.point]
+
+# random numbers are the same in every run
+at the same time:
+    p = random.int(1, 1000000)
+    q = random.int(1, 1000000)
+end
+r = range(6).map(when(i): return random.int(1, 1000000) end) at the same time
+print [p is not q, r[0] is not r[1]]
+random.seed(p + q + r[0] * 3 + r[5])
+print random.int(1, 1000000)
+
+# the words are free everywhere else
+at = [5]
+the = 2
+same = the
+time = 1
+print at[0] + the * same - time
+
+# an error that nobody catches
+at the same time:
+    p = told(1)
+    q = told(3)
+    r = told(5)
+end

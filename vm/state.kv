@@ -1,0 +1,66 @@
+# What a program has, so that it can be put back: everything that can be reached from some
+# values. `at the same time` needs it, as the VM makes no copies of a process, and nothing
+# that the work changes may stay changed (bridge/in_turn.kv).
+use "./values.kv" as v
+
+# One list or map, and what it holds.
+model Kept:
+    place
+    held
+end
+
+# Gives a Kept for each list and map, in the order for `put_back`. While this goes on, each
+# of them is empty, so what is found again has nothing more in it, and a circle ends.
+to remember(values):
+    kept = []
+    todo = [values]
+    while len(todo) > 0:
+        x = todo.pop()
+        if type_of(x) is "list":
+            held = x.slice(0)
+            x.clear()
+            kept.add(Kept(x, held))
+            for each y in held: follow(y, todo) end
+        else:
+            held = {}
+            for each k in x: held[k] = x[k] end
+            empty(x)
+            kept.add(Kept(x, held))
+            for each k in held: follow(held[k], todo) end
+        end
+    end
+    # What was found again comes before the first time, which has the right content.
+    kept.reverse()
+    put_back(kept)
+    return kept
+end
+
+to follow(x, todo):
+    t = type_of(x)
+    if t is "list" or t is "map": todo.add(x) end
+    if t is not "instance": return end
+    if x.tag is v.INST: todo.add(x.fields) end
+    if x.tag is v.FN:
+        if x.of is not none: follow(x.of, todo) end
+        if x.cells is not none:
+            for each c in x.cells: todo.add(c.place) end
+        end
+    end
+end
+
+to put_back(kept):
+    for each one in kept:
+        x = one.place
+        if type_of(x) is "list":
+            x.clear()
+            for each y in one.held: x.add(y) end
+        else:
+            empty(x)
+            for each k in one.held: x[k] = one.held[k] end
+        end
+    end
+end
+
+to empty(x):
+    for each k in x.keys(): x.remove(k) end
+end

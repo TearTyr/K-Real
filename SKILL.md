@@ -121,6 +121,16 @@ again
 high
 ```
 
+```ruby
+at the same time:
+    a = slow_work(1)
+    b = slow_work(2)
+end
+pages = links.map(fetch) at the same time
+```
+
+This runs on all cores. Each piece of work has a copy of the program, so only results come back: a changed global stays in the copy. Worth it from a millisecond of work on.
+
 `break` and `continue` work in every loop. `for each` over a map gives its keys, over a text its characters.
 
 ## Values

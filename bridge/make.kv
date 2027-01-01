@@ -94,7 +94,7 @@ when module(path, source, tools):
     end
     # for what cannot be found by reading
     taken.call = true
-    out.add("when call(name_, args_ = []): return bridge_.call(W_, name_, args_.slice(0), false) end")
+    out.add("when call(name_, args_ = []): return bridge_.call(W_, name_, args_.slice(0)) end")
     return {source: out.join("\n") + "\n", error: none, names: taken, left_out: found.left_out}
 end
 
@@ -133,12 +133,11 @@ when wrapper(f, name):
     for each p in params:
         if p[1]: listed.add("{p[0]} = bridge_.OMIT") end
     end
-    listed.add("later_ = false")
     asked = f.name
     if f.owner != "": asked = "{f.owner}.{f.name}" end
     named = ""
     if len(keys) > 0: named = ", \{{keys.join(", ")}}" end
-    return "when {name}({listed.join(", ")}): return bridge_.call(W_, {quoted(asked)}, [{args.join(", ")}], later_{named}) end"
+    return "when {name}({listed.join(", ")}): return bridge_.call(W_, {quoted(asked)}, [{args.join(", ")}]{named}) end"
 end
 
 when plain_name(name):

@@ -87,9 +87,19 @@ when needs_more(source):
     lexed = lexer.tokenize(source)
     if lexed.error is not none: return false end
     depth = 0
+    # The words right before, as `to` and `time` are no words of the language.
+    before = ["Newline", ""]
+    line = ""
     for each t in lexed.tokens:
+        word = ""
+        if t.kind == "Ident": word = t.value end
         if t.kind == "End": depth -= 1
-        elseif t.kind in ["If", "Match", "For", "Repeat", "While", "When", "Model", "Test", "Try"]: depth += 1 end
+        elseif t.kind in ["If", "Match", "For", "Repeat", "While", "When", "Model", "Test", "Try"]:
+            if t.kind != "If" or before[0] != "Else": depth += 1 end
+        elseif word != "" and before == ["Ident", "to"] and line == " to": depth += 1
+        elseif t.kind == "Colon" and line in [" defer", " at the same time"]: depth += 1 end
+        if t.kind == "Newline" or t.kind == "Semicolon": line = "" else: line += " {word}" end
+        before = [t.kind, word]
     end
     return depth > 0
 end

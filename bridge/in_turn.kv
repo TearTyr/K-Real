@@ -1,0 +1,56 @@
+# `at the same time` in the small VM, which makes no copies of a process (bridge/together.kv
+# is the one for executables). One piece of work after the other, each with a copy of what
+# the program has, and the same results.
+use json
+use kit
+use random
+
+when all(jobs, lines):
+    seed = random.int(0, 4294967295)
+    defer random.seed(seed)
+    out = []
+    for each job in jobs:
+        out.add(kit.alone(when():
+            random.seed(seed + len(out) + 1)
+            return sent(job)
+        end))
+    end
+    return out
+end
+
+when map(list, f):
+    if type_of(list) != "list": raise "'map(...) at the same time' needs a list, not {type_of(list)}" end
+    if len(list) == 0: return [] end
+    seed = random.int(0, 4294967295)
+    defer random.seed(seed)
+    out = kit.alone(when():
+        i = 0
+        return list.map(when(x):
+            i += 1
+            random.seed(seed + i)
+            return sent(when(): return f(x) end)
+        end)
+    end)
+    return out
+end
+
+# What comes back from a copy of a program: a value of its own, or the error without the
+# calls that led to it, which `defer` takes away.
+when sent(job):
+    defer done = true
+    x = job()
+    try: json.stringify([x])
+    catch e: raise "{e.slice(len(e.split("] ")[0]) + 2)}, so this result cannot come back from its copy" end
+    return again(x)
+end
+
+when again(x):
+    t = type_of(x)
+    if t == "list": return x.map(again) end
+    if t == "map" or t == "instance":
+        out = {}
+        for each k in x: out[k] = again(x[k]) end
+        return out
+    end
+    return x
+end

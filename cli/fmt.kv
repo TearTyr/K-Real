@@ -22,6 +22,9 @@ when scan(line, state):
     braces = state.braces
     lead = 0
     net = 0
+    if mode == CODE and line.contains(":"):
+        if words_of(line.split(":")[0]) == "at the same time": net = 1 end
+    end
     first = ""
     last = ""           # the character before, without spaces
     before = ""         # the word right before, with only spaces between
@@ -101,6 +104,8 @@ when scan(line, state):
     middle = first == "else" or first == "elseif" or first == "catch"
     return {mode: mode, braces: braces, lead: lead, net: net, middle: middle}
 end
+
+when words_of(line): return line.replace("\t", " ").split(" ").filter(when(w): return w != "" end).join(" ") end
 
 # Removes leading spaces and tabs only.
 when strip_start(line):

@@ -1,0 +1,36 @@
+slow 1
+slow 2
+slow 3
+slow 4
+slow 5
+slow 6
+[[1, 78667], [2, 458673], [3, 238824], [4, 423527], [5, 149303], [6, 648387]]
+[[3, 6], [1, 2.0, none, {a: "é"}], 4]
+[8, [0, 4, 8]]
+00 01 02 03
+10 11 12 13
+20 21 22 23
+[10000, 16769025, 16777216, 99980001]
+[]
+told 1
+told 2
+[1, 2]
+told 1
+told 3
+[line:55] no 3
+told 2
+told 3
+[line:55] no 3
+[line:70] Division by zero
+[{x: 7, y: 2}, "map", 2.0, "float", ["a
+b", "", "{x}"]]
+[line:86] Cannot serialize function to JSON, so this result cannot come back from its copy
+[line:91] Cannot serialize function to JSON, so this result cannot come back from its copy
+[line:93] 'map(...) at the same time' needs a list, not int
+[1, 1, 0]
+[[[1, 1, 2], [2, 2, 3]], [1, 1, 2], [1, 1, 2], [1], Point(x: 2, y: 2)]
+[true, true]
+626044
+8
+told 1
+told 3

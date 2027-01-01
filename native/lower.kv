@@ -1433,6 +1433,8 @@ when table_call(l, v, spec, name, first, args, line):
             x = want_int(l, x, t, name, line)
         elseif k == "f":
             x = want_float(l, x, t, name, line)
+        elseif k == "b":
+            x = truth(l, x, t)
         else:
             x = as_rep(l, x, t, ANY)
         end

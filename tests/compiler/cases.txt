@@ -379,3 +379,46 @@ try:
 catch e:
     print e
 end
+=== at the same time
+xs = [1, 2]
+at the same time:
+    a = len(xs)
+    b = xs.map(when(x): return x end)
+end
+c = xs.map(len) at the same time
+at = 1
+print at
+=== at the same time with a file of another language
+use "./stats.py"
+use "./fast.js" as js
+at the same time:
+    a = stats.mean([1, 2])
+    b = js.remove(a_)
+end
+=== at the same time, another statement
+at the same time:
+    print 1
+end
+=== at the same time, a sum
+at the same time:
+    a += 1
+end
+=== at the same time, twice the same name
+at the same time:
+    a = 1
+    a = 2
+end
+=== at the same time, a name of another line
+at the same time:
+    a = 1
+    b = [when(): return "{a}" end]
+end
+=== at the same time, a change
+at the same time:
+    a = xs.pop()
+end
+=== at the same time without a list
+a = f(1) at the same time
+=== at the same time without an end
+at the same time:
+    a = 1

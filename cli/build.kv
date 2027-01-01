@@ -255,7 +255,10 @@ when make(source, input, want):
     used = {}
     time = program.now()
     read = when(p):
-        if target == "gec" and foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
+        if target == "gec":
+            if p == "kravo:together": return {source: compile.other_file("in_turn.kv"), error: none} end
+            if foreign.is_library(p) or foreign.is_foreign(p): return {source: none, error: OTHER_LANGUAGE} end
+        end
         r = compile.read_source(p)
         if r.error is none: used[p] = r.source end
         return r

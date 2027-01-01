@@ -32,6 +32,8 @@ when ask(question):
     line = kit.line(question)
     if not kit.may(MAY_PY): raise "Python access disabled — pass --allow-py to enable py" end
     if PYTHON.gone: raise "The Python process stopped" end
+    # In a copy of the program (`at the same time`) the Python of the original is not its own.
+    if PYTHON.id != 0 and not kit.alive(PYTHON.id): PYTHON.id = 0 end
     if PYTHON.id == 0: PYTHON.id = start() end
     reply = none
     # One that ended is noticed when the answer does not come.

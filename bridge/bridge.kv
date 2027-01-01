@@ -12,7 +12,7 @@
 # the program print goes to the same output, in the order it happens.
 #
 # Written by the compiler (bridge/make.kv), for each file:
-#   W = open(...), and per function: when f(a): return call(W, "f", [a], later_) end
+#   W = open(...), and per function: when f(a): return call(W, "f", [a]) end
 use sys
 use json
 use kit
@@ -40,7 +40,12 @@ model Ticket:
     done = false
     value = none
     error = none
+
+    when wait(): return answer(self) end
 end
+
+# While `at the same time` asks its questions: `call` leaves its ticket here and does not wait.
+ASKING = [false, none]
 
 # Starts the worker already, so that it is ready when the first call comes. What goes
 # wrong here is told then.
@@ -100,11 +105,26 @@ end
 # --- calls ---
 
 # `keys` has the arguments that go by their name.
-when call(w, name, args, later_, keys = none):
+when call(w, name, args, keys = none):
     t = Ticket(w, question(w, name, args, keys))
     ask(t)
-    if later_: return t end
+    if ASKING[0]:
+        ASKING[1] = t
+        return none
+    end
     return answer(t)
+end
+
+# Asks what `f` asks, and gives the ticket for the answer.
+when later(f):
+    ASKING[0] = true
+    ASKING[1] = none
+    value = none
+    error = none
+    try: value = f() catch e: error = e end
+    ASKING[0] = false
+    if ASKING[1] is not none: return ASKING[1] end
+    return Ticket(none, "", true, value, error)
 end
 
 when question(w, name, args, keys):
@@ -147,6 +167,12 @@ end
 # does one thing after the other.
 when ask(t):
     w = t.worker
+    if w.id != 0 and not kit.alive(w.id):
+        # This is a copy of the program, and the worker belongs to the original.
+        w.id = 0
+        w.ticket = none
+        w.queue = []
+    end
     if w.ticket is not none:
         w.queue.add(t)
         return

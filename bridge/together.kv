@@ -1,18 +1,16 @@
-# NOT FINISHED, not used and not tested yet: the parser does not know `at the same time`
-# (docs/PLAN.md, Bridge, says what is missing).
-#
-# What `at the same time` will become (compiler/parser.kv). Work in Kravo runs in copies of
-# this program, one for each core, so nothing that one piece of work changes can get in
-# the way of another: only results come back. Work for a file of another language runs in
-# the program of that file.
+# What `at the same time` becomes (compiler/parser.kv). Work in Kravo runs in copies of this
+# program, one for each core, so nothing that one piece of work changes can get in the way of
+# another: only results come back. Work for a file of another language runs in the program of
+# that file. When no copy can be made, the work is done one after the other.
 use json
 use kit
+use random
 use sys
 
 # Does all jobs and gives their results, in order. A job is a function without
 # parameters, or a question that a program of another language already works on
-# (Ticket in bridge/bridge.kv).
-when all(jobs):
+# (Ticket in bridge/bridge.kv). `lines` has the line of each.
+when all(jobs, lines):
     n = len(jobs)
     most = kit.cores()
     share = 1
@@ -23,6 +21,8 @@ when all(jobs):
         ids.add(0)
         done.add(type_of(j) != "function")
     end
+    # Each has random numbers of its own, the same in every run.
+    seed = random.int(0, 4294967295)
     results = []
     error = none
     working = []        # places of jobs whose copies are not known to have ended
@@ -30,12 +30,14 @@ when all(jobs):
     while len(results) < n:
         while next < n and len(working) < most:
             if not done[next]:
-                id = kit.copy(whole(share))
-                if id == 0: alone(jobs[next]) end
+                id = 0 - 1
+                try: id = kit.copy(whole(share)) catch e: most = 1 end
+                if id == 0: alone(jobs[next], seed + next + 1) end
                 ids[next] = id
-                working.add(next)
+                if id > 0: working.add(next) else: done[next] = true end
             end
             next += 1
+            if most == 1: break end
         end
         if len(working) > 0:
             k = kit.wait(working.map(when(p): return ids[p] end))
@@ -49,7 +51,14 @@ when all(jobs):
                 try: results.add(jobs[i].wait())
                 catch e:
                     results.add(none)
-                    if error is none: error = [e, 0] end
+                    if error is none: error = [pieces(e)[0], lines[i]] end
+                end
+            elseif ids[i] < 0:
+                results.add(none)
+                if error is none:
+                    random.seed(seed + i + 1)
+                    try: results[i] = json.parse(as_line([jobs[i]()]))[0]
+                    catch e: error = pieces(e) end
                 end
             else:
                 r = json.parse(kit.answer(ids[i], error is none))
@@ -58,16 +67,24 @@ when all(jobs):
             end
         end
     end
-    if error is not none: stop(error) end
+    random.seed(seed)
+    if error is not none: kit.fail(error[0], error[1]) end
     return results
+end
+
+# What goes from a copy to the original.
+when as_line(x):
+    try: return kit.line(x)
+    catch e: raise "{pieces(e)[0]}, so this result cannot come back from its copy" end
 end
 
 when whole(x): return num("{x}".split(".")[0]) end
 
 # In a copy: does one job, gives [result, 0] or [what went wrong, line], and ends.
-when alone(job):
+when alone(job, seed):
+    random.seed(seed)
     out = ""
-    try: out = kit.line([job(), 0])
+    try: out = as_line([job(), 0])
     catch e: out = kit.line(pieces(e)) end
     kit.give(out)
 end
@@ -79,15 +96,12 @@ when pieces(e):
     return [e.slice(len(head) + 2), num(head.slice(6))]
 end
 
-when stop(error):
-    if error[1] == 0: error = pieces(error[0]) end
-    kit.fail(error[0], error[1])
-end
-
 # `list.map(f) at the same time`. Each copy takes the next item until none is left.
 when map(list, f):
+    if type_of(list) != "list": raise "'map(...) at the same time' needs a list, not {type_of(list)}" end
     n = len(list)
     if n == 0: return [] end
+    seed = random.int(0, 4294967295)
     copies = kit.cores()
     if n < copies: copies = n end
     # A queue holds 4096 numbers; each stands for that many items.
@@ -95,11 +109,22 @@ when map(list, f):
     queue = kit.queue(1 + whole((n - 1) / size))
     ids = []
     while len(ids) < copies:
-        id = kit.copy(1)
-        if id == 0: some(list, f, queue, size) end
+        id = 0 - 1
+        try: id = kit.copy(1) catch e: break end
+        if id == 0: some(list, f, queue, size, seed) end
         ids.add(id)
     end
     kit.queue_end(queue)
+    if len(ids) == 0:
+        i = 0
+        out = json.parse(as_line(list.map(when(x):
+            i += 1
+            random.seed(seed + i)
+            return f(x)
+        end)))
+        random.seed(seed)
+        return out
+    end
     results = []
     printed = []
     for each x in list:
@@ -123,15 +148,17 @@ when map(list, f):
             error = r.error
         end
     end
-    for each t in printed:
+    # As if the work had been done in turn: nothing of what comes after an error.
+    for each t in printed.slice(0, first + 1):
         if t != "": sys.write(t) end
     end
-    if error is not none: stop(error) end
+    random.seed(seed)
+    if error is not none: kit.fail(error[0], error[1]) end
     return results
 end
 
 # In a copy: works on items until none is left, gives the results, and ends.
-when some(list, f, queue, size):
+when some(list, f, queue, size, seed):
     out = {done: [], printed: [], failed: len(list), error: none}
     k = kit.next(queue)
     while k >= 0 and out.error is none:
@@ -139,7 +166,11 @@ when some(list, f, queue, size):
         values = []
         i = at
         while i < at + size and i < len(list):
-            try: values.add(f(list[i]))
+            random.seed(seed + i + 1)
+            try:
+                value = f(list[i])
+                # Looked at one by one, so that it is known whose result is no good.
+                if simple(value): values.add(value) else: values.add(json.parse(as_line([value]))[0]) end
             catch e:
                 out.failed = i
                 out.error = pieces(e)
@@ -153,4 +184,9 @@ when some(list, f, queue, size):
         k = kit.next(queue)
     end
     kit.give(kit.line(out))
+end
+
+when simple(x):
+    t = type_of(x)
+    return t == "int" or t == "text" or t == "bool"
 end

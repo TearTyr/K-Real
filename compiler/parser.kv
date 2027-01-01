@@ -2,6 +2,7 @@
 # tests/compiler.kv compares its trees and errors with stored ones.
 
 use bit
+use "./foreign.kv"
 use "./lexer.kv"
 
 const MAX_NESTING = 64
@@ -84,6 +85,22 @@ when call_node(line, name, arg):
     return Node("Call", line, Node("Var", line, name), [[none, arg]])
 end
 
+# --- at the same time ---
+#
+#   at the same time:            " t0" = " together".all([when(): return slow(1) end, ...], [lines])
+#       a = slow(1)              a = " t0"[0]
+#       b = other(2)             b = " t0"[1]
+#   end
+#   xs.map(f) at the same time   " together".map(xs, f)
+#
+# The work is done in copies of the program (bridge/together.kv), so only results come back.
+# A call of a file of another language is asked first and answered later (bridge/bridge.kv):
+# its arguments are worked out before, in the program itself. Nobody can write these names.
+const TOGETHER = " together"
+const BRIDGE = " bridge"
+const ONLY_LINES = "Only lines such as 'name = ...' can stand in 'at the same time': the work is done in a copy, and only results come back"
+CHANGING = ["pop", "remove"]
+
 model Node:
     kind
     line = 0
@@ -162,6 +179,10 @@ model Parser:
     ops = 0
     in_cleanup = false
     error = none
+    made = 0            # names made for `at the same time`
+    together = false
+    bridge = false
+    others = {}         # names of files of other languages
 
     when current():
         if self.pos >= self.size:
@@ -274,6 +295,10 @@ model Parser:
         end
         if STMT_ENDS.has(k):
             return true
+        end
+        if self.at_same_time():
+            self.fail("'at the same time' stands after '.map(...)', or alone in front of ':'", tok.line, tok.col)
+            return false
         end
         self.fail("Expected end of line, found {tok_debug(tok)}", tok.line, tok.col)
         return false
@@ -400,6 +425,9 @@ model Parser:
         if self.at_function():
             return self.parse_function(line)
         end
+        if self.at_same_time() and self.peek(4).kind == "Colon":
+            return self.parse_same_time(line)
+        end
         if k == "Const":
             return self.parse_const(line)
         elseif k == "Print":
@@ -499,6 +527,14 @@ model Parser:
                 alias = at.value
             end
             self.consume_stmt_end()
+            # As texts, so that the compiler does not take a path for something of any kind.
+            if foreign.is_foreign("{path}"):
+                name = alias
+                if name is none:
+                    name = "{path}".split("/").pop().split(".")[0]
+                end
+                self.others["{name}"] = true
+            end
             return Node("UseFile", line, path, alias)
         end
         first = self.expect_ident("module name")
@@ -762,6 +798,86 @@ model Parser:
         end
         self.consume_stmt_end()
         return Node("While", line, cond, body)
+    end
+
+    when at_same_time():
+        return self.at_word("at") and self.at_word("the", 1) and self.at_word("same", 2) and self.at_word("time", 3)
+    end
+
+    when parse_same_time(line):
+        start = self.current()
+        repeat 5 times:
+            self.advance()
+        end
+        body = self.parse_block_until({"End": true})
+        if self.error is not none:
+            return none
+        end
+        if self.expect("End", "'end'") is none:
+            return none
+        end
+        self.consume_stmt_end()
+        if self.error is not none:
+            return none
+        end
+        self.together = true
+        set = {}
+        for each s in body:
+            if s.kind != "Assign":
+                return self.fail(ONLY_LINES, s.line, start.col)
+            end
+            if s.a != "=" or s.b.kind != "ToVar":
+                return self.fail(ONLY_LINES, s.line, start.col)
+            end
+            if set.has(s.b.a):
+                return self.fail("'{s.b.a}' is set twice in 'at the same time'", s.line, start.col)
+            end
+            set[s.b.a] = true
+        end
+        out = []
+        jobs = []
+        for each s in body:
+            x = s.c
+            for each name in set.keys():
+                if name != s.b.a and uses_name(x, name):
+                    return self.fail("This line needs '{name}' from another line, so they cannot run at the same time", s.line, start.col)
+                end
+            end
+            if x.kind == "MethodCall":
+                if x.a.kind == "Var" and self.others.has(x.a.a):
+                    args = []
+                    for each a in x.c:
+                        args.add(self.keep_first(out, a, s.line))
+                    end
+                    self.bridge = true
+                    x = method_node(BRIDGE, "later", [job(Node("MethodCall", x.line, x.a, x.b, args))])
+                    jobs.add(x)
+                    continue
+                end
+                if x.a.kind == "Var" and x.b in CHANGING:
+                    return self.fail("'{x.a.a}.{x.b}(...)' would change only a copy of '{x.a.a}'", s.line, start.col)
+                end
+            end
+            jobs.add(job(x))
+        end
+        lines = body.map(when(s): return Node("Int", s.line, s.line) end)
+        all = method_node(TOGETHER, "all", [Node("List", line, jobs), Node("List", line, lines)])
+        results = self.keep_first(out, all, line)
+        i = 0
+        for each s in body:
+            out.add(Node("Assign", s.line, "=", s.b, Node("Index", s.line, results, Node("Int", s.line, i))))
+            i += 1
+        end
+        # One statement that holds them all.
+        return Node("If", line, [[Node("Bool", line, true), out]], none)
+    end
+
+    # Works out a value now, under a name of its own.
+    when keep_first(out, value, line):
+        name = " t{self.made}"
+        self.made += 1
+        out.add(Node("Assign", line, "=", Node("ToVar", 0, name), value))
+        return Node("Var", line, name)
     end
 
     when parse_params():
@@ -1284,7 +1400,15 @@ model Parser:
                     if self.error is not none:
                         return none
                     end
-                    expr = Node("MethodCall", line, expr, nt.value, args)
+                    if nt.value == "map" and len(args) == 1 and self.at_same_time():
+                        repeat 4 times:
+                            self.advance()
+                        end
+                        self.together = true
+                        expr = method_node(TOGETHER, "map", [expr, args[0]])
+                    else:
+                        expr = Node("MethodCall", line, expr, nt.value, args)
+                    end
                 else:
                     expr = Node("Field", line, expr, nt.value)
                 end
@@ -1576,12 +1700,54 @@ model Parser:
     end
 end
 
+# A function without parameters that gives this value.
+when job(value):
+    return Node("Lambda", value.line, [], [Node("Return", value.line, value)])
+end
+
+when method_node(on, name, args):
+    return Node("MethodCall", args[0].line, Node("Var", args[0].line, on), name, args)
+end
+
+# Is the variable anywhere in this part of the tree?
+when uses_name(x, name):
+    t = type_of(x)
+    if t == "list":
+        for each y in x:
+            if uses_name(y, name):
+                return true
+            end
+        end
+        return false
+    end
+    if t != "instance":
+        return false
+    end
+    if x.kind == "Var" or x.kind == "ToVar":
+        return x.a == name
+    end
+    return uses_name(x.a, name) or uses_name(x.b, name) or uses_name(x.c, name) or uses_name(x.d, name) or uses_name(x.e, name)
+end
+
 # Returns {stmts, error}. `error` is none on success.
 when parse(tokens):
     p = Parser(tokens, len(tokens))
     stmts = p.parse_block_until({})
     if p.error is not none:
         stmts = []
+    end
+    uses = []
+    if p.together:
+        uses.add(Node("UseFile", 1, "kravo:together", TOGETHER))
+    end
+    if p.bridge:
+        uses.add(Node("UseFile", 1, "kravo:bridge", BRIDGE))
+    end
+    if len(uses) > 0:
+        for each s in stmts:
+            uses.add(s)
+        end
+        stmts = uses
     end
     return {stmts: stmts, error: p.error}
 end

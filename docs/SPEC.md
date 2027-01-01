@@ -348,6 +348,24 @@ the capabilities its own body uses directly. Calls are not followed.
 inside functions or `defer`. The word `example` is not reserved, so `example = 1`
 and `example()` remain valid.
 
+## At the same time
+
+```ruby
+at the same time:
+    a = slow_work(numbers)
+    b = stats.mean(numbers)
+end
+pages = links.map(fetch) at the same time
+```
+
+The block does all its lines at once and goes on when the last is done; `.map(f) at the same time` does the same with the elements of a list. Each piece of work runs in a copy of the program, one for each core, so two can never get in each other's way: nobody needs locks.
+
+- Only results come back: numbers, texts, `true`, `false`, `none`, lists and maps of them. A model comes back as a map. What a function changes, such as a global, changes in the copy alone. A function as a result is an error.
+- A block has only lines such as `name = ...`. A line cannot use a name that another line of the block sets, and `xs.pop()` and `xs.remove(0)` are refused, as they would change only the copy.
+- What the pieces print comes in the order of the lines, as if they had run in turn. So does an error: it is the first one in this order, with its line, and nothing later is printed. The later pieces have run all the same.
+- A line that calls a [file of another language](#files-of-other-languages) directly, as `b` above, works out the arguments and asks the program of that file, which goes on with its state. Called from a piece of work in Kravo, the file is started anew for that copy.
+- It pays when the work takes longer than a millisecond: four copies take about 0.4 ms by themselves, and 10 ms when the program uses 200 MB. With `random`, each line and each element has numbers of its own, the same in every run. One copy may do several elements of a `.map(f)`, so an element can see what `f` changed for another: do not build on that. With `--fuel` and in a `.gec` file the work is done in turn, with the same results.
+
 ## Files of other languages
 
 `use` can name a file in Python, JavaScript, TypeScript, Lua, Ruby, PHP, Perl, shell, C, C++, Rust, Go, Zig, Java or C#; its ending says which. [LANGUAGES.md](LANGUAGES.md) has an example of each and what must be installed.

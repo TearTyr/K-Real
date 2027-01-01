@@ -7,12 +7,14 @@ use random
 use "../compiler/codegen.kv" as c
 use "./files.kv"
 use "./library.kv"
+use "./state.kv"
 use "./values.kv" as v
 
 const MOST_CALLS = 10000
 const MOST_CALLBACKS = 40       # a function that `map` calls calls `map`, and so on
 const MOST_REGISTERS = 1048576
 const TRACE_LINES = 20
+const HIDDEN_LINE = 8388607     # as in compiler/bundler.kv
 const NO_LIMIT = 9223372036854775807
 
 const REPEAT = 1
@@ -28,6 +30,7 @@ MODULES = {
 }
 BUILTINS = library.BUILTINS.map(when(name): return v.Named(v.BUILTIN, name) end)
 RANGE_FUNCTION = BUILTINS[4]
+KIT = v.Named(v.MODULE, "kit")     # for bridge/in_turn.kv
 unset = v.unset
 
 model Func:
@@ -329,6 +332,18 @@ when calls_text(vm):
     return out.join("")
 end
 
+# Calls a function, and then takes back everything that it has changed.
+to in_a_copy(vm, f):
+    kept = state.remember([vm.globals, vm.imported, f])
+    there = vm.host.files
+    if there is not none: vm.host.files = files.another(there) end
+    defer:
+        state.put_back(kept)
+        vm.host.files = there
+    end
+    return call(vm, f, [])
+end
+
 # Calls a function with values, for `map` and `filter`.
 when call(vm, callee, args):
     if vm.callbacks >= MOST_CALLBACKS: raise "Maximum callback depth ({MOST_CALLBACKS}) exceeded" end
@@ -541,7 +556,8 @@ when call_method(vm, name, a, n, ret):
         if tag != v.MODULE: raise "{v.type_name(x)} has no method '{name}'" end
         args = regs.slice(a + 1, a + n + 1)
         if name == "exit" and x.name == "sys": leave(vm, args) end
-        regs[ret] = library.module_call(vm.host, x.name, name, args)
+        if x.name == "kit": regs[ret] = in_a_copy(vm, args[0])
+        else: regs[ret] = library.module_call(vm.host, x.name, name, args) end
         return false
     end
     args = regs.slice(a + 1, a + n + 1)
@@ -1071,7 +1087,7 @@ when run(vm, stop):
                         if op == c.OP_DEFINE_MODEL:
                             value = define_model(vm, f.func.models[aux], regs)
                         elseif op == c.OP_IMPORT:
-                            value = module_value(consts[aux])
+                            value = module_value(consts[aux], line_at(f.func, at) == HIDDEN_LINE)
                         else:
                             f.pc = pc
                             value = import_file(vm, consts[aux])
@@ -1098,6 +1114,7 @@ when run(vm, stop):
                 vm.error = with_types(plain(e), f, at)
                 vm.line = line_at(f.func, at)
                 vm.file = file_of(vm, f.func)
+                if vm.line == HIDDEN_LINE: look_out(vm) end
             end
             caught = false
             if vm.exit is none and not vm.spent and len(vm.handlers) > 0: caught = vm.handlers[-1].frames > stop end
@@ -1162,8 +1179,9 @@ when is_field(x, name):
     return x.fields.has(name)
 end
 
-when module_value(name):
+when module_value(name, hidden):
     if MODULES.has(name): return MODULES[name] end
+    if name == "kit" and hidden: return KIT end
     if name == "py" or name == "kit": raise "'{name}' only works in a compiled program" end
     raise "Unknown module '{name}'"
 end
@@ -1176,6 +1194,21 @@ when came_from(f, code, at, register):
         return f.came["true {bit.shr(before, 16)}"]
     end
     return f.came["false {register}"]
+end
+
+# An error in a part that the compiler added belongs to the line that uses this part.
+when look_out(vm):
+    i = len(vm.frames) - 2
+    while i >= 0:
+        f = vm.frames[i]
+        line = line_at(f.func, f.pc - 1)
+        if line != HIDDEN_LINE:
+            vm.line = line
+            vm.file = file_of(vm, f.func)
+            return
+        end
+        i -= 1
+    end
 end
 
 # `raise`. A caught message, "[line:N] why", keeps its line when it is raised again.
@@ -1194,5 +1227,6 @@ when again(vm, message, is_caught, line):
             vm.error = message.slice(len(digits) + 8)
         end
     end
+    if vm.line == HIDDEN_LINE: look_out(vm) end
     raise vm.error
 end
