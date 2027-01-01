@@ -1,9 +1,9 @@
 # Kravo: Master Plan v3.1
 
 > **The trademark:** *How you say it is how you code it.*
-> **Now:** Kravo builds itself ([Part 1](#part-1-kravo-builds-itself)). Building is instant now, also for large programs ([KIT](#kit-kept-in-time), part of [GEC](#gec-from-source-to-program-in-no-time)), and programs are small (G8). Next: finish the [Bridge](#bridge-every-language-in-one-program), then make the language [more dynamic](#fast-small-and-dynamic). [The order](#the-order) says what comes next, and [RESEARCH.md](RESEARCH.md) why.
+> **Now:** Kravo builds itself ([Part 1](#part-1-kravo-builds-itself)), building is instant ([GEC](#gec-from-source-to-program-in-no-time)), programs are small, and a program can call files of other languages ([Bridge](#bridge-every-language-in-one-program)). Next: [no slow programs](#s1-no-slow-programs-in-the-quick-build), then all cores for a program's own work. [The order](#the-order) says what comes when and how we know that it is finished, and [RESEARCH.md](RESEARCH.md) why.
 > **Later:** app screens and Android apps ([Part 2](#part-2-the-language)).
-> **Repository:** https://github.com/TearTyr/K-Real
+> **Repository:** https://github.com/TearTyr/Kravo
 > **Names:** the language was called K-Real, and Varia was planned as its next name. Since 31 December 2026 it is **Kravo**: the command is `kravo`, projects have a `kravo.toml`, and source files are called `.kv`. They were `.kr` until release 0.5.0; those names still work. `.gec` stays. `kreal` now means only the old command of release 0.5.0. A web and registry search found no other Kravo; no lawyer has checked the name.
 
 Version 3.0 (31 December 2026) replaces v2.2. Sections about the old layout and finished work are gone, so some section numbers in Part 2 are missing. The full v2.2 text: `git show e2c2704:docs/PLAN.md`.
@@ -15,6 +15,7 @@ For a new session:
 1. Read this page up to Part 2, then [`AGENTS.md`](../AGENTS.md) and [`NATIVE.md`](NATIVE.md).
 2. Find the first step in [the order](#the-order) that is not marked done: numbers are the [steps](#steps) of Part 1, G-numbers those of [GEC](#gec-from-source-to-program-in-no-time), B-numbers those of the [Bridge](#bridge-every-language-in-one-program), and S, M and D those of [Fast, small and dynamic](#fast-small-and-dynamic). The owner asked on 31 December 2026 for as much as possible at once, on `dev`: finish a step, push it, then go on with the next.
 3. Work on `dev`. Push, wait for CI, then mark the step here in the same branch.
+   The tests run on GitHub, on x86-64 and ARM64: all of them after each push to `dev`, and the long weekly ones when asked for, before `main` is updated (`gh workflow run nightly.yml --ref dev`). On your own machine run only what tells you quickly whether your change is right.
 4. `main` gets a fast-forward when the owner says so. A push to `main` with a new version number publishes a release.
 
 This works on a PC and on a phone, needs only `bash`, `curl` and `git`, and takes about 20 seconds:
@@ -52,7 +53,7 @@ Steps 1 to 9 were done on 31 December 2026: the command, `kravo run`, `kravo tes
 - What programs must print (`.out`, `.err`) and what the compiler must give (`tests/compiler/results.txt`) was recorded from the command of release 0.5.0, so two programs that were written independently agree on it.
 - A check of `kravo check` that cannot prove its finding stays quiet. A new one comes with a program it must flag and a nearly identical one it must accept.
 - `tests/random.kv` writes random programs, sound and broken ones, and compares native code with the VM. `tests/speed.kv` keeps the programs of `benchmarks/suite` under `benchmarks/limits.tsv`.
-- `kravo` has at most 2,900,000 bytes (about 2,896,000 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
+- `kravo` has at most 2,900,000 bytes (2,853,352 on x86-64 and 2,872,248 on ARM64 now, 5,172,992 before [G8](#g8-small-files-done-31-december-2026)). CI checks that. Lower the limit whenever the file shrinks.
 
 Open:
 
@@ -114,7 +115,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 |---|---|
 | Release | 0.5.0 |
 | Current step | S1, partly done (of step 0, the run on a phone is open) |
-| Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
+| Waiting for the owner | try a program on a phone; say when 0.6.0 may be released; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
 
@@ -174,6 +175,8 @@ pages = links.map(fetch) at the same time
 - `bridge/bridge.kv`: replace the parameter `later_` of every wrapper by a switch that the block sets; give `Ticket` a method `wait()`. In a copy, a worker of the original must be started anew (`kit.alive`).
 - Refuse with a clear message: a line that uses a name from another line of the block, and a line such as `list.add(x)`, which would change only the copy.
 - When no copy can be made, do the work one after the other.
+
+**Done when** both forms above work in both builds, four equal pieces of work take less than half of the time on four cores, an error in one piece names its line, and `SPEC.md` has the rules.
 
 ### B3. Translate
 
@@ -420,9 +423,9 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 | | Now | Goal |
 |---|---:|---:|
 | Best build against Python 3.13, average of 24 programs | 11.3x | 15x |
-| the slowest of them | 1.8x (`log_scan`), 2.6x (`text_ops`) | 4x |
+| the one with the smallest lead | 2.6x (`text_ops`) | 4x |
 | Quick build, average | 5.2x | 8x |
-| the slowest of them | 1.4x (`log_scan`), 1.6x (`text_ops`) | 3x |
+| the one with the smallest lead | 1.6x (`text_ops`) | 3x |
 | Memory against Python, Node and Ruby, seven kinds of values | least in all seven, in both builds | stays so |
 | Quick build against the best build | the same, but for maps with fixed names: 109 MB and 47 | at most 1.3 times as much |
 | Longest pause with 100,000 maps alive | 1.5 ms on a PC, not measured on a phone | 4 ms on a phone |
@@ -434,15 +437,18 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 
 ### S1. No slow programs in the quick build
 
-- `text_ops`, `text_build`, `log_scan`, `map_ops` and `map_churn` are under 3x. Their time is in the runtime, spread over many small functions, so what helps there helps the best build too: fewer steps for short texts, for `split` and for looking up a name.
-- `list_ops` and `closures`: calls of small functions from `map`, `filter` and `sort`.
-- The code is 4.5 times as large as its source. Half of that would also make large programs faster to write.
+**Done so far (1 January 2027).** Time of the quick build against before, medians of 100 runs in turns: `closures` 0.56, `text_build` 0.70, `map_ops` 0.71, `map_churn` 0.80, `text_ops` 0.85, `gc_churn` 0.87, `log_scan` 0.91; all 25 programs together 0.92, the best build 0.98 (within the noise). No program became slower. What did it: a function with one parameter is called directly by `map` and `filter`, the runtime remembers the key it found last, arguments with names are put in order while compiling, short texts are compared and written by word, and `x % n` with a known `n` needs no division.
 
-**Begun on 1 January 2027, not finished.** Time of the quick build against before, medians of 100 runs in turns: `closures` 0.56, `text_build` 0.70, `map_ops` 0.71, `map_churn` 0.80, `text_ops` 0.85, `gc_churn` 0.87, `log_scan` 0.91; all 25 programs together 0.92, the best build 0.98 (within the noise). What did it: a function with one parameter is called directly by `map` and `filter`, the runtime remembers the key it found last, arguments with names are put in order while compiling, short texts are compared and written by word, and `x % n` with a known `n` needs no division.
+What is left, one after the other:
 
-Still under 3x: `log_scan` (1.4x to 1.6x), `text_ops` (1.6x), `text_build` (2.3x to 2.7x), `map_churn` (2.4x to 2.9x), and `map_ops`, `gc_large_live` and `dispatch_poly` at about 3x. The best build itself is at 1.8x and 2.6x for the first two, so more steps in the quick build will not bring them to 3x: the time is in `split`, `find` and `replace` of the runtime. Next: those, then `sort` with a function in `list_ops`.
+1. **Measure fairly.** The programs of `benchmarks/suite` take 1 to 10 ms, and Kravo's start counts while Python's does not. `log_scan` is 1.4x there, but 2.9x in the quick build and 4.6x in the best one when it does 100 times the work. Give each program at least 50 ms of work for `benchmarks/versus/suite.py`, and write all numbers down again.
+2. **Keep room.** The ARM64 file is the larger one and has 28 KB left under the limit in CI, so look at both before a push: `./kravo build -o out --target arm64`. The cheapest bytes are functions that the compiler makes twice because two calls give them different kinds of values: `hir.build` and `hir.expand` alone were 37 KB, found with `./k2 cli/kravo.kv --emit sizes`. `plan_compare` is still there twice for each processor, about 15 KB with both copies. Better still: `kravo` should say so itself.
+3. **Texts:** `split`, `find`, `replace` and `join` in `native/rt/text.kv` and `list.kv`. This is where `text_ops`, `log_scan` and `text_build` spend their time, in both builds.
+4. **Maps:** `map_ops` and `map_churn` are at 2.4x to 2.9x.
+5. **`sort` with a function**, for `list_ops`.
+6. **Smaller code:** it is 4.5 times as large as its source. Half of that also makes large programs faster to write.
 
-**Done when** no program of `benchmarks/suite` is under 3x in the quick build, and what programs print has not changed.
+**Done when** no program of `benchmarks/suite` is under 3x in the quick build, and what programs print has not changed. A part that brings nothing is dropped and written down in [RESEARCH.md](RESEARCH.md).
 
 ### S2. Kinds known per block
 
@@ -452,6 +458,18 @@ Still under 3x: `log_scan` (1.4x to 1.6x), `text_ops` (1.6x), `text_build` (2.3x
 ### M1. Records in the quick build
 
 - A map from `{...}` whose names never change takes 109 bytes there and 47 in the best build. The number for its names is already in the header; what is left is to keep the names once, not in each map, and to give a map its own names when it gets another one.
+
+**Done when** the seventh kind in the memory table, maps with fixed names, takes at most 1.3 times the memory of the best build (62 MB instead of 109).
+
+### N1. HTTPS and ZIP files
+
+Own work only, so in this order, each with a test of its own:
+
+1. `use sys.net` with a permission of its own, `--allow-net`, and plain HTTP.
+2. ZIP files: read and write, with the unpacking in Kravo. A damaged file is an error, and a path in it cannot leave the folder.
+3. TLS 1.3 for programs that fetch something: its ciphers checked with the published test values, certificates with those of the system. This is the part where a mistake is dangerous. A certificate that is wrong, old or for another name must be refused, and the owner hears before the release that nobody from outside has checked it.
+
+**Done when** a program fetches a ZIP file over HTTPS, its hash is the same as with `curl`, its files are the same as with `unzip`, and wrong certificates are refused.
 
 ### M2. Short pauses *(when app screens need it)*
 
@@ -479,17 +497,20 @@ Still under 3x: `log_scan` (1.4x to 1.6x), `text_ops` (1.6x), `text_build` (2.3x
 
 G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the release. From here, one after the other:
 
-| | Step | Why here |
-|---:|---|---|
-| 1 | [S1](#s1-no-slow-programs-in-the-quick-build) | the quick build is what people meet first, with `kravo run` |
-| 2 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun |
-| 3 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory |
-| 4 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo |
-| 5 | HTTPS and ZIP files in the library | programs of daily life, and the comparison below |
-| 6 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more |
-| 7 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them |
-| when needed | [M2](#m2-short-pauses-when-app-screens-need-it), [10](#10-windows), [11](#11-the-browser) | with app screens, for Windows, for the browser |
-| the owner | [0](#0-on-a-phone), [9](#9-release-060-for-the-owner), D2, D4, the [name](#q31-design-position) for the kind of language | needs a phone or a decision |
+| | Step | Why here | Finished when |
+|---:|---|---|---|
+| 1 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | the quick build is what people meet first, with `kravo run` | no program under 3 times as fast as Python |
+| 2 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
+| 3 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
+| **release** | [0](#0-on-a-phone), then [9](#9-release-060-for-the-owner) | a good point for 0.6.0: fast, all cores, small. The phone comes first | the owner says so |
+| 4 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
+| 5 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
+| 6 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
+| 7 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
+| when needed | [M2](#m2-short-pauses-when-app-screens-need-it), [10](#10-windows), [11](#11-the-browser) | with app screens, for Windows, for the browser | |
+| the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision, nothing waits for them | |
+
+After each step: all tests on GitHub, this page, then `main` when the owner says so.
 
 What was measured and brought nothing is in [RESEARCH.md](RESEARCH.md), so that nobody tries it twice.
 

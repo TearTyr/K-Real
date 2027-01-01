@@ -455,7 +455,8 @@ end
 
 # Globals that only ever get one constant: functions, `const`, imports, models.
 when note_known(w, fid):
-    h = hir.build(w.u, fid)
+    # `bor` makes a number of it, so that the compiler needs only one copy of hir.build.
+    h = hir.build(w.u, bit.bor(fid, 0))
     for each b in h.order:
         for each v in h.binsts[b]:
             o = h.op[v]
@@ -541,7 +542,7 @@ end
 # --- copies ---
 
 when new_copy(w, fid, params):
-    # `bor` makes a number of it, so that the compiler needs only one copy of hir.build.
+    # As above.
     h = hir.build(w.u, bit.bor(fid, 0))
     c = Copy(
         id: len(w.copies), fid: fid, key: params, params: params.slice(0), ty: [], tgt: [], cls: [],
