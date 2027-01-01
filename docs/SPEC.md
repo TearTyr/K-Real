@@ -122,6 +122,7 @@ end
 - A default is worked out anew for each call and can use the parameters before it. Without `return` a function gives `none`.
 - A function must be there before a line at the top of the file calls it. Inside a function you may call one that comes later.
 - `model Name: field; status = "open"; to method(): ... end end`. A field without a default must be given: `Name(1)` or `Name(field: 1)`. Methods reach the fields through `self`.
+- The fields of a model can be reached by a name in a text, with the words of a map: `p["x"]`, `p["x"] = 5`, `for each name in p` (in the order of the model), `"x" in p`, `p.has("x")` and `p.keys()`. A field that the model does not have is an error, and none can be added. A method of its own named `has` or `keys` wins.
 - `try: ... catch err: ... end`. `err` is a text that starts with `[line:N] `.
 - An error that nobody catches ends the program with exit code 1. It is told as `RuntimeError at line 3:1 — Division by zero`, with that line of the main file and the calls that led there. An error in another file names the file instead: `RuntimeError at line 3:1 — lib.kv: Division by zero`, and in the calls `in half (line 3 of lib.kv)`. The path is as the folder of the main file sees it. A compiler's error in another file names it in the same way; a circle of files is told by the file that closes it. A `.gec` file does not keep the names of files.
 - `assert cond` or `assert cond, "message"` is an error when `cond` counts as false.
@@ -266,7 +267,7 @@ The rest comes with `use`:
 | Operations in one statement | 500 |
 | Local names and intermediate results in one function | 250, so one long sum can add about 250 parts |
 | Calls inside each other | 10,000, and 40 through `map` and `filter` |
-| Elements of a `range` | 1,000,000 |
+| Elements of a `range` as a list; `for each i in range(...)` makes no list and has no limit | 1,000,000 |
 | One file, one JSON text, and a text made by `replace` or `join` | 16 MiB |
 | Names that `fs.list_dir` gives | 10,000 |
 | One line of input | 64 KiB. The rest of a longer line comes with the next call |

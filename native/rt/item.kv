@@ -40,7 +40,11 @@ when rt_index(x, i, line):
         return rt_text_at(x, rt_int(i), line)
     end
     if k == K_MODEL:
-        if rt_is_record(x): k = K_MAP end
+        if rt_is_record(x):
+            k = K_MAP
+        elseif rt_kind(i) == K_TEXT:
+            return rt_field(x, i, line)
+        end
     end
     if k == K_MAP:
         if rt_kind(i) != K_TEXT: rt_err_type(raw.text("Cannot index map with "), i, line) end
@@ -67,10 +71,7 @@ when rt_index_set(x, i, v, line):
             return
         end
     end
-    if k == K_MODEL:
-        if rt_is_record(x): k = K_MAP end
-    end
-    if k == K_MAP:
+    if k == K_MAP or k == K_MODEL:
         if rt_kind(i) == K_TEXT:
             rt_field_set(x, i, v, line)
             return
@@ -100,6 +101,25 @@ when rt_len(x, line):
     return 0
 end
 
+# x.keys() and x.has(name) of a model that has no method of its own with this name.
+# `n` is the number of arguments and `a` the first one.
+when rt_look(x, name, n, a, line):
+    if rt_kind(x) == K_MODEL:
+        if rt_text_eq(name, raw.text("keys")):
+            if n != 0: rt_raise_count(raw.text("'keys' expected 0 argument(s), got "), n, line) end
+            return rt_keys(x)
+        end
+        if rt_text_eq(name, raw.text("has")):
+            if n != 1: rt_raise_count(raw.text("'has' expected 1 argument(s), got "), n, line) end
+            if rt_kind(a) != K_TEXT: rt_err_expect(name, raw.text("text"), a, line) end
+            if rt_field_at(x, a) >= 0: return T_TRUE end
+            return T_FALSE
+        end
+    end
+    rt_err_method(x, name, line)
+    return 0
+end
+
 when rt_in(v, x, line):
     k = rt_kind(x)
     if k == K_LIST: return rt_list_has(x, v) end
@@ -110,8 +130,11 @@ when rt_in(v, x, line):
     if k == K_MODEL:
         if rt_is_record(x): k = K_MAP end
     end
-    if k == K_MAP:
-        if rt_kind(v) != K_TEXT: rt_err_type(raw.text("'in' on map requires text key, got "), v, line) end
+    if k == K_MAP or k == K_MODEL:
+        if rt_kind(v) != K_TEXT:
+            a = rt_type_of(x)
+            rt_err_type("'in' on {a} requires text key, got ", v, line)
+        end
         return rt_map_find(x, v) != T_UNSET
     end
     rt_err_type(raw.text("Cannot check membership in "), x, line)
@@ -122,10 +145,7 @@ when rt_iter(x, line):
     k = rt_kind(x)
     if k == K_LIST: return rt_list_copy(x) end
     if k == K_TEXT: return rt_text_chars(x) end
-    if k == K_MODEL:
-        if rt_is_record(x): k = K_MAP end
-    end
-    if k == K_MAP: return rt_keys(x) end
+    if k == K_MAP or k == K_MODEL: return rt_keys(x) end
     rt_err_type(raw.text("Cannot iterate over "), x, line)
     return 0
 end

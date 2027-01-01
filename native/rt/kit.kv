@@ -502,11 +502,6 @@ when rt_k_builtin(id, window, n, line):
     return rt_num(v, line)
 end
 
-when rt_raise_count(t, n, line):
-    a = rt_text_int(n)
-    rt_raise("{t}{a}", line)
-end
-
 # x.name(...): `what` has the number of arguments and from bit 8 on the kinds that have a
 # built-in method of this name (1 text, 2 list, 4 map). `library` is that method's place in
 # the table, or 0 when no kind takes so many arguments. `kept` remembers what was found:
@@ -536,7 +531,7 @@ when rt_k_method(window, what, name, kept, library):
             m += 16
             i -= 1
         end
-        rt_err_method(x, name, line)
+        return rt_look(x, name, n, window[1], line)
     end
     own = 0
     if k == K_TEXT: own = 1 end
@@ -792,7 +787,6 @@ when rt_k_range(window, n, to, line):
         if rt_kind(b) != K_INT: rt_err_expect(raw.text("range"), raw.text("int"), b, line) end
         b = rt_int(b)
     end
-    if b > a and raw.ult(1000000, b - a): rt_raise(raw.text("range() size limit (1,000,000) exceeded"), line) end
     to[0] = a
     to[1] = b
 end

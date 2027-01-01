@@ -1630,6 +1630,18 @@ when call_method(l, v):
                 return module_call(l, v, "{infer.MODULES[id]}.{name}", args, line)
             end
         end
+        if (name == "has" or name == "keys") and len(infer.models_in(l.w, l.ty[vs[0]])) > 0:
+            k = int(l, rtsig.T_NONE)
+            if len(args) > 0: k = as_rep(l, args[0][0], args[0][1], ANY) end
+            r = rt(l, "rt_look", [as_rep(l, x, t, ANY), text_const(l, name), int(l, len(args)), k, int(l, line)], line)
+            if name == "keys" and len(args) == 0: return own_list(l, v, r, PTR) end
+            if name == "has" and len(args) == 1:
+                l.out = infer.BOOL
+                return from_any(l, r, l.out)
+            end
+            end_here(l)
+            return -1
+        end
         rt_fail(l, "rt_err_method", [as_rep(l, x, t, ANY), text_const(l, name), int(l, line)], line)
         return -1
     end)
@@ -1710,6 +1722,30 @@ when write_key(l, x, cls, name, y, t):
     store_at(l, x, 8 + 8 * i, as_rep(l, y, t, r), r, AT_FIELD)
 end
 
+# A field of model m; none when it has no such field.
+when load_field(l, x, m, name):
+    i = infer.field_index(l.w, m, name)
+    if i < 0: return none end
+    l.out = infer.canon(l.w, l.w.fieldty[m][i])
+    return ends(l, load_at(l, x, 8 + 8 * i, l.out, AT_FIELD))
+end
+
+when store_field(l, x, m, name, y, ty):
+    i = infer.field_index(l.w, m, name)
+    if i < 0: return false end
+    r = infer.rep(infer.canon(l.w, l.w.fieldty[m][i]))
+    store_at(l, x, 8 + 8 * i, as_rep(l, y, ty, r), r, AT_FIELD)
+    return true
+end
+
+# The model when this part is an instance, else -1.
+when model_of(l, t):
+    if bit.shr(t, infer.SET_AT) == 0: return -1 end
+    a = infer.atoms(l.w, t)[0]
+    if bit.shr(a, 20) != infer.A_INSTANCE: return -1 end
+    return bit.band(a, infer.ATOM_ID)
+end
+
 when read_field(l, v):
     vs = l.h.args[v]
     name = l.h.x[v]
@@ -1722,11 +1758,8 @@ when read_field(l, v):
             id = bit.band(a, infer.ATOM_ID)
             kind = bit.shr(a, 20)
             if kind == infer.A_INSTANCE:
-                i = infer.field_index(w, id, name)
-                if i >= 0:
-                    l.out = infer.canon(w, w.fieldty[id][i])
-                    return ends(l, load_at(l, x, 8 + 8 * i, l.out, AT_FIELD))
-                end
+                r = load_field(l, x, id, name)
+                if r is not none: return r end
             elseif kind == infer.A_FILE:
                 slot = infer.export_slot(w, id, name)
                 if slot < 0: return no_key(l, text_const(l, name), line) end
@@ -1748,7 +1781,6 @@ when write_field(l, v):
     vs = l.h.args[v]
     name = l.h.x[v]
     line = l.h.pos[v]
-    w = l.w
     y = l.val[vs[1]]
     ty = l.ty[vs[1]]
     return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], when(t): return no_field(l, t, name, true) end), when(t, x):
@@ -1756,17 +1788,9 @@ when write_field(l, v):
             write_key(l, x, infer.map_of(t), name, y, ty)
             return nothing(l)
         end
-        if bit.shr(t, infer.SET_AT) != 0:
-            a = infer.atoms(w, t)[0]
-            id = bit.band(a, infer.ATOM_ID)
-            if bit.shr(a, 20) == infer.A_INSTANCE:
-                i = infer.field_index(w, id, name)
-                if i >= 0:
-                    r = infer.rep(infer.canon(w, w.fieldty[id][i]))
-                    store_at(l, x, 8 + 8 * i, as_rep(l, y, ty, r), r, AT_FIELD)
-                    return nothing(l)
-                end
-            end
+        m = model_of(l, t)
+        if m >= 0:
+            if store_field(l, x, m, name, y, ty): return nothing(l) end
         end
         return field_error(l, x, t, name, 1, line)
     end)
@@ -1777,10 +1801,13 @@ when read_index(l, v):
     line = l.h.pos[v]
     i = l.val[vs[1]]
     ti = l.ty[vs[1]]
+    models = infer.models_in(l.w, l.ty[vs[0]])
+    name = none
+    if l.h.op[vs[1]] == hir.H_KTEXT: name = l.h.x[vs[1]] end
     fails = when(t):
         if t == infer.TEXT or infer.list_of(t) != 0: return bit.band(ti, infer.INT) == 0 end
         if infer.map_of(t) != 0: return bit.band(ti, infer.TEXT) == 0 end
-        return true
+        return name is none or len(models) != 1 or model_of(l, t) < 0
     end
     return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], fails), when(t, x):
         if (t == infer.TEXT or infer.list_of(t) != 0) and bit.band(ti, infer.INT) != 0:
@@ -1798,6 +1825,21 @@ when read_index(l, v):
             k = i
             if ti != infer.TEXT: k = index_kind(l, x, t, i, ti, rtsig.K_TEXT, line) end
             return read_map(l, x, infer.map_of(t), k, line)
+        end
+        if name is not none and model_of(l, t) >= 0:
+            r = load_field(l, x, model_of(l, t), name)
+            if r is none: return field_error(l, x, t, name, 0, line) end
+            return r
+        end
+        # All models at once
+        if bit.band(ti, infer.TEXT) != 0:
+            out = 0
+            for each m in models: out = infer.join(l.w, out, infer.fields_type(l.w, l.c, m, name)) end
+            if out != 0:
+                r = rt(l, "rt_index", [as_rep(l, x, t, ANY), as_rep(l, i, ti, ANY), int(l, line)], line)
+                l.out = infer.canon(l.w, out)
+                return from_any(l, r, l.out)
+            end
         end
         rt_fail(l, "rt_err_at", [as_rep(l, x, t, ANY), as_rep(l, i, ti, ANY), int(l, line)], line)
         return -1
@@ -1832,7 +1874,7 @@ when write_index(l, v):
     fails = when(t):
         if infer.list_of(t) != 0: return ti != infer.INT end
         if infer.map_of(t) != 0: return ti != infer.TEXT end
-        return true
+        return l.h.op[vs[1]] != hir.H_KTEXT or len(infer.models_in(l.w, l.ty[vs[0]])) != 1 or model_of(l, t) < 0
     end
     return by_part(l, l.ty[v], split(l, l.val[vs[0]], l.ty[vs[0]], fails), when(t, x):
         if infer.list_of(t) != 0 and ti == infer.INT:
@@ -1849,7 +1891,11 @@ when write_index(l, v):
             end
             return nothing(l)
         end
-        # The runtime checks the kinds. A list keeps its kind of elements because
+        if model_of(l, t) >= 0 and l.h.op[vs[1]] == hir.H_KTEXT:
+            if store_field(l, x, model_of(l, t), l.h.x[vs[1]], y, ty): return nothing(l) end
+            return field_error(l, x, t, l.h.x[vs[1]], 1, line)
+        end
+        # The runtime checks the kinds. A list or model keeps its kind of elements because
         # the types already count this value in.
         rt(l, "rt_index_set", [as_rep(l, x, t, ANY), as_rep(l, i, ti, ANY), as_rep(l, y, ty, ANY), int(l, line)], line)
         return nothing(l)
@@ -2191,7 +2237,7 @@ when iter_list(l, v):
         return -1
     end
     # Lists, keys and characters may meet here, each with its own kind of elements.
-    if bit.band(t, infer.TEXT) == 0 and mc == 0: return r end
+    if bit.band(t, infer.TEXT) == 0 and mc == 0 and len(infer.models_in(l.w, t)) == 0: return r end
     if lc == 0 or elem_kind(l, lc) == PTR: return own_list(l, v, r, PTR) end
     return own_list(l, v, r, -1)
 end
@@ -2422,14 +2468,8 @@ end
 when range_start(l, vs, line):
     a = want_int(l, l.val[vs[0]], l.ty[vs[0]], "range", line)
     if l.cur < 0: return -1 end
-    if len(vs) == 1:
-        check(l, op(l, "le", [a, int(l, 1000000)]), "range_size", line)
-        return int(l, 0)
-    end
-    b = want_int(l, l.val[vs[1]], l.ty[vs[1]], "range", line)
-    if l.cur < 0: return -1 end
-    far = op(l, "ult", [int(l, 1000000), op(l, "sub", [b, a])])
-    check(l, flip(l, op(l, "band", [op(l, "gt", [b, a]), far])), "range_size", line)
+    if len(vs) == 1: return int(l, 0) end
+    want_int(l, l.val[vs[1]], l.ty[vs[1]], "range", line)
     return a
 end
 

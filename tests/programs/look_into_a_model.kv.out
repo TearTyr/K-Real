@@ -1,0 +1,83 @@
+x is 3
+y is 4
+label is none
+12
+Point(x: 6, y: 4.5, label: none)
+true
+false
+false
+true
+false
+none
+["x", "y", "label"]
+["a", "list"]
+now a text
+Point(x: "now a text", y: 4.5, label: ["a", "list"])
+{"x":"now a text","y":4.5,"label":["a","list"]}
+instance: ["x", "y", "label"]
+map: ["x", "z"]
+instance: ["a"]
+instance: []
+list: [10, 20]
+text: ["a", "b"]
+true
+["x", "y", "label"]
+true
+now a text
+[line:55] Cannot index instance with int
+true
+["x", "z"]
+true
+1
+[line:55] Cannot index map with int
+own x 1
+own keys
+false
+[line:54] Model 'Own' has no field 'x'
+[line:55] Cannot index instance with int
+false
+[]
+false
+[line:54] Model 'Empty' has no field 'x'
+[line:55] Cannot index instance with int
+[line:51] list has no method 'has'
+[line:52] list has no method 'keys'
+false
+[line:54] Cannot index list with text
+10
+[line:51] text has no method 'has'
+[line:52] text has no method 'keys'
+false
+[line:54] Cannot index text with text
+a
+Point(x: 5, y: 4.5, label: ["a", "list"])
+{x: 5, z: 2}
+[line:59] Model 'Own' has no field 'x'
+[line:59] Model 'Empty' has no field 'x'
+[line:59] Cannot assign index text on list
+[line:59] Cannot assign index text on text
+own q 2
+3
+6.5
+[line:78] Model 'Point' has no field 'z'
+[line:34] Model 'Point' has no field 'z'
+[line:80] Model 'Point' has no field 'z'
+[line:35] Model 'Point' has no field 'z'
+[line:82] Model 'Point' has no field 'z'
+[line:83] Cannot index instance with int
+[line:34] Cannot index instance with int
+[line:85] Cannot assign index int on instance
+[line:35] Cannot assign index none on instance
+[line:87] 'in' on instance requires text key, got int
+[line:88] 'has' expected text, got int
+[line:89] 'has' expected 1 argument(s), got 0
+[line:90] 'keys' expected 0 argument(s), got 1
+[line:91] Model 'Point' has no method 'get'
+[line:92] len() unsupported for instance
+[line:93] Cannot index model with text
+[line:94] Cannot index function with text
+[line:95] Cannot iterate over model
+[line:96] Cannot check membership in model
+[line:97] model has no method 'has'
+Point(x: "19999", y: 19999.1, label: ["19999"])
+Point(x: 1, y: 2.5, label: none)

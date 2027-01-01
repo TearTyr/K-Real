@@ -1,0 +1,38 @@
+# A loop over a range makes no list, so it can count as far as whole numbers go.
+total = 0
+for each i in range(1500000): total += i end
+print total
+
+for each i in range(9000000000000000000):
+    if i > 2: break end
+    print i
+end
+for each i in range(-9223372036854775807 - 1, 9223372036854775807):
+    if i > -9223372036854775807: break end
+    print i
+end
+for each i in range(9223372036854775804, 9223372036854775807): print i end
+for each i in range(4611686018427387902, 4611686018427387906): print i end
+for each i in range(-5): print "never" end
+for each i in range(5, -9223372036854775807): print "never" end
+for each i from 1 to 9000000000000000000:
+    if i > 2: break end
+    print i
+end
+
+# In a function, with a bound that is only known when it runs
+when first(n, k):
+    found = []
+    for each i in range(n, n + 2000000):
+        if i % k == 0: found.add(i) end
+        if len(found) == 3: return found end
+    end
+    return found
+end
+print first(1999999, 7)
+try: print first("a", 7) catch e: print e end
+try: for each i in range("a"): print i end catch e: print e end
+
+# As a value it is a list, which has a limit.
+try: far = range(1000001) catch e: print e end
+print len(range(1000000))

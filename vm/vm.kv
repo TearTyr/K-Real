@@ -12,7 +12,6 @@ use "./values.kv" as v
 const MOST_CALLS = 10000
 const MOST_CALLBACKS = 40       # a function that `map` calls calls `map`, and so on
 const MOST_REGISTERS = 1048576
-const MOST_STEPS = 1000000      # of `range`
 const TRACE_LINES = 20
 const NO_LIMIT = 9223372036854775807
 
@@ -512,7 +511,11 @@ when call_method(vm, name, a, n, ret):
         tag = x.tag
         if tag == v.INST:
             id = x.kind.methods.get(name, -1)
-            if id < 0: raise "Model '{x.kind.name}' has no method '{name}'" end
+            if id < 0:
+                if name != "has" and name != "keys": raise "Model '{x.kind.name}' has no method '{name}'" end
+                regs[ret] = library.map_method(x.fields, name, regs.slice(a + 1, a + n + 1))
+                return false
+            end
             enter(vm, function_value(vm, id), regs.slice(a, a + n + 1), ret, f.base + a)
             return true
         end
@@ -634,6 +637,7 @@ when items_of(x):
     if t == "text": return x.split("") end
     if t == "list": return x.slice(0) end
     if t == "map": return x.keys() end
+    if v.tag_of(x) == v.INST: return x.fields.keys() end
     raise "Cannot iterate over {v.type_name(x)}"
 end
 
@@ -794,15 +798,18 @@ when run(vm, stop):
                             end
                             regs[a] = made
                         else:
-                            if type_of(regs[a]) == "map":
+                            value = regs[a]
+                            if type_of(value) == "map":
                                 if type_of(regs[b]) != "text": raise "Expected text key, got {v.type_name(regs[b])}" end
-                                regs[a][regs[b]] = regs[x]
+                                value[regs[b]] = regs[x]
                             end
                         end
                     elseif op == c.OP_GET_INDEX:
-                        regs[a] = regs[b][regs[x]]
+                        value = regs[b]
+                        if type_of(value) == "instance": regs[a] = field_at(value, regs[x]) else: regs[a] = value[regs[x]] end
                     elseif op == c.OP_SET_INDEX:
-                        regs[a][regs[b]] = regs[x]
+                        value = regs[a]
+                        if type_of(value) == "instance": set_field_at(value, regs[b], regs[x]) else: value[regs[b]] = regs[x] end
                     elseif op == c.OP_NOT:
                         regs[a] = not regs[b]
                     elseif op == c.OP_IS_NONE:
@@ -836,7 +843,8 @@ when run(vm, stop):
                     elseif op == c.OP_MOD:
                         regs[a] = regs[b] % regs[x]
                     elseif op == c.OP_IN:
-                        regs[a] = regs[b] in regs[x]
+                        value = regs[x]
+                        if type_of(value) == "instance": regs[a] = is_field(value, regs[b]) else: regs[a] = regs[b] in value end
                     else:
                         regs[a] = regs[b] ^ regs[x]
                     end
@@ -983,8 +991,7 @@ when run(vm, stop):
                         if t == "map":
                             value[name] = regs[b]
                         elseif v.tag_of(value) == v.INST:
-                            if not value.fields.has(name): raise "Model '{value.kind.name}' has no field '{name}'" end
-                            value.fields[name] = regs[b]
+                            set_field(value, name, regs[b])
                         else:
                             raise "Cannot set field '{name}' on {v.type_name(value)}"
                         end
@@ -1015,14 +1022,8 @@ when run(vm, stop):
                                 to_ = regs[a + 2]
                             end
                             if type_of(from) == "int" and type_of(to_) == "int":
-                                good = to_ <= from
-                                if not good:
-                                    if from < 0: good = to_ <= from + MOST_STEPS else: good = to_ - from <= MOST_STEPS end
-                                end
-                                if good:
-                                    vm.loops.add(Loop(RANGE, from, to_, none))
-                                    pc = aux
-                                end
+                                vm.loops.add(Loop(RANGE, from, to_, none))
+                                pc = aux
                             end
                         end
                     elseif op == c.OP_CLOSURE:
@@ -1099,6 +1100,28 @@ when field(x, name):
         raise "math has no member '{name}'"
     end
     raise "Cannot read field '{name}' on {v.type_name(x)}"
+end
+
+when set_field(x, name, value):
+    if not x.fields.has(name): raise "Model '{x.kind.name}' has no field '{name}'" end
+    x.fields[name] = value
+end
+
+# x[i], x[i] = value and `i in x`, where x may be an instance, a function, a model or a module.
+when field_at(x, i):
+    if x.tag != v.INST or type_of(i) != "text": raise "Cannot index {v.type_name(x)} with {v.type_name(i)}" end
+    return field(x, i)
+end
+
+when set_field_at(x, i, value):
+    if x.tag != v.INST or type_of(i) != "text": raise "Cannot assign index {v.type_name(i)} on {v.type_name(x)}" end
+    set_field(x, i, value)
+end
+
+when is_field(x, name):
+    if x.tag != v.INST: raise "Cannot check membership in {v.type_name(x)}" end
+    if type_of(name) != "text": raise "'in' on instance requires text key, got {v.type_name(name)}" end
+    return x.fields.has(name)
 end
 
 when module_value(name):

@@ -363,6 +363,7 @@ end
 VALUES = ["0", "1", "7", "-3", "9223372036854775807", "-9223372036854775808", "0.5", "-0.0", "2.0", "179000000000000000000.0", "num(\"nan\")", "\"a\"", "\"\"", "none", "true", "[1]", "x", "y", "z"]
 MIXED_HEAD = "model M:
     n = 0
+    items = none
     when get(k):
         return k
     end
@@ -405,7 +406,7 @@ end
 
 to mixed_line(d):
     most = 6
-    if d < 3: most = 16 end
+    if d < 3: most = 20 end
     r = random.int(0, most)
     v = one_of(["x", "y", "z"])
     p = pad_of(d + 1)
@@ -429,6 +430,12 @@ to mixed_line(d):
     if r == 13: return "for each i in range(3):\n{mixed_block(d)}{p}end" end
     if r == 14: return "defer print {v}\n{p}{mixed_line(d + 1)}" end
     if r == 15: return "raise \"err: \{{v}\}\"" end
+    # a model by the names of its fields
+    name = one_of(["\"n\"", "\"n\"", "\"items\"", "\"get\"", "x", "y"])
+    if r == 16: return "{v} = o[{name}]" end
+    if r == 17: return "o[{name}] = {mixed_expr()}" end
+    if r == 18: return one_of(["print o.has({name})", "print o.keys()", "print {name} in o", "print o", "{v} = o"]) end
+    if r == 19: return "for each {v} in o: print \"\{{v}\} \{o[{v}]\}\" end" end
     return "{v} = comptime {random.int(0, 99)} {one_of(["+", "-", "*", "%"])} {random.int(1, 17)}"
 end
 

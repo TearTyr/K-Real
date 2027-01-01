@@ -639,7 +639,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 Point(x: 1, y: 2)
 0
@@ -654,7 +654,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 Point(x: 1, y: [1])
 0
@@ -1419,7 +1419,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 1
 Point(x: 1, y: 2)
@@ -1434,7 +1434,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 1
 Point(x: 1, y: [1])
@@ -2199,7 +2199,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -7
 Point(x: 1, y: 2)
@@ -2214,7 +2214,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -7
 Point(x: 1, y: [1])
@@ -2979,7 +2979,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 3
 Point(x: 1, y: 2)
@@ -2994,7 +2994,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 3
 Point(x: 1, y: [1])
@@ -3759,7 +3759,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 4611686018427387903
 Point(x: 1, y: 2)
@@ -3774,7 +3774,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 4611686018427387903
 Point(x: 1, y: [1])
@@ -4539,7 +4539,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 4611686018427387904
 Point(x: 1, y: 2)
@@ -4554,7 +4554,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 4611686018427387904
 Point(x: 1, y: [1])
@@ -5319,7 +5319,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -4611686018427387904
 Point(x: 1, y: 2)
@@ -5334,7 +5334,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -4611686018427387904
 Point(x: 1, y: [1])
@@ -6099,7 +6099,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -4611686018427387905
 Point(x: 1, y: 2)
@@ -6114,7 +6114,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -4611686018427387905
 Point(x: 1, y: [1])
@@ -6879,7 +6879,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 9223372036854775807
 Point(x: 1, y: 2)
@@ -6894,7 +6894,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 9223372036854775807
 Point(x: 1, y: [1])
@@ -7659,7 +7659,7 @@ true
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -9223372036854775808
 Point(x: 1, y: 2)
@@ -7674,7 +7674,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare int and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got int
 [line:74] Cannot index int with instance
 -9223372036854775808
 Point(x: 1, y: [1])
@@ -8439,7 +8439,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 Point(x: 1, y: 2)
 0.0
@@ -8454,7 +8454,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 Point(x: 1, y: [1])
 0.0
@@ -9219,7 +9219,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 Point(x: 1, y: 2)
 -0.0
@@ -9234,7 +9234,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 Point(x: 1, y: [1])
 -0.0
@@ -9999,7 +9999,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 1.5
 Point(x: 1, y: 2)
@@ -10014,7 +10014,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 1.5
 Point(x: 1, y: [1])
@@ -10779,7 +10779,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 -2.25
 Point(x: 1, y: 2)
@@ -10794,7 +10794,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 -2.25
 Point(x: 1, y: [1])
@@ -11559,7 +11559,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160.0
 Point(x: 1, y: 2)
@@ -11574,7 +11574,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160.0
 Point(x: 1, y: [1])
@@ -12339,7 +12339,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 0.3333333333333333
 Point(x: 1, y: 2)
@@ -12354,7 +12354,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 0.3333333333333333
 Point(x: 1, y: [1])
@@ -13119,7 +13119,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 10000000000000000.0
 Point(x: 1, y: 2)
@@ -13134,7 +13134,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 10000000000000000.0
 Point(x: 1, y: [1])
@@ -13899,7 +13899,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 123456789012345680.0
 Point(x: 1, y: 2)
@@ -13914,7 +13914,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 123456789012345680.0
 Point(x: 1, y: [1])
@@ -14679,7 +14679,7 @@ true
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 3.0
 Point(x: 1, y: 2)
@@ -14694,7 +14694,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 3.0
 Point(x: 1, y: [1])
@@ -15459,7 +15459,7 @@ inf
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 inf
 Point(x: 1, y: 2)
@@ -15474,7 +15474,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 inf
 Point(x: 1, y: [1])
@@ -16239,7 +16239,7 @@ NaN
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 Point(x: 1, y: 2)
 NaN
@@ -16254,7 +16254,7 @@ NaN
 [line:66] Cannot compare float and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got float
 [line:74] Cannot index float with instance
 Point(x: 1, y: [1])
 NaN
@@ -17019,7 +17019,7 @@ true
 [line:66] Cannot compare bool and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got bool
 [line:74] Cannot index bool with instance
 true
 Point(x: 1, y: 2)
@@ -17034,7 +17034,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare bool and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got bool
 [line:74] Cannot index bool with instance
 true
 Point(x: 1, y: [1])
@@ -17799,7 +17799,7 @@ false
 [line:66] Cannot compare bool and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got bool
 [line:74] Cannot index bool with instance
 Point(x: 1, y: 2)
 false
@@ -17814,7 +17814,7 @@ false
 [line:66] Cannot compare bool and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got bool
 [line:74] Cannot index bool with instance
 Point(x: 1, y: [1])
 false
@@ -18579,7 +18579,7 @@ none
 [line:66] Cannot compare none and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got none
 [line:74] Cannot index none with instance
 Point(x: 1, y: 2)
 none
@@ -18594,7 +18594,7 @@ none
 [line:66] Cannot compare none and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got none
 [line:74] Cannot index none with instance
 Point(x: 1, y: [1])
 none
@@ -19358,7 +19358,7 @@ false
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 Point(x: 1, y: 2)
 
@@ -19373,7 +19373,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 Point(x: 1, y: [1])
 
@@ -20138,7 +20138,7 @@ a
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 a
 Point(x: 1, y: 2)
@@ -20153,7 +20153,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 a
 Point(x: 1, y: [1])
@@ -20920,7 +20920,7 @@ häl
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 häl
 Point(x: 1, y: 2)
@@ -20935,7 +20935,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 häl
 Point(x: 1, y: [1])
@@ -21700,7 +21700,7 @@ false
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 3
 Point(x: 1, y: 2)
@@ -21715,7 +21715,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 3
 Point(x: 1, y: [1])
@@ -22483,7 +22483,7 @@ false
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
  42 
 Point(x: 1, y: 2)
@@ -22498,7 +22498,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
  42 
 Point(x: 1, y: [1])
@@ -23267,7 +23267,7 @@ false
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 1.5e3
 Point(x: 1, y: 2)
@@ -23282,7 +23282,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 1.5e3
 Point(x: 1, y: [1])
@@ -24049,7 +24049,7 @@ abc
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 abc
 Point(x: 1, y: 2)
@@ -24064,7 +24064,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare text and instance
 false
 true
-[line:72] Cannot check membership in instance
+false
 [line:74] Cannot index text with instance
 abc
 Point(x: 1, y: [1])
@@ -24828,7 +24828,7 @@ true
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 Point(x: 1, y: 2)
 []
@@ -24843,7 +24843,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 Point(x: 1, y: [1])
 []
@@ -25609,7 +25609,7 @@ true
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, 2]
 Point(x: 1, y: 2)
@@ -25624,7 +25624,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, 2]
 Point(x: 1, y: [1])
@@ -26390,7 +26390,7 @@ true
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, 2.0]
 Point(x: 1, y: 2)
@@ -26405,7 +26405,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, 2.0]
 Point(x: 1, y: [1])
@@ -27172,7 +27172,7 @@ true
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, "x", none]
 Point(x: 1, y: 2)
@@ -27187,7 +27187,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, "x", none]
 Point(x: 1, y: [1])
@@ -27953,7 +27953,7 @@ true
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [[1], [2, [3]]]
 Point(x: 1, y: 2)
@@ -27968,7 +27968,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [[1], [2, [3]]]
 Point(x: 1, y: [1])
@@ -28731,7 +28731,7 @@ true
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {x: 5}
 Point(x: 1, y: 2)
@@ -28746,7 +28746,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {x: 5}
 Point(x: 1, y: [1])
@@ -29510,7 +29510,7 @@ true
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {a: 1, x: 5}
 Point(x: 1, y: 2)
@@ -29525,7 +29525,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {a: 1, x: 5}
 Point(x: 1, y: [1])
@@ -30289,7 +30289,7 @@ true
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {a: 1.0, x: 5}
 Point(x: 1, y: 2)
@@ -30304,7 +30304,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {a: 1.0, x: 5}
 Point(x: 1, y: [1])
@@ -31069,7 +31069,7 @@ true
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {b: 2, a: 1, x: 5}
 Point(x: 1, y: 2)
@@ -31084,7 +31084,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {b: 2, a: 1, x: 5}
 Point(x: 1, y: [1])
@@ -31849,7 +31849,7 @@ false
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {a: 1, b: 2, x: 5}
 Point(x: 1, y: 2)
@@ -31864,7 +31864,7 @@ Point(x: 1, y: 2)
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {a: 1, b: 2, x: 5}
 Point(x: 1, y: [1])
@@ -31997,7 +31997,8 @@ instance
 [line:31] Cannot negate instance
 yes
 false
-[line:37] Cannot iterate over instance
+x
+y
 [line:39] Model 'Point' has no field 'a'
 1
 [line:43] Value of type instance is not callable
@@ -32374,7 +32375,7 @@ none
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field ''
 Point(x: 5, y: 2)
 
 [line:50] Cannot apply '+' to instance and text
@@ -32389,7 +32390,7 @@ Point(x: 5, y: 2)
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field 'a'
 Point(x: 5, y: 2)
 a
 [line:50] Cannot apply '+' to instance and text
@@ -32404,7 +32405,7 @@ a
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field 'häl'
 Point(x: 5, y: 2)
 häl
 [line:50] Cannot apply '+' to instance and text
@@ -32419,7 +32420,7 @@ häl
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field '3'
 Point(x: 5, y: 2)
 3
 [line:50] Cannot apply '+' to instance and text
@@ -32434,7 +32435,7 @@ Point(x: 5, y: 2)
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field ' 42 '
 Point(x: 5, y: 2)
  42 
 [line:50] Cannot apply '+' to instance and text
@@ -32449,7 +32450,7 @@ Point(x: 5, y: 2)
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field '1.5e3'
 Point(x: 5, y: 2)
 1.5e3
 [line:50] Cannot apply '+' to instance and text
@@ -32464,7 +32465,7 @@ Point(x: 5, y: 2)
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field 'abc'
 Point(x: 5, y: 2)
 abc
 [line:50] Cannot apply '+' to instance and list
@@ -32628,7 +32629,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare instance and instance
 true
 false
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got instance
 [line:74] Cannot index instance with instance
 Point(x: 5, y: 2)
 Point(x: 5, y: 2)
@@ -32643,7 +32644,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare instance and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got instance
 [line:74] Cannot index instance with instance
 Point(x: 5, y: 2)
 Point(x: 1, y: [1])
@@ -32776,7 +32777,8 @@ instance
 [line:31] Cannot negate instance
 yes
 false
-[line:37] Cannot iterate over instance
+x
+y
 [line:39] Model 'Point' has no field 'a'
 1
 [line:43] Value of type instance is not callable
@@ -33153,7 +33155,7 @@ none
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field ''
 Point(x: 5, y: [1])
 
 [line:50] Cannot apply '+' to instance and text
@@ -33168,7 +33170,7 @@ Point(x: 5, y: [1])
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field 'a'
 Point(x: 5, y: [1])
 a
 [line:50] Cannot apply '+' to instance and text
@@ -33183,7 +33185,7 @@ a
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field 'häl'
 Point(x: 5, y: [1])
 häl
 [line:50] Cannot apply '+' to instance and text
@@ -33198,7 +33200,7 @@ häl
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field '3'
 Point(x: 5, y: [1])
 3
 [line:50] Cannot apply '+' to instance and text
@@ -33213,7 +33215,7 @@ Point(x: 5, y: [1])
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field ' 42 '
 Point(x: 5, y: [1])
  42 
 [line:50] Cannot apply '+' to instance and text
@@ -33228,7 +33230,7 @@ Point(x: 5, y: [1])
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field '1.5e3'
 Point(x: 5, y: [1])
 1.5e3
 [line:50] Cannot apply '+' to instance and text
@@ -33243,7 +33245,7 @@ Point(x: 5, y: [1])
 false
 true
 [line:72] 'in' on text requires text needle, got instance
-[line:74] Cannot index instance with text
+[line:74] Model 'Point' has no field 'abc'
 Point(x: 5, y: [1])
 abc
 [line:50] Cannot apply '+' to instance and list
@@ -33407,7 +33409,7 @@ Point(x: 5, y: [1])
 [line:66] Cannot compare instance and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got instance
 [line:74] Cannot index instance with instance
 Point(x: 5, y: [1])
 Point(x: 5, y: 2)
@@ -33422,7 +33424,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare instance and instance
 true
 false
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got instance
 [line:74] Cannot index instance with instance
 Point(x: 5, y: [1])
 Point(x: 5, y: [1])
@@ -34187,7 +34189,7 @@ true
 [line:66] Cannot compare model and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got model
 [line:74] Cannot index model with instance
 <model Point>
 Point(x: 5, y: 2)
@@ -34202,7 +34204,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare model and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got model
 [line:74] Cannot index model with instance
 <model Point>
 Point(x: 5, y: [1])
@@ -34967,7 +34969,7 @@ true
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <fn#2>
 Point(x: 5, y: 2)
@@ -34982,7 +34984,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <fn#2>
 Point(x: 5, y: [1])
@@ -35747,7 +35749,7 @@ true
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <fn#3>
 Point(x: 5, y: 2)
@@ -35762,7 +35764,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <fn#3>
 Point(x: 5, y: [1])
@@ -36527,7 +36529,7 @@ true
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <fn#5>
 Point(x: 5, y: 2)
@@ -36542,7 +36544,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <fn#5>
 Point(x: 5, y: [1])
@@ -37307,7 +37309,7 @@ true
 [line:66] Cannot compare module and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got module
 [line:74] Cannot index module with instance
 <module math>
 Point(x: 5, y: 2)
@@ -37322,7 +37324,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare module and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got module
 [line:74] Cannot index module with instance
 <module math>
 Point(x: 5, y: [1])
@@ -38087,7 +38089,7 @@ true
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <builtin len>
 Point(x: 5, y: 2)
@@ -38102,7 +38104,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare function and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got function
 [line:74] Cannot index function with instance
 <builtin len>
 Point(x: 5, y: [1])
@@ -38868,7 +38870,7 @@ true
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, [...]]
 Point(x: 5, y: 2)
@@ -38883,7 +38885,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare list and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got list
 [line:74] Cannot index list with instance
 [1, [...]]
 Point(x: 5, y: [1])
@@ -39648,7 +39650,7 @@ true
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {name: "r", me: {...}, x: 5}
 Point(x: 5, y: 2)
@@ -39663,7 +39665,7 @@ Point(x: 5, y: 2)
 [line:66] Cannot compare map and instance
 false
 true
-[line:72] Cannot check membership in instance
+[line:72] 'in' on instance requires text key, got map
 [line:74] Cannot index map with instance
 {name: "r", me: {...}, x: 5}
 Point(x: 5, y: [1])

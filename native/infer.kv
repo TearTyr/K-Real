@@ -539,7 +539,8 @@ end
 # --- copies ---
 
 when new_copy(w, fid, params):
-    h = hir.build(w.u, fid)
+    # `bor` makes a number of it, so that the compiler needs only one copy of hir.build.
+    h = hir.build(w.u, bit.bor(fid, 0))
     c = Copy(
         id: len(w.copies), fid: fid, key: params, params: params.slice(0), ty: [], tgt: [], cls: [],
         svty: [], reach: [], readers: [], calls: []
@@ -1119,6 +1120,33 @@ when field_index(w, m, name):
     return w.field_at[m].get(name, -1)
 end
 
+# The models whose instances are part of this type.
+when models_in(w, t):
+    out = []
+    if bit.shr(t, SET_AT) == 0: return out end
+    for each a in atoms(w, t):
+        if bit.shr(a, 20) == A_INSTANCE: out.add(bit.band(a, ATOM_ID)) end
+    end
+    return out
+end
+
+# What the fields of model m hold, or only the one with this name.
+when fields_type(w, c, m, name):
+    note(w.freaders[m], c.id)
+    out = 0
+    i = 0
+    if name is not none:
+        i = field_index(w, m, name)
+        if i < 0: return 0 end
+        return w.fieldty[m][i]
+    end
+    while i < len(w.fieldty[m]):
+        out = join(w, out, w.fieldty[m][i])
+        i += 1
+    end
+    return out
+end
+
 when method_of(w, m, name):
     return w.method_at[m].get(name, -1)
 end
@@ -1221,6 +1249,10 @@ when method_type(w, c, v, t, name, vs):
                     end
                     r = enter(w, c, v, a, fid, ts)
                 end
+            elseif name == "has" and len(args) == 1:
+                r = BOOL
+            elseif name == "keys" and len(args) == 0:
+                r = new_list(w, c, v, TEXT)
             end
         elseif kind == A_FILE:
             of_map = name == "len" or name == "keys" or name == "values" or name == "has" or name == "get" or name == "remove"
@@ -1309,12 +1341,12 @@ when step(w, c, h, v):
         if o == hir.H_ITER_LIST:
             t = canon(w, ty[vs[0]])
             l = list_of(t)
-            if bit.band(t, TEXT) == 0 and map_of(t) == 0:
+            if bit.band(t, TEXT) == 0 and map_of(t) == 0 and len(models_in(w, t)) == 0:
                 if l == 0: return 0 end
                 return list_type(l)
             end
             if map_of(t) != 0: loosen(w, map_of(t)) end
-            e = TEXT
+            e = TEXT                    # characters, keys and the names of fields
             if l != 0: e = join(w, TEXT, elem_of(w, c, l)) end
             return new_list(w, c, v, e)
         end
@@ -1404,6 +1436,11 @@ when step(w, c, h, v):
                 out = join(w, out, elem_of(w, c, map_of(t)))
             end
         end
+        if bit.band(i, TEXT) != 0:
+            name = none
+            if h.op[vs[1]] == hir.H_KTEXT: name = h.x[vs[1]] end
+            for each m in models_in(w, t): out = join(w, out, fields_type(w, c, m, name)) end
+        end
         refuse_files(w, t, "indexing")
         return out
     end
@@ -1423,6 +1460,22 @@ when step(w, c, h, v):
                 put_elem(w, map_of(t), ty[vs[2]])
             end
             out = NONE
+        end
+        if bit.band(i, TEXT) != 0:
+            for each m in models_in(w, t):
+                k = 0
+                n = len(w.fieldty[m])
+                if h.op[vs[1]] == hir.H_KTEXT:
+                    k = field_index(w, m, h.x[vs[1]])
+                    n = k + 1
+                    if k < 0: n = k end
+                end
+                while k < n:
+                    put_field(w, m, k, ty[vs[2]])
+                    out = NONE
+                    k += 1
+                end
+            end
         end
         refuse_files(w, t, "indexing")
         return out
@@ -1537,7 +1590,35 @@ end
 
 # --- facts that need the final types ---
 
+# Copies of a function often start with different types and end with the same ones. For each
+# copy, the first one that is equal: it can take its place.
+when first_equal(w):
+    out = []
+    for each c in w.copies:
+        out.add(c.id)
+        c.params = c.params.map(when(t): return canon(w, t) end)
+    end
+    for each ids in w.by_func:
+        i = 1
+        while i < len(ids):
+            c = w.copies[ids[i]]
+            j = 0
+            while j < i:
+                p = w.copies[ids[j]]
+                if out[p.id] == p.id and canon(w, p.ret) == canon(w, c.ret) and same_types(w, p.params, c.params):
+                    out[c.id] = p.id
+                    break
+                end
+                j += 1
+            end
+            i += 1
+        end
+    end
+    return out
+end
+
 when finish(w, entry):
+    equal = first_equal(w)
     seen = []
     for each c in w.copies: seen.add(false) end
     seen[entry.id] = true
@@ -1554,6 +1635,7 @@ when finish(w, entry):
                     if t is not none:
                         i = 1
                         while i < len(t):
+                            t[i] = equal[t[i]]
                             note(c.calls, t[i])
                             if not seen[t[i]]:
                                 seen[t[i]] = true

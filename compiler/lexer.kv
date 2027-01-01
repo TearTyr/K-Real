@@ -233,7 +233,10 @@ end
 fill()
 
 # Returns \{tokens, error}. `error` is none on success.
-when tokenize(src, line = 1, col = 1):
+when tokenize(src, line = 1, col = 1): return scan("{src}", bit.bor(line, 0), bit.bor(col, 0)) end
+
+# Its arguments have one kind each, so that the compiler needs only one copy of it.
+when scan(src, line, col):
     b = src.bytes()
     size = len(b)
     b.add(0)

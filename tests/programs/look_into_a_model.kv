@@ -1,0 +1,107 @@
+# The fields of a model by name: read, set, count and ask for them.
+use json
+model Point:
+    x
+    y = 2.5
+    label = none
+    when size(): return self.x + self.y end
+end
+model Empty:
+    when size(): return 0 end
+end
+# Its own methods win.
+model Own:
+    a = 1
+    when has(name, more = 1): return "own {name} {more}" end
+    when keys(): return "own keys" end
+end
+
+p = Point(x: 3, y: 4)
+for each name in p: print "{name} is {p[name]}" end
+p["x"] = 6
+print p["x"] + p.x
+p["y"] += 0.5
+print p
+print p.has("x")
+print p.has("z")
+print p.has("size")
+print "label" in p
+print "z" in p
+if p.has("label"): print p.label end
+print p.keys()
+
+# A name that is only known when it runs
+when read(thing, name): return thing[name] end
+when write(thing, name, value): thing[name] = value end
+write(p, "la" + "bel", ["a", "list"])
+write(p, "x", "now a text")
+print read(p, "label")
+print read(p, "x")
+print p
+print json.stringify(p)
+
+# Maps, lists, texts and models in one place
+things = [p, {x: 1, z: 2}, Own(), Empty(), [10, 20], "ab"]
+for each t in things:
+    names = []
+    for each n in t: names.add(n) end
+    print "{type_of(t)}: {names}"
+end
+for each t in things:
+    try: print t.has("x") catch e: print e end
+    try: print t.keys() catch e: print e end
+    try: print "x" in t catch e: print e end
+    try: print t["x"] catch e: print e end
+    try: print t[0] catch e: print e end
+end
+for each t in things:
+    try:
+        t["x"] = 5
+        print t
+    catch e: print e end
+end
+print Own().has("q", 2)
+
+# A copy of any model, and a sum of its numbers
+when total(thing):
+    sum = 0
+    for each name in thing:
+        if type_of(thing[name]) == "int" or type_of(thing[name]) == "float": sum += thing[name] end
+    end
+    return sum
+end
+print total(Point(1, 2))
+print total({a: 5, b: "x", c: 1.5})
+
+# What stays an error
+q = Point(1)
+try: print q["z"] catch e: print e end
+try: print read(q, "z") catch e: print e end
+try: q["z"] = 1 catch e: print e end
+try: write(q, "z", 1) catch e: print e end
+try: q.z = 1 catch e: print e end
+try: print q[0] catch e: print e end
+try: print read(q, 0) catch e: print e end
+try: q[0] = 1 catch e: print e end
+try: write(q, none, 1) catch e: print e end
+try: print 1 in q catch e: print e end
+try: print q.has(1) catch e: print e end
+try: print q.has() catch e: print e end
+try: print q.keys(1) catch e: print e end
+try: print q.get("x") catch e: print e end
+try: print len(q) catch e: print e end
+try: print Point["x"] catch e: print e end
+try: print read["x"] catch e: print e end
+try: for each n in Point: print n end catch e: print e end
+try: print "x" in Point catch e: print e end
+try: print Point.has("x") catch e: print e end
+
+# Many turns, with values that need memory
+r = Point("", 0)
+for each i in range(20000):
+    for each name in r:
+        if name == "x": r[name] = "{i}" elseif name == "y": r[name] = i + 0.1 else: r[name] = [r.x] end
+    end
+end
+print r
+print q

@@ -53,7 +53,6 @@ TRAPS = [
     ["mod_zero", "Modulo by zero"],
     ["pop_empty", "Cannot pop from empty list"],
     ["repeat_neg", "repeat count cannot be negative"],
-    ["range_size", "range() size limit (1,000,000) exceeded"],
     ["assert", "Assertion failed"],
     ["shift", "Shift amount must be 0 to 63"],
     ["sqrt_neg", "math.sqrt domain error: negative input"],
@@ -127,6 +126,7 @@ SIGS = {
     rt_num: ["ii", "i"],            # (any, line) any: num()
     rt_index: ["iii", "i"],         # (any object, any index, line) any
     rt_err_at: ["iii", "-"],        # the same where the index cannot fit
+    rt_look: ["iiiii", "i"],        # (any, method name, number of arguments, first one, line) any
     rt_index_set: ["iiii", "-"],    # (any object, any index, any value, line)
     rt_field: ["iii", "i"],         # (any object, text name, line) any
     rt_field_set: ["iiii", "-"],    # (any object, text name, any value, line)

@@ -151,7 +151,7 @@ Limits, which `vm/gec.kv` and `vm/verify.kv` enforce:
 | 62 | `Import` | ABx+AUX | Import built-in module `consts[aux]` (e.g. `"sys.fs"`); store into `(a, bx)`. |
 | 63 | `Closure` | ABC+AUX | `R[a] = closure(funcs[aux])`, `b=0, c=0`. Emitted only when `upvalues` is non-empty; else `LoadK(Fn(fid))`. |
 | 64 | `ImportFile` | ABx+AUX | Import file `consts[aux]` (or `"bundle:N"` when bundled); store into `(a, bx)`. |
-| 65 | `EnterRange` | ABC+AUX | If `R[a]` is built-in `range` with `b` (1 or 2) int args in `R[a+1 ..= a+b]` and span <= 1,000,000, push range loop and jump to `aux`; else fall through to `CallPos` + `EnterIter`. |
+| 65 | `EnterRange` | ABC+AUX | If `R[a]` is built-in `range` with `b` (1 or 2) int args in `R[a+1 ..= a+b]`, push range loop and jump to `aux`; else fall through to `CallPos` + `EnterIter`. |
 
 ## Register allocation & emission order
 `compiler/codegen.kv` follows these rules, so that a program always gives the same bytes:

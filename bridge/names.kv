@@ -10,6 +10,8 @@ OF_MAPS = ["len", "keys", "values", "has", "get", "remove"]
 # An error for the Kravo file with this text, "" for the main one as `name`, or none.
 # `about(spec)` gives {names, left_out} of the file that `use` names so (bridge/make.kv), or none.
 when missing(source, name, about):
+    # So that the compiler needs only one copy of what gets it
+    if type_of(source) != "text": return none end
     if not uses_foreign(source): return none end
     lexed = lexer.tokenize(source)
     if lexed.error is not none: return none end

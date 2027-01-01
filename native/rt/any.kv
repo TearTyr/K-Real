@@ -101,6 +101,11 @@ when rt_err_expect(c, w, v, line):
     rt_raise("'{c}' expected {w}, got {a}", line)
 end
 
+when rt_raise_count(t, n, line):
+    a = rt_text_int(n)
+    rt_raise("{t}{a}", line)
+end
+
 when rt_err_bin(o, x, y, line):
     a = rt_type_of(x)
     b = rt_type_of(y)
