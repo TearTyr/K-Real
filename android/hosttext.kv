@@ -1,0 +1,1001 @@
+# Made by android/pack.kv from the files of android/host/. Change those, not this.
+
+const HOST = "# The part of an app that Android starts: a screen with a WebView, the reminders, the camera,
+# and the start of the app's own Kravo program. android/compile.kv makes classes.dex of this
+# file. It is Kravo with the types of android/host/names.txt, and far from all of Kravo:
+# what compile.kv does not know it refuses.
+#
+# The page and the program never touch. A question of the page goes to the program as lines
+# on its input, and an answer comes back as one line of its output (android/app.kv has the
+# side of the program, android/host/kravo.js that of the page).
+
+const HOST = \"kravo.invalid\"            # a name that no server can ever have (RFC 2606)
+const LOG = \"kravo\"
+const PIECE = 16000                     # characters in one line to the program
+
+const CAMERA = 1                        # what an answer of another app belongs to
+const FILE = 2
+const MAY_NOTIFY = 3
+
+const NEW_ACTIVITY = 268435456          # Intent.FLAG_ACTIVITY_NEW_TASK
+const READ_AND_WRITE = 3                # Intent.FLAG_GRANT_READ and _WRITE_URI_PERMISSION
+const FIXED_AND_NEWEST = 201326592      # PendingIntent.FLAG_IMMUTABLE and FLAG_UPDATE_CURRENT
+const BARS_AND_KEYBOARD = 143           # WindowInsets.Type: systemBars, displayCutout and ime
+const ALARM = \"kravo.REMINDER\"
+const BELL = 2130837504                 # @drawable/bell, the first resource of android/apk.kv
+
+# --- the screen ---
+
+model Screen:
+    web = none
+    program = none
+    waiting = none          # who waits for a picture or a file
+    picture = none          # where the camera puts it
+
+    to onCreate(state):
+        super.onCreate(state)
+        self.program = Program(self)
+        web = WebView(self)
+        self.web = web
+        settings = web.getSettings()
+        settings.setJavaScriptEnabled(true)
+        settings.setDomStorageEnabled(true)
+        settings.setAllowFileAccess(false)
+        settings.setAllowContentAccess(false)
+        web.setWebViewClient(Pages(self))
+        web.setWebChromeClient(Chooser(self))
+        web.addJavascriptInterface(Host(self), \"kravoHost\")
+        frame = FrameLayout(self)
+        frame.addView(web)
+        if VERSION.SDK_INT is at least 30:
+            frame.setOnApplyWindowInsetsListener(Edges())
+        end
+        self.setContentView(frame)
+        if VERSION.SDK_INT is at least 33:
+            self.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, Back(self))
+        end
+        set_all_alarms(self)
+        web.loadUrl(\"https://\{HOST\}/index.html\")
+    end
+
+    # Opened from a reminder while the app runs.
+    to onNewIntent(intent):
+        super.onNewIntent(intent)
+        self.setIntent(intent)
+        self.tell(\"kravo.was_opened()\")
+    end
+
+    to onDestroy():
+        self.program.stop()
+        self.web.destroy()
+        super.onDestroy()
+    end
+
+    # Android up to 12 calls this, newer versions call Back.
+    to onBackPressed(): self.back() end
+
+    to back():
+        if self.web.canGoBack():
+            self.web.goBack()
+        else:
+            self.moveTaskToBack(true)
+        end
+    end
+
+    # Runs a line of JavaScript in the page.
+    to tell(code): self.runOnUiThread(Line(self.web, code)) end
+
+    # --- pictures and files ---
+
+    to choose(callback, options):
+        if self.waiting is not none: self.waiting.onReceiveValue(none) end
+        self.waiting = callback
+        try:
+            if options.isCaptureEnabled():
+                folder = File(self.getCacheDir(), \"camera\")
+                folder.mkdirs()
+                if self.picture is not none: self.picture.delete() end
+                self.picture = File(folder, \"\{System.currentTimeMillis()\}.jpg\")
+                address = Uri.parse(\"content://\{self.getPackageName()\}.pictures/\{self.picture.getName()\}\")
+                intent = Intent(\"android.media.action.IMAGE_CAPTURE\")
+                intent.putExtra(\"output\", address)
+                intent.setClipData(ClipData.newRawUri(\"\", address))
+                intent.addFlags(READ_AND_WRITE)
+                self.startActivityForResult(intent, CAMERA)
+            else:
+                self.startActivityForResult(options.createIntent(), FILE)
+            end
+        catch e:
+            Log.w(LOG, \"no app takes the question for a picture: \{e\}\")
+            self.answer(none)
+        end
+    end
+
+    to answer(files):
+        callback = self.waiting
+        self.waiting = none
+        if callback is not none: callback.onReceiveValue(files) end
+    end
+
+    to onActivityResult(request, result, data):
+        if request is FILE:
+            self.answer(FileChooserParams.parseResult(result, data))
+        else if request is CAMERA:
+            if result is -1 and self.picture is not none and self.picture.length() is more than 0:
+                self.answer([Uri.parse(\"content://\{self.getPackageName()\}.pictures/\{self.picture.getName()\}\")])
+            else:
+                self.answer(none)
+            end
+        end
+    end
+end
+
+# Since Android 15 an app draws below the bars at the top and the bottom. This keeps the page
+# between them, and above the keyboard.
+model Edges:
+    to onApplyWindowInsets(view, insets):
+        i = insets.getInsets(BARS_AND_KEYBOARD)
+        view.setPadding(i.left, i.top, i.right, i.bottom)
+        return WindowInsets.CONSUMED
+    end
+end
+
+model Back:
+    screen
+    to onBackInvoked(): self.screen.back() end
+end
+
+model Line:
+    web
+    code
+    to run(): self.web.evaluateJavascript(self.code, none) end
+end
+
+model AskToNotify:
+    screen
+    to run(): self.screen.requestPermissions([\"android.permission.POST_NOTIFICATIONS\"], MAY_NOTIFY) end
+end
+
+model Chooser:
+    screen
+    to onShowFileChooser(view, callback, options):
+        self.screen.choose(callback, options)
+        return true
+    end
+end
+
+# --- what the page may load ---
+
+# Everything comes from the app itself: \"/saved/NAME\" from its own folder, and the rest from
+# the pages that were packed with it. Nothing goes to the network.
+model Pages:
+    screen
+
+    to shouldInterceptRequest(view, request):
+        address = request.getUrl()
+        if address.getHost() is not HOST: return self.nothing(403, \"Not part of this app\") end
+        path = address.getPath()
+        if path is \"/\": path = \"/index.html\" end
+        try:
+            if path.startsWith(\"/saved/\"):
+                return self.found(path, FileInputStream(saved_file(self.screen, address.getLastPathSegment())))
+            end
+            return self.found(path, self.screen.getAssets().open(\"pages\{path\}\"))
+        catch e:
+            Log.w(LOG, \"the page asks for \{path\}, which is not there\")
+            return self.nothing(404, \"Not found\")
+        end
+        return none
+    end
+
+    to found(path, stream):
+        ending = path.substring(path.lastIndexOf(\".\") + 1).toLowerCase()
+        type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ending)
+        if ending is \"js\" or ending is \"mjs\": type = \"text/javascript\" end
+        if type is none: type = \"application/octet-stream\" end
+        letters = cast(none, Text)
+        if type.startsWith(\"text/\"): letters = \"utf-8\" end
+        return WebResourceResponse(type, letters, 200, \"OK\", HashMap(), stream)
+    end
+
+    to nothing(code, reason):
+        return WebResourceResponse(\"text/plain\", \"utf-8\", code, reason, HashMap(), ByteArrayInputStream(bytes(0)))
+    end
+
+    # Android takes the page away when memory is short. Then the screen starts again; but a page
+    # that crashed would do so for ever.
+    to onRenderProcessGone(view, detail):
+        if detail.didCrash(): return false end
+        self.screen.recreate()
+        return true
+    end
+
+    # A link to somewhere else opens in the browser.
+    to shouldOverrideUrlLoading(view, request):
+        address = request.getUrl()
+        if address.getHost() is HOST: return false end
+        try:
+            self.screen.startActivity(Intent(\"android.intent.action.VIEW\", address))
+        catch e:
+            Log.w(LOG, \"no app opens \{address\}\")
+        end
+        return true
+    end
+end
+
+# The file of the name alone; what stands before a \"/\" is dropped, so no name leads out of
+# the folder.
+to saved_file(context, name):
+    folder = File(context.getFilesDir(), \"saved\")
+    folder.mkdirs()
+    return File(folder, File(name).getName())
+end
+
+# --- what the page can call ---
+
+model Host:
+    screen
+
+    to ask(id, question): self.screen.program.ask(id, question) end
+
+    # Adds a piece to a file that is not complete yet, and gives what went wrong or \"\".
+    to add_piece(name, piece, first_):
+        try:
+            file = saved_file(self.screen, \"\{name\}.part\")
+            stream = FileOutputStream(file, not first_)
+            stream.write(Base64.decode(piece, 0))
+            stream.close()
+            return \"\"
+        catch e:
+            return text(e)
+        end
+        return \"\"
+    end
+
+    # The file is complete: now it gets its name.
+    to keep(name):
+        if saved_file(self.screen, \"\{name\}.part\").renameTo(saved_file(self.screen, name)): return \"\" end
+        return \"\{name\} cannot be written\"
+    end
+
+    to remind(id, reminder):
+        try:
+            set_reminder(self.screen, id, JSONObject(reminder))
+        catch e:
+            return text(e)
+        end
+        if VERSION.SDK_INT is at least 33:
+            if self.screen.checkSelfPermission(\"android.permission.POST_NOTIFICATIONS\") is not 0:
+                self.screen.runOnUiThread(AskToNotify(self.screen))
+            end
+        end
+        return \"\"
+    end
+
+    to forget(id): forget_reminder(self.screen, id) end
+
+    to reminders(): return JSONObject(reminders(self.screen).getAll()).toString() end
+
+    to may_notify(): return notifications(self.screen).areNotificationsEnabled() end
+
+    # The reminder that opened the app, or \"\".
+    to opened_by():
+        id = self.screen.getIntent().getStringExtra(\"reminder\")
+        if id is none: return \"\" end
+        return id
+    end
+end
+
+# --- the app's program ---
+
+model Program:
+    screen
+    process = none
+    out = none
+
+    # Starts the program when it does not run, and gives it the question: one line with the id
+    # and the number of pieces, and a line for each piece.
+    to ask(id, question):
+        try:
+            if self.process is none: self.start() end
+            lines = StringBuilder()
+            count = 0
+            at = 0
+            size = length of question
+            while at is less than size:
+                stop = Math.min(at + PIECE, size)
+                # a character of two halves stays whole
+                if stop is less than size and Character.isHighSurrogate(question.charAt(stop - 1)): stop -= 1 end
+                lines.append(question.substring(at, stop)).append(\"\\n\")
+                count += 1
+                at = stop
+            end
+            self.out.write(\"\{id\} \{count\}\\n\{lines\}\".getBytes(\"UTF-8\"))
+            self.out.flush()
+        catch e:
+            Log.e(LOG, \"the program does not take questions: \{e\}\")
+            self.ended(self.process, text(e))
+        end
+    end
+
+    to start():
+        info = self.screen.getApplicationInfo()
+        builder = ProcessBuilder([\"\{info.nativeLibraryDir\}/libapp.so\"])
+        builder.directory(self.screen.getFilesDir())
+        process = builder.start()
+        self.process = process
+        self.out = process.getOutputStream()
+        Thread(Listener(self, process, process.getInputStream(), true)).start()
+        Thread(Listener(self, process, process.getErrorStream(), false)).start()
+    end
+
+    # The next question starts it again.
+    to ended(process, reason):
+        if process is self.process:
+            self.process = none
+            self.screen.tell(\"kravo.ended(\{JSONObject.quote(reason)\})\")
+        end
+    end
+
+    # Without more questions the program ends when it has answered the last one.
+    to stop():
+        if self.process is none: return end
+        self.process = none
+        try:
+            self.out.close()
+        catch e:
+            Log.w(LOG, \"the program had ended: \{e\}\")
+        end
+    end
+end
+
+# Reads what the program writes. A line that starts with \"kravo \" is an answer, and every
+# other line goes to Android's log.
+model Listener:
+    program
+    process
+    stream
+    answers
+
+    to run():
+        reason = \"The program ended\"
+        try:
+            reader = BufferedReader(InputStreamReader(self.stream, \"UTF-8\"))
+            line = reader.readLine()
+            while line is not none:
+                if self.answers and line.startsWith(\"kravo \"):
+                    self.program.screen.tell(\"kravo.answer(\{JSONObject.quote(line.substring(6))\})\")
+                else:
+                    Log.i(LOG, line)
+                end
+                line = reader.readLine()
+            end
+            if self.answers:
+                reason = \"The program ended with code \{self.process.waitFor()\}\"
+                Log.i(LOG, reason)
+            end
+        catch e:
+            reason = \"The program cannot be read: \{e\}\"
+        end
+        if self.answers: self.program.ended(self.process, reason) end
+    end
+end
+
+# --- reminders ---
+#
+# Each is kept as JSON under its id:
+#   title, words        what the notification says
+#   at                  once: milliseconds since 1970
+#   hour, minute        else: each day at this time of the phone's clock
+#   days                only on these days: seven signs from Sunday on, \"1\" for yes
+#   from                not before this time, in milliseconds since 1970
+
+to reminders(context): return context.getSharedPreferences(\"reminders\", 0) end
+to notifications(context): return cast(context.getSystemService(NotificationManager), NotificationManager) end
+to alarms(context): return cast(context.getSystemService(AlarmManager), AlarmManager) end
+
+# What the alarm of this reminder starts.
+to alarm_of(context, id):
+    intent = Intent(context, Reminder)
+    intent.setAction(ALARM)
+    intent.setData(Uri.fromParts(\"reminder\", id, none))
+    return PendingIntent.getBroadcast(context, 0, intent, FIXED_AND_NEWEST)
+end
+
+to set_reminder(context, id, reminder):
+    set_alarm(context, id, reminder)
+    reminders(context).edit().putString(id, reminder.toString()).apply()
+end
+
+to forget_reminder(context, id):
+    alarms(context).cancel(alarm_of(context, id))
+    reminders(context).edit().remove(id).apply()
+end
+
+# An alarm that may come some minutes late: that saves power, and the user has to allow
+# nothing for it.
+to set_alarm(context, id, reminder):
+    alarms(context).setAndAllowWhileIdle(0, next_time(reminder), alarm_of(context, id))
+end
+
+to next_time(reminder):
+    if reminder.has(\"at\"): return reminder.getLong(\"at\") end
+    days = reminder.optString(\"days\", \"1111111\")
+    if length of days is not 7 or days.indexOf(\"1\") is less than 0:
+        raise \"days needs seven signs, and a 1 among them\"
+    end
+    hour = reminder.getInt(\"hour\")
+    minute = reminder.getInt(\"minute\")
+    if hour is less than 0 or hour is more than 23 or minute is less than 0 or minute is more than 59:
+        raise \"\{hour\}:\{minute\} is not a time of day\"
+    end
+    after = Math.max(System.currentTimeMillis(), reminder.optLong(\"from\", 0))
+    c = Calendar.getInstance()
+    c.setTimeInMillis(after)
+    c.set(11, hour)
+    c.set(12, minute)
+    c.set(13, 0)
+    c.set(14, 0)
+    while c.getTimeInMillis() is at most after or days.substring(c.get(7) - 1, c.get(7)) is not \"1\":
+        c.add(5, 1)
+    end
+    return c.getTimeInMillis()
+end
+
+to set_all_alarms(context):
+    all = reminders(context)
+    ids = all.getAll().keySet().iterator()
+    while ids.hasNext():
+        id = text(ids.next())
+        try:
+            set_alarm(context, id, JSONObject(all.getString(id, \"\")))
+        catch e:
+            Log.e(LOG, \"the reminder \{id\} is broken: \{e\}\")
+        end
+    end
+end
+
+to notify(context, id, reminder):
+    all = notifications(context)
+    all.createNotificationChannel(NotificationChannel(\"reminders\", \"Reminders\", 3))
+    open_ = Intent(context, Screen)
+    open_.setAction(\"android.intent.action.MAIN\")
+    open_.setData(Uri.fromParts(\"reminder\", id, none))
+    open_.addFlags(NEW_ACTIVITY)
+    open_.putExtra(\"reminder\", id)
+    builder = Builder(context, \"reminders\")
+    builder.setSmallIcon(BELL)
+    builder.setContentTitle(reminder.optString(\"title\", \"Reminder\"))
+    builder.setContentText(reminder.optString(\"words\", \"\"))
+    builder.setAutoCancel(true)
+    builder.setContentIntent(PendingIntent.getActivity(context, 0, open_, FIXED_AND_NEWEST))
+    all.notify(id, 0, builder.build())
+end
+
+# An alarm goes off; or the phone was started, its clock was set or the app was updated, and
+# then all alarms must be set again.
+model Reminder:
+    to onReceive(context, intent):
+        if intent.getAction() is not ALARM:
+            set_all_alarms(context)
+            return
+        end
+        id = intent.getData().getSchemeSpecificPart()
+        words = reminders(context).getString(id, none)
+        if words is none: return end
+        try:
+            reminder = JSONObject(words)
+            notify(context, id, reminder)
+            if reminder.has(\"at\"):
+                forget_reminder(context, id)
+            else:
+                set_alarm(context, id, reminder)
+            end
+        catch e:
+            Log.e(LOG, \"the reminder \{id\} is broken: \{e\}\")
+        end
+    end
+end
+
+# --- the picture of the camera ---
+
+# Lets the camera write one file into this app, and the page read it. Only an app that was
+# given the address may use it, and only for as long as it was given.
+model Pictures:
+    to onCreate(): return true end
+
+    to file(address):
+        name = File(address.getLastPathSegment()).getName()
+        return File(File(self.getContext().getCacheDir(), \"camera\"), name)
+    end
+
+    to openFile(address, mode):
+        return ParcelFileDescriptor.open(self.file(address), ParcelFileDescriptor.parseMode(mode))
+    end
+
+    to getType(address): return \"image/jpeg\" end
+
+    to query(address, columns, where, values, order):
+        table = MatrixCursor([\"_display_name\", \"_size\"])
+        file = self.file(address)
+        table.addRow([file.getName(), Long.valueOf(file.length())])
+        return table
+    end
+
+    to insert(address, values): return none end
+    to delete(address, where, values): return 0 end
+    to update(address, values, where, more): return 0 end
+end
+"
+
+const NAMES = "# The types of android/host/host.kv: what it uses of Android and Java, and what it defines.
+#
+# class NAME: what it builds on         a class; its last word is what host.kv calls it
+# interface NAME
+# own NAME: what it builds on           a class that host.kv defines
+#   name(types) type                    a method; no type means that it gives nothing
+#   new(types)                          how one is made
+#   static ...                          belongs to the class, not to one of its objects
+#   page ...                            a method that the page can call
+#   name type                           a field
+#
+# Types: int, long, bool, bytes, Text, Object, or the last word of a class; [] makes it a list.
+# android/tests.kv --names checks every line against Android's own android.jar.
+
+class java.lang.Object
+  new()
+  toString() Text
+interface java.lang.CharSequence
+class java.lang.String: Object, CharSequence
+  length() int
+  charAt(int) char
+  substring(int) Text
+  substring(int, int) Text
+  indexOf(Text) int
+  lastIndexOf(Text) int
+  startsWith(Text) bool
+  toLowerCase() Text
+  getBytes(Text) bytes
+  concat(Text) Text
+  static valueOf(Object) Text
+  static valueOf(int) Text
+  static valueOf(long) Text
+  static valueOf(bool) Text
+class java.lang.Exception: Object
+class java.lang.RuntimeException: Exception
+  new(Text)
+class java.lang.Class: Object
+class java.lang.StringBuilder: Object
+  new()
+  append(Text) StringBuilder
+class java.lang.Math: Object
+  static min(int, int) int
+  static max(long, long) long
+  static addExact(int, int) int
+  static addExact(long, long) long
+  static subtractExact(int, int) int
+  static subtractExact(long, long) long
+  static multiplyExact(int, int) int
+  static multiplyExact(long, long) long
+class java.lang.Character: Object
+  static isHighSurrogate(char) bool
+class java.lang.Long: Object
+  static valueOf(long) Long
+class java.lang.System: Object
+  static currentTimeMillis() long
+class java.lang.ProcessBuilder: Object
+  new(Text[])
+  directory(File) ProcessBuilder
+  start() Process
+class java.lang.Process: Object
+  getInputStream() InputStream
+  getErrorStream() InputStream
+  getOutputStream() OutputStream
+  waitFor() int
+  destroy()
+interface java.lang.Runnable
+  run()
+class java.lang.Thread: Object
+  new(Runnable)
+  start()
+
+class java.io.File: Object
+  new(Text)
+  new(File, Text)
+  getName() Text
+  mkdirs() bool
+  delete() bool
+  length() long
+  renameTo(File) bool
+class java.io.InputStream: Object
+class java.io.OutputStream: Object
+  write(bytes)
+  flush()
+  close()
+class java.io.FileInputStream: InputStream
+  new(File)
+class java.io.ByteArrayInputStream: InputStream
+  new(bytes)
+class java.io.FileOutputStream: OutputStream
+  new(File, bool)
+class java.io.Reader: Object
+class java.io.InputStreamReader: Reader
+  new(InputStream, Text)
+class java.io.BufferedReader: Reader
+  new(Reader)
+  readLine() Text
+
+interface java.util.Map
+  keySet() Set
+interface java.util.Set
+  iterator() Iterator
+interface java.util.Iterator
+  hasNext() bool
+  next() Object
+class java.util.HashMap: Object, Map
+  new()
+class java.util.Objects: Object
+  static equals(Object, Object) bool
+class java.util.Calendar: Object
+  static getInstance() Calendar
+  get(int) int
+  set(int, int)
+  add(int, int)
+  getTimeInMillis() long
+  setTimeInMillis(long)
+
+class org.json.JSONObject: Object
+  new(Text)
+  new(Map)
+  static quote(Text) Text
+  has(Text) bool
+  getInt(Text) int
+  getLong(Text) long
+  optLong(Text, long) long
+  optString(Text, Text) Text
+
+class android.util.Log: Object
+  static i(Text, Text) int
+  static w(Text, Text) int
+  static e(Text, Text) int
+class android.util.Base64: Object
+  static decode(Text, int) bytes
+
+class android.os.Build$VERSION: Object
+  static SDK_INT int
+class android.os.Bundle: Object
+class android.os.ParcelFileDescriptor: Object
+  static open(File, int) ParcelFileDescriptor
+  static parseMode(Text) int
+
+class android.net.Uri: Object, Parcelable
+  static parse(Text) Uri
+  static fromParts(Text, Text, Text) Uri
+  getHost() Text
+  getPath() Text
+  getLastPathSegment() Text
+  getSchemeSpecificPart() Text
+interface android.os.Parcelable
+
+class android.content.Context: Object
+  getCacheDir() File
+  getFilesDir() File
+  getPackageName() Text
+  getAssets() AssetManager
+  getApplicationInfo() ApplicationInfo
+  getSystemService(Class) Object
+  getSharedPreferences(Text, int) SharedPreferences
+  checkSelfPermission(Text) int
+class android.content.pm.ApplicationInfo: Object
+  nativeLibraryDir Text
+class android.content.res.AssetManager: Object
+  open(Text) InputStream
+interface android.content.SharedPreferences
+  getAll() Map
+  getString(Text, Text) Text
+  edit() Editor
+interface android.content.SharedPreferences$Editor
+  putString(Text, Text) Editor
+  remove(Text) Editor
+  apply()
+class android.content.Intent: Object, Parcelable
+  new(Text)
+  new(Text, Uri)
+  new(Context, Class)
+  setAction(Text) Intent
+  setData(Uri) Intent
+  addFlags(int) Intent
+  putExtra(Text, Text) Intent
+  putExtra(Text, Parcelable) Intent
+  setClipData(ClipData)
+  getAction() Text
+  getData() Uri
+  getStringExtra(Text) Text
+class android.content.ClipData: Object
+  static newRawUri(CharSequence, Uri) ClipData
+class android.content.ContentValues: Object
+class android.content.BroadcastReceiver: Object
+  new()
+  onReceive(Context, Intent)
+class android.content.ContentProvider: Object
+  new()
+  getContext() Context
+  onCreate() bool
+  openFile(Uri, Text) ParcelFileDescriptor
+  getType(Uri) Text
+  query(Uri, Text[], Text, Text[], Text) Cursor
+  insert(Uri, ContentValues) Uri
+  delete(Uri, Text, Text[]) int
+  update(Uri, ContentValues, Text, Text[]) int
+interface android.database.Cursor
+class android.database.MatrixCursor: Object, Cursor
+  new(Text[])
+  addRow(Object[])
+
+class android.app.Activity: Context
+  new()
+  onCreate(Bundle)
+  onNewIntent(Intent)
+  onDestroy()
+  onBackPressed()
+  onActivityResult(int, int, Intent)
+  setContentView(View)
+  setIntent(Intent)
+  getIntent() Intent
+  moveTaskToBack(bool) bool
+  recreate()
+  runOnUiThread(Runnable)
+  startActivity(Intent)
+  startActivityForResult(Intent, int)
+  requestPermissions(Text[], int)
+  getOnBackInvokedDispatcher() OnBackInvokedDispatcher
+class android.app.AlarmManager: Object
+  setAndAllowWhileIdle(int, long, PendingIntent)
+  cancel(PendingIntent)
+class android.app.PendingIntent: Object
+  static getBroadcast(Context, int, Intent, int) PendingIntent
+  static getActivity(Context, int, Intent, int) PendingIntent
+class android.app.NotificationManager: Object
+  areNotificationsEnabled() bool
+  createNotificationChannel(NotificationChannel)
+  notify(Text, int, Notification)
+class android.app.NotificationChannel: Object
+  new(Text, CharSequence, int)
+class android.app.Notification: Object
+class android.app.Notification$Builder: Object
+  new(Context, Text)
+  setSmallIcon(int) Builder
+  setContentTitle(CharSequence) Builder
+  setContentText(CharSequence) Builder
+  setAutoCancel(bool) Builder
+  setContentIntent(PendingIntent) Builder
+  build() Notification
+
+class android.graphics.Insets: Object
+  left int
+  top int
+  right int
+  bottom int
+class android.view.View: Object
+  setPadding(int, int, int, int)
+  setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener)
+interface android.view.View$OnApplyWindowInsetsListener
+  onApplyWindowInsets(View, WindowInsets) WindowInsets
+class android.view.WindowInsets: Object
+  static CONSUMED WindowInsets
+  getInsets(int) Insets
+class android.widget.FrameLayout: View
+  new(Context)
+  addView(View)
+interface android.window.OnBackInvokedDispatcher
+  registerOnBackInvokedCallback(int, OnBackInvokedCallback)
+interface android.window.OnBackInvokedCallback
+  onBackInvoked()
+
+class android.webkit.WebView: FrameLayout
+  new(Context)
+  getSettings() WebSettings
+  setWebViewClient(WebViewClient)
+  setWebChromeClient(WebChromeClient)
+  addJavascriptInterface(Object, Text)
+  loadUrl(Text)
+  evaluateJavascript(Text, ValueCallback)
+  canGoBack() bool
+  goBack()
+  destroy()
+class android.webkit.WebSettings: Object
+  setJavaScriptEnabled(bool)
+  setDomStorageEnabled(bool)
+  setAllowFileAccess(bool)
+  setAllowContentAccess(bool)
+interface android.webkit.ValueCallback
+  onReceiveValue(Object)
+interface android.webkit.WebResourceRequest
+  getUrl() Uri
+class android.webkit.WebResourceResponse: Object
+  new(Text, Text, int, Text, Map, InputStream)
+class android.webkit.MimeTypeMap: Object
+  static getSingleton() MimeTypeMap
+  getMimeTypeFromExtension(Text) Text
+class android.webkit.WebViewClient: Object
+  new()
+  shouldInterceptRequest(WebView, WebResourceRequest) WebResourceResponse
+  shouldOverrideUrlLoading(WebView, WebResourceRequest) bool
+  onRenderProcessGone(WebView, RenderProcessGoneDetail) bool
+class android.webkit.RenderProcessGoneDetail: Object
+  didCrash() bool
+class android.webkit.WebChromeClient: Object
+  new()
+  onShowFileChooser(WebView, ValueCallback, FileChooserParams) bool
+class android.webkit.WebChromeClient$FileChooserParams: Object
+  isCaptureEnabled() bool
+  createIntent() Intent
+  static parseResult(int, Intent) Uri[]
+
+own kravo.Screen: Activity
+  web WebView
+  program Program
+  waiting ValueCallback
+  picture File
+  back()
+  tell(Text)
+  choose(ValueCallback, FileChooserParams)
+  answer(Uri[])
+own kravo.Edges: Object, OnApplyWindowInsetsListener
+own kravo.Back: Object, OnBackInvokedCallback
+  screen Screen
+own kravo.Line: Object, Runnable
+  web WebView
+  code Text
+own kravo.AskToNotify: Object, Runnable
+  screen Screen
+own kravo.Chooser: WebChromeClient
+  screen Screen
+own kravo.Pages: WebViewClient
+  screen Screen
+  found(Text, InputStream) WebResourceResponse
+  nothing(int, Text) WebResourceResponse
+own kravo.Host: Object
+  screen Screen
+  page ask(Text, Text)
+  page add_piece(Text, Text, bool) Text
+  page keep(Text) Text
+  page remind(Text, Text) Text
+  page forget(Text)
+  page reminders() Text
+  page may_notify() bool
+  page opened_by() Text
+own kravo.Program: Object
+  screen Screen
+  process Process
+  out OutputStream
+  ask(Text, Text)
+  start()
+  ended(Process, Text)
+  stop()
+own kravo.Listener: Object, Runnable
+  program Program
+  process Process
+  stream InputStream
+  answers bool
+own kravo.Reminder: BroadcastReceiver
+own kravo.Pictures: ContentProvider
+  file(Uri) File
+# The functions of host.kv that belong to no model.
+own kravo.App: Object
+  static saved_file(Context, Text) File
+  static reminders(Context) SharedPreferences
+  static notifications(Context) NotificationManager
+  static alarms(Context) AlarmManager
+  static alarm_of(Context, Text) PendingIntent
+  static set_reminder(Context, Text, JSONObject)
+  static forget_reminder(Context, Text)
+  static set_alarm(Context, Text, JSONObject)
+  static next_time(JSONObject) long
+  static set_all_alarms(Context)
+  static notify(Context, Text, JSONObject)
+"
+
+const SCRIPT = "// The side of the page. A page loads it with <script src=\"/kravo.js\"></script>.
+//
+//   answer = await kravo.ask(question)       the app's program gets the question and answers
+//   await kravo.save(name, blob)             a picture or file becomes \"/saved/\" + name
+//   await kravo.remind(id, \{title, words, hour, minute\})
+\"use strict\"
+
+const kravo = (() => \{
+  const waiting = new Map()
+  let last = Date.now()
+
+  function pick(id) \{
+    const one = waiting.get(id)
+    waiting.delete(id)
+    return one
+  \}
+
+  function check(trouble) \{
+    if (trouble) throw new Error(trouble)
+  \}
+
+  async function base64(blob) \{
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    let text = \"\"
+    for (let i = 0; i < bytes.length; i += 8192) \{
+      text += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    \}
+    return btoa(text)
+  \}
+
+  return \{
+    // Any value that JSON can hold goes to the program, and one comes back.
+    ask(question) \{
+      return new Promise((done, failed) => \{
+        const id = String(++last)
+        waiting.set(id, \{ done, failed \})
+        kravoHost.ask(id, JSON.stringify(question))
+      \})
+    \},
+
+    // Keeps a Blob or File. A file of this name is replaced when the new one is complete.
+    async save(name, blob) \{
+      if (!/^[\\w-][\\w.-]*$/.test(name)) throw new Error(`\"$\{name\}\" cannot be the name of a file`)
+      const size = 768 * 1024
+      for (let at = 0; at === 0 || at < blob.size; at += size) \{
+        check(kravoHost.add_piece(name, await base64(blob.slice(at, at + size)), at === 0))
+      \}
+      check(kravoHost.keep(name))
+      return \"/saved/\" + name
+    \},
+
+    // A notification each day at hour:minute. More is possible:
+    //   days: \"0111110\"    only on these days, from Sunday on
+    //   from: time         not before this time (milliseconds, as Date.now())
+    //   at: time           once, at this time, in place of hour and minute
+    // The same id replaces an older reminder.
+    remind(id, reminder) \{
+      check(kravoHost.remind(id, JSON.stringify(reminder)))
+    \},
+
+    forget(id) \{
+      kravoHost.forget(id)
+    \},
+
+    reminders() \{
+      const all = JSON.parse(kravoHost.reminders())
+      for (const id in all) all[id] = JSON.parse(all[id])
+      return all
+    \},
+
+    // May the app show notifications? The user is asked with the first reminder.
+    may_notify() \{
+      return kravoHost.may_notify()
+    \},
+
+    // The id of the reminder that opened the app, or \"\". When one is tapped while the app
+    // runs, the page gets the event \"reminder\" on window.
+    opened_by() \{
+      return kravoHost.opened_by()
+    \},
+
+    // --- called by the app ---
+
+    was_opened() \{
+      window.dispatchEvent(new Event(\"reminder\"))
+    \},
+
+    // \"ID \{json\}\", where the JSON holds `value` or `error`
+    answer(line) \{
+      const space = line.indexOf(\" \")
+      const one = pick(line.slice(0, space))
+      if (!one) return
+      const said = JSON.parse(line.slice(space + 1))
+      if (\"error\" in said) one.failed(new Error(said.error))
+      else one.done(said.value)
+    \},
+
+    ended(reason) \{
+      for (const id of [...waiting.keys()]) pick(id).failed(new Error(reason))
+    \},
+  \}
+\})()
+"

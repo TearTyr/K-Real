@@ -1,0 +1,454 @@
+# Writes classes.dex, the file with the code that Android's own machine runs. Made after
+# source.android.com/docs/core/runtime/dex-format, version 035.
+#
+# A caller describes classes and methods by name; this file gives everything its number. In
+# the code of a method, a place that needs such a number is in `links`.
+use bit
+use "../lib/bytes.kv"
+use "../lib/sha1.kv"
+
+const NOTHING = 4294967295
+
+# Types are written as in the file: "I", "[B", "Ljava/lang/String;".
+
+model Class:
+    name
+    super_
+    interfaces = []
+    source = ""
+    fields = []         # [name, type]
+    methods = []
+end
+
+model Method:
+    name
+    result
+    types               # of the parameters
+    flags
+    registers = 0
+    ins = 0
+    outs = 0
+    code = []           # units of 16 bits
+    links = []          # [place in code, what, key]; see `Writer.number`
+    tries = []          # [from, to, type, place of the handler]
+    lines = []          # [place in code, line]
+    for_page = false    # marked with @JavascriptInterface
+end
+
+const PAGE_MARK = "Landroid/webkit/JavascriptInterface;"
+
+# The short form of a method's types: V, I, L and so on.
+to shorty(result, types):
+    out = ""
+    for each t in [[result], types]:
+        for each x in t:
+            c = x.slice(0, 1)
+            if c is "[": c = "L" end
+            out += c
+        end
+    end
+    return out
+end
+
+to uleb(out, n):
+    while n is more than 127:
+        out.add(128 + bit.band(n, 127))
+        n = bit.shr(n, 7)
+    end
+    out.add(n)
+end
+
+to sleb(out, n):
+    while n is less than -64 or n is more than 63:
+        out.add(128 + bit.band(n, 127))
+        # n / 128, rounded down
+        n = (n - bit.band(n, 127)) / 128
+    end
+    out.add(bit.band(n, 127))
+end
+
+to digits(n):
+    t = text(n)
+    return "00000".slice(length of t) + t
+end
+
+# The names of a table in the order of the keys that `key_of` gives. Each gets its place as
+# its number.
+to in_order(table, key_of):
+    by_key = {}
+    for each name in table.keys(): by_key[key_of(name)] = name end
+    keys = by_key.keys()
+    keys.sort()
+    out = []
+    for each k in keys:
+        table[by_key[k]] = length of out
+        out.add(by_key[k])
+    end
+    if length of out is more than 65535: raise "Too many names for one classes.dex" end
+    return out
+end
+
+model Writer:
+    classes = []
+    strings = {}
+    types = {}          # type: its number; the same below
+    protos = {}         # "result|type,type"
+    fields = {}         # "class name type"
+    methods = {}        # "class name result|type,type"
+
+    # --- first round: what is used ---
+
+    to use_string(s):
+        for each b in s.bytes():
+            if b is 0 or b is at least 240: raise "classes.dex cannot take this sign in a text" end
+        end
+        self.strings[s] = 0
+    end
+
+    to use_type(t):
+        self.types[t] = 0
+        self.use_string(t)
+    end
+
+    to use_proto(result, types):
+        self.protos["{result}|{types.join(",")}"] = 0
+        self.use_string(shorty(result, types))
+        self.use_type(result)
+        for each t in types: self.use_type(t) end
+    end
+
+    to use_link(what, key):
+        if what is "string":
+            self.use_string(key)
+        else if what is "type":
+            self.use_type(key)
+        else if what is "field":
+            self.fields[key.join(" ")] = 0
+            self.use_type(key[0])
+            self.use_string(key[1])
+            self.use_type(key[2])
+        else:
+            # class, name, result, list of types
+            self.methods["{key[0]} {key[1]} {key[2]}|{key[3].join(",")}"] = 0
+            self.use_type(key[0])
+            self.use_string(key[1])
+            self.use_proto(key[2], key[3])
+        end
+    end
+
+    to number(what, key):
+        if what is "string": return self.strings[key] end
+        if what is "type": return self.types[key] end
+        if what is "field": return self.fields[key.join(" ")] end
+        return self.methods["{key[0]} {key[1]} {key[2]}|{key[3].join(",")}"]
+    end
+
+    to gather():
+        for each c in self.classes:
+            self.use_type(c.name)
+            self.use_type(c.super_)
+            for each i in c.interfaces: self.use_type(i) end
+            self.use_string(c.source)
+            for each f in c.fields: self.use_link("field", [c.name, f[0], f[1]]) end
+            for each m in c.methods:
+                self.use_link("method", [c.name, m.name, m.result, m.types])
+                for each l in m.links: self.use_link(l[1], l[2]) end
+                for each t in m.tries: self.use_type(t[2]) end
+                if m.for_page: self.use_type(PAGE_MARK) end
+            end
+        end
+    end
+
+    to write():
+        self.gather()
+        strings = in_order(self.strings, when(s): return s end)
+        types = in_order(self.types, when(t): return digits(self.strings[t]) end)
+        protos = in_order(self.protos, when(p):
+            halves = p.split("|")
+            out = digits(self.types[halves[0]])
+            if halves[1] is not "":
+                for each t in halves[1].split(","): out += digits(self.types[t]) end
+            end
+            return out
+        end)
+        fields = in_order(self.fields, when(f):
+            p = f.split(" ")
+            return digits(self.types[p[0]]) + digits(self.strings[p[1]]) + digits(self.types[p[2]])
+        end)
+        methods = in_order(self.methods, when(m):
+            p = m.split(" ")
+            return digits(self.types[p[0]]) + digits(self.strings[p[1]]) + digits(self.protos[p[2]])
+        end)
+        d = Data(112 + 4 * (length of strings) + 4 * (length of types) + 12 * (length of protos) + 8 * (length of fields) + 8 * (length of methods) + 32 * length of self.classes)
+        start = d.at()
+
+        # lists of types, each once
+        lists = {"": 0}
+        wanted = protos.map(when(p): return p.split("|")[1] end)
+        for each c in self.classes: wanted.add(c.interfaces.join(",")) end
+        for each w in wanted:
+            if lists.has(w): continue end
+            names = w.split(",")
+            lists[w] = d.begin(4097, 4)
+            d.put(length of names, 4)
+            for each t in names: d.put(self.types[t], 2) end
+        end
+
+        # The lines that the code came from, and the code. All things of one kind must stand
+        # together.
+        debug = []
+        for each c in self.classes:
+            for each m in c.methods:
+                debug.add(d.begin(8195, 1))
+                put_lines(d.out, m.lines, length of m.types)
+            end
+        end
+        code = {}
+        at = 0
+        for each c in self.classes:
+            for each m in c.methods:
+                code["{c.name} {m.name} {m.result}|{m.types.join(",")}"] = self.put_code(d, m, debug[at])
+                at += 1
+            end
+        end
+
+        # the mark of the methods that a page can call
+        marks = {}
+        mark = 0
+        for each c in self.classes:
+            if c.methods.filter(when(m): return m.for_page end) is empty: continue end
+            if mark is 0:
+                item = d.begin(8196, 1)
+                d.out.add(1)                    # seen while running
+                uleb(d.out, self.types[PAGE_MARK])
+                uleb(d.out, 0)
+                mark = d.begin(4099, 4)
+                d.put(1, 4)
+                d.put(item, 4)
+            end
+            numbers = []
+            for each m in c.methods:
+                if m.for_page: numbers.add(self.number("method", [c.name, m.name, m.result, m.types])) end
+            end
+            numbers.sort()
+            marks[c.name] = d.begin(8198, 4)
+            d.put(0, 4)
+            d.put(0, 4)
+            d.put(length of numbers, 4)
+            d.put(0, 4)
+            for each n in numbers:
+                d.put(n, 4)
+                d.put(mark, 4)
+            end
+        end
+
+        # what each class has
+        class_data = {}
+        for each c in self.classes:
+            class_data[c.name] = d.begin(8192, 1)
+            direct = c.methods.filter(when(m): return is_direct(m) end)
+            virtual = c.methods.filter(when(m): return not is_direct(m) end)
+            uleb(d.out, 0)
+            uleb(d.out, length of c.fields)
+            uleb(d.out, length of direct)
+            uleb(d.out, length of virtual)
+            numbers = c.fields.map(when(f): return self.number("field", [c.name, f[0], f[1]]) end)
+            numbers.sort()
+            last_ = 0
+            for each n in numbers:
+                uleb(d.out, n - last_)
+                uleb(d.out, 1)
+                last_ = n
+            end
+            for each list in [direct, virtual]:
+                by_number = {}
+                for each m in list: by_number[digits(self.number("method", [c.name, m.name, m.result, m.types]))] = m end
+                keys = by_number.keys()
+                keys.sort()
+                last_ = 0
+                for each k in keys:
+                    m = by_number[k]
+                    n = self.number("method", [c.name, m.name, m.result, m.types])
+                    uleb(d.out, n - last_)
+                    uleb(d.out, m.flags)
+                    uleb(d.out, code["{c.name} {m.name} {m.result}|{m.types.join(",")}"])
+                    last_ = n
+                end
+            end
+        end
+
+        places = []
+        for each s in strings:
+            places.add(d.begin(8194, 1))
+            b = s.bytes()
+            uleb(d.out, length of s)
+            bytes.put_all(d.out, b)
+            d.out.add(0)
+        end
+
+        # the map of the whole file
+        map_at = d.begin(4096, 4)
+        rows = [[0, 1, 0]]
+        at = 112
+        head = []
+        for each part in [[1, strings, 4], [2, types, 4], [3, protos, 12], [4, fields, 8], [5, methods, 8], [6, self.classes, 32]]:
+            n = length of part[1]
+            if n is more than 0: rows.add([part[0], n, at]) end
+            bytes.put(head, n, 4)
+            if n is more than 0: bytes.put(head, at, 4) else: bytes.put(head, 0, 4) end
+            at += n * part[2]
+        end
+        for each k in d.kinds.keys(): rows.add([num(k), d.kinds[k][0], d.kinds[k][1]]) end
+        d.put(length of rows, 4)
+        for each r in sorted_rows(rows):
+            d.put(r[0], 2)
+            d.put(0, 2)
+            d.put(r[1], 4)
+            d.put(r[2], 4)
+        end
+        d.fill(4)
+
+        out = []
+        bytes.put(out, (length of d.out) + d.start, 4)
+        bytes.put(out, 112, 4)
+        bytes.put(out, 305419896, 4)        # lowest byte first
+        bytes.put(out, 0, 4)
+        bytes.put(out, 0, 4)
+        bytes.put(out, map_at, 4)
+        bytes.put_all(out, head)
+        bytes.put(out, length of d.out, 4)
+        bytes.put(out, start, 4)
+        for each p in places: bytes.put(out, p, 4) end
+        for each t in types: bytes.put(out, self.strings[t], 4) end
+        for each p in protos:
+            halves = p.split("|")
+            list = []
+            if halves[1] is not "": list = halves[1].split(",") end
+            bytes.put(out, self.strings[shorty(halves[0], list)], 4)
+            bytes.put(out, self.types[halves[0]], 4)
+            bytes.put(out, lists[halves[1]], 4)
+        end
+        for each f in fields:
+            p = f.split(" ")
+            bytes.put(out, self.types[p[0]], 2)
+            bytes.put(out, self.types[p[2]], 2)
+            bytes.put(out, self.strings[p[1]], 4)
+        end
+        for each m in methods:
+            p = m.split(" ")
+            bytes.put(out, self.types[p[0]], 2)
+            bytes.put(out, self.protos[p[2]], 2)
+            bytes.put(out, self.strings[p[1]], 4)
+        end
+        for each c in self.classes:
+            bytes.put(out, self.types[c.name], 4)
+            bytes.put(out, 1, 4)
+            bytes.put(out, self.types[c.super_], 4)
+            bytes.put(out, lists[c.interfaces.join(",")], 4)
+            bytes.put(out, self.strings[c.source], 4)
+            bytes.put(out, marks.get(c.name, 0), 4)
+            bytes.put(out, class_data[c.name], 4)
+            bytes.put(out, 0, 4)
+        end
+        bytes.put_all(out, d.out)
+        signed = bytes.joined([sha1.hash(out), out])
+        file = [100, 101, 120, 10, 48, 51, 53, 0]
+        bytes.put(file, adler32(signed), 4)
+        bytes.put_all(file, signed)
+        return file
+    end
+
+    to put_code(d, m, debug):
+        for each l in m.links: m.code[l[0]] = self.number(l[1], l[2]) end
+        at = d.begin(8193, 4)
+        d.put(m.registers, 2)
+        d.put(m.ins, 2)
+        d.put(m.outs, 2)
+        d.put(length of m.tries, 2)
+        d.put(debug, 4)
+        d.put(length of m.code, 4)
+        for each unit in m.code: d.put(unit, 2) end
+        if m.tries is not empty:
+            if length of m.code % 2 is 1: d.put(0, 2) end
+            handlers = []
+            uleb(handlers, length of m.tries)
+            for each t in m.tries:
+                d.put(t[0], 4)
+                d.put(t[1] - t[0], 2)
+                d.put(length of handlers, 2)
+                sleb(handlers, 1)
+                uleb(handlers, self.types[t[2]])
+                uleb(handlers, t[3])
+            end
+            bytes.put_all(d.out, handlers)
+        end
+        return at
+    end
+end
+
+# Static methods and those that make an object are kept apart from the others.
+to is_direct(m): return bit.band(m.flags, 65544) is not 0 end
+
+to sorted_rows(rows):
+    by_place = {}
+    for each r in rows: by_place["{1000000000 + r[2]}"] = r end
+    keys = by_place.keys()
+    keys.sort()
+    return keys.map(when(k): return by_place[k] end)
+end
+
+# The last part of the file. `kinds` counts the items of each kind and says where the first is.
+model Data:
+    start
+    out = []
+    kinds = {}
+
+    to at(): return self.start + length of self.out end
+
+    to fill(align):
+        while self.at() % align is not 0: self.out.add(0) end
+    end
+
+    to put(n, count): bytes.put(self.out, n, count) end
+
+    to begin(kind, align):
+        self.fill(align)
+        k = text(kind)
+        if self.kinds.has(k): self.kinds[k][0] += 1 else: self.kinds[k] = [1, self.at()] end
+        return self.at()
+    end
+end
+
+to put_lines(out, lines, count):
+    line = 1
+    if lines is not empty: line = lines[0][1] end
+    uleb(out, line)
+    uleb(out, count)
+    repeat count times: uleb(out, 0) end       # the parameters have no names here
+    at = 0
+    for each l in lines:
+        if l[0] is more than at:
+            out.add(1)
+            uleb(out, l[0] - at)
+        end
+        if l[1] is not line:
+            out.add(2)
+            sleb(out, l[1] - line)
+        end
+        out.add(14)             # this is a line, here
+        at = l[0]
+        line = l[1]
+    end
+    out.add(0)
+end
+
+# RFC 1950
+to adler32(data):
+    a = 1
+    b = 0
+    for each x in data:
+        a = (a + x) % 65521
+        b = (b + a) % 65521
+    end
+    return b * 65536 + a
+end

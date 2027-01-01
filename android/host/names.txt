@@ -1,0 +1,366 @@
+# The types of android/host/host.kv: what it uses of Android and Java, and what it defines.
+#
+# class NAME: what it builds on         a class; its last word is what host.kv calls it
+# interface NAME
+# own NAME: what it builds on           a class that host.kv defines
+#   name(types) type                    a method; no type means that it gives nothing
+#   new(types)                          how one is made
+#   static ...                          belongs to the class, not to one of its objects
+#   page ...                            a method that the page can call
+#   name type                           a field
+#
+# Types: int, long, bool, bytes, Text, Object, or the last word of a class; [] makes it a list.
+# android/tests.kv --names checks every line against Android's own android.jar.
+
+class java.lang.Object
+  new()
+  toString() Text
+interface java.lang.CharSequence
+class java.lang.String: Object, CharSequence
+  length() int
+  charAt(int) char
+  substring(int) Text
+  substring(int, int) Text
+  indexOf(Text) int
+  lastIndexOf(Text) int
+  startsWith(Text) bool
+  toLowerCase() Text
+  getBytes(Text) bytes
+  concat(Text) Text
+  static valueOf(Object) Text
+  static valueOf(int) Text
+  static valueOf(long) Text
+  static valueOf(bool) Text
+class java.lang.Exception: Object
+class java.lang.RuntimeException: Exception
+  new(Text)
+class java.lang.Class: Object
+class java.lang.StringBuilder: Object
+  new()
+  append(Text) StringBuilder
+class java.lang.Math: Object
+  static min(int, int) int
+  static max(long, long) long
+  static addExact(int, int) int
+  static addExact(long, long) long
+  static subtractExact(int, int) int
+  static subtractExact(long, long) long
+  static multiplyExact(int, int) int
+  static multiplyExact(long, long) long
+class java.lang.Character: Object
+  static isHighSurrogate(char) bool
+class java.lang.Long: Object
+  static valueOf(long) Long
+class java.lang.System: Object
+  static currentTimeMillis() long
+class java.lang.ProcessBuilder: Object
+  new(Text[])
+  directory(File) ProcessBuilder
+  start() Process
+class java.lang.Process: Object
+  getInputStream() InputStream
+  getErrorStream() InputStream
+  getOutputStream() OutputStream
+  waitFor() int
+  destroy()
+interface java.lang.Runnable
+  run()
+class java.lang.Thread: Object
+  new(Runnable)
+  start()
+
+class java.io.File: Object
+  new(Text)
+  new(File, Text)
+  getName() Text
+  mkdirs() bool
+  delete() bool
+  length() long
+  renameTo(File) bool
+class java.io.InputStream: Object
+class java.io.OutputStream: Object
+  write(bytes)
+  flush()
+  close()
+class java.io.FileInputStream: InputStream
+  new(File)
+class java.io.ByteArrayInputStream: InputStream
+  new(bytes)
+class java.io.FileOutputStream: OutputStream
+  new(File, bool)
+class java.io.Reader: Object
+class java.io.InputStreamReader: Reader
+  new(InputStream, Text)
+class java.io.BufferedReader: Reader
+  new(Reader)
+  readLine() Text
+
+interface java.util.Map
+  keySet() Set
+interface java.util.Set
+  iterator() Iterator
+interface java.util.Iterator
+  hasNext() bool
+  next() Object
+class java.util.HashMap: Object, Map
+  new()
+class java.util.Objects: Object
+  static equals(Object, Object) bool
+class java.util.Calendar: Object
+  static getInstance() Calendar
+  get(int) int
+  set(int, int)
+  add(int, int)
+  getTimeInMillis() long
+  setTimeInMillis(long)
+
+class org.json.JSONObject: Object
+  new(Text)
+  new(Map)
+  static quote(Text) Text
+  has(Text) bool
+  getInt(Text) int
+  getLong(Text) long
+  optLong(Text, long) long
+  optString(Text, Text) Text
+
+class android.util.Log: Object
+  static i(Text, Text) int
+  static w(Text, Text) int
+  static e(Text, Text) int
+class android.util.Base64: Object
+  static decode(Text, int) bytes
+
+class android.os.Build$VERSION: Object
+  static SDK_INT int
+class android.os.Bundle: Object
+class android.os.ParcelFileDescriptor: Object
+  static open(File, int) ParcelFileDescriptor
+  static parseMode(Text) int
+
+class android.net.Uri: Object, Parcelable
+  static parse(Text) Uri
+  static fromParts(Text, Text, Text) Uri
+  getHost() Text
+  getPath() Text
+  getLastPathSegment() Text
+  getSchemeSpecificPart() Text
+interface android.os.Parcelable
+
+class android.content.Context: Object
+  getCacheDir() File
+  getFilesDir() File
+  getPackageName() Text
+  getAssets() AssetManager
+  getApplicationInfo() ApplicationInfo
+  getSystemService(Class) Object
+  getSharedPreferences(Text, int) SharedPreferences
+  checkSelfPermission(Text) int
+class android.content.pm.ApplicationInfo: Object
+  nativeLibraryDir Text
+class android.content.res.AssetManager: Object
+  open(Text) InputStream
+interface android.content.SharedPreferences
+  getAll() Map
+  getString(Text, Text) Text
+  edit() Editor
+interface android.content.SharedPreferences$Editor
+  putString(Text, Text) Editor
+  remove(Text) Editor
+  apply()
+class android.content.Intent: Object, Parcelable
+  new(Text)
+  new(Text, Uri)
+  new(Context, Class)
+  setAction(Text) Intent
+  setData(Uri) Intent
+  addFlags(int) Intent
+  putExtra(Text, Text) Intent
+  putExtra(Text, Parcelable) Intent
+  setClipData(ClipData)
+  getAction() Text
+  getData() Uri
+  getStringExtra(Text) Text
+class android.content.ClipData: Object
+  static newRawUri(CharSequence, Uri) ClipData
+class android.content.ContentValues: Object
+class android.content.BroadcastReceiver: Object
+  new()
+  onReceive(Context, Intent)
+class android.content.ContentProvider: Object
+  new()
+  getContext() Context
+  onCreate() bool
+  openFile(Uri, Text) ParcelFileDescriptor
+  getType(Uri) Text
+  query(Uri, Text[], Text, Text[], Text) Cursor
+  insert(Uri, ContentValues) Uri
+  delete(Uri, Text, Text[]) int
+  update(Uri, ContentValues, Text, Text[]) int
+interface android.database.Cursor
+class android.database.MatrixCursor: Object, Cursor
+  new(Text[])
+  addRow(Object[])
+
+class android.app.Activity: Context
+  new()
+  onCreate(Bundle)
+  onNewIntent(Intent)
+  onDestroy()
+  onBackPressed()
+  onActivityResult(int, int, Intent)
+  setContentView(View)
+  setIntent(Intent)
+  getIntent() Intent
+  moveTaskToBack(bool) bool
+  recreate()
+  runOnUiThread(Runnable)
+  startActivity(Intent)
+  startActivityForResult(Intent, int)
+  requestPermissions(Text[], int)
+  getOnBackInvokedDispatcher() OnBackInvokedDispatcher
+class android.app.AlarmManager: Object
+  setAndAllowWhileIdle(int, long, PendingIntent)
+  cancel(PendingIntent)
+class android.app.PendingIntent: Object
+  static getBroadcast(Context, int, Intent, int) PendingIntent
+  static getActivity(Context, int, Intent, int) PendingIntent
+class android.app.NotificationManager: Object
+  areNotificationsEnabled() bool
+  createNotificationChannel(NotificationChannel)
+  notify(Text, int, Notification)
+class android.app.NotificationChannel: Object
+  new(Text, CharSequence, int)
+class android.app.Notification: Object
+class android.app.Notification$Builder: Object
+  new(Context, Text)
+  setSmallIcon(int) Builder
+  setContentTitle(CharSequence) Builder
+  setContentText(CharSequence) Builder
+  setAutoCancel(bool) Builder
+  setContentIntent(PendingIntent) Builder
+  build() Notification
+
+class android.graphics.Insets: Object
+  left int
+  top int
+  right int
+  bottom int
+class android.view.View: Object
+  setPadding(int, int, int, int)
+  setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener)
+interface android.view.View$OnApplyWindowInsetsListener
+  onApplyWindowInsets(View, WindowInsets) WindowInsets
+class android.view.WindowInsets: Object
+  static CONSUMED WindowInsets
+  getInsets(int) Insets
+class android.widget.FrameLayout: View
+  new(Context)
+  addView(View)
+interface android.window.OnBackInvokedDispatcher
+  registerOnBackInvokedCallback(int, OnBackInvokedCallback)
+interface android.window.OnBackInvokedCallback
+  onBackInvoked()
+
+class android.webkit.WebView: FrameLayout
+  new(Context)
+  getSettings() WebSettings
+  setWebViewClient(WebViewClient)
+  setWebChromeClient(WebChromeClient)
+  addJavascriptInterface(Object, Text)
+  loadUrl(Text)
+  evaluateJavascript(Text, ValueCallback)
+  canGoBack() bool
+  goBack()
+  destroy()
+class android.webkit.WebSettings: Object
+  setJavaScriptEnabled(bool)
+  setDomStorageEnabled(bool)
+  setAllowFileAccess(bool)
+  setAllowContentAccess(bool)
+interface android.webkit.ValueCallback
+  onReceiveValue(Object)
+interface android.webkit.WebResourceRequest
+  getUrl() Uri
+class android.webkit.WebResourceResponse: Object
+  new(Text, Text, int, Text, Map, InputStream)
+class android.webkit.MimeTypeMap: Object
+  static getSingleton() MimeTypeMap
+  getMimeTypeFromExtension(Text) Text
+class android.webkit.WebViewClient: Object
+  new()
+  shouldInterceptRequest(WebView, WebResourceRequest) WebResourceResponse
+  shouldOverrideUrlLoading(WebView, WebResourceRequest) bool
+  onRenderProcessGone(WebView, RenderProcessGoneDetail) bool
+class android.webkit.RenderProcessGoneDetail: Object
+  didCrash() bool
+class android.webkit.WebChromeClient: Object
+  new()
+  onShowFileChooser(WebView, ValueCallback, FileChooserParams) bool
+class android.webkit.WebChromeClient$FileChooserParams: Object
+  isCaptureEnabled() bool
+  createIntent() Intent
+  static parseResult(int, Intent) Uri[]
+
+own kravo.Screen: Activity
+  web WebView
+  program Program
+  waiting ValueCallback
+  picture File
+  back()
+  tell(Text)
+  choose(ValueCallback, FileChooserParams)
+  answer(Uri[])
+own kravo.Edges: Object, OnApplyWindowInsetsListener
+own kravo.Back: Object, OnBackInvokedCallback
+  screen Screen
+own kravo.Line: Object, Runnable
+  web WebView
+  code Text
+own kravo.AskToNotify: Object, Runnable
+  screen Screen
+own kravo.Chooser: WebChromeClient
+  screen Screen
+own kravo.Pages: WebViewClient
+  screen Screen
+  found(Text, InputStream) WebResourceResponse
+  nothing(int, Text) WebResourceResponse
+own kravo.Host: Object
+  screen Screen
+  page ask(Text, Text)
+  page add_piece(Text, Text, bool) Text
+  page keep(Text) Text
+  page remind(Text, Text) Text
+  page forget(Text)
+  page reminders() Text
+  page may_notify() bool
+  page opened_by() Text
+own kravo.Program: Object
+  screen Screen
+  process Process
+  out OutputStream
+  ask(Text, Text)
+  start()
+  ended(Process, Text)
+  stop()
+own kravo.Listener: Object, Runnable
+  program Program
+  process Process
+  stream InputStream
+  answers bool
+own kravo.Reminder: BroadcastReceiver
+own kravo.Pictures: ContentProvider
+  file(Uri) File
+# The functions of host.kv that belong to no model.
+own kravo.App: Object
+  static saved_file(Context, Text) File
+  static reminders(Context) SharedPreferences
+  static notifications(Context) NotificationManager
+  static alarms(Context) AlarmManager
+  static alarm_of(Context, Text) PendingIntent
+  static set_reminder(Context, Text, JSONObject)
+  static forget_reminder(Context, Text)
+  static set_alarm(Context, Text, JSONObject)
+  static next_time(JSONObject) long
+  static set_all_alarms(Context)
+  static notify(Context, Text, JSONObject)
