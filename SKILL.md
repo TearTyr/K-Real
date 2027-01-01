@@ -122,11 +122,23 @@ high
 ```
 
 ```ruby
-at the same time:
-    a = slow_work(1)
-    b = slow_work(2)
+to sum_up_to(n):
+    sum = 0
+    for each i from 1 to n: sum += i end
+    return sum
 end
-pages = links.map(fetch) at the same time
+
+at the same time:
+    a = sum_up_to(1000)
+    b = sum_up_to(2000)
+end
+print "{a} {b}"
+print [10, 20, 30].map(sum_up_to) at the same time
+```
+
+```text
+500500 2001000
+[55, 210, 465]
 ```
 
 This runs on all cores. Each piece of work has a copy of the program, so only results come back: a changed global stays in the copy. Worth it from a millisecond of work on.
