@@ -16,7 +16,9 @@ end
 top = fs.full_path(".")
 kravo_path = fs.full_path(args[0])
 only = none
-if args[-2] otherwise "" == "--only":
+# A group that this program has started itself says after each check how far it is.
+TELLS = args[-2] otherwise "" == "--part"
+if TELLS or args[-2] otherwise "" == "--only":
     only = args.pop()
     args.pop()
 end
@@ -25,6 +27,8 @@ base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-cli-{math.floor(sys.time_ms()
 ON_WINDOWS = kravo_path.ends_with(".exe")
 passed = 0
 failed = 0
+AT = "checked: "
+MOST_SECONDS = 300
 
 to on_windows(there, elsewhere):
     if ON_WINDOWS: return there end
@@ -35,6 +39,7 @@ end
 to exe(name): return on_windows("{name}.exe", name) end
 
 when check(name, good, detail = ""):
+    if TELLS: print AT + name.split("\n")[0] end
     if good:
         passed += 1
     else:
@@ -1647,21 +1652,31 @@ if only is not none:
     print "{passed} {failed}"
     sys.exit(0)
 end
-busy = []
+# The first one is the clock: a group that waits for something that never comes is ended.
+busy = [{name: "the clock", id: sys.start("sleep", ["{MOST_SECONDS}"]), lines: [], since: 0}]
 names = TESTS.keys()
 next = 0
-while next < len(names) or len(busy) > 0:
-    while next < len(names) and len(busy) < kit.cores():
+while next < len(names) or len(busy) > 1:
+    while next < len(names) and len(busy) <= kit.cores():
         words = [kravo_path]
-        words.add("--only")
+        words.add("--part")
         words.add(names[next])
-        busy.add({name: names[next], id: sys.start(fs.full_path("/proc/self/exe"), words), lines: [], since: sys.monotonic_ms()})
+        busy.add({name: names[next], id: sys.start(fs.full_path("/proc/self/exe"), words), lines: [], at: "nothing", since: sys.monotonic_ms()})
         next += 1
     end
     i = kit.wait(busy.map(when(b): return b.id end))
+    if i == 0:
+        for each b in busy.slice(1):
+            for each l in b.lines: print l end
+            print "FAIL {b.name} does not end; the last thing it did: {b.at}"
+            failed += 1
+            sys.stop(b.id)
+        end
+        break
+    end
     line = sys.receive(busy[i].id)
     if line is not none:
-        busy[i].lines.add(line)
+        if line.starts_with(AT): busy[i].at = line else: busy[i].lines.add(line) end
     else:
         lines = busy[i].lines
         code = sys.finish(busy[i].id)
@@ -1675,5 +1690,6 @@ while next < len(names) or len(busy) > 0:
         busy.remove(i)
     end
 end
+sys.stop(busy[0].id)
 print "{passed} passed, {failed} failed"
 if failed > 0: sys.exit(1) end
