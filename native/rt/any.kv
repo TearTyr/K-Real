@@ -594,6 +594,13 @@ end
 
 # op 0 <, 1 <=, 2 >, 3 >=
 when rt_cmp(x, y, op, line):
+    if raw.band(raw.band(x, y), 1):
+        # Two small ints stand in the same order as their words.
+        if op == 0: return x < y end
+        if op == 1: return x <= y end
+        if op == 2: return x > y end
+        return x >= y
+    end
     if raw.band(raw.bor(x - T_FLOAT, y - T_FLOAT), 7) == 0:
         f = raw.ror(x, 5) - FLOAT_BIAS
         g = raw.ror(y, 5) - FLOAT_BIAS
@@ -638,6 +645,7 @@ const EQ_FREE_STEPS = 256
 const SAME_N = raw.state("eq same", 8)
 
 when rt_eq(x, y):
+    if raw.band(raw.band(x, y), 1): return x == y end
     r = rt_eq_flat(x, y)
     if r < 2: return r end
     EQ_N[0] = 0
@@ -655,6 +663,15 @@ when rt_eq(x, y):
     ROOTS[ROOT_EQ] = 0
     ROOTS[ROOT_SAME] = 0
     return r
+end
+
+# x == y, where y is a text: what programs ask most of a value that can be anything.
+when rt_eq_text(x, y):
+    if x == y: return 1 end
+    if raw.band(x, 7): return 0 end
+    if raw.band(x[0], 255) != K_TEXT: return 0 end
+    if x[1] != y[1]: return 0 end
+    return rt_text_eq(x, y)
 end
 
 # 0 different, 1 equal, 2 two containers that need a closer look.

@@ -885,6 +885,8 @@ when equal(l, x, ta, y, tb, hot = false):
     end
     x = as_rep(l, x, ta, ANY)
     y = as_rep(l, y, tb, ANY)
+    if tb == infer.TEXT: return rt(l, "rt_eq_text", [x, y]) end
+    if ta == infer.TEXT: return rt(l, "rt_eq_text", [y, x]) end
     if hot and bit.band(bit.band(ta, tb), infer.INT) != 0: return on_small(l, x, y, "eq", "rt_eq", [x, y], 0) end
     return rt(l, "rt_eq", [x, y])
 end

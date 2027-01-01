@@ -142,6 +142,7 @@ SIGS = {
     rt_sb_end: ["", "i"],           # text
     rt_text_add: ["iii", "i"],      # (text, text, line) a + b; cheap when a was made by this and is still its buffer's end
     rt_text_eq: ["ii", "i"],        # bool
+    rt_eq_text: ["ii", "i"],        # (any, text) bool
     rt_text_cmp: ["ii", "i"],       # -1, 0 or 1, by bytes
     rt_text_len: ["i", "i"],        # characters
     rt_text_at: ["iii", "i"],       # (text, int, line) one character as text
