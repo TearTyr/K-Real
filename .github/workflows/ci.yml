@@ -228,5 +228,7 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          Start-Sleep 5
-          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
+          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (Test-Path $cdb) {
+            & $cdb -g -G -c "r; u @rip-20 L12; dq @rsp L20; k 20; lm; !teb; q" .\kravo.exe version
+          } else { "no debugger here"; Get-ChildItem "C:\Program Files (x86)\Windows Kits\10" }
