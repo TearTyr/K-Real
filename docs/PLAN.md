@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G9 (of step 0, the run on a phone is open) |
+| Current step | N1 (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -385,12 +385,12 @@ Tried and dropped, because the gain was within the noise or below zero: `inc` an
 
 **Done when** `kravo` is under 1 MB (it is with `--small`) and "hello" under 5 KB.
 
-### G9. Projects and packages
+### G9. Projects and packages *(done, 1 January 2027)*
 
-- `kravo.toml` names the packages a project uses, from a folder or a Git address with a fixed version. `kravo.lock` holds their SHA-256. Without a network, everything already fetched works. Several projects in one repository share a cache.
-- GEC does not compile other languages itself: the [Bridge](#bridge-every-language-in-one-program) calls their compilers for single files. A project may name a step such as `make`, with its input and output files. GEC runs it with permission, and only when an input changed.
-
-**Done when** two projects in this repository share a package, and a step in another language is skipped when nothing changed.
+- `kravo.toml` names the packages of a project, from a folder or a Git address with a version, and `kravo get` fetches them (`cli/get.kv`). `kravo.lock` holds their SHA-256. Without a network, everything already fetched works, and all projects share what was fetched. `compiler/packages.kv` finds the files, so both builds and the small VM do the same.
+- A project names steps in other languages, with their input and output files (`cli/steps.kv`). They run with `--allow-steps`, and only when something changed.
+- `examples/packages/` has two projects that share a package, one of them with a step.
+- **Later:** a place where packages can be found by name.
 
 ### G10. `.gec` version 4
 
@@ -566,7 +566,7 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 2 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | *(closed)* the quick build is what people meet first in large programs | no program under 3 times as fast as Python; four are left, see there |
 | 3 | [B2](#b2-at-the-same-time-done-1-january-2027) | *(done)* all cores for a program's own work | `at the same time` works, and four cores halve the time at least |
 | 4 | [M3](#m3-free-at-once-what-nobody-needs-any-more-counted-and-decided-1-january-2027) | *(decided)* less memory without giving up speed | an eighth of the memory for programs with much garbage, and a quarter less time |
-| 5 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
+| 5 | [G9](#g9-projects-and-packages-done-1-january-2027) | *(done)* projects and packages, before others use Kravo | two projects share a package |
 | 6 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
 | 7 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
 | 8 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |

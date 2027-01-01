@@ -389,14 +389,15 @@ entry = "src/app.kv"
 ```
 
 - Values are text in double quotes, without `\`. `#` starts a comment.
-- Other keys are ignored, and `kravo doctor` lists them. Everything from the first
-  `[table]` on is left for later versions.
+- Other keys are ignored, and `kravo doctor` lists them. `[packages]` and `[steps.name]` are
+  explained below; any other `[table]` is left for later versions.
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
 - `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
   another folder), which only you can read, and start that the next time if nothing changed.
 - There is one build. `kravo run` and `kravo test` start a program of more than 40 KB, with its files, at
   once: what changed is compiled in one pass, and a second later its fastest code is made in the background
   and used from the next start on. `kravo build` always makes the fastest code. All of it prints the same.
+- `kravo get` fetches the packages that are not here yet, see below.
 - `kravo run --watch` starts the program, and starts it again each time one of its files is saved.
   A program that still runs is ended first. An error in the source is shown, and the next save
   tries again. Not for `.gec` files and `--fuel`.
@@ -418,6 +419,34 @@ entry = "src/app.kv"
 - `kravo fmt [--write | --check] file.kv...` sets the indentation, trailing spaces and the
   final line break, and nothing else. It leaves a file alone when its blocks or brackets do
   not balance.
+
+
+### Packages
+
+```toml
+[packages]
+shapes = "../shapes"
+words = "https://github.com/ada/words v1.2.0"
+```
+
+- `use "shapes"` loads the `entry` of the package, `use "shapes/area.kv"` another file of it. The name in the manifest counts, also before a folder of this name beside the file. A package is a folder; without a `kravo.toml` its entry is `main.kv`.
+- A package has packages of its own in the same way, and sees only those. Two versions of one package do not get in each other's way.
+- `kravo get words https://github.com/ada/words v1.2.0` and `kravo get shapes ../shapes` write such a line. `kravo get` alone fetches what is missing, with `git`. The version is a tag or the full number of a commit. Nothing of a package runs while it is fetched, a link in it becomes a small file, and one that came from an address cannot name a folder outside of itself.
+- `kravo.lock` has the SHA-256 of every fetched package, of its file names and what is in them. Keep it with the project. If an address later gives something else, `kravo get` refuses it.
+- Fetched packages are kept in `~/.cache/kravo/packages`, once for all projects, so without a network everything works that was fetched before. Only `kravo get` uses the network.
+
+### Steps
+
+```toml
+[steps.tables]
+run = "python3 make_tables.py"
+from = ["make_tables.py", "words.txt"]
+to = ["tables.kv"]
+```
+
+- For files that another program makes. `run`, `test` and `build` do a step when it has changed, or a file of `from` or `to` is not as it was after the last time. A folder stands for all files in it.
+- `run` is a line for `sh`, started in the folder of the project. It needs `--allow-steps`; without it, the command says what would run and why, and stops. What it prints goes to the error output.
+- Steps are done in their order. Those of a package are never run.
 
 ## Memory
 

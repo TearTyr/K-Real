@@ -4,6 +4,7 @@ use "../vm/session.kv"
 use "../vm/values.kv"
 use "./build.kv"
 use "./errors.kv"
+use "./get.kv"
 use "./vm.kv"
 
 when command(args, version):
@@ -14,6 +15,7 @@ when command(args, version):
     end
     print "Kravo v{version} REPL — type ':help' for commands, ':quit' to exit."
     for each arg in args: print NOTES[arg] end
+    get.ready()
     s = begin(want)
     typed = ""
     while true:

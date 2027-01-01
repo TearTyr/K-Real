@@ -7,13 +7,16 @@
 use sys
 use sys.fs
 use kit
+use "../compiler/packages.kv"
 use "../kit/program.kv"
 use "../native/sha256.kv"
 use "../vm/gec.kv"
 use "./build.kv"
 use "./errors.kv"
+use "./get.kv"
 use "./project.kv"
 use "./quick.kv"
+use "./steps.kv"
 use "./vm.kv"
 use "./watch.kv"
 
@@ -35,6 +38,7 @@ when options(args, known):
     want = build.Want(build.this_machine())
     words = []
     fuel = none
+    with_steps = false
     i = 0
     while i < len(args):
         arg = args[i]
@@ -49,6 +53,8 @@ when options(args, known):
         elseif arg == "--fuel":
             i += 1
             fuel = build.whole_number(arg, args.slice(i, i + 1)[0] otherwise none)
+        elseif arg == "--allow-steps":
+            with_steps = true
         elseif known.has(arg):
             known[arg] = true
         elseif not arg.starts_with("-") and path is none:
@@ -59,6 +65,8 @@ when options(args, known):
         i += 1
     end
     if path is none: path = project.entry() end
+    get.ready()
+    steps.ready(with_steps)
     return {path: path, want: want, words: words, fuel: fuel}
 end
 
@@ -95,7 +103,7 @@ end
 when start(o, source, kind, fail, fast = false):
     folder = quick.private_folder()
     # The same words mean another file elsewhere.
-    name = sha256.hex("{kind} {o.want.flags} {o.want.memory} {o.want.tests}\n{o.path}\n{fs.full_path(o.path)}".bytes())
+    name = sha256.hex("{kind} {o.want.flags} {o.want.memory} {o.want.tests}\n{o.path}\n{fs.full_path(o.path)}{packages.id()}".bytes())
     key = build.key_of(source, o.path, o.want)
     if fast or not build.is_kept(folder, name, key):
         if fast or not program.is_small(o.path, source, SMALL):

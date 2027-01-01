@@ -9,6 +9,7 @@ use "./check.kv"
 use "./doc.kv"
 use "./errors.kv"
 use "./fmt.kv"
+use "./get.kv"
 use "./look.kv"
 use "./map.kv"
 use "./project.kv"
@@ -33,6 +34,7 @@ Usage:
   kravo doc [file.kv] [-o out.md]
   kravo dis <file.kv|file.gec>
   kravo dump --tokens|--ast <file.kv>
+  kravo get [name folder | name address version]
   kravo clean [--dry-run]
   kravo doctor [--json]
   kravo explain [code]
@@ -53,6 +55,8 @@ check finds errors without running the program: also a local that is read before
 and what 'needs' and 'fails' promise.
 map shows what a file has (--sig), what becomes of its variables (--own), what its functions
 use (--caps), and whether a new version uses more than the old one (--diff).
+get brings the packages that kravo.toml names, or adds one. run, test and build do the steps
+in kravo.toml whose files have changed if you pass --allow-steps.
 With no file, run, test, check, build and doc use 'entry' from kravo.toml, or main.kv.
 "
 
@@ -70,7 +74,7 @@ Builtins: len type_of text num range input
 Limits:  nest 64 | ops 500 | call 10000 | sync 40 | range 1M | io 16 MiB
 CLI:     new(--template) init run(--watch|--fuel) test(--json|--mutate|--fuel) repl fmt
          build(--target|--small|--cache|--changed|--json) check(--json) map(--sig|--own|--caps|--diff)
-         dis dump(--tokens|--ast) doc clean doctor(--json) explain version help guide
+         dis dump(--tokens|--ast) doc get clean doctor(--json) explain version help guide
 "
 
 ENTRIES = [
@@ -134,6 +138,8 @@ when main(args):
         project.new(rest)
     elseif word == "init":
         project.init(rest)
+    elseif word == "get":
+        get.command(rest)
     elseif word == "clean":
         project.clean(rest)
     elseif word == "doc":

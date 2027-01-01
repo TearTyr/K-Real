@@ -1,0 +1,93 @@
+# Steps of a project: commands such as `make`, which bring files that the program uses.
+#
+#   [steps.tables]
+#   run = "python3 make_tables.py"
+#   from = ["make_tables.py", "words.txt"]
+#   to = ["tables.kv"]
+#
+# `run`, `test` and `build` do a step when a file of `from` or `to` is not as it was after
+# the last time, and only with --allow-steps. Only this project's: a package's are never run.
+use sys
+use sys.fs
+use kit
+use "../kit/program.kv"
+use "../native/sha256.kv"
+use "./errors.kv"
+use "./project.kv"
+
+to ready(allowed):
+    m = project.read_manifest()
+    if m is none: return end
+    if m.error is not none: errors.stop(m.error) end
+    for each s in m.steps:
+        if s.run is "" or s.to is empty: errors.stop(errors.io("Step '{s.name}' in {m.file} needs 'run' and 'to'")) end
+        why = reason(s)
+        if why is not "": do(s, why, allowed) end
+    end
+end
+
+to kept(s): return "{project.CACHE}/step-{s.name}.deps" end
+
+# Why the step is to be done, or "".
+to reason(s):
+    if not fs.exists(kept(s)): return "it was not done here yet" end
+    lines = fs.read_lines(kept(s))
+    if lines[0] is not head(s): return "the step has changed" end
+    seen = {}
+    for each line in lines.slice(1):
+        parts = line.split("\t")
+        seen[parts[2]] = true
+        if not fs.exists(parts[2]): return "{parts[2]} is gone" end
+        if "{kit.changed(parts[2])}" is not parts[1]:
+            if sha256.hex(fs.read_bytes(parts[2])) is not parts[0]: return "{parts[2]} has changed" end
+        end
+    end
+    for each file in files_of(s.from):
+        if not seen.has(file): return "{file} is new" end
+    end
+    return ""
+end
+
+to head(s): return sha256.hex("{s.run}\n{s.from.join("\n")}\n\n{s.to.join("\n")}".bytes()) end
+
+# A folder stands for all files in it.
+to files_of(names):
+    out = []
+    for each name in names:
+        if fs.is_dir(name):
+            inside = fs.list_dir(name).map(when(n): return "{name}/{n}" end)
+            for each file in files_of(inside): out.add(file) end
+        else:
+            out.add(name)
+        end
+    end
+    return out
+end
+
+to do(s, why, allowed):
+    for each file in s.from:
+        if not fs.exists(file): errors.stop(errors.io("Step '{s.name}' needs '{file}', which is not there")) end
+    end
+    if not allowed: errors.stop(errors.io("Step '{s.name}' must run '{s.run}', as {why}: pass --allow-steps to allow that")) end
+    sys.eprint("Step {s.name}: {s.run}")
+    time = program.now()
+    r = sys.run("sh", ["-c", s.run])
+    if r.output is not "": sys.eprint(r.output.slice(0, length of r.output - 1)) end
+    if r.error is not "": sys.eprint(r.error.slice(0, length of r.error - 1)) end
+    if r.code is not 0: errors.stop(errors.io("Step '{s.name}' failed (exit code {r.code})")) end
+    lines = [head(s)]
+    for each file in files_of(s.to):
+        if not fs.exists(file): errors.stop(errors.io("Step '{s.name}' has run, but there is no '{file}'")) end
+    end
+    for each names in [s.from, s.to]:
+        for each file in files_of(names):
+            changed = kit.changed(file)
+            # It may change again within the same moment.
+            when_ = "{changed}"
+            if changed + program.MOMENT is more than time: when_ = "-" end
+            lines.add("{sha256.hex(fs.read_bytes(file))}\t{when_}\t{file}")
+        end
+    end
+    fs.mkdir(project.CACHE)
+    fs.write(kept(s), lines.join("\n") + "\n")
+end

@@ -7,6 +7,7 @@ use "./parser.kv"
 use "./codegen.kv"
 use "./gec.kv"
 use "./foreign.kv"
+use "./packages.kv"
 
 const MAX_MODULES = 65535
 const HIDDEN_LINE = 8388607
@@ -78,6 +79,10 @@ when parent_dir(path):
 end
 
 when resolve_module_path(from_path, spec):
+    if from_path is not none:
+        inside = packages.find("{from_path}", spec)
+        if inside != "": return with_ending(normalize_path(inside)) end
+    end
     spec_is_abs = len(spec) > 0 and (spec[0] == "/" or spec[0] == "\\")
     combined = spec
     if not spec_is_abs and from_path is not none and from_path != "":
@@ -88,11 +93,12 @@ when resolve_module_path(from_path, spec):
             combined = dir + "/" + spec
         end
     end
-    norm = normalize_path(combined)
-    if not has_source_ending(norm) and not foreign.is_foreign(norm):
-        norm = norm + ".kv"
-    end
-    return norm
+    return with_ending(normalize_path(combined))
+end
+
+when with_ending(path):
+    if has_source_ending(path) or foreign.is_foreign(path): return path end
+    return path + ".kv"
 end
 
 # Files are called .kv. Before release 0.6.0 they were called .kr, and still may be.
@@ -132,6 +138,8 @@ end
 
 # How the folder `home` sees the file `path`: "lib.kv", "../other/lib.kv".
 when seen_from(home, path):
+    named = packages.shown(path)
+    if named != "": return named end
     a = split_path_segments(home)
     b = split_path_segments(path)
     same = 0

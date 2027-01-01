@@ -1,0 +1,56 @@
+# Packages: `use "shapes"` and `use "shapes/area.kv"` name a package of the project, not a
+# file beside this one. cli/packages.kv reads which there are, before anything is compiled.
+
+# A folder with a kravo.toml. `uses` has the packages it names: name -> {folder, entry}.
+model Project:
+    folder          # "" for the one that the command was started in
+    uses
+    shown           # how an error names its files, or "" for their path
+end
+
+KNOWN = [[], ""]
+
+# `id` is different whenever `projects` is.
+when set(projects, id):
+    KNOWN[0] = projects
+    KNOWN[1] = id
+end
+
+when id(): return KNOWN[1] end
+
+# The project that the file belongs to, or none when there are no packages at all.
+when owner_of(path):
+    best = none
+    for each p in KNOWN[0]:
+        if p.folder == "" or path.starts_with(p.folder + "/"):
+            if best is none:
+                best = p
+            elseif len(p.folder) > len(best.folder):
+                best = p
+            end
+        end
+    end
+    return best
+end
+
+# The file that `spec` means in `from_path`, or "" when it does not name a package.
+when find(from_path, spec):
+    if len(KNOWN[0]) == 0: return "" end
+    if spec.starts_with(".") or spec.starts_with("/"): return "" end
+    name = spec.split("/")[0]
+    p = owner_of(from_path)
+    if p is none: return "" end
+    if not p.uses.has(name): return "" end
+    used = p.uses[name]
+    if spec == name: return "{used.folder}/{used.entry}" end
+    return "{used.folder}/{spec.slice(len(name) + 1)}"
+end
+
+# "words/src/words.kv" for a file of a fetched package, whose folder says nothing, or "".
+when shown(path):
+    if len(KNOWN[0]) == 0: return "" end
+    p = owner_of(path)
+    if p is none: return "" end
+    if p.shown == "": return "" end
+    return "{p.shown}{path.slice(len(p.folder))}"
+end

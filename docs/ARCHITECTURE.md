@@ -110,6 +110,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `bridge/names.kv` | Finds the call of a function that such a file does not have, before the program runs |
 | `bridge/build.kv`, `bridge.kv` | Run the other compilers; talk to the workers from inside the program |
 | `bridge/py.kv`, `py.py` | `use py` ([PYTHON.md](PYTHON.md)) |
+| `compiler/packages.kv`, `cli/get.kv`, `cli/steps.kv` | Packages: which file `use "shapes"` means, `kravo get` and `kravo.lock`; the steps in `kravo.toml` |
 | `bridge/together.kv`, `in_turn.kv` | What `at the same time` becomes, in an executable and in the small VM |
 | `bridge/testing.kv` | Runs the tests of a file, for `kravo test` |
 | `bridge/adapters/` | What each language needs on its side |

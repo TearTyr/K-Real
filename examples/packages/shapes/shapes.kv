@@ -1,0 +1,8 @@
+# A package: the projects `garden` and `poster` beside it use it.
+use math
+
+to rectangle(width, height): return {area: width * height, edge: 2 * (width + height)} end
+
+to circle(radius): return {area: math.pi * radius ^ 2, edge: 2 * math.pi * radius} end
+
+example rectangle(2, 3).area is 6

@@ -7,6 +7,7 @@ use math
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
 use "../compiler/foreign.kv"
+use "../compiler/packages.kv"
 use "../kit/program.kv"
 use "../kit/quick.kv" as quicker
 use "../native/compile.kv"
@@ -14,8 +15,10 @@ use "../native/infer.kv"
 use "../native/rtfiles.kv"
 use "../native/sha256.kv"
 use "./errors.kv"
+use "./get.kv"
 use "./project.kv"
 use "./quick.kv"
+use "./steps.kv"
 
 const OTHER_LANGUAGE = "Files of other languages only work in a compiled program, so not with --fuel, --mutate or a .gec file"
 
@@ -66,6 +69,7 @@ when command(args):
     output = none
     want = Want(this_machine())
     as_json = false
+    with_steps = false
     changed = false
     fast = false
     count = 0           # of workers
@@ -98,6 +102,8 @@ when command(args):
             want.memory = memory_bytes(args.slice(i, i + 1)[0] otherwise none)
         elseif arg == "--json":
             as_json = true
+        elseif arg == "--allow-steps":
+            with_steps = true
         elseif arg == "--small":
             want.small = true
         elseif arg == "--changed":
@@ -134,6 +140,8 @@ when command(args):
         if more[arg] and not fast: errors.stop(errors.io("'{arg}' is for '--quick'")) end
     end
     if input is none: input = project.entry() end
+    get.ready()
+    steps.ready(with_steps)
     if changed and cache is none: cache = project.CACHE end
     if output is none: output = default_output(input, target) end
 
@@ -309,7 +317,7 @@ end
 # read it.
 
 when key_of(source, input, want):
-    return sha256.hex("{rtfiles.ID}\n{want.target} {want.flags} {want.memory} {want.tests} {want.small}\n{input}\n{source}".bytes())
+    return sha256.hex("{rtfiles.ID}{packages.id()}\n{want.target} {want.flags} {want.memory} {want.tests} {want.small}\n{input}\n{source}".bytes())
 end
 
 # The kept result, or none when something it was made from has changed.

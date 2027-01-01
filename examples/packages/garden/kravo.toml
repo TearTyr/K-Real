@@ -1,0 +1,6 @@
+name = "garden"
+version = "0.1.0"
+entry = "main.kv"
+
+[packages]
+shapes = "../shapes"

@@ -1,0 +1,270 @@
+# Packages of a project: what `[packages]` in kravo.toml names. One is a folder, or has a Git
+# address and a version. `kravo get` fetches those with an address, once for all projects;
+# kravo.lock has the hash of what came, so that nobody gets anything else later.
+#
+#   [packages]
+#   shapes = "../shapes"
+#   words = "https://github.com/ada/words v1.2.0"
+use sys
+use sys.fs
+use kit
+use path
+use "../bridge/build.kv" as workers
+use "../compiler/bundler.kv"
+use "../compiler/packages.kv"
+use "../native/sha256.kv"
+use "./errors.kv"
+use "./project.kv"
+
+const USAGE = "Usage: kravo get
+       kravo get <name> <folder>
+       kravo get <name> <git address> <version>"
+const LOCK = "kravo.lock"
+const LOCK_HEAD = "# Made by 'kravo get': the hash of each fetched package. Keep this file with the project.
+"
+STARTS = ["https://", "ssh://", "git@", "file://"]
+
+to fetched_folder(): return "{workers.cache_folder()}/packages" end
+
+to is_address(value): return length of STARTS.filter(when(s): return value.starts_with(s) end) is more than 0 end
+
+# Makes the packages known to the compiler. Called before anything is compiled; stops with
+# the reason when one is missing.
+to ready():
+    m = project.read_manifest()
+    if m is none: return end
+    if m.error is not none: errors.stop(m.error) end
+    if m.packages is empty: return end
+    all = find_all(m, read_lock(), when(name, address): errors.stop(errors.io("Package '{name}' is not here yet: run 'kravo get'")) end)
+    id = all.map(when(p):
+        uses = p.uses.keys().map(when(name): return "{name} {p.uses[name].folder} {p.uses[name].entry}" end)
+        return "{p.folder}: {uses.join(", ")}"
+    end)
+    packages.set(all, id.join("\n"))
+end
+
+# All projects that this one needs, itself first. `missing(name, address)` is called for a
+# package that was not fetched, and gives its folder or ends the program.
+to find_all(m, lock, missing):
+    all = []
+    todo = [{folder: "", manifest: m, shown: ""}]
+    folders = [""]
+    while todo is not empty:
+        one = todo.remove(0)
+        uses = {}
+        for each name in one.manifest.packages:
+            value = one.manifest.packages[name]
+            folder = ""
+            shown = ""
+            if is_address(value):
+                folder = place_of(lock, value)
+                if folder is "" or not fs.is_dir(folder): folder = missing(name, value) end
+                shown = name
+            else:
+                folder = bundler.normalize_path(path.join(one.folder, value))
+                if value.starts_with("/"): folder = bundler.normalize_path(value) end
+                # What came from elsewhere sees only itself.
+                if one.shown is not "" and not "{folder}/".starts_with("{one.folder}/"):
+                    errors.stop(errors.io("Package '{one.shown}' wants '{value}', which is outside of it"))
+                end
+                if one.shown is not "": shown = one.shown + folder.slice(length of one.folder) end
+            end
+            if folder is "": errors.stop(errors.io("Package '{name}' is the folder of this project")) end
+            if not fs.is_dir(folder): errors.stop(errors.io("Package '{name}': there is no folder '{folder}'")) end
+            there = manifest_in(folder)
+            uses[name] = {folder: folder, entry: there.entry otherwise "main.kv"}
+            if folder is not in folders:
+                folders.add(folder)
+                todo.add({folder: folder, manifest: there, shown: shown})
+            end
+        end
+        all.add(packages.Project(one.folder, uses, one.shown))
+    end
+    return all
+end
+
+# An empty one for a folder that has none: then the package is its main.kv.
+to manifest_in(folder):
+    file = "{folder}/kravo.toml"
+    if not fs.exists(file): return project.parse_manifest("", file) end
+    m = project.parse_manifest(fs.read(file), file)
+    if m.error is not none: errors.stop(m.error) end
+    return m
+end
+
+# --- kravo.lock: a line "address version hash" for each ---
+
+to read_lock():
+    out = {}
+    if not fs.exists(LOCK): return out end
+    for each line in fs.read_lines(LOCK):
+        parts = line.split(" ")
+        if line is not "" and not line.starts_with("#"):
+            if length of parts is not 3 or length of last of parts is not 64:
+                errors.stop(errors.io("'{LOCK}' has a line that 'kravo get' did not write: {line}"))
+            end
+            out["{parts[0]} {parts[1]}"] = parts[2]
+        end
+    end
+    return out
+end
+
+# "" when it is not in the lock.
+to place_of(lock, address):
+    hash = lock.get(address, "")
+    if hash is "": return "" end
+    return "{fetched_folder()}/{hash}"
+end
+
+# --- the command ---
+
+to command(args):
+    came = none         # [address, hash] of a new one
+    if args is not empty: came = add(args) end
+    m = project.read_manifest()
+    if m is none: errors.stop(errors.io("'kravo get' needs a kravo.toml in this directory")) end
+    if m.error is not none: errors.stop(m.error) end
+    old = read_lock()
+    lock = {}
+    for each k in old: lock[k] = old[k] end
+    if came is not none: lock[came[0]] = came[1] end
+    needed = {}
+    all = find_all(m, lock, when(name, address):
+        hash = fetch(name, address, old.get(address, ""))
+        lock[address] = hash
+        print "Fetched {name}: {address}"
+        return place_of(lock, address)
+    end)
+    # Only what is still used stays in the lock.
+    for each p in all:
+        there = m
+        if p.folder is not "": there = manifest_in(p.folder) end
+        for each name in there.packages:
+            value = there.packages[name]
+            if is_address(value): needed[value] = lock[value] end
+        end
+    end
+    lines = needed.keys().map(when(k): return "{k} {needed[k]}\n" end)
+    lines.sort()
+    wanted = LOCK_HEAD + lines.join("")
+    if lines is empty:
+        if fs.exists(LOCK): fs.remove(LOCK) end
+    else:
+        is_same = false
+        if fs.exists(LOCK): is_same = fs.read(LOCK) is wanted end
+        if not is_same: fs.write(LOCK, wanted) end
+    end
+    n = length of all - 1
+    if n is 1: print "1 package is ready." else: print "{n} packages are ready." end
+end
+
+# Writes a new line into kravo.toml, for what can be fetched. Gives [address, hash], or none.
+to add(args):
+    if length of args is not 2 and length of args is not 3: errors.stop(USAGE) end
+    name = args[0]
+    value = args.slice(1).join(" ")
+    if is_address(args[1]) is not (length of args is 3): errors.stop(USAGE) end
+    m = project.read_manifest()
+    if m is none: errors.stop(errors.io("'kravo get' needs a kravo.toml in this directory")) end
+    if m.error is not none: errors.stop(m.error) end
+    problem = project.package_problem(name, value)
+    if problem is not none: errors.stop(errors.io("{problem}")) end
+    if m.packages.has(name):
+        if m.packages[name] is value: return none end
+        errors.stop(errors.io("'{name}' is in {m.file} already, as '{m.packages[name]}'"))
+    end
+    came = none
+    if is_address(value):
+        came = [value, fetch(name, value, read_lock().get(value, ""))]
+        print "Fetched {name}: {value}"
+    elseif not fs.is_dir(value): errors.stop(errors.io("Package '{name}': there is no folder '{value}'")) end
+    lines = fs.read_lines(m.file)
+    new = "{name} = \"{value}\""
+    at = -1
+    i = 0
+    for each line in lines:
+        if line.trim() is "[packages]": at = i end
+        i += 1
+    end
+    if at is less than 0:
+        if lines is not empty:
+            if last of lines is not "": lines.add("") end
+        end
+        lines.add("[packages]")
+        lines.add(new)
+    else:
+        # behind the last one that is there
+        i = at + 1
+        while i is less than length of lines:
+            if lines[i].trim() is "" or lines[i].starts_with("["): break end
+            i += 1
+        end
+        rest = lines.slice(i)
+        lines = lines.slice(0, i)
+        lines.add(new)
+        for each line in rest: lines.add(line) end
+    end
+    fs.write(m.file, lines.join("\n") + "\n")
+    return came
+end
+
+# Brings a package with `git` and gives its hash. Nothing of it is run.
+to fetch(name, address, known):
+    parts = address.split(" ")
+    base = fetched_folder()
+    try: fs.mkdir(base) catch e: errors.stop(errors.io("Could not create '{base}': {errors.reason(e)}")) end
+    if not kit.private_folder(base): errors.stop(errors.io("'{base}' must be a folder that only you can use")) end
+    part = "{base}/new-{text(sys.time_ms()).split(".")[0]}"
+    git = when(words):
+        # No links, no changed line ends, and nothing that runs a program.
+        all = ["-C", part, "-c", "core.symlinks=false", "-c", "core.autocrlf=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never"]
+        for each w in words: all.add(w) end
+        r = none
+        try: r = sys.run("git", all)
+        catch e: errors.stop(errors.io("'kravo get' needs git, which is not installed here")) end
+        if r.code is not 0:
+            project.remove_folder(part)
+            errors.stop(errors.io("Could not fetch '{name}' from {address}: {last_line(r.error)}"))
+        end
+    end
+    fs.mkdir(part)
+    git(["init", "--quiet"])
+    git(["fetch", "--quiet", "--depth", "1", "--", parts[0], parts[1]])
+    git(["checkout", "--quiet", "FETCH_HEAD"])
+    project.remove_folder("{part}/.git")
+    hash = hash_of(part)
+    if known is not "" and hash is not known:
+        project.remove_folder(part)
+        errors.stop(errors.io("'{address}' is not what it was when '{LOCK}' was written. Its owner may have moved the version. To take the new one, remove its line from '{LOCK}'"))
+    end
+    there = "{base}/{hash}"
+    if fs.is_dir(there): project.remove_folder(part)
+    elseif kit.move(part, there) is not 0: errors.stop(errors.io("Could not write '{there}'")) end
+    return hash
+end
+
+to last_line(why):
+    lines = why.split("\n").filter(when(l): return l.trim() is not "" end)
+    if lines is empty: return "git gave no reason" end
+    return last of lines
+end
+
+# One hash for a folder: of the names and contents of all files in it, in order.
+to hash_of(folder):
+    lines = []
+    for each file in files_in(folder, ""): lines.add("{sha256.hex(fs.read_bytes("{folder}/{file}"))} {file}\n") end
+    lines.sort()
+    return sha256.hex(lines.join("").bytes())
+end
+
+to files_in(folder, before):
+    out = []
+    for each name in fs.list_dir(folder):
+        if fs.is_dir("{folder}/{name}"):
+            for each file in files_in("{folder}/{name}", "{before}{name}/"): out.add(file) end
+        else:
+            out.add(before + name)
+        end
+    end
+    return out
+end

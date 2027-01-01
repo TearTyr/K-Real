@@ -1201,6 +1201,75 @@ when test_bridge():
     equal("and its run", kravo(d, ["run", "p.gec"]).output, "[2, 4]\n")
 end
 
+# --- packages and steps ---
+
+when test_packages():
+    d = folder("packages")
+    sys.run("cp", ["-r", "{top}/examples/packages", d + "/all"])
+    equal("the first project with the package", kravo(d + "/all/garden", ["run"]).output, "Seed for 96 square metres, and 40 metres of fence.\n")
+    poster = d + "/all/poster"
+    fails("a step needs permission", kravo(poster, ["run"]), "Step 'sizes' must run 'sh make_sizes.sh > sizes.kv', as it was not done here yet: pass --allow-steps")
+    r = kravo(poster, ["run", "--allow-steps"])
+    papers = "A2: 2494.8 square centimetres\nA3: 1247.4 square centimetres\nA4: 623.7 square centimetres\n"
+    equal("and then runs", [r.output, r.error], [papers, "Step sizes: sh make_sizes.sh > sizes.kv\n"])
+    r = kravo(poster, ["build", "--allow-steps", "-o", "app"])
+    equal("but not again", [r.output, r.error], ["Built app\n", ""])
+    fs.append(poster + "/sizes.txt", "A5 148 210\n")
+    fails("only when a file has changed", kravo(poster, ["run"]), "as sizes.txt has changed")
+    equal("which then counts", kravo(poster, ["run", "--allow-steps"]).output, papers + "A5: 310.8 square centimetres\n")
+    fs.write(poster + "/sizes.txt", "")
+    fs.write(poster + "/make_sizes.sh", "echo oh no >&2\nexit 3\n")
+    fails("a step that fails", kravo(poster, ["run", "--allow-steps"]), "Step sizes: sh make_sizes.sh > sizes.kv\noh no\nIoError — Step 'sizes' failed (exit code 3)")
+
+    app = d + "/app"
+    fs.mkdir(app)
+    fs.write(app + "/main.kv", "use \"shapes\"\nuse \"words/more.kv\"\nuse \"words\"\nprint [shapes.rectangle(2, 3).area, words.shout(\"hi\"), more.loud(\"a\")]\nwords.crash()\n")
+    fs.write(app + "/kravo.toml", "name = \"app\"\n")
+    equal("kravo get name folder", kravo(app, ["get", "shapes", "../all/shapes"]).output, "1 package is ready.\n")
+    if not installed("git"):
+        print "not checked, git is not installed: packages with an address"
+        return
+    end
+    words = d + "/words"
+    git = when(line): return sys.run("sh", ["-c", "cd {words} && " + line]) end
+    fs.mkdir(words)
+    fs.write(words + "/kravo.toml", "entry = \"words.kv\"\n")
+    fs.write(words + "/words.kv", "use \"./more.kv\"\nto shout(t): return more.loud(t) + \"!\" end\nto crash(): return 1 / 0 end\n")
+    fs.write(words + "/more.kv", "to loud(t): return t.upper() end\n")
+    commit = "git -c user.name=a -c user.email=a@a commit -q -a -m x"
+    works("a package", git("git init -q && ln -s /etc/passwd link && git add . && {commit} && git tag v1"))
+    address = "file://" + words
+    equal("kravo get name address version", kravo(app, ["get", "words", address, "v1"]).output, "Fetched words: {address} v1\n2 packages are ready.\n")
+    equal("its line", fs.read(app + "/kravo.toml"), "name = \"app\"\n\n[packages]\nshapes = \"../all/shapes\"\nwords = \"{address} v1\"\n")
+    for each way in [["run"], ["run"], ["run", "--quick"], ["run", "--fuel", "1000"]]:
+        r = kravo(app, way)
+        equal("{way} with packages", [r.code, r.output, r.error], [1, "[6, \"HI!\", \"A\"]\n", "RuntimeError at line 3:1 — words/words.kv: Division by zero\n  in crash (line 3 of words/words.kv)\n  in <script> (line 5)\n"])
+    end
+    fails("a version that is not there", kravo(app, ["get", "other", address, "v9"]), "Could not fetch 'other' from {address} v9: ")
+    check("leaves no line", not fs.read(app + "/kravo.toml").contains("other"))
+    works("a second version", git("echo 'to loud(t): return t.upper() + \"?\" end' > more.kv && {commit} && git tag v2"))
+    lock = fs.read(app + "/kravo.lock")
+    fs.write(app + "/kravo.toml", fs.read(app + "/kravo.toml").replace(" v1", " v2"))
+    fails("it must be fetched", kravo(app, ["run"]), "Package 'words' is not here yet: run 'kravo get'")
+    works("which works", kravo(app, ["get"]))
+    equal("and is used", kravo(app, ["run"]).output, "[6, \"HI?!\", \"A?\"]\n")
+    check("the lock has only what is used", not fs.read(app + "/kravo.lock").contains(" v1 ") and lock.contains(" v1 "))
+    # Everything that was fetched is gone, and the version is another one now.
+    works("a moved version", git("git tag -f v2 v1"))
+    sys.run("sh", ["-c", "rm -r {base}/kept/packages"])
+    fails("is refused", kravo(app, ["get"]), "is not what it was when 'kravo.lock' was written")
+
+    for each l in [["a b = \"../x\"", "line 2:1 — kravo.toml: 'a b' is no name for a package"], ["x = \"https://a.b/c\"", "'x' needs a version after its address, such as \"https://a.b/c v1.0.0\""], ["x = \"ext::sh v1\"", "there is no folder 'ext::sh v1'"],
+        ["x = \"http://a.b/c v1\"", "must come from an address with https://"], ["x = \"https://a.b/c --all\"", "has no version called '--all'"], ["x = \"../gone\"", "Package 'x': there is no folder '../gone'"]]:
+        fs.write(app + "/kravo.toml", "[packages]\n{l[0]}\n")
+        fails("a package {l[0]}", kravo(app, ["run"]), l[1])
+    end
+    # What came from elsewhere cannot look around.
+    fs.write(app + "/kravo.toml", "[packages]\nwords = \"{address} v3\"\n")
+    works("a package that goes up", git("echo '[packages]\ny = \"../..\"' >> kravo.toml && {commit} && git tag v3"))
+    fails("is refused too", kravo(app, ["get"]), "Package 'words' wants '../..', which is outside of it")
+end
+
 # --- the programs in apps/ and tools/ ---
 
 when test_apps():
@@ -1419,6 +1488,7 @@ TESTS = {
     library: test_library,
     spoken: test_spoken,
     bridge: test_bridge,
+    packages: test_packages,
     apps: test_apps,
     texts: test_texts,
     docs: test_docs,

@@ -81,7 +81,7 @@ when is_file(file): return fs.exists(file) and not fs.is_dir(file) end
 
 # --- kravo.toml ---
 
-# {name, version, entry, unknown, file, error}, or none without a project here.
+# {name, version, entry, packages, steps, unknown, file, error}, or none without a project here.
 # Permissions are never read from it: they come only from the command line.
 when read_manifest():
     file = "kravo.toml"
@@ -92,21 +92,42 @@ when read_manifest():
     catch e: return {error: errors.io("Could not read '{file}': {errors.reason(e)}")} end
 end
 
-# Reads the `key = "text"` lines before the first `[table]`. Tables are left for
-# later versions, so an older kravo can still build a newer project.
+# Reads `key = "text"` lines. Tables that are not known are left for later versions, so an
+# older kravo can still build a newer project.
 when parse_manifest(source, file):
-    out = {name: none, version: none, entry: none, unknown: [], file: file, error: none}
+    out = {name: none, version: none, entry: none, packages: {}, steps: [], unknown: [], file: file, error: none}
+    table = ""
     number = 0
     for each raw in source.split("\n"):
         number += 1
         line = raw.trim()
         if line == "" or line.starts_with("#"): continue end
-        if line.starts_with("["): break end
+        if line.starts_with("["):
+            table = line.split("#")[0].trim()
+            if table.starts_with("[steps."):
+                out.steps.add({name: table.slice(7, -1), run: "", from: [], to: []})
+                if not table.ends_with("]") or not is_name(out.steps[-1].name):
+                    out.error = "ParseError at line {number}:1 — {file}: a step has a name like a variable, as in [steps.tables]"
+                    return out
+                end
+            end
+            continue
+        end
+        in_step = table.starts_with("[steps.")
+        if table != "" and table != "[packages]" and not in_step: continue end
         parts = line.split("=")
         key = parts[0].trim()
         problem = none
         if len(parts) < 2:
             problem = "expected key = \"value\""
+        elseif in_step:
+            problem = step_line(out.steps[-1], key, parts.slice(1).join("=").trim())
+        elseif table == "[packages]":
+            value = text_value(parts.slice(1).join("=").trim())
+            problem = value.error
+            if problem is not none: problem = "'{key}' {problem}" else: problem = package_problem(key, value.text) end
+            if problem is none and out.packages.has(key): problem = "'{key}' is set twice" end
+            if problem is none: out.packages[key] = value.text end
         elseif key != "name" and key != "version" and key != "entry":
             out.unknown.add([key, number])
         elseif out[key] is not none:
@@ -125,6 +146,50 @@ when parse_manifest(source, file):
         end
     end
     return out
+end
+
+when is_name(text_):
+    if text_ == "" or lexer.KEYWORDS.has(text_) or "0123456789".contains(text_[0]): return false end
+    for each c in text_:
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".contains(c): return false end
+    end
+    return true
+end
+
+# What is wrong with this line of `[packages]`, or none.
+when package_problem(name, value):
+    if not is_name(name): return "'{name}' is no name for a package: it must be one for a variable" end
+    words = value.split(" ").filter(when(w): return w != "" end)
+    address = value.contains("://") or value.starts_with("git@")
+    if not address: return none end
+    for each start in ["https://", "ssh://", "git@", "file://"]:
+        if value.starts_with(start): address = false end
+    end
+    if address: return "'{name}' must come from an address with https://, ssh:// or git@" end
+    if len(words) != 2 or words.join(" ") != value: return "'{name}' needs a version after its address, such as \"{words[0]} v1.0.0\"" end
+    if words[1].starts_with("-"): return "'{name}' has no version called '{words[1]}'" end
+    return none
+end
+
+# Reads a line of `[steps.name]`; gives what is wrong with it, or none.
+when step_line(step, key, value):
+    if key == "run":
+        r = text_value(value)
+        if r.error is not none: return "'run' {r.error}" end
+        step.run = r.text
+    elseif key == "from" or key == "to":
+        if not value.starts_with("[") or not value.contains("]"): return "'{key}' needs a list of files, such as [\"a.txt\", \"b.txt\"]" end
+        for each part in value.slice(1).split("]")[0].split(","):
+            if part.trim() != "":
+                r = text_value(part.trim())
+                if r.error is not none: return "a file of '{key}' {r.error}" end
+                step[key].add(r.text)
+            end
+        end
+    else:
+        return "a step has 'run', 'from' and 'to', but not '{key}'"
+    end
+    return none
 end
 
 when text_value(value):
@@ -353,6 +418,10 @@ when doctor(args, version):
         file = m.entry otherwise "main.kv"
         if is_file(file): note("ok", "entry", file) else: note("error", "entry", "'{file}' does not exist") end
         for each u in m.unknown: note("info", "project", "line {u[1]}: '{u[0]}' is not used") end
+        for each s in m.steps:
+            if s.run == "": note("error", "step", "'{s.name}' has no 'run'") else: note("ok", "step", "{s.name}: {s.run}") end
+        end
+        for each name in m.packages: note("info", "package", "{name}: {m.packages[name]}") end
     end
     for each tool in ["git", "python3", "pip3", "node", "rustc", "ffmpeg"]:
         place = find_on_path(tool)

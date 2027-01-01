@@ -5,6 +5,7 @@ use sys.fs
 use kit
 use "../bridge/build.kv" as workers
 use "../compiler/bundler.kv"
+use "../compiler/packages.kv"
 use "../kit/program.kv"
 use "../native/compile.kv"
 use "../native/rtfiles.kv"
@@ -129,7 +130,7 @@ when make_room(folder, least = 0, groups = 1000000):
     end
 end
 
-when plan_name(output): return "build-" + sha256.hex("{fs.full_path(".")}\n{output}".bytes()).slice(0, 40) end
+when plan_name(output): return "build-" + sha256.hex("{fs.full_path(".")}\n{output}{packages.id()}".bytes()).slice(0, 40) end
 
 # `kravo build --quick`: as `bring`.
 when build(input, output, want, count):

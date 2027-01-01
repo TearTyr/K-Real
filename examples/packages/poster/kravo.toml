@@ -1,0 +1,11 @@
+name = "poster"
+version = "0.1.0"
+entry = "main.kv"
+
+[packages]
+shapes = "../shapes"
+
+[steps.sizes]
+run = "sh make_sizes.sh > sizes.kv"
+from = ["make_sizes.sh", "sizes.txt"]
+to = ["sizes.kv"]
