@@ -1531,7 +1531,7 @@ def start(body, table, allowed):
             code = 1
             _tell(e)
     _sys.setrecursionlimit(30000)
-    _threading.stack_size(512 * 1024 * 1024)
+    _threading.stack_size((255 if _os.name == "nt" else 512) * 1024 * 1024)
     t = _threading.Thread(target=main)
     t.start()
     t.join()

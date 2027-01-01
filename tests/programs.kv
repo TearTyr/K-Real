@@ -57,12 +57,12 @@ NOT_TRANSLATED = {
 # Programs that cannot do the same on Windows, and why. tests/windows has its own.
 NOT_ON_WINDOWS = {
     "native/tests/programs/files1.kv": "B and b are the same file there",
+    "tests/programs/arguments_and_environment.kv": "HOME has another form there",
 }
 
 # ... and in wine64, which runs them on Linux.
 NOT_IN_WINE = {
     "tests/programs/start_and_talk.kv": "it starts programs of Linux",
-    "tests/programs/arguments_and_environment.kv": "wine64 has its own HOME",
 }
 
 model Options:

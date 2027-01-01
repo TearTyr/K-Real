@@ -21,8 +21,18 @@ if args[-2] otherwise "" == "--only":
     args.pop()
 end
 base = "{sys.env("TMPDIR") otherwise "/tmp"}/kravo-cli-{math.floor(sys.time_ms())}-{only}"
+# On Windows some things are another way: files have no owner or mode, and signals do not exist.
+ON_WINDOWS = kravo_path.ends_with(".exe")
 passed = 0
 failed = 0
+
+to on_windows(there, elsewhere):
+    if ON_WINDOWS: return there end
+    return elsewhere
+end
+
+# The name of a program that `kravo build` chooses.
+to exe(name): return on_windows("{name}.exe", name) end
 
 when check(name, good, detail = ""):
     if good:
@@ -276,7 +286,7 @@ when test_project():
     d = folder("project/src")
     d = "{base}/project"
     fs.write(d + "/main.kv", "print \"main\"\n")
-    equal("without a manifest the entry is main.kv", kravo(d, ["build"]).output, "Built main\n")
+    equal("without a manifest the entry is main.kv", kravo(d, ["build"]).output, "Built {exe("main")}\n")
     equal("it runs", run_in(d, "./main", []).output, "main\n")
 
     fs.write(d + "/kravo.toml", "name = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/app.kv\"\nedtion = \"x\"\n")
@@ -285,32 +295,34 @@ when test_project():
     equal("doc -o", kravo(d, ["doc", "-o", "api.md"]).output, "Wrote api.md\n")
     equal("a named file wins", kravo(d, ["build", "main.kv", "-o", "named"]).output, "Built named\n")
 
-    equal("build --changed", kravo(d, ["build", "--changed"]).output, "Built src/app\n")
+    equal("build --changed", kravo(d, ["build", "--changed"]).output, "Built {exe("src/app")}\n")
     equal("it gets its arguments", run_in(d, "src/app", ["a"]).output, "[\"a\"]\n")
-    equal("build --changed again", kravo(d, ["build", "--changed"]).output, "Up to date: src/app\n")
+    equal("build --changed again", kravo(d, ["build", "--changed"]).output, "Up to date: {exe("src/app")}\n")
     check("as JSON", kravo(d, ["build", "--changed", "--json"]).output.contains("\"changed\":false,\"ok\":true"))
     equal("for a .gec file", kravo(d, ["build", "--changed", "--target", "gec"]).output, "Built src/app.gec\n")
     fs.write(d + "/src/app.kv", "print \"new\"\n")
-    equal("a change is seen", kravo(d, ["build", "--changed"]).output, "Built src/app\n")
+    equal("a change is seen", kravo(d, ["build", "--changed"]).output, "Built {exe("src/app")}\n")
     equal("and built", run_in(d, "src/app", []).output, "new\n")
 
     # `clean` removes build output and nothing else.
     fs.write(d + "/.kravo/cache/keep.txt", "mine")
     fs.write(d + "/other.gec", "not from this project's entry")
     dry = kravo(d, ["clean", "--dry-run"]).output
-    check("clean --dry-run", dry.contains("Would remove src/app\n") and dry.contains("Would remove src/app.gec\n"), dry)
-    check("removes nothing", fs.exists(d + "/src/app"))
+    check("clean --dry-run", dry.contains("Would remove {exe("src/app")}\n") and dry.contains("Would remove src/app.gec\n"), dry)
+    check("removes nothing", fs.exists(d + exe("/src/app")))
     works("clean", kravo(d, ["clean"]))
-    check("clean removes the output", not fs.exists(d + "/src/app") and not fs.exists(d + "/src/app.gec"))
+    check("clean removes the output", not fs.exists(d + exe("/src/app")) and not fs.exists(d + "/src/app.gec"))
     equal("and what the cache kept", fs.list_dir(d + "/.kravo/cache"), ["keep.txt"])
     check("and nothing else", fs.exists(d + "/other.gec") and fs.exists(d + "/src/app.kv"))
     fs.remove(d + "/.kravo/cache/keep.txt")
-    fs.write(d + "/src/app", "somebody's notes")
+    fs.write(d + exe("/src/app"), "somebody's notes")
     equal("nothing left to clean", kravo(d, ["clean"]).output, "Nothing to clean.\n")
     check("the cache folder goes when it is empty", not fs.exists(d + "/.kravo"))
-    check("a file that is not a build stays", fs.exists(d + "/src/app"))
-    sys.run("ln", ["-s", d + "/main", d + "/src/app.gec"])
-    equal("a link stays", kravo(d, ["clean"]).output, "Nothing to clean.\n")
+    check("a file that is not a build stays", fs.exists(d + exe("/src/app")))
+    if not ON_WINDOWS:
+        sys.run("ln", ["-s", d + "/main", d + "/src/app.gec"])
+        equal("a link stays", kravo(d, ["clean"]).output, "Nothing to clean.\n")
+    end
 
     # `doctor` reports the project, unused keys and problems.
     r = kravo(d, ["doctor"])
@@ -332,7 +344,7 @@ when test_project():
     fs.remove(d + "/kravo.toml")
     fails("clean needs a manifest", kravo(d, ["clean"]), "needs a kravo.toml")
     fs.write(d + "/kreal.toml", "entry = \"main.kv\"\n")
-    equal("kreal.toml still counts", kravo(d, ["build"]).output, "Built main\n")
+    equal("kreal.toml still counts", kravo(d, ["build"]).output, "Built {exe("main")}\n")
 end
 
 when test_run():
@@ -348,7 +360,7 @@ when test_run():
     one = "{kept}/{programs()[0]}"
     bytes = fs.read_bytes(one)
     equal("again, without a file name", ask("").output, "1 [] hi\n")
-    equal("the folder is private", sys.run("stat", ["-c", "%a", kept]).output, "700\n")
+    if not ON_WINDOWS: equal("the folder is private", sys.run("stat", ["-c", "%a", kept]).output, "700\n") end
     fs.write(one, "broken")
     equal("a broken program is made again", ask("main.kv").output, "1 [] hi\n")
     check("with the same bytes", fs.read_bytes(one) == bytes)
@@ -357,7 +369,7 @@ when test_run():
     equal("the old program is gone", len(programs()), 1)
     sys.run("chmod", ["755", kept])
     works("an open folder", kravo(d, ["run", "helper.kv"]))
-    equal("is made private", sys.run("stat", ["-c", "%a", kept]).output, "700\n")
+    if not ON_WINDOWS: equal("is made private", sys.run("stat", ["-c", "%a", kept]).output, "700\n") end
 
     fs.write(d + "/perm.kv", "use sys.fs\ntry: print fs.exists(\"perm.kv\") catch e: print e end\n")
     check("no permission", kravo(d, ["run", "perm.kv"]).output.contains("--allow-fs"))
@@ -397,6 +409,11 @@ when test_quick():
     fs.write(d + "/helper.kv", "when val():\n    return 1\nend\n")
     main = "use sys\nuse \"./helper.kv\"\nprint \"\{helper.val()\} \{sys.args()\}\"\nif len(sys.args()) > 0: sys.exit(7) end\n"
     fs.write(d + "/main.kv", main)
+    if ON_WINDOWS:
+        equal("there is no quick build", kravo(d, ["build", "--quick", "main.kv", "-o", "app"]).output, "Built app, not quick: programs for Windows\n")
+        equal("but it works", run_in(d, "./app", ["a"]).output, "1 [\"a\"]\n")
+        return
+    end
     equal("build --quick", kravo(d, ["build", "--quick", "main.kv", "-o", "app"]).output, "Built app\n")
     r = run_in(d, "./app", ["a"])
     equal("makes a program", [r.code, r.output, r.error], [7, "1 [\"a\"]\n", ""])
@@ -572,9 +589,11 @@ when test_watch():
     fs.write(d + "/new.kv", "when val(): return \"five\" end\n")
     next_is("and there again", ["five [\"a\"]", ended])
     # What the usual build has to do.
-    fs.write(d + "/n\tw.kv", "when val(): return \"six\" end\n")
-    fs.write(d + "/part.kv", "use \"./n\tw.kv\" as new\nwhen val(): return new.val() end\n")
-    next_is("not quick", ["six [\"a\"]", ended])
+    if not ON_WINDOWS:
+        fs.write(d + "/n\tw.kv", "when val(): return \"six\" end\n")
+        fs.write(d + "/part.kv", "use \"./n\tw.kv\" as new\nwhen val(): return new.val() end\n")
+        next_is("not quick", ["six [\"a\"]", ended])
+    end
     # A program that does not end is ended.
     fs.write(d + "/part.kv", "use sys\nwhen val():\n    sys.run(\"sh\", [\"-c\", \"echo x > {d}/started\"])\n    while true: 1 end\nend\n")
     sys.run("kill", [process])
@@ -777,7 +796,7 @@ print why(when(): return py.foo(1) end)
 [line:11] python: ValueError: inf cannot cross to Kravo
 [line:12] python: ModuleNotFoundError: No module named 'no'
 [line:13] py has no function 'foo'\n")
-    equal("what Python prints", r.error, "noise\n")
+    equal("what Python prints", r.error.replace("\r\n", "\n"), "noise\n")
     r = ask("objects", why + "d = py.call(\"datetime.date\", [2026, 12, 31])
 print [d.type, py.method(d, \"isoformat\"), py.get(d, \"year\")]
 first = py.method(d, \"replace\", [], \{day: 1\})
@@ -832,32 +851,39 @@ when test_build():
     fs.write(d + "/hello.kv", "print \"hello\"\n")
     works("hello", kravo(d, ["build", "hello.kv"]))
     equal("it says so", run_in(d, "./hello", []).output, "hello\n")
-    check("in less than 4,000 bytes", fs.size(d + "/hello") < 4000, "{fs.size(d + "/hello")}")
+    size = fs.size(d + exe("/hello"))
+    check("and is small", size < on_windows(9000, 4000), "{size}")
 
     # A packed program does the same, with its arguments, permissions and errors.
     fs.write(d + "/pack.kv", "use sys\nuse sys.fs\nuse json\nwhen f(n): return 10 / n end\nprint sys.args()\nprint fs.exists(\"pack.kv\")\nprint json.parse(\"[1, 2.5, \\\"x\\\"]\")\nprint f(num(sys.args()[0]))\n")
-    works("the usual size", kravo(d, ["build", "pack.kv", "--allow-fs", "-o", "large"]))
-    works("--small", kravo(d, ["build", "pack.kv", "--allow-fs", "--small", "-o", "small"]))
-    large = fs.size(d + "/large")
-    check("is under two thirds", 3 * fs.size(d + "/small") < 2 * large, "{fs.size(d + "/small")} of {large}")
-    for each word in ["4", "0"]:
-        r = run_in(d, "./small", [word, "b c"])
-        want = run_in(d, "./large", [word, "b c"])
-        equal("packed: {word}", [r.code, r.output, r.error], [want.code, want.output, want.error])
+    if ON_WINDOWS:
+        fails("--small for Windows", kravo(d, ["build", "pack.kv", "--small"]), "--small")
+    else:
+        works("the usual size", kravo(d, ["build", "pack.kv", "--allow-fs", "-o", "large"]))
+        works("--small", kravo(d, ["build", "pack.kv", "--allow-fs", "--small", "-o", "small"]))
+        large = fs.size(d + "/large")
+        check("is under two thirds", 3 * fs.size(d + "/small") < 2 * large, "{fs.size(d + "/small")} of {large}")
+        for each word in ["4", "0"]:
+            r = run_in(d, "./small", [word, "b c"])
+            want = run_in(d, "./large", [word, "b c"])
+            equal("packed: {word}", [r.code, r.output, r.error], [want.code, want.output, want.error])
+        end
+        bytes = fs.read_bytes(d + "/small")
+        for each i in range(200): bytes[len(bytes) - 900 + i] = 85 end
+        fs.write_bytes(d + "/damaged", bytes)
+        fs.make_runnable(d + "/damaged")
+        r = run_in(d, "./damaged", ["4"])
+        check("a damaged one says so", r.code == 1 and r.error == "This program file is damaged\n", "{r}")
     end
-    bytes = fs.read_bytes(d + "/small")
-    for each i in range(200): bytes[len(bytes) - 900 + i] = 85 end
-    fs.write_bytes(d + "/damaged", bytes)
-    fs.make_runnable(d + "/damaged")
-    r = run_in(d, "./damaged", ["4"])
-    check("a damaged one says so", r.code == 1 and r.error == "This program file is damaged\n", "{r}")
     works("--small for the other machine", kravo(d, ["build", "main.kv", "--small", "--target", "arm64", "-o", "arm"]))
     fails("--small for a .gec file", kravo(d, ["build", "--small", "--target", "gec", "main.kv"]), "'--small' is for executables")
 
-    fs.write(d + "/again.kv", "use sys\nsys.read_line()\n")
-    works("a program", kravo(d, ["build", "again.kv"]))
-    r = run_in(d, "sh", ["-c", "sleep 5 | ./again & sleep 0.2; \"$0\" build again.kv; kill $!", kravo_path])
-    equal("can be built while it runs", r.output, "Built again\n")
+    if not ON_WINDOWS:
+        fs.write(d + "/again.kv", "use sys\nsys.read_line()\n")
+        works("a program", kravo(d, ["build", "again.kv"]))
+        r = run_in(d, "sh", ["-c", "sleep 5 | ./again & sleep 0.2; \"$0\" build again.kv; kill $!", kravo_path])
+        equal("can be built while it runs", r.output, "Built again\n")
+    end
 
     fs.write(d + "/bad.kv", "x = 1\nprint (\n")
     fs.write(d + "/no.kv", "use web.dom\nprint dom.get_text(\"a\")\n")
@@ -883,7 +909,7 @@ when test_endings():
     fs.write(d + "/both.kr", "when f(): return \"both.kr\" end\n")
     fs.write(d + "/both.kv", "when f(): return \"both.kv\" end\n")
     fs.write(d + "/main.kr", "use \"./old\"\nuse \"./old.kr\" as named\nuse \"./both\"\nuse \"./both.kr\" as other\nprint [old.f(), named.f(), both.f(), other.f()]\n")
-    equal("main.kr is the entry when there is no main.kv", kravo(d, ["build"]).output, "Built main\n")
+    equal("main.kr is the entry when there is no main.kv", kravo(d, ["build"]).output, "Built {exe("main")}\n")
     equal("a name without an ending means .kv, then .kr", run_in(d, "./main", []).output, "[\"old\", \"old\", \"both.kv\", \"both.kr\"]\n")
     equal("init keeps main.kr", kravo(d, ["init"]).output, "Initialized: kravo.toml, .gitignore\n")
     check("as the entry", fs.read(d + "/kravo.toml").contains("entry = \"main.kr\"") and fs.read(d + "/.gitignore").starts_with("/main\n"))
@@ -986,12 +1012,14 @@ when test_library():
     r = sys.run("sh", ["-c", "echo out; echo err >&2; exit 3"])
     equal("sys.run", [r.code, r.output, r.error], [3, "out\n", "err\n"])
     equal("arguments arrive as they are", sys.run("printf", ["%s|", "a b", "", "é*"]).output, "a b||é*|")
-    equal("ended by a signal", sys.run("sh", ["-c", "kill -9 $$"]).code, 137)
+    if not ON_WINDOWS: equal("ended by a signal", sys.run("sh", ["-c", "kill -9 $$"]).code, 137) end
     equal("no input", sys.run("cat", []).output, "")
     both = sys.run("sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' o; head -c 300000 /dev/zero | tr '\\0' e >&2"])
     equal("much of both outputs", [len(both.output), len(both.error)], [300000, 300000])
     equal("no such program", error_of(when(): sys.run("no-such-program", []) end), "Cannot run 'no-such-program': No such file or directory (os error 2)")
-    equal("not a program", error_of(when(): sys.run("/etc/passwd", []) end), "Cannot run '/etc/passwd': Permission denied (os error 13)")
+    fs.write(d + "/no-program", "no program\n")
+    why = on_windows("Exec format error (os error 8)", "Permission denied (os error 13)")
+    equal("not a program", error_of(when(): sys.run(d + "/no-program", []) end), "Cannot run '{d}/no-program': {why}")
     equal("a wrong list", error_of(when(): sys.run("echo", [1]) end), "sys.run needs a list of texts as its second argument")
     equal("too much", error_of(when(): sys.run("sh", ["-c", "yes | head -c 17000000"]) end), "The output of 'sh' exceeds 16 MiB limit")
     equal("not text", error_of(when(): sys.run("printf", ["\\377"]) end), "The output of 'printf' is not valid UTF-8 text")
@@ -1001,9 +1029,11 @@ when test_library():
 
     real = fs.full_path(d)
     fs.write(d + "/x.txt", "x")
-    sys.run("ln", ["-s", "x.txt", d + "/link"])
     equal("fs.full_path", fs.full_path("{d}/../library/./x.txt"), real + "/x.txt")
-    equal("of a link", fs.full_path(d + "/link"), real + "/x.txt")
+    if not ON_WINDOWS:
+        sys.run("ln", ["-s", "x.txt", d + "/link"])
+        equal("of a link", fs.full_path(d + "/link"), real + "/x.txt")
+    end
     equal("of nothing", error_of(when(): fs.full_path("/none") end), "Cannot find '/none': No such file or directory (os error 2)")
 end
 
@@ -1088,6 +1118,15 @@ end
 # The file, what must be installed, and how that language writes the names.
 FOREIGN = [["all.py", "python3", "plain"], ["all.mjs", "node", "plain"], ["all.lua", "lua", "plain"], ["all.rb", "ruby", "plain"], ["all.php", "php", "plain"], ["all.pl", "perl", "plain"], ["all.c", "gcc", "plain"], ["all.cpp", "g++", "plain"], ["all.rs", "rustc", "plain"], ["all.go", "go", "Big"], ["all.zig", "zig", "plain"], ["All.java", "javac", "small"], ["all.cs", "dotnet", "Big"]]
 
+# How a program ended and what it said, with its errors only if it failed.
+to ended(r):
+    if r.code is 0: return [0, r.output] end
+    return [r.code, r.output + r.error]
+end
+
+# These cannot be in a program for Windows yet.
+COMPILED = ["gcc", "g++", "rustc", "go", "zig", "javac", "dotnet"]
+
 when installed(program):
     try: return sys.run("sh", ["-c", "command -v " + program]).code == 0 catch e: return false end
 end
@@ -1110,16 +1149,21 @@ when test_bridge():
         it = when(name): return "it." + spelled(name, l[2]) end
         code = ["use \"{top}/tests/bridge/{l[0]}\" as it", "print {it("add")}(2, 3)", "print {it("half")}(3)", "print {it("greet")}(\"Ann\")", "print {it("total")}([1, 2.5, 3])", "print {it("double_all")}([1, 2, 3])", "print it.call(\"{spelled("add", l[2])}\", [40, 2])", "try: it.call(\"nope\") catch e: print e.contains(\"{l[0]}: \") and e.contains(\"there is no function 'nope'\") end"]
         fs.write(d + "/p.kv", code.join("\n") + "\n")
-        works("build with {l[0]}", kravo(d, ["build", "p.kv", "--allow-run"]))
+        made = kravo(d, ["build", "p.kv", "--allow-run"])
+        if ON_WINDOWS and l[1] is in COMPILED:
+            fails("{l[0]} on Windows", made, "cannot be part of a program for Windows yet")
+            continue
+        end
+        works("build with {l[0]}", made)
         r = run_in(d, "./p", [])
         wanted = "5\n1.5\nHello, Ann!\n6.5\n[2, 4, 6]\n42\ntrue\n"
-        equal(l[0], [r.code, r.output], [0, wanted])
+        equal(l[0], ended(r), [0, wanted])
         # A quick build has the file too, but for the languages that are compiled.
         made = kravo(d, ["build", "--quick", "p.kv", "--allow-run"])
         works("quick build with {l[0]}", made)
         r = run_in(d, "./p", [])
         equal("quick, {l[0]}", [r.code, r.output], [0, wanted])
-        if made.output.contains("not quick"): equal("why {l[0]} is not", made.output.split("not quick: ")[1].split(" ")[0], "files") end
+        if made.output.contains("not quick") and not ON_WINDOWS: equal("why {l[0]} is not", made.output.split("not quick: ")[1].split(" ")[0], "files") end
     end
     fs.write(d + "/p.kv", "use \"{top}/tests/bridge/all.py\" as it\nprint it.add(2, 3)\n")
     works("build without permission", kravo(d, ["build", "p.kv"]))
@@ -1165,7 +1209,7 @@ when test_bridge():
         file = part.split("**, `")[1].split("`")[0]
         n += 1
         ending = file.split(".")[-1]
-        if not installed(NEEDS[ending]): continue end
+        if not installed(NEEDS[ending]) or ON_WINDOWS and NEEDS[ending] is in COMPILED: continue end
         example = part.split("```")[1]
         fs.write("{d}/{file}", example.slice(len(example.split("\n")[0]) + 1))
         add = "add"
@@ -1176,7 +1220,7 @@ when test_bridge():
         end
         fs.write(d + "/p.kv", "use \"./{file}\" as them\nprint them.{add}(2, 3)\nprint them.{greet}(\"Ann\")\n")
         r = kravo(d, ["run", "--allow-run", "p.kv"])
-        equal("docs/LANGUAGES.md, {file}", [r.code, r.output], [0, "5\nHello, Ann!\n"])
+        equal("docs/LANGUAGES.md, {file}", ended(r), [0, "5\nHello, Ann!\n"])
     end
     equal("examples in docs/LANGUAGES.md", n, 14)
 
@@ -1239,7 +1283,7 @@ when test_network():
         ["good", "-tls1_2", "the server ended it: TLS 1.3 is not supported"], ["good", "-groups P-256", "the server ended it: no common way to talk"]]:
         port += 1
         line = "env -u https_proxy -u HTTPS_PROXY SSL_CERT_FILE=ca.pem ./secure https://localhost:{port}/hi.txt"
-        r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key {l[0]}.key -cert {l[0]}.pem -cert_chain {l[0]}.chain -WWW -quiet {l[1]} >/dev/null 2>&1 & for i in $(seq 50); do (: < /dev/tcp/127.0.0.1/{port}) 2>/dev/null && break; sleep 0.1; done; {line}; kill $!"])
+        r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key {l[0]}.key -cert {l[0]}.pem -cert_chain {l[0]}.chain -WWW -quiet {l[1]} >/dev/null 2>&1 & for i in $(seq 200); do (: < /dev/tcp/127.0.0.1/{port}) 2>/dev/null && break; sleep 0.1; done; {line}; kill $!"])
         equal("https, {l[0]} {l[1]}", r.output, l[2] + "\n")
     end
 
@@ -1284,7 +1328,7 @@ when test_packages():
     fs.write(words + "/words.kv", "use \"./more.kv\"\nto shout(t): return more.loud(t) + \"!\" end\nto crash(): return 1 / 0 end\n")
     fs.write(words + "/more.kv", "to loud(t): return t.upper() end\n")
     commit = "git -c user.name=a -c user.email=a@a commit -q -a -m x"
-    works("a package", git("git init -q && ln -s /etc/passwd link && git add . && {commit} && git tag v1"))
+    works("a package", git("git init -q && {on_windows("true", "ln -s /etc/passwd link")} && git add . && {commit} && git tag v1"))
     address = "file://" + words
     equal("kravo get name address version", kravo(app, ["get", "words", address, "v1"]).output, "Fetched words: {address} v1\n2 packages are ready.\n")
     equal("its line", fs.read(app + "/kravo.toml"), "name = \"app\"\n\n[packages]\nshapes = \"../all/shapes\"\nwords = \"{address} v1\"\n")
@@ -1423,7 +1467,7 @@ when test_texts():
     fs.write(d + "/mode.kv", "use sys.fs\nfs.make_runnable(\"a.kv\")\n")
     sys.run("chmod", ["640", d + "/a.kv"])
     works("make_runnable", kravo(d, ["run", "--allow-fs", "mode.kv"]))
-    equal("lets those run a file who can read it", sys.run("stat", ["-c", "%a", d + "/a.kv"]).output, "750\n")
+    if not ON_WINDOWS: equal("lets those run a file who can read it", sys.run("stat", ["-c", "%a", d + "/a.kv"]).output, "750\n") end
 end
 
 # --- translate ---

@@ -34,7 +34,7 @@ Status: works, and compiles itself. This page is the design. At the end it says 
 | Lower | `native/hir.kv`, `native/infer.kv`, `native/lower.kv` | bytecode → typed SSA → IR |
 | Optimize | `native/opt.kv` | IR → IR |
 | Machine code | `native/regalloc.kv`, `native/x64.kv`, `native/arm64.kv` | IR → bytes and fixups |
-| Write | `native/elf.kv` | bytes → executable |
+| Write | `native/elf.kv`, `native/pe.kv` for Windows | bytes → executable |
 | Runtime | `native/rt/*.kv`, `native/rawlower.kv` | Kravo with `raw` → IR |
 | Test oracle | `native/interp.kv` | runs IR with simulated memory |
 | Ready-made runtime | `native/ready.kv` | the runtime, compiled once → text inside a compiler → a program |
@@ -455,6 +455,36 @@ its address. Floats are passed as bits, with `raw.bitsf`/`raw.fbits` at the edge
 `native/rtsig.kv` lists every function that lowered code may call, with its types.
 Only runtime functions that a program reaches are compiled into it.
 
+## Windows
+
+`--target windows` makes a `.exe` for Windows on x86-64. The machine code is the same as for
+Linux; three things differ:
+
+- **The file.** `native/pe.kv` writes it: code, data, the functions it needs from
+  `kernel32.dll`, and nothing else. It needs no C library. What a program does not use, such as
+  the network (`ws2_32.dll`), is loaded at the first use, and only from the folder of the system.
+- **The system calls.** The runtime asks the system in one way, `raw.syscall(number, ...)`
+  with the numbers of Linux on x86-64. In a program for Windows that is a call of `rt_win` in
+  `native/rt/win.kv`, which does the same with functions of Windows and gives the same numbers
+  for errors. So everything else in the runtime is shared, and an error reads the same.
+  `raw.import("Name")` is the address of a function of `kernel32.dll`, and `raw.api(f, p)` calls
+  it with up to 12 values that stand at `p`.
+- **Memory.** Windows wants to be asked for addresses first and for the memory behind them
+  later, so the heap asks for more as it grows (`rt_heap_grow`).
+
+**Copies of a program.** [`at the same time`](SPEC.md) works in copies, and Windows cannot copy
+a program that runs. Kravo can, because it knows all memory of its programs: `rt_win_fork`
+starts the same program once more, and that one reads the memory of the first one (the state
+area, the heap in use, the stack, and the other blocks) to the same addresses. Then it sets its
+registers and goes on in the same place. If it does not get the same addresses, the work is done one
+after the other, as on Linux when there can be no copy.
+
+`native/rtcode.kv` holds only those functions of the ready-made runtime that differ from Linux.
+
+What does not work there yet: `build --quick` (`run` always makes the best build), files of other
+languages that must be compiled first, and `--small`. `.bat` and `.cmd` files are not started: cmd.exe
+takes their arguments apart in its own way, so an argument could start another program.
+
 ## Rules
 
 - The same output, errors, line numbers and exit code as in the small VM (`vm/`). If a
@@ -473,6 +503,7 @@ Only runtime functions that a program reaches are compiled into it.
 | x86-64 and ARM64 code, ELF files | work; compared with the IR interpreter on random programs |
 | Numbers, bools, text, lists, maps, models, functions, closures, loops, `try`, `math`, `bit` | work, with the VM's output, error text and exit code |
 | `json`, `sys`, `sys.fs`, `random`, `path` | work, with starting other programs (`sys.run`) |
+| Windows on x86-64 | works, see [Windows](#windows); CI runs the tests there |
 | `web.dom` and a few rare things | refused with the line, see [below](#what-it-refuses) |
 | Optimizer | works: small functions go into their callers; lengths, fields and globals stay in registers in loops |
 | Compiling itself | works on x86-64 and ARM64 Linux (CI does both): the result compiles itself again to the same 2.0 MB file, byte for byte |
@@ -490,6 +521,7 @@ Tests:
 ./kravo build tests/programs.kv -o programs --allow-fs --allow-env --allow-run
 ./programs --build "./k2 --check" --strict               # all programs; --check looks at the IR after each step
 ./programs --build "./k2 --target arm64" --strict        # for ARM64, with qemu-aarch64 on another machine
+./programs --build ./k2 --target windows --strict        # for Windows, with wine64 on Linux
 ./programs --build ./k2 --stress                         # memory is collected at every allocation (90 s)
 ./kravo build tests/random.kv -o random-tests --allow-fs --allow-env --allow-run
 ./random-tests ./kravo --count 1000                      # random programs, against the small VM

@@ -229,6 +229,7 @@ The rest comes with `use`:
 
 `sys.run` waits for the end of the program and gives `{code, output, error}`: `sys.run("git", ["status"]).output`.
   - The arguments are a list of texts and arrive as they are; no shell reads them. A name without `/` is looked up in `PATH`.
+  - On Windows the name may leave out `.exe`. `.bat` and `.cmd` files are refused: no safe way to give them arguments exists.
   - The program gets no input. A program ended by signal N has code 128 + N.
   - It raises an error if the program cannot start, or if its output is not UTF-8 or exceeds 16 MiB. A code other than 0 is not an error.
 
@@ -247,6 +248,8 @@ The rest comes with `use`:
 | `remove(path)` | Removes a file or an empty folder |
 | `make_runnable(path)` | Whoever may read the file may also run it |
 | `full_path(path)` | The path from `/`, without links |
+
+On Windows a path may have `/` or `\`, and a drive (`C:/work`). Names that the functions give have `/`.
 
 **`use sys.net`** gives the name `net` (all of it needs `--allow-net`)
 

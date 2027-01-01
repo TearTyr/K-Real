@@ -68,7 +68,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `native/ir.kv` | The IR: data structures, text form and checker |
 | `native/opt.kv` | The optimizer |
 | `native/regalloc.kv`, `x64.kv`, `arm64.kv` | Registers, and the machine code of the two processors |
-| `native/elf.kv` | Writes the executable |
+| `native/elf.kv`, `native/pe.kv` | Write the executable: for Linux, and for Windows |
 | `native/pack.kv` | `--small`: packs the program, for `rt/unpack.kv` to unpack at start |
 | `native/rtsig.kv` | The list of runtime functions that programs may call |
 | `native/rawlower.kv` | Compiles the runtime |
@@ -89,6 +89,7 @@ app.kv ─► compiler/ (lexer ─► parser ─► codegen) ─► bytecode ─
 | `math.kv`, `mathtab.kv` | Powers, logarithms, sine and the like |
 | `path.kv`, `sys.kv`, `net.kv` | `use path`; random numbers, clocks, input, files; sockets |
 | `proc.kv` | Other programs, and the internal module `kit` |
+| `win.kv` | Windows: does what the others ask Linux for ([NATIVE.md](NATIVE.md#windows)) |
 | `unpack.kv` | The start of a program built with `--small` |
 | `tests.kv` | What only a program under test has: catching its exit, and the stand-ins of `provide` |
 

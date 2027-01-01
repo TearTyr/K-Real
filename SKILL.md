@@ -26,7 +26,7 @@ kravo build                    # main.kv becomes ./main
 ./main
 ```
 
-`kravo run app.kv` runs a file at once, and `kravo run --watch app.kv` again after each save. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones and `--target gec` gives bytecode. `kravo translate app.kv --to js` (or `python`) writes the program in that language. `--small` packs the executable, which then starts a little later. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
+`kravo run app.kv` runs a file at once, and `kravo run --watch app.kv` again after each save. `kravo build app.kv -o out` makes an executable. `--target arm64` builds for phones, `--target windows` for Windows, and `--target gec` gives bytecode. `kravo translate app.kv --to js` (or `python`) writes the program in that language. `--small` packs the executable, which then starts a little later. A program may only do what its build allows: `--allow-fs` (files), `--allow-env` (environment variables), `--allow-run` (starting programs).
 
 ## The language in one program
 
