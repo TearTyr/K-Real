@@ -77,6 +77,10 @@ interface java.lang.Runnable
 class java.lang.Thread: Object
   new(Runnable)
   start()
+interface java.util.concurrent.ExecutorService
+  execute(Runnable)
+class java.util.concurrent.Executors: Object
+  static newSingleThreadExecutor() ExecutorService
 
 class java.io.File: Object
   new(Text)
@@ -304,6 +308,19 @@ class android.app.Notification$Builder: Object
   setContentIntent(PendingIntent) Builder
   build() Notification
 
+class android.graphics.Bitmap: Object
+  getWidth() int
+  getHeight() int
+  recycle()
+  static createScaledBitmap(Bitmap, int, int, bool) Bitmap
+class android.graphics.BitmapFactory$Options: Object
+  new()
+  inJustDecodeBounds bool
+  inSampleSize int
+  outWidth int
+  outHeight int
+class android.graphics.BitmapFactory: Object
+  static decodeFile(Text, Options) Bitmap
 class android.graphics.Insets: Object
   left int
   top int
@@ -412,6 +429,9 @@ class android.opengl.GLES30: GLES20
   static glVertexAttribDivisor(int, int)
   static glVertexAttribIPointer(int, int, int, int, int)
   static glDrawArraysInstanced(int, int, int, int)
+  static glGenerateMipmap(int)
+class android.opengl.GLUtils: Object
+  static texImage2D(int, int, Bitmap, int)
 
 class android.webkit.WebView: FrameLayout
   new(Context)
@@ -498,6 +518,14 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   smaller IntBuffer
   others IntBuffer
   painter IntBuffer
+  pictures IntBuffer
+  tickets IntBuffer
+  runs JSONArray
+  reader ExecutorService
+  places(int)
+  shapes_()
+  drop(int)
+  put(int, int, Bitmap)
   sized()
   onto_screen()
   onto(int, int)
@@ -514,6 +542,18 @@ own kravo.Surface: Object, Renderer, OnTouchListener
 own kravo.Order: Object, Runnable
   surface Surface
   order JSONArray
+own kravo.Reading: Object, Runnable
+  surface Surface
+  slot int
+  ticket int
+  file Text
+  most int
+  read() Bitmap
+own kravo.Put: Object, Runnable
+  surface Surface
+  slot int
+  ticket int
+  bitmap Bitmap
 own kravo.AskForPlace: Object, Runnable
   screen Screen
   name Text

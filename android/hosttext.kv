@@ -46,6 +46,8 @@ const FRAME = 36160                     # GL_FRAMEBUFFER
 const FIRST = 33984                     # GL_TEXTURE0
 const SECOND = 33985
 const EFFECTS = 32
+const PICTURES = 64
+const PICTURE = 33987                   # GL_TEXTURE3: behind the letters and two sheets of the effects
 const SHEETS = 9                        # the letters, the scene and seven steps
 const RED_ONLY = 33321                  # GL_R8
 const SHAPE = 96                        # bytes of one shape: six times four whole numbers
@@ -513,6 +515,7 @@ end
 #   [\"tick\", time]                             the last picture stands: the next may come
 #   [\"edges\", left, top, right, bottom]        so much of it lies under Android's bars and the
 #                                              keyboard; again when that changes
+#   [\"picture\", ticket, width, height]         this one may be drawn now; 0 and 0 when it cannot be read
 #   [\"away\"]                                   nobody sees the app now, and it may be ended
 #   [\"here\", time]                             it is seen again
 #   [\"back\"]
@@ -520,8 +523,15 @@ end
 #   [\"start\", shader for the corners, shader for the dots, side of the letters' picture]
 #   [\"letters\", x, y, width, height, bytes]
 #   [\"effect\", its number below 32, shader for the corners, shader for the dots]
-#   [\"draw\", how many shapes, bytes, steps]    a step: number of the effect, how many times less
-#                                              wide and high its picture is, eight whole numbers
+#   [\"picture\", place below 64, ticket, file, most]   a JPEG, PNG or WebP among the app's own files,
+#                                              made smaller when a side has more dots than `most`.
+#                                              How a camera was held is not looked at
+#   [\"drop\", place]                            this picture is not needed any more
+#   [\"draw\", how many shapes, bytes, steps, runs]    a step: number of the effect, how many times less
+#                                              wide and high its picture is, eight whole numbers.
+#                                              `runs` is [] when no shape shows a picture, else
+#                                              three numbers for each run: its first shape, how
+#                                              many, and the place of their picture or -1
 #   [\"bars\", true]                             dark symbols in Android's bars, or light ones
 #   [\"leave\"]
 # Bytes are written in base64. Dots and times are whole numbers, in milliseconds.
@@ -543,6 +553,10 @@ model Surface:
     smaller = none          # how much smaller each one is, 0 while there is none
     others = none           # the buffer of the shapes
     painter = none          # what draws into a sheet
+    pictures = none         # from files
+    tickets = none          # which order each place waits for, 0 for none
+    runs = none             # of shapes, in JSON
+    reader = none           # the thread that reads files, one after the other
 
     to begin():
         view = GLSurfaceView(self.screen)
@@ -615,7 +629,7 @@ model Surface:
         end
         if self.steps.length() is 0: self.onto_screen() else: self.onto(1, 1) end
         GLES20.glClear(CLEAR)
-        GLES30.glDrawArraysInstanced(4, 0, 6, self.shapes)
+        self.shapes_()
         if self.steps.length() is more than 0: self.change() end
         # Asking costs time, so only after the first pictures.
         if self.drawn is less than 3:
@@ -629,6 +643,69 @@ model Surface:
             self.fresh = false
             self.program.say(\"[\\\"tick\\\",\{SystemClock.uptimeMillis()\}]\")
         end
+    end
+
+    # All shapes at once, or in runs that each have a picture of their own.
+    to shapes_():
+        if self.runs.length() is 0:
+            GLES30.glDrawArraysInstanced(4, 0, 6, self.shapes)
+            return
+        end
+        GLES20.glActiveTexture(PICTURE)
+        i = 0
+        while i is less than self.runs.length():
+            self.places(self.runs.getInt(i))
+            slot = self.runs.getInt(i + 2)
+            if slot is at least 0: GLES20.glBindTexture(TEXTURE, self.pictures.get(slot)) end
+            GLES30.glDrawArraysInstanced(4, 0, 6, self.runs.getInt(i + 1))
+            i += 3
+        end
+        self.places(0)
+        GLES20.glActiveTexture(FIRST)
+    end
+
+    # Where in the buffer the numbers of the shapes begin.
+    to places(first):
+        i = 0
+        while i is less than 6:
+            GLES30.glVertexAttribIPointer(i, 4, WHOLE, SHAPE, first * SHAPE + i * 16)
+            i += 1
+        end
+    end
+
+    to drop(slot):
+        self.tickets.put(slot, 0)
+        if self.pictures.get(slot) is 0: return end
+        one = IntBuffer.allocate(1)
+        one.put(0, self.pictures.get(slot))
+        GLES20.glDeleteTextures(1, one)
+        self.pictures.put(slot, 0)
+    end
+
+    # A picture that was read. In the meantime something else may have been wanted.
+    to put(slot, ticket, bitmap):
+        if self.drawing is 0: return end
+        if self.tickets.get(slot) is not ticket: return end
+        wide = 0
+        high = 0
+        if bitmap is not none:
+            one = IntBuffer.allocate(1)
+            GLES20.glGenTextures(1, one)
+            GLES20.glActiveTexture(PICTURE)
+            GLES20.glBindTexture(TEXTURE, one.get(0))
+            GLUtils.texImage2D(TEXTURE, 0, bitmap, 0)
+            GLES30.glGenerateMipmap(TEXTURE)
+            GLES20.glTexParameteri(TEXTURE, 10241, 9987)
+            GLES20.glTexParameteri(TEXTURE, 10240, 9729)
+            GLES20.glTexParameteri(TEXTURE, 10242, 33071)
+            GLES20.glTexParameteri(TEXTURE, 10243, 33071)
+            GLES20.glActiveTexture(FIRST)
+            self.pictures.put(slot, one.get(0))
+            wide = bitmap.getWidth()
+            high = bitmap.getHeight()
+            self.complain(\"keep a picture of \{wide\} by \{high\}\")
+        end
+        self.program.say(\"[\\\"picture\\\",\{ticket\},\{wide\},\{high\}]\")
     end
 
     to onto_screen():
@@ -710,6 +787,7 @@ model Surface:
         # After a turn of the phone the old ones still lie there.
         if self.drawing is not 0:
             GLES20.glDeleteTextures(SHEETS, self.sheets)
+            GLES20.glDeleteTextures(PICTURES, self.pictures)
             GLES20.glDeleteBuffers(1, self.others)
             GLES20.glDeleteFramebuffers(1, self.painter)
             GLES20.glDeleteProgram(self.drawing)
@@ -725,19 +803,24 @@ model Surface:
         self.others = IntBuffer.allocate(1)
         self.painter = IntBuffer.allocate(1)
         self.steps = JSONArray(\"[]\")
+        self.runs = JSONArray(\"[]\")
+        self.pictures = IntBuffer.allocate(PICTURES)
+        self.tickets = IntBuffer.allocate(PICTURES)
+        if self.reader is none: self.reader = Executors.newSingleThreadExecutor() end
         GLES20.glGenTextures(SHEETS, self.sheets)
         GLES20.glGenBuffers(1, self.others)
         GLES20.glGenFramebuffers(1, self.painter)
         p = self.linked(order.getString(1), order.getString(2))
         GLES20.glUniform2i(GLES20.glGetUniformLocation(p, \"u_screen\"), self.wide, self.high)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(p, \"u_picture\"), 3)
         GLES20.glBindBuffer(ARRAY, self.others.get(0))
         i = 0
         while i is less than 6:
             GLES20.glEnableVertexAttribArray(i)
-            GLES30.glVertexAttribIPointer(i, 4, WHOLE, SHAPE, i * 16)
             GLES30.glVertexAttribDivisor(i, 1)
             i += 1
         end
+        self.places(0)
         GLES20.glPixelStorei(3317, 1)       # rows of letters follow each other without a gap
         GLES20.glBindTexture(TEXTURE, self.sheets.get(0))
         side = order.getInt(3)
@@ -765,6 +848,7 @@ model Surface:
             GLES20.glBufferData(ARRAY, length of bytes_, ByteBuffer.wrap(bytes_), DYNAMIC)
             self.shapes = order.getInt(1)
             self.steps = order.getJSONArray(3)
+            self.runs = order.getJSONArray(4)
             self.fresh = true
             self.view.requestRender()
         else if what is \"letters\":
@@ -776,6 +860,13 @@ model Surface:
             self.effects.put(order.getInt(1), p)
             GLES20.glUseProgram(self.drawing)
             self.complain(\"use effect \{order.getInt(1)\}\")
+        else if what is \"picture\":
+            if self.drawing is 0: return end
+            self.drop(order.getInt(1))
+            self.tickets.put(order.getInt(1), order.getInt(2))
+            self.reader.execute(Reading(self, order.getInt(1), order.getInt(2), order.getString(3), order.getInt(4)))
+        else if what is \"drop\":
+            if self.drawing is not 0: self.drop(order.getInt(1)) end
         else if what is \"start\":
             self.start(order)
         else if what is \"bars\":
@@ -795,6 +886,61 @@ model Order:
             self.surface.obey(self.order)
         catch e:
             Log.e(LOG, \"the surface cannot do this: \{e\}\")
+        end
+    end
+end
+
+# Reads a picture from its file, away from the thread that draws.
+model Reading:
+    surface
+    slot
+    ticket
+    file
+    most
+
+    to run():
+        try:
+            self.surface.view.queueEvent(Put(self.surface, self.slot, self.ticket, self.read()))
+        catch e:
+            Log.w(LOG, \"the picture \{self.file\} cannot be read: \{e\}\")
+            self.surface.view.queueEvent(Put(self.surface, self.slot, self.ticket, none))
+        end
+    end
+
+    to read():
+        path = \"\{self.surface.screen.getFilesDir()\}/\{self.file\}\"
+        how = Options()
+        how.inJustDecodeBounds = true
+        BitmapFactory.decodeFile(path, how)
+        longest = Math.max(how.outWidth, how.outHeight)
+        # The reader itself can leave out dots, which saves most of the memory and the time.
+        less = 1
+        while longest is at least self.most * less * 2: less = less * 2 end
+        how.inJustDecodeBounds = false
+        how.inSampleSize = less
+        bitmap = BitmapFactory.decodeFile(path, how)
+        if bitmap is none: return none end
+        wide = bitmap.getWidth()
+        high = bitmap.getHeight()
+        longest = Math.max(wide, high)
+        if longest is at most self.most: return bitmap end
+        small = Bitmap.createScaledBitmap(bitmap, Math.max(1, Math.floorDiv(wide * self.most, longest)), Math.max(1, Math.floorDiv(high * self.most, longest)), true)
+        bitmap.recycle()
+        return small
+    end
+end
+
+model Put:
+    surface
+    slot
+    ticket
+    bitmap
+
+    to run():
+        try:
+            self.surface.put(self.slot, self.ticket, self.bitmap)
+        catch e:
+            Log.e(LOG, \"the surface cannot keep a picture: \{e\}\")
         end
     end
 end
@@ -1158,6 +1304,10 @@ interface java.lang.Runnable
 class java.lang.Thread: Object
   new(Runnable)
   start()
+interface java.util.concurrent.ExecutorService
+  execute(Runnable)
+class java.util.concurrent.Executors: Object
+  static newSingleThreadExecutor() ExecutorService
 
 class java.io.File: Object
   new(Text)
@@ -1385,6 +1535,19 @@ class android.app.Notification$Builder: Object
   setContentIntent(PendingIntent) Builder
   build() Notification
 
+class android.graphics.Bitmap: Object
+  getWidth() int
+  getHeight() int
+  recycle()
+  static createScaledBitmap(Bitmap, int, int, bool) Bitmap
+class android.graphics.BitmapFactory$Options: Object
+  new()
+  inJustDecodeBounds bool
+  inSampleSize int
+  outWidth int
+  outHeight int
+class android.graphics.BitmapFactory: Object
+  static decodeFile(Text, Options) Bitmap
 class android.graphics.Insets: Object
   left int
   top int
@@ -1493,6 +1656,9 @@ class android.opengl.GLES30: GLES20
   static glVertexAttribDivisor(int, int)
   static glVertexAttribIPointer(int, int, int, int, int)
   static glDrawArraysInstanced(int, int, int, int)
+  static glGenerateMipmap(int)
+class android.opengl.GLUtils: Object
+  static texImage2D(int, int, Bitmap, int)
 
 class android.webkit.WebView: FrameLayout
   new(Context)
@@ -1579,6 +1745,14 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   smaller IntBuffer
   others IntBuffer
   painter IntBuffer
+  pictures IntBuffer
+  tickets IntBuffer
+  runs JSONArray
+  reader ExecutorService
+  places(int)
+  shapes_()
+  drop(int)
+  put(int, int, Bitmap)
   sized()
   onto_screen()
   onto(int, int)
@@ -1595,6 +1769,18 @@ own kravo.Surface: Object, Renderer, OnTouchListener
 own kravo.Order: Object, Runnable
   surface Surface
   order JSONArray
+own kravo.Reading: Object, Runnable
+  surface Surface
+  slot int
+  ticket int
+  file Text
+  most int
+  read() Bitmap
+own kravo.Put: Object, Runnable
+  surface Surface
+  slot int
+  ticket int
+  bitmap Bitmap
 own kravo.AskForPlace: Object, Runnable
   screen Screen
   name Text
