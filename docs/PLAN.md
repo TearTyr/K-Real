@@ -124,7 +124,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | the Windows job of CI, then what is left for the owner (of step 0, the run on a phone is open) |
+| Current step | [A1](#a1-apps-for-android): the repository of the drawing diary. Then what is left for the owner (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -521,7 +521,7 @@ The owner's wish of 1 January 2027: an app to install on the phone, made on GitH
 
 1. The page asks, the Kravo program answers; pictures are kept in the app. *(done)*
 2. A reminder each day, the camera, and the choice of a picture or a file. *(done; an emulator with Android 17 tests it on GitHub)*
-3. The drawing diary itself, in a repository of its own that builds with the Kravo of this one.
+3. The drawing diary itself, **Drawnday**, in a repository of its own that builds with the Kravo of this one. *(written and tried in a browser the size of a phone: 361 KB for both kinds of processor. Its repository is next.)*
 4. On a real phone, by the owner.
 
 **Done when** the app of step 3 runs on the owner's phone.
@@ -631,7 +631,7 @@ After each step: all tests on GitHub, then this page. `main` changes only with a
 
 What was measured and brought nothing is in [RESEARCH.md](RESEARCH.md), so that nobody tries it twice.
 
-**A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. For a real comparison Kravo still needs HTTPS and ZIP files in its library.
+**A yardstick from outside:** BloodMC, a Minecraft launcher written in Blood without a window. Its author claims 0% CPU, 1.4 MB of memory and 1.5 MB on disk. A Kravo program that starts another one and waits uses 0% CPU, 164 KB of memory and a 46 KB file. HTTPS and ZIP files, which it would need for a real comparison, are in the library now ([N1](#n1-https-and-zip-files-done-1-january-2027)).
 
 ---
 
