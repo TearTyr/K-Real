@@ -237,6 +237,13 @@ to test_restart(p):
     p.check("the alarm is set again after the phone was restarted", p.wait_until("dumpsys alarm", "kravo.REMINDER", 60))
 end
 
+to look_at_log(p, name):
+    lines = p.log()
+    crash = lines.split("\n").filter(when(l): return l.contains("Process: {APP}") or l.contains("Fatal signal") and l.contains("kravo") end)
+    p.check("nothing crashed", crash is empty, ": {crash.join("\n")}")
+    if p.pictures is not none: fs.write("{p.pictures}/{name}.txt", lines) end
+end
+
 to main(args):
     if length of args is less than 2:
         sys.eprint("usage: device.kv ADB FILE.apk [--pictures FOLDER] [--restart] [--slow]")
@@ -267,14 +274,16 @@ to main(args):
             test_reminder(p)
             fresh(p)
             test_chooser(p)
-            if again: test_restart(p) end
+            if again:
+                # A restart empties the log.
+                look_at_log(p, "log-before-restart")
+                test_restart(p)
+            end
         else:
             p.keep_picture("1-failed")
         end
     end
-    lines = p.log()
-    p.check("nothing crashed", not lines.contains("Process: {APP}"))
-    if p.pictures is not none: fs.write("{p.pictures}/log.txt", lines) end
+    look_at_log(p, "log")
     print "{p.good} passed, {p.bad} failed"
     return p.bad
 end
