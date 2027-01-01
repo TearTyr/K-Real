@@ -23,6 +23,8 @@ const PLACE = 4
 const CAMERA_FILE = 5                   # the same for a surface, which gets the name of a file
 const FILE_FILE = 6
 const PLACE_FILE = 7
+const PACK_FILE = 8
+const UNPACK_FILE = 9
 
 const OK = 17039370                     # android.R.string.ok and cancel
 const CANCEL = 17039360
@@ -248,6 +250,10 @@ model Screen:
             if result is -1 and data is not none: self.surface.reader.execute(Upright(self, cast(none, File), data.getData())) else: self.surface.answer(\"photo\", \"\") end
         else if request is PLACE_FILE:
             if result is -1 and data is not none: self.surface.reader.execute(CopyOut(self, data.getData())) else: self.surface.answer(\"save_as\", \"\") end
+        else if request is PACK_FILE:
+            if result is -1 and data is not none: self.surface.reader.execute(Pack(self, data.getData(), self.surface.packed)) else: self.surface.answer(\"pack\", \"\") end
+        else if request is UNPACK_FILE:
+            if result is -1 and data is not none: self.surface.reader.execute(Unpack(self, data.getData())) else: self.surface.answer(\"unpack\", \"\") end
         else if request is PLACE:
             if result is -1 and data is not none: self.opened(data.getData()) else: self.tell(\"kravo.placed(null)\") end
         end
@@ -573,6 +579,15 @@ end
 #                                              answer is a file, upright, with sides of at most `most`
 #      \"share\", file, type                     the user picks an app that gets it; no answer
 #      \"save_as\", name, type, file             a copy where the user wants it; the answer is its name
+#      \"pack\", name, [[name, file], ...]       one zip file where the user wants it, written one file at
+#                                              a time; the answer is how many are in it, \"\" when the
+#                                              user chose no place. In between, \"packing\" says how many
+#                                              of 100 parts are done
+#      \"unpack\"                                the user chooses a zip file. The answer is \{files: [[name,
+#                                              file], ...], damaged: how many could not be read\}, or
+#                                              \"\". In between, \"unpacking\" says how many came so far
+#      \"bring\", [[file, goal], ...]            moves files of the app, without reading them, and clears
+#                                              what \"unpack\" left; the answer is how many did not move
 #      \"remind\", id, reminder; \"forget\", id    as on a page; no answer
 #      \"browse\", address                       in the browser; no answer
 #      \"words\", title, value, kind             the user types them in a window of Android's. The kind is
@@ -607,6 +622,7 @@ model Surface:
     alarm = 0               # the number of the newest \"wake\"
     copied = \"\"             # the file that goes out of the app, and its name there
     copied_name = \"\"
+    packed = JSONArray()    # what \"pack\" shall write: [name, file]
 
     to begin():
         self.reader = Executors.newSingleThreadExecutor()
@@ -706,6 +722,21 @@ model Surface:
             intent.setType(order.getString(3))
             intent.putExtra(\"android.intent.extra.TITLE\", self.copied_name)
             self.screen.startActivityForResult(intent, PLACE_FILE)
+        else if what is \"pack\":
+            self.packed = order.getJSONArray(3)
+            intent = Intent(\"android.intent.action.CREATE_DOCUMENT\")
+            intent.addCategory(\"android.intent.category.OPENABLE\")
+            intent.setType(\"application/zip\")
+            intent.putExtra(\"android.intent.extra.TITLE\", order.getString(2))
+            self.screen.startActivityForResult(intent, PACK_FILE)
+        else if what is \"unpack\":
+            # Some apps call a zip file something else, so the user may choose any.
+            intent = Intent(\"android.intent.action.OPEN_DOCUMENT\")
+            intent.addCategory(\"android.intent.category.OPENABLE\")
+            intent.setType(\"*/*\")
+            self.screen.startActivityForResult(intent, UNPACK_FILE)
+        else if what is \"bring\":
+            self.reader.execute(Bring(self, order.getJSONArray(2)))
         else if what is \"share\":
             # Other apps may read it from there, and only this one file.
             file = File(File(self.screen.getCacheDir(), \"camera\"), File(order.getString(2)).getName())
@@ -1132,6 +1163,143 @@ model CopyOut:
     end
 end
 
+model Pack:
+    screen
+    address
+    files
+
+    to run():
+        surface = self.screen.surface
+        home = self.screen.getFilesDir()
+        try:
+            out = ZipOutputStream(self.screen.getContentResolver().openOutputStream(self.address, \"wt\"))
+            # Pictures do not get smaller.
+            out.setLevel(0)
+            n = self.files.length()
+            i = 0
+            said = 0
+            while i < n:
+                pair = self.files.getJSONArray(i)
+                out.putNextEntry(ZipEntry(pair.getString(0)))
+                source = FileInputStream(File(\"\{home\}/\{pair.getString(1)\}\"))
+                pour(source, out)
+                source.close()
+                out.closeEntry()
+                i += 1
+                part = Math.floorDiv(i * 100, n)
+                if part > said: surface.answer(\"packing\", \"\{part\}\") end
+                said = part
+            end
+            out.close()
+            surface.answer(\"pack\", \"\{n\}\")
+        catch e:
+            try: DocumentsContract.deleteDocument(self.screen.getContentResolver(), self.address) catch e2: Log.w(LOG, \"half a file stays: \{e2\}\") end
+            surface.trouble(\"pack\", text(e))
+        end
+    end
+end
+
+# Everything in a zip file, as files 0, 1, 2 ... of cache/unpacked. The names in it are only told:
+# they may lead anywhere, and the program decides what becomes of them.
+model Unpack:
+    screen
+    address
+    damaged = 0
+
+    to take(source, file):
+        try:
+            out = FileOutputStream(file, false)
+            pour(source, out)
+            out.close()
+            return true
+        catch e:
+            self.damaged = self.damaged + 1
+            file.delete()
+        end
+        return false
+    end
+
+    # After a broken place nothing more can be found.
+    to after(source):
+        try:
+            return source.getNextEntry()
+        catch e:
+            self.damaged = self.damaged + 1
+        end
+        return cast(none, ZipEntry)
+    end
+
+    to run():
+        surface = self.screen.surface
+        folder = File(self.screen.getCacheDir(), \"unpacked\")
+        try:
+            clear(folder)
+            folder.mkdirs()
+            source = ZipInputStream(self.screen.getContentResolver().openInputStream(self.address))
+            files = JSONArray()
+            n = 0
+            entry = source.getNextEntry()
+            while entry is not none:
+                if not entry.isDirectory():
+                    if Math.floorMod(n, 10) < 1: surface.answer(\"unpacking\", \"\{n\}\") end
+                    if self.take(source, File(folder, \"\{n\}\")):
+                        pair = JSONArray()
+                        pair.put(entry.getName())
+                        pair.put(\"../cache/unpacked/\{n\}\")
+                        files.put(pair)
+                    end
+                    n += 1
+                end
+                entry = self.after(source)
+            end
+            source.close()
+            all = JSONObject()
+            all.put(\"files\", files)
+            all.put(\"damaged\", self.damaged)
+            surface.answer(\"unpack\", all.toString())
+        catch e:
+            clear(folder)
+            surface.trouble(\"unpack\", text(e))
+        end
+    end
+end
+
+model Bring:
+    surface
+    files
+
+    to run():
+        home = self.surface.screen.getFilesDir()
+        failed = 0
+        try:
+            i = 0
+            while i < self.files.length():
+                pair = self.files.getJSONArray(i)
+                if not File(\"\{home\}/\{pair.getString(0)\}\").renameTo(File(\"\{home\}/\{pair.getString(1)\}\")): failed += 1 end
+                i += 1
+            end
+            clear(File(self.surface.screen.getCacheDir(), \"unpacked\"))
+            self.surface.answer(\"bring\", \"\{failed\}\")
+        catch e:
+            self.surface.trouble(\"bring\", text(e))
+        end
+    end
+end
+
+# Removes a folder with the files in it.
+to clear(folder):
+    files = folder.listFiles()
+    if files is not none:
+        i = 0
+        while i < Array.getLength(files):
+            file = cast(Array.get(files, i), File)
+            file.delete()
+            i += 1
+        end
+    end
+    folder.delete()
+end
+
 model Newest:
     surface
     to run():
@@ -1148,13 +1316,17 @@ model Newest:
     end
 end
 
-to copy(source, goal):
+to pour(source, goal):
     piece = bytes(65536)
     n = source.read(piece)
     while n is more than 0:
         goal.write(piece, 0, n)
         n = source.read(piece)
     end
+end
+
+to copy(source, goal):
+    pour(source, goal)
     goal.close()
     source.close()
 end
@@ -1536,6 +1708,8 @@ class java.lang.Exception: Object
 class java.lang.RuntimeException: Exception
   new(Text)
 class java.lang.reflect.Array: Object
+  static getLength(Object) int
+  static get(Object, int) Object
   static newInstance(Class, int) Object
   static set(Object, int, Object)
 class java.lang.Class: Object
@@ -1547,6 +1721,7 @@ class java.lang.Math: Object
   static min(int, int) int
   static max(int, int) int
   static floorDiv(int, int) int
+  static floorMod(int, int) int
   static max(long, long) long
   static addExact(int, int) int
   static addExact(long, long) long
@@ -1590,6 +1765,7 @@ class java.io.File: Object
   delete() bool
   length() long
   renameTo(File) bool
+  listFiles() File[]
 class java.io.InputStream: Object
   read(bytes) int
   close()
@@ -1607,6 +1783,18 @@ class java.io.OutputStream: Object
   close()
 class java.io.FileInputStream: InputStream
   new(File)
+class java.util.zip.ZipEntry: Object
+  new(Text)
+  getName() Text
+  isDirectory() bool
+class java.util.zip.ZipOutputStream: OutputStream
+  new(OutputStream)
+  setLevel(int)
+  putNextEntry(ZipEntry)
+  closeEntry()
+class java.util.zip.ZipInputStream: InputStream
+  new(InputStream)
+  getNextEntry() ZipEntry
 class java.util.TimeZone: Object
   static getDefault() TimeZone
   getOffset(long) int
@@ -1654,6 +1842,8 @@ class java.nio.IntBuffer: Buffer
   put(int, int) IntBuffer
 
 class org.json.JSONArray: Object
+  new()
+  put(Object) JSONArray
   new(Text)
   length() int
   getInt(int) int
@@ -1662,6 +1852,7 @@ class org.json.JSONArray: Object
   getBoolean(int) bool
   getLong(int) long
 class org.json.JSONObject: Object
+  new()
   new(Text)
   new(Map)
   static quote(Text) Text
@@ -2080,6 +2271,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   alarm int
   copied Text
   copied_name Text
+  packed JSONArray
   most int
   phone() Text
   tell_phone()
@@ -2130,6 +2322,19 @@ own kravo.Upright: Object, Runnable
 own kravo.CopyOut: Object, Runnable
   screen Screen
   address Uri
+own kravo.Pack: Object, Runnable
+  screen Screen
+  address Uri
+  files JSONArray
+own kravo.Unpack: Object, Runnable
+  screen Screen
+  address Uri
+  damaged int
+  take(InputStream, File) bool
+  after(ZipInputStream) ZipEntry
+own kravo.Bring: Object, Runnable
+  surface Surface
+  files JSONArray
 own kravo.Newest: Object, Runnable
   surface Surface
 own kravo.Put: Object, Runnable
@@ -2186,6 +2391,8 @@ own kravo.App: Object
   static saved_file(Context, Text) File
   static has_page(Context) bool
   static smaller(Text, int) Bitmap
+  static pour(InputStream, OutputStream)
+  clear(File)
   static copy(InputStream, OutputStream)
   static reminders(Context) SharedPreferences
   static notifications(Context) NotificationManager

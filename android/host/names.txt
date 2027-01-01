@@ -38,6 +38,8 @@ class java.lang.Exception: Object
 class java.lang.RuntimeException: Exception
   new(Text)
 class java.lang.reflect.Array: Object
+  static getLength(Object) int
+  static get(Object, int) Object
   static newInstance(Class, int) Object
   static set(Object, int, Object)
 class java.lang.Class: Object
@@ -49,6 +51,7 @@ class java.lang.Math: Object
   static min(int, int) int
   static max(int, int) int
   static floorDiv(int, int) int
+  static floorMod(int, int) int
   static max(long, long) long
   static addExact(int, int) int
   static addExact(long, long) long
@@ -92,6 +95,7 @@ class java.io.File: Object
   delete() bool
   length() long
   renameTo(File) bool
+  listFiles() File[]
 class java.io.InputStream: Object
   read(bytes) int
   close()
@@ -109,6 +113,18 @@ class java.io.OutputStream: Object
   close()
 class java.io.FileInputStream: InputStream
   new(File)
+class java.util.zip.ZipEntry: Object
+  new(Text)
+  getName() Text
+  isDirectory() bool
+class java.util.zip.ZipOutputStream: OutputStream
+  new(OutputStream)
+  setLevel(int)
+  putNextEntry(ZipEntry)
+  closeEntry()
+class java.util.zip.ZipInputStream: InputStream
+  new(InputStream)
+  getNextEntry() ZipEntry
 class java.util.TimeZone: Object
   static getDefault() TimeZone
   getOffset(long) int
@@ -156,6 +172,8 @@ class java.nio.IntBuffer: Buffer
   put(int, int) IntBuffer
 
 class org.json.JSONArray: Object
+  new()
+  put(Object) JSONArray
   new(Text)
   length() int
   getInt(int) int
@@ -164,6 +182,7 @@ class org.json.JSONArray: Object
   getBoolean(int) bool
   getLong(int) long
 class org.json.JSONObject: Object
+  new()
   new(Text)
   new(Map)
   static quote(Text) Text
@@ -582,6 +601,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   alarm int
   copied Text
   copied_name Text
+  packed JSONArray
   most int
   phone() Text
   tell_phone()
@@ -632,6 +652,19 @@ own kravo.Upright: Object, Runnable
 own kravo.CopyOut: Object, Runnable
   screen Screen
   address Uri
+own kravo.Pack: Object, Runnable
+  screen Screen
+  address Uri
+  files JSONArray
+own kravo.Unpack: Object, Runnable
+  screen Screen
+  address Uri
+  damaged int
+  take(InputStream, File) bool
+  after(ZipInputStream) ZipEntry
+own kravo.Bring: Object, Runnable
+  surface Surface
+  files JSONArray
 own kravo.Newest: Object, Runnable
   surface Surface
 own kravo.Put: Object, Runnable
@@ -688,6 +721,8 @@ own kravo.App: Object
   static saved_file(Context, Text) File
   static has_page(Context) bool
   static smaller(Text, int) Bitmap
+  static pour(InputStream, OutputStream)
+  clear(File)
   static copy(InputStream, OutputStream)
   static reminders(Context) SharedPreferences
   static notifications(Context) NotificationManager
