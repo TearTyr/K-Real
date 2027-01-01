@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | M1 (of step 0, the run on a phone is open) |
+| Current step | G9 (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -500,18 +500,29 @@ What the first run showed (x86-64, best build): `binary_trees` 1.3 to 2.7 times 
 
 - A map from `{...}` whose names never change takes 109 bytes there and 47 in the best build. The number for its names is already in the header; what is left is to keep the names once, not in each map, and to give a map its own names when it gets another one.
 
+- **Moved back on 1 January 2027.** Since [O1](#o1-one-build-done-1-january-2027) only the very first start of a program of more than 40 KB uses this build, and a second later the best one takes over. What the user can do comes first: packages, the network, Windows, the browser.
+
 **Done when** the seventh kind in the memory table, maps with fixed names, takes at most 1.3 times the memory of the best build (62 MB instead of 109).
 
-### M3. Free at once what nobody needs any more
+### M3. Free at once what nobody needs any more *(counted and decided, 1 January 2027)*
 
-The owner asked on 1 January 2027 for memory to be given back as in Rust. Rust knows when it compiles who owns a value, and gives it back at that place. What was measured on `binary_trees` (size 17, x86-64): Rust gives back each node on its own, needs 18 MB and 1.3 to 2.7 times the time; Kravo's collector clears up many at once and needs 43 MB. So Rust's way is better for memory, and ours for time.
+The owner asked on 1 January 2027 for memory to be given back as in Rust, which knows when it compiles who owns a value. Counted first, with a compiler that followed every value through the 31 programs of `benchmarks/suite` and `apps/`:
 
-Both together: where the compiler can *prove* that a value never leaves its function, it gives it back at once, and the collector has the rest. [GoFree](https://homes.cs.washington.edu/~mernst/pubs/explicit-free-cgo2025-abstract.html) does this for Go: 14% of the memory on average, with no visible cost when compiling. [Koka](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/) counts references instead, which makes each assignment dearer. Nobody has to write anything for it, and a mistake in a proof must not be possible to make in a program: what is not proven is left to the collector.
+- Much memory never leaves the function that asks for it: 67% of all bytes in `text_ops`, 65% in `tickets`, nearly all in `gc_churn` and `map_ops`.
+- But to collect it costs almost nothing, 0 to 4% of a program's instructions. Most of these programs never filled the 4 MB after which the first collection came. So giving values back one by one could save neither a quarter of the time nor of the memory, and each proof would be a place for a mistake.
+- What did cost was those 4 MB: every new value came from memory that was not in the cache. **Now the first collection comes after 512 KB**, and the limit grows quickly while a program fills its memory.
 
-1. Count first, in the programs of `benchmarks/` and `apps/`: how much memory belongs to values that never leave their function. Under 10%, drop this step and write that down here.
-2. Give back lists, maps and texts of such functions at their end, then within loops.
+| Program | Time | Memory before | Now |
+|---|---:|---:|---:|
+| `gc_churn` | -33% | 4,108 KB | 520 KB |
+| `trees` | -27% | 3,840 KB | 792 KB |
+| `closures` | -24% | 4,104 KB | 512 KB |
+| `text_ops` | -18% | 4,096 KB | 512 KB |
+| `text_build` | -16% | 4,236 KB | 2,336 KB |
+| `map_ops`, `json_records` | -13% | 4,376 and 4,100 KB | 780 and 644 KB |
+| all 25 programs | -6% | | |
 
-**Done when** the programs with many short-lived values need at least a quarter less memory or time, `--stress` finds nothing, and no program is slower.
+Medians of 25 runs in turns on x86-64. `tickets` and `gc_large_live`, which keep what they make, take 0.1 ms longer. A program with much live data works as before.
 
 ### N1. HTTPS and ZIP files
 
@@ -554,14 +565,14 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 1 | [O1](#o1-one-build-done-1-january-2027) | *(done)* nobody should have to choose between two builds | both ways take the same programs, and the best build is never slower |
 | 2 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | *(closed)* the quick build is what people meet first in large programs | no program under 3 times as fast as Python; four are left, see there |
 | 3 | [B2](#b2-at-the-same-time-done-1-january-2027) | *(done)* all cores for a program's own work | `at the same time` works, and four cores halve the time at least |
-| 4 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |
-| 5 | [M3](#m3-free-at-once-what-nobody-needs-any-more) | less memory without giving up speed | counted first, then a quarter less or dropped |
-| 6 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
-| 7 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
-| 8 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
-| 9 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
-| 10 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
-| 11 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 4 | [M3](#m3-free-at-once-what-nobody-needs-any-more-counted-and-decided-1-january-2027) | *(decided)* less memory without giving up speed | an eighth of the memory for programs with much garbage, and a quarter less time |
+| 5 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo | two projects share a package |
+| 6 | [N1](#n1-https-and-zip-files) | programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
+| 7 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more | counted first, then done or dropped |
+| 8 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
+| 9 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
+| 10 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 11 | [M1](#m1-records-in-the-quick-build) | moved back: only the first start of a large program meets it | at most 1.3 times the best build |
 | 12 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
 | 13 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
 | **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |

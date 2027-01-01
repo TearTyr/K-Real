@@ -413,7 +413,7 @@ plain ints, so its elements are not scanned. For models, the runtime table
 ## Memory
 
 A non-moving mark and sweep collector. It runs when a program has made twice as much as was alive
-after the last run (at least 4 MB, and in a large heap 64 MB more than was alive). The stack and saved registers are scanned
+after the last run (at least 512 KB, so that new values stay in the cache; four times as much as long as that is under 4 MB; and in a large heap 64 MB more than was alive). The stack and saved registers are scanned
 conservatively: any word that is the start address of a live block counts.
 Objects are scanned exactly, by kind. So compiled code needs no root lists, and
 one rule: **the start address of an object must stay in a register or slot while

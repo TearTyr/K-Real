@@ -44,7 +44,7 @@ const TEXT_HEAD = 32             # bytes of a text object in front of its text
 const UNCOUNTED = 4294967295   # in the low half of a text's third word: characters not counted yet
 const TEXT_OWN = 256           # in a text's header: its bytes are in a buffer, the fifth word
 const SMALL_MAX = 8192
-const MIN_LIMIT = 4194304
+const MIN_LIMIT = 524288        # so little that what is used again and again stays in the cache
 const CLASSES = 47
 # Cell sizes from class 33 on; class c up to 32 has 16 * c bytes.
 const BIG_CLASS = raw.table([640, 768, 896, 1024, 1280, 1536, 1808, 2048, 2336, 2720, 3264, 4096, 5456, 8192])
@@ -365,9 +365,14 @@ when rt_collect():
     RUN_FROM[0] = 1
     FRESH[0] = 0
     # The next one comes when twice as much as is live was handed out, in a large heap 64 MB more than is live.
+    # While little is live, it may be a program that is still filling its memory: then up to eight times as much.
     limit = LIVE[0]
     if limit < 67108864: limit += limit else: limit += 67108864 end
-    if limit < MIN_LIMIT: limit = MIN_LIMIT end
+    if limit < 4194304:
+        limit = raw.shl(limit, 2)
+        if limit > 4194304: limit = 4194304 end
+        if limit < MIN_LIMIT: limit = MIN_LIMIT end
+    end
     if limit > MEMORY[0]: limit = MEMORY[0] end
     LIMIT[0] = limit
 end
