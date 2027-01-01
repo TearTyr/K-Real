@@ -124,7 +124,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | [H1](#h1-hard-benchmarks-begun-1-january-2027) (of step 0, the run on a phone is open) |
+| Current step | the Windows job of CI, then what is left for the owner (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -451,7 +451,7 @@ The owner's wish: Kravo is there to be fast, so nobody should have to choose bet
 
 1. *(done)* No `--quick` in the help, the README and `SPEC.md`. It stays as a switch for the tests of Kravo itself ([NATIVE.md](NATIVE.md#the-quick-build)).
 2. *(done)* `kravo run` takes the best build at once for programs up to 20 KB with their files (8 KB before). A larger one starts at once, and its best build is made in the background from the first start, not from the second. It waits for a second without another start, so somebody who changes and tries all the time does not pay for it.
-3. *(done)* The best build is never slower than the other one. `fannkuch` was; the reason is gone ([H1](#h1-hard-benchmarks-begun-1-january-2027)). In the 25 programs of `benchmarks/suite` it is 1.15 to 6 times as fast (least CPU time of 15 runs, x86-64), in the 3 hard ones 2.2 to 4.7 times.
+3. *(done)* The best build is never slower than the other one. `fannkuch` was; the reason is gone ([H1](#h1-hard-benchmarks-done-1-january-2027)). In the 25 programs of `benchmarks/suite` it is 1.15 to 6 times as fast (least CPU time of 15 runs, x86-64), in the 3 hard ones 2.2 to 4.7 times.
 4. *(done)* Both take the same programs. The best build now knows an imported file as a value (`x = lib`, `lib.keys()`) and calls a name of a file that is set more than once. One thing is left that only `kit/` can do: a model inside a function whose defaults are worked out there. `kravo build` then takes that code and says so. The small VM let a program change the names of an imported file; now all three give the same error.
 5. *(done, another way)* The step was: keep what was made of each function, so that a change costs only the functions it touches. Measured first, and it is not worth it. A store helps from the second build on, and only programs of Kravo's own size need it (1.3 MB, 4.7 s). What people write is small, and there the best build was fast already:
 
@@ -481,26 +481,39 @@ What is left, one after the other:
 
 **Closed on 1 January 2027.** Against Python 3.13, the 24 programs of the suite: 15.2x as fast on average, 6.0x with the quick build, which now only programs of more than 40 KB meet, at their first start. In the best build one is under 3x: `text_ops` with 1.9x, whose time is spread over twenty functions of the runtime. In the quick build `text_ops` (1.7x), `log_scan` (2.4x) and `map_ops` (2.8x) are. More would be work for a benchmark's sake.
 
-### H1. Hard benchmarks *(begun 1 January 2027)*
+### H1. Hard benchmarks *(done 1 January 2027)*
 
-The owner's wish: a true benchmark, on GitHub, with programs that others use too, and as fast as Rust where that is possible. The programs of `benchmarks/suite` were written here and are easy. `benchmarks/hard` has the same steps in Kravo, Rust and Python, and GitHub measures them on x86-64 and ARM64 ([`benchmarks.yml`](../.github/workflows/benchmarks.yml)).
+The owner's wish: a true benchmark, on GitHub, with programs that others use too, and as fast as Rust where that is possible. The programs of `benchmarks/suite` were written here and are easy. `benchmarks/hard` has the same steps in Kravo, Rust, Go, JavaScript and Python, and GitHub measures them on x86-64 and ARM64 ([`benchmarks.yml`](../.github/workflows/benchmarks.yml)).
 
-1. From the [Benchmarks Game](https://en.wikipedia.org/wiki/The_Computer_Language_Benchmarks_Game): `fannkuch`, `spectral_norm` and `binary_trees` *(there)*, then `k_nucleotide`, `mandelbrot`, `reverse_complement` and `pi_digits`, which needs large whole numbers.
-2. From [Are We Fast Yet](https://stefan-marr.de/papers/dls-marr-et-al-cross-language-compiler-benchmarking-are-we-fast-yet/), made for comparing languages: `richards` (a small operating system), `deltablue` (solves constraints), `havlak` (finds loops), `cd` (airplanes that may collide) and `json`. Written here from their descriptions; look at the license of each file before taking code over.
-3. Programs as people write them: a server that answers requests (with [N1](#n1-https-and-zip-files-done-1-january-2027)), a large text file searched and sorted, and one that calls Python and C through the [Bridge](#bridge-every-language-in-one-program).
-4. Go and JavaScript (Node) beside Rust and Python.
+The 13 programs, each written here in Kravo, Rust, Go, JavaScript and Python with the same steps:
 
-What the first run showed (x86-64, best build): `binary_trees` 1.3 to 2.7 times as fast as Rust, `spectral_norm` and `fannkuch` about 4 times slower; 4 to 26 times as fast as Python.
+| Program | What is hard about it |
+|---|---|
+| `fannkuch`, `spectral_norm`, `mandelbrot`, `pi_digits` | loops over whole numbers, fractions and divisions |
+| `binary_trees`, `circles` (which points of a net reach each other and back) | many small values, lists of lists |
+| `k_nucleotide`, `reverse_complement`, `word_count`, `json_text` (a parser) | texts and maps |
+| `messages` (a small operating system), `collisions` (airplanes), `number_puzzle` | calls that change their function, programs as people write them |
 
-- `fannkuch`: 0.86 s, now 0.27 to 0.33 s; Rust 0.17 to 0.21 s. *(repaired)* A number that comes from outside may be whole or not, and the best build called the runtime each time such a number was compared or named a place in a list. In a loop, small whole numbers now need no call.
-- `spectral_norm`: 0.19 s, now 0.09 s; Rust 0.05 s. *(repaired)* `a / b` of two whole numbers can be whole or not, so each step after it asked again which one it was. Now up to eight steps after a division are compiled once for each.
-- Then the tests that an index is inside its list, where the loop already proves it.
+The first seven names are those of the [Benchmarks Game](https://en.wikipedia.org/wiki/The_Computer_Language_Benchmarks_Game). `messages`, `circles`, `number_puzzle` and `collisions` stand for `richards`, `havlak`, `deltablue` and `cd` of [Are We Fast Yet](https://stefan-marr.de/papers/dls-marr-et-al-cross-language-compiler-benchmarking-are-we-fast-yet/): the same kinds of work, but our own programs, and short enough to be read. A server and the [Bridge](#bridge-every-language-in-one-program) have tests of their own; a comparison of them would measure the other language's library.
+
+What they found, and what every program has from it now:
+
+- `fannkuch`: 0.86 s, now 0.27 to 0.33 s. A number that comes from outside may be whole or not, and the best build called the runtime each time such a number was compared or named a place in a list. In a loop, small whole numbers now need no call.
+- `spectral_norm`: 0.19 s, now 0.09 s. `a / b` of two whole numbers can be whole or not, so each step after it asked again which one it was. Now up to eight steps after a division are compiled once for each.
+- `pi_digits`: 0.45 s, now 0.16 to 0.20 s, and `number_puzzle` 0.25 s, now 0.16 s. `math.floor(a / b)` with `a % b` beside it divided three times; once is enough. This is how every program takes a number apart.
+- While testing that: `math.floor`, `ceil` and `round` changed a whole number above 2^53. Now it stays as it is, in all ways of running.
+
+On this machine (best build, x86-64, 1 January 2027) against Rust `-O3`: `binary_trees` 1.8 times faster, `word_count`, `json_text` and `mandelbrot` 1.1 times slower, six others 1.4 to 1.8 times. More than twice as slow, and why:
+
+- `reverse_complement` (4.4 times): Rust keeps letters as numbers, Kravo as texts of one letter, 8 bytes each in a list. Packed lists ([H2](#h2-as-fast-as-rust-in-loops-over-numbers-for-after-060), 2) are for that.
+- `k_nucleotide` (2.4 times): each piece of the long text is a new text; in Rust it points into the old one.
+- `collisions` (2.3 times): reading two numbers of a model through a list of lists asks each time which kind they have.
 
 **What is possible.** Rust knows every kind when it compiles; a dynamic language must find out. So *faster than Rust everywhere* is not a goal that can be reached honestly. Faster where memory is asked for and given back all the time is possible, and so is at most twice as slow in most others.
 
 **No work for a benchmark's sake.** The owner said on 1 January 2027: real improvements, not numbers. These programs are there to find what is slow for everybody, as `fannkuch` did, and to notice when something gets slower. Nothing goes into the compiler that only helps one of them.
 
-**Done when** the 12 programs run on GitHub and print the same in all languages. A program that is more than twice as slow as Rust says why, here.
+**Done:** all 13 run on GitHub and print the same in five languages; a program that is more than twice as slow as Rust says why, above.
 
 ### H2. As fast as Rust in loops over numbers *(for after 0.6.0)*
 
@@ -595,7 +608,7 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 9 | [10](#10-windows) *(done)* | the same program, one more system | all tests pass on Windows in CI |
 | 10 | [11](#11-the-browser) *(done)* | nothing above needs it | the playground runs without the files of release 0.5.0 |
 | 11 | [M1](#m1-records-in-the-quick-build-done-1-january-2027) | *(done)* the last place where the quick build took much more memory | 1.34 times the best build; the goal was 1.3 |
-| 12 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
+| 12 | [H1](#h1-hard-benchmarks-done-1-january-2027) | *(done)* they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
 | 13 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
 | **0.6.0** | [9](#9-release-060-for-the-owner), by the owner | the whole plan in one release | the owner merges the pull request |
 | the owner | D2, D4, the [name](#q31-design-position) for the kind of language | need a decision; without one they are not in 0.6.0 | |

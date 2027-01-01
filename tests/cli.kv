@@ -1296,7 +1296,7 @@ when test_network():
 
     port += 1
     r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key good.key -cert good.pem -WWW -quiet >/dev/null 2>&1 & sleep 0.3; env -u https_proxy -u HTTPS_PROXY SSL_CERT_FILE=ca.pem {kravo_path} run --allow-net between.kv -- {port}; kill $!"])
-    equal("someone who changes bytes", [r.output, r.error], ["\{hello from here: 1, an error: 27\}\n", ""])
+    equal("someone who changes bytes", [r.output, r.error], ["true true []\n", ""])
 end
 
 # --- packages and steps ---

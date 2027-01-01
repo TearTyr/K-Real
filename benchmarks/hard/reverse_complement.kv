@@ -1,0 +1,39 @@
+# reverse-complement: the other strand of DNA, read from its end, in lines of 60 letters.
+use sys
+use math
+
+other = {A: "T", C: "G", G: "C", T: "A"}
+
+to lines_of(n):
+    lines = []
+    line = []
+    seed = 42
+    repeat n times:
+        seed = (seed * 3877 + 29573) % 139968
+        line.add("ACGT"[math.floor(seed / 7) % 4])
+        if len(line) is 60:
+            lines.add(line.join(""))
+            line = []
+        end
+    end
+    if line is not empty: lines.add(line.join("")) end
+    return lines
+end
+
+lines = lines_of(num(sys.args()[0] otherwise "1000"))
+letters = []
+for each line in lines:
+    for each letter in line: letters.add(other[letter]) end
+end
+letters.reverse()
+strand = letters.join("")
+mark = 0
+at = 0
+while at < len(strand):
+    line = strand.slice(at, at + 60)
+    if at is 0: print line end
+    for each b in line.bytes(): mark = (mark * 31 + b) % 1000000007 end
+    mark = (mark * 31 + 10) % 1000000007
+    at += 60
+end
+print mark

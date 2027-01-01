@@ -1,0 +1,24 @@
+# mandelbrot: which points of a picture stay near 0 for 50 steps. Nothing but fractions.
+use sys
+
+n = num(sys.args()[0] otherwise "100")
+inside = 0
+mark = 0
+for each y in range(n):
+    b = 2.0 * y / n - 1.0
+    for each x in range(n):
+        a = 2.0 * x / n - 1.5
+        r = 0.0
+        i = 0.0
+        steps = 0
+        while steps < 50 and r * r + i * i <= 4.0:
+            t = r * r - i * i + a
+            i = 2.0 * r * i + b
+            r = t
+            steps += 1
+        end
+        if steps is 50: inside += 1 end
+        mark = (mark * 31 + steps) % 1000003
+    end
+end
+print "{inside} {mark}"

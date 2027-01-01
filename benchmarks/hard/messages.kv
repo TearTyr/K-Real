@@ -1,0 +1,81 @@
+# messages: a small operating system. Packets go from queue to queue, and each kind of task
+# does something else with them, so the same call means another function each time.
+use sys
+use math
+
+model Packet:
+    data
+    hops = 0
+end
+
+model Worker:
+    seed = 42
+    done = 0
+
+    to step(p):
+        for each i in range(4):
+            self.seed = (self.seed * 3877 + 29573) % 139968
+            p.data[i] = self.seed % 26
+        end
+        self.done += 1
+        if math.floor(self.seed / 8) % 2 is 0: return 1 end
+        return 2
+    end
+end
+
+model Handler:
+    device
+    seen = 0
+
+    to step(p):
+        self.seen += 1
+        p.hops += 1
+        if self.seen % 5 is 0: return 5 end
+        return self.device
+    end
+end
+
+model Disk:
+    sum = 0
+
+    to step(p):
+        for each letter in p.data: self.sum = (self.sum * 31 + letter) % 1000003 end
+        return 0
+    end
+end
+
+model Network:
+    sent = 0
+
+    to step(p):
+        self.sent += p.data[0] + p.hops % 3
+        p.data.reverse()
+        if p.data[0] > 12: return 3 end
+        return 0
+    end
+end
+
+model Clock:
+    ticks = 0
+
+    to step(p):
+        self.ticks += 1
+        if self.ticks % 2 is 0: return 4 end
+        return 3
+    end
+end
+
+n = num(sys.args()[0] otherwise "1000")
+worker = Worker()
+tasks = [worker, Handler(3), Handler(4), Disk(), Network(), Clock()]
+queues = tasks.map(when(task): return [] end)
+repeat 8 times: queues[0].add(Packet([0, 0, 0, 0])) end
+steps = 0
+while worker.done < n:
+    at = 5
+    while queues[at] is empty: at -= 1 end
+    p = queues[at].remove(0)
+    queues[tasks[at].step(p)].add(p)
+    steps += 1
+end
+print "{steps} {tasks[1].seen} {tasks[2].seen} {tasks[3].sum} {tasks[4].sent} {tasks[5].ticks}"

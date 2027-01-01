@@ -1,0 +1,29 @@
+# pi-digits: the digits of pi, four at a time, with small whole numbers only. Nearly all of
+# it is division. The method is the spigot of Rabinowitz and Wagon.
+use sys
+use math
+
+n = num(sys.args()[0] otherwise "100")
+size = math.floor(n / 4) * 14
+f = []
+repeat size + 1 times: f.add(2000) end
+out = []
+carry = 0
+while size > 0:
+    d = 0
+    i = size
+    while true:
+        d += f[i] * 10000
+        b = 2 * i - 1
+        f[i] = d % b
+        d = math.floor(d / b)
+        i -= 1
+        if i is 0: break end
+        d *= i
+    end
+    four = carry + math.floor(d / 10000)
+    carry = d % 10000
+    out.add("{10000 + four}".slice(1))
+    size -= 14
+end
+print out.join("")

@@ -1,0 +1,72 @@
+# circles: which points of a net can reach each other and back, with one walk through it
+# (Tarjan 1972). Lists of lists, and a place of its own for what would be calls in calls.
+use sys
+use math
+
+n = num(sys.args()[0] otherwise "1000")
+ways = []
+seed = 42
+repeat n times:
+    out = []
+    seed = seed * 16807 % 2147483647
+    repeat math.floor(seed / 65536) % 4 times:
+        seed = seed * 16807 % 2147483647
+        out.add(math.floor(seed / 256) % n)
+    end
+    ways.add(out)
+end
+
+number = []
+low = []
+open = []
+repeat n times:
+    number.add(0)
+    low.add(0)
+    open.add(false)
+end
+count = 0
+stack = []
+circles = 0
+largest = 0
+for each start in range(n):
+    if number[start] is not 0: continue end
+    walk = [start]
+    next = [0]
+    while walk is not empty:
+        v = last of walk
+        at = last of next
+        if at is 0:
+            count += 1
+            number[v] = count
+            low[v] = count
+            stack.add(v)
+            open[v] = true
+        end
+        if at < len(ways[v]):
+            next[-1] = at + 1
+            w = ways[v][at]
+            if number[w] is 0:
+                walk.add(w)
+                next.add(0)
+            else if open[w]:
+                low[v] = math.min(low[v], number[w])
+            end
+            continue
+        end
+        walk.pop()
+        next.pop()
+        if walk is not empty: low[last of walk] = math.min(low[last of walk], low[v]) end
+        if low[v] is number[v]:
+            size = 0
+            while true:
+                w = stack.pop()
+                open[w] = false
+                size += 1
+                if w is v: break end
+            end
+            if size > 1: circles += 1 end
+            largest = math.max(largest, size)
+        end
+    end
+end
+print "{circles} {largest}"

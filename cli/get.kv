@@ -224,7 +224,7 @@ to fetch(name, address, known):
         catch e: errors.stop(errors.io("'kravo get' needs git, which is not installed here")) end
         if r.code is not 0:
             project.remove_folder(part)
-            errors.stop(errors.io("Could not fetch '{name}' from {address}: {last_line(r.error)}"))
+            errors.stop(errors.io("Could not fetch '{name}' from {address}: {reason_of(r.error)}"))
         end
     end
     fs.mkdir(part)
@@ -243,8 +243,12 @@ to fetch(name, address, known):
     return hash
 end
 
-to last_line(why):
+# What git says first is why; advice comes after it.
+to reason_of(why):
     lines = why.split("\n").filter(when(l): return l.trim() is not "" end)
+    for each line in lines:
+        if line.starts_with("fatal: "): return line.slice(7) end
+    end
     if lines is empty: return "git gave no reason" end
     return last of lines
 end

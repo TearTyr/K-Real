@@ -1,6 +1,6 @@
 name: Kravo Benchmarks
 
-# Hard programs against Rust and Python. The table is in the summary of the run.
+# Hard programs against Rust, Go, JavaScript and Python. The table is in the summary of the run.
 on:
   pull_request:
     branches: [ "main" ]
@@ -31,7 +31,7 @@ jobs:
       - name: Build
         run: bash scripts/build.sh
 
-      - name: Hard programs in Kravo, Rust and Python
+      - name: Hard programs in Kravo, Rust, Go, JavaScript and Python
         run: |
           set -euo pipefail
           rustc --version | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,34 @@
+# k-nucleotide: how often each piece of DNA is there. Short texts as the keys of maps.
+use sys
+
+to dna(n):
+    out = []
+    seed = 42
+    repeat n times:
+        seed = (seed * 3877 + 29573) % 139968
+        r = seed / 139968
+        if r < 0.302954942668: out.add("A") else if r < 0.5009432431601: out.add("C") else if r < 0.6984905497992: out.add("G") else: out.add("T") end
+    end
+    return out.join("")
+end
+
+to pieces(all, size):
+    counts = {}
+    for each i in range(len(all) - size + 1):
+        piece = all.slice(i, i + size)
+        counts[piece] = counts.get(piece, 0) + 1
+    end
+    return counts
+end
+
+all = dna(num(sys.args()[0] otherwise "1000"))
+for each size from 1 to 2:
+    counts = pieces(all, size)
+    names = counts.keys()
+    names.sort()
+    names.sort(when(name): return -counts[name] end)
+    for each name in names: print "{name} {counts[name]}" end
+end
+for each name in ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]:
+    print "{name} {pieces(all, len(name)).get(name, 0)}"
+end

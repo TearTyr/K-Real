@@ -1,0 +1,82 @@
+# number-puzzle: fills squares of 9 times 9 numbers so that none is twice in a row, a column
+# or a box, always at the place with the fewest choices, until enough of them are found.
+use sys
+use math
+use bit
+
+want = num(sys.args()[0] otherwise "10")
+cells = []
+rows = []
+columns = []
+boxes = []
+repeat 81 times: cells.add(0) end
+repeat 9 times:
+    rows.add(0)
+    columns.add(0)
+    boxes.add(0)
+end
+found = 0
+mark = 0
+tried = 0
+
+to put(at, number):
+    b = bit.shl(1, number)
+    row = math.floor(at / 9)
+    column = at % 9
+    box = math.floor(row / 3) * 3 + math.floor(column / 3)
+    rows[row] = bit.bxor(rows[row], b)
+    columns[column] = bit.bxor(columns[column], b)
+    boxes[box] = bit.bxor(boxes[box], b)
+end
+
+to many(mask):
+    n = 0
+    while mask is not 0:
+        mask = bit.band(mask, mask - 1)
+        n += 1
+    end
+    return n
+end
+
+to solve():
+    best = -1
+    fewest = 10
+    choices = 0
+    for each at in range(81):
+        if cells[at] is 0:
+            row = math.floor(at / 9)
+            column = at % 9
+            used = bit.bor(bit.bor(rows[row], columns[column]), boxes[math.floor(row / 3) * 3 + math.floor(column / 3)])
+            free = bit.bxor(used, 1022)
+            n = many(free)
+            if n < fewest:
+                fewest = n
+                best = at
+                choices = free
+            end
+        end
+    end
+    if best is -1:
+        found += 1
+        for each c in cells: mark = (mark * 10 + c) % 1000003 end
+        return none
+    end
+    for each number from 1 to 9:
+        if bit.band(choices, bit.shl(1, number)) is not 0:
+            tried += 1
+            cells[best] = number
+            put(best, number)
+            solve()
+            put(best, number)
+            cells[best] = 0
+            if found >= want: return none end
+        end
+    end
+end
+
+for each i in range(9):
+    cells[i] = (i * 2) % 9 + 1
+    put(i, cells[i])
+end
+solve()
+print "{found} {tried} {mark}"

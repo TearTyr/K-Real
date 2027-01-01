@@ -1,0 +1,53 @@
+# math.floor(a / b) and a % b of whole numbers: one division in machine code, or a fraction
+# when the numbers are large. A whole number keeps its value, also above 2^53.
+use math
+
+numbers = [0, 1, -1, 2, -3, 7, -10, 1000, 9007199254740991, 9007199254740993, -9007199254740993, 9223372036854775807, -9223372036854775807 - 1]
+
+to both(a, b): return [math.floor(a / b), a % b] end
+
+to turned(a, b):
+    rest = a % b
+    return [math.floor(a / b), rest]
+end
+
+to slowly(a, b):
+    q = a / b
+    if q is an int: return q end
+    return math.floor(q + 0.0)
+end
+
+for each a in numbers:
+    line = []
+    for each b in numbers:
+        try:
+            r = both(a, b)
+            if r is not turned(a, b) or r[0] is not slowly(a, b): print "WRONG {a} {b} {r}" end
+            line.add("{r[0]} {r[1]}")
+        catch e: line.add(e.slice(e.len() - 9)) end
+    end
+    print line.join(", ")
+end
+for each x in [9007199254740993, 2.5, -2.5, -9223372036854775807]:
+    print [math.floor(x), math.ceil(x), math.round(x)]
+end
+try: print math.floor(10000000000000000000.0) catch e: print e end
+try: print math.ceil("3") catch e: print e end
+
+# Used more than once, or later, and digits taken from both ends.
+n = 9081726354
+digits = []
+while n > 0:
+    digits.add(n % 10)
+    n = math.floor(n / 10)
+end
+print digits
+base = 7
+n = -5000
+out = []
+repeat 6 times:
+    q = math.floor(n / base)
+    out.add(n - q * base)
+    n = q
+end
+print out

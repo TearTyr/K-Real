@@ -679,6 +679,55 @@ when divide(l, v, x, y, a, b, line):
     l.val[v] = p
 end
 
+# Whether the only thing that happens to `a / b` of two whole numbers, step `i` of a block, is
+# the math.floor right after it.
+when only_floored(l, insts, i):
+    h = l.h
+    v = insts[i]
+    if i + 1 >= len(insts) or h.uses[v] != 1: return false end
+    u = insts[i + 1]
+    if h.op[u] != hir.H_CALL_METHOD or h.x[u] != "floor" or len(h.args[u]) != 2: return false end
+    if h.args[u][1] != v or l.ty[h.args[v][0]] != infer.INT or l.ty[h.args[v][1]] != infer.INT: return false end
+    t = l.ty[h.args[u][0]]
+    if bit.shr(t, infer.SET_AT) == 0 or bit.band(t, bit.shl(1, infer.SET_AT) - 1) != 0: return false end
+    atoms = infer.atoms(l.w, t)
+    if len(atoms) != 1 or bit.shr(atoms[0], 20) != infer.A_MODULE: return false end
+    return infer.MODULES[bit.band(atoms[0], infer.ATOM_ID)] == "math"
+end
+
+# math.floor(a / b) of whole numbers. Up to 2^53 a fraction is exact enough that its floor is
+# that of the true quotient; above, the fraction says what comes out, as everywhere.
+when floored(l, insts, i):
+    h = l.h
+    v = insts[i]
+    u = insts[i + 1]
+    x = l.val[h.args[v][0]]
+    y = l.val[h.args[v][1]]
+    line = h.pos[v]
+    l.w.at = line
+    l.w.at_func = h.id
+    guard_div(l, x, y, h.args[v][0], h.args[v][1], "div_zero", "ovf_div", line)
+    q = op(l, "sdiv", [x, y])
+    rest = op(l, "srem", [x, y])
+    odd = block(l)
+    small = block(l)
+    large = block(l)
+    done = block(l)
+    p = ir.add_param(l.f, done, "i")
+    ir.branch(l.f, l.cur, rest, odd, [], done, [q])
+    l.cur = odd
+    far = bit.shl(1, 53)
+    branch(l, op(l, "ult", [op(l, "add", [x, int(l, far)]), int(l, 2 * far)]), small, large)
+    l.cur = small
+    # one less when the signs differ
+    jump(l, done, [op(l, "add", [q, op(l, "sar", [op(l, "bxor", [x, y]), int(l, 63)])])])
+    l.cur = large
+    f = op(l, "ffloor", [op(l, "fdiv", [op(l, "itof", [x]), op(l, "itof", [y])])])
+    jump(l, done, [to_int(l, f, "floor", h.pos[u])])
+    l.cur = done
+    l.val[u] = p
+end
+
 when flip(l, x): return op(l, "bxor", [x, int(l, 1)]) end
 
 # --- both versions of a division ---
@@ -1663,6 +1712,25 @@ when module_call(l, v, full, args, line):
         if infer.rep(l.out) != ANY: return untag(l, p, infer.rep(l.out)) end
         return p
     end
+    if name == "math.floor" or name == "math.ceil" or name == "math.round":
+        # A whole number is what comes out, also one that a fraction cannot hold.
+        if t == infer.INT: return x end
+        if bit.band(t, infer.INT) != 0:
+            y = as_rep(l, x, t, ANY)
+            whole = block(l)
+            other = block(l)
+            done = block(l)
+            p = ir.add_param(l.f, done, "i")
+            branch(l, test_int(l, y), whole, other)
+            l.cur = whole
+            jump(l, done, [untag(l, y, INT)])
+            l.cur = other
+            f = want_float(l, x, t, name, line)
+            if l.cur >= 0: jump(l, done, [rounded(l, name, f, line)]) end
+            l.cur = done
+            return p
+        end
+    end
     f = want_float(l, x, t, name, line)
     if l.cur < 0: return -1 end
     if name == "math.sqrt":
@@ -1675,6 +1743,11 @@ when module_call(l, v, full, args, line):
         l.out = infer.FLOAT
         return rt(l, "rt_log", [f])
     end
+    if name == "math.floor" or name == "math.ceil" or name == "math.round": return rounded(l, name, f, line) end
+    infer.refuse(l.w, "'{name}'")
+end
+
+when rounded(l, name, f, line):
     if name == "math.floor": return to_int(l, op(l, "ffloor", [f]), "floor", line) end
     if name == "math.ceil": return to_int(l, op(l, "fceil", [f]), "ceil", line) end
     if name == "math.round":
@@ -3007,7 +3080,10 @@ when lower_copy(s, c):
             v = insts[i]
             n = 0
             if h.op[v] == hir.H_DIV and h.handler[b] < 0: n = steps_after(l, insts, i) end
-            if n > 0:
+            if n == 0 and h.op[v] == hir.H_DIV and only_floored(l, insts, i):
+                floored(l, insts, i)
+                i += 1
+            elseif n > 0:
                 two_versions(l, insts, i, i + n)
                 i += n
             else:

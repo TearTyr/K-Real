@@ -1,0 +1,116 @@
+# json-text: writes a JSON text, then reads it with a parser of its own, letter by letter.
+use sys
+use math
+
+to written(n):
+    parts = []
+    seed = 42
+    for each i in range(n):
+        seed = (seed * 3877 + 29573) % 139968
+        a = seed % 1000
+        half = "{a}.5"
+        if a % 2 is 0: half = "-{a}" end
+        parts.add("\{\"id\": {i}, \"name\": \"user {seed}\", \"old\": {a % 3 is 0}, \"scores\": [{a}, {half}, null], \"at\": \{\"x\": {a}, \"y\": \{}}}")
+    end
+    return "[{parts.join(",\n ")}]"
+end
+
+model Reader:
+    text
+    bytes
+    at = 0
+
+    to skip():
+        while self.bytes[self.at] is at most 32: self.at += 1 end
+        return self.bytes[self.at]
+    end
+
+    to string():
+        start = self.at + 1
+        self.at = start
+        while self.bytes[self.at] is not 34: self.at += 1 end
+        self.at += 1
+        return self.text.slice(start, self.at - 1)
+    end
+
+    to word(letters, result):
+        self.at += letters
+        return result
+    end
+
+    to number():
+        start = self.at
+        b = self.bytes[self.at]
+        while b is 45 or b is 46 or b >= 48 and b <= 57:
+            self.at += 1
+            b = self.bytes[self.at]
+        end
+        return num(self.text.slice(start, self.at))
+    end
+
+    to value():
+        b = self.skip()
+        if b is 34: return self.string() end
+        if b is 91: return self.list() end
+        if b is 123: return self.map() end
+        if b is 116: return self.word(4, true) end
+        if b is 102: return self.word(5, false) end
+        if b is 110: return self.word(4, none) end
+        return self.number()
+    end
+
+    to list():
+        out = []
+        self.at += 1
+        if self.skip() is 93:
+            self.at += 1
+            return out
+        end
+        while true:
+            out.add(self.value())
+            b = self.skip()
+            self.at += 1
+            if b is 93: return out end
+        end
+    end
+
+    to map():
+        out = {}
+        self.at += 1
+        if self.skip() is 125:
+            self.at += 1
+            return out
+        end
+        while true:
+            self.skip()
+            name = self.string()
+            self.skip()
+            self.at += 1
+            out[name] = self.value()
+            b = self.skip()
+            self.at += 1
+            if b is 125: return out end
+        end
+    end
+end
+
+to total(v):
+    if v is a list or v is a map:
+        sum = 1
+        if v is a list:
+            for each x in v: sum += total(x) end
+        else:
+            for each name in v: sum += len(name) + total(v[name]) end
+        end
+        return sum
+    end
+    if v is a text: return len(v) end
+    if v is none: return 1 end
+    if v is true: return 2 end
+    if v is false: return 3 end
+    return v
+end
+
+all = written(num(sys.args()[0] otherwise "100")) + "\n"
+found = Reader(all, all.bytes()).value()
+print "{len(all)} {len(found)} {math.floor(total(found) * 2)}"

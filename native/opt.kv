@@ -2686,6 +2686,80 @@ when drop_unused(m, last):
     end
 end
 
+# --- one division for both of its results ---
+
+# `x % y` beside `x / y` needs no division of its own: it is x - x / y * y.
+when share_divisions(f):
+    whole = {}       # both numbers of a division: its place in the next two lists
+    quotients = []
+    block_of = []
+    rests = []       # a step with %, and its block
+    i = 0
+    for each b in f.blocks:
+        for each v in b.insts:
+            o = f.op[v]
+            if o == "sdiv" or o == "srem":
+                # by a constant it is a multiplication, which costs less than this
+                if f.op[f.args[v][1]] != "iconst":
+                    if o == "srem":
+                        rests.add([v, i])
+                    else:
+                        whole["{f.args[v][0]} {f.args[v][1]}"] = len(quotients)
+                        quotients.add(v)
+                        block_of.add(i)
+                    end
+                end
+            end
+        end
+        i += 1
+    end
+    if len(rests) == 0 or len(quotients) == 0: return none end
+    s = shape(f)
+    for each r in rests:
+        v = r[0]
+        home = r[1]
+        y = f.args[v][1]
+        k = whole.get("{f.args[v][0]} {y}", -1)
+        if k >= 0:
+            q = quotients[k]
+            at = block_of[k]
+            first = dominates(s, at, home)
+            if first or dominates(s, home, at):
+                from = f.blocks[at].insts
+                to = f.blocks[home].insts
+                a = index_of(from, q)
+                b = index_of(to, v)
+                if at == home and a > b or not first:
+                    from.remove(a)
+                    insert(to, b, q)
+                    b += 1
+                    block_of[k] = home
+                end
+                m = ir.new_value(f, "mul", "i", [q, y], 0, 0)
+                insert(to, b, m)
+                f.op[v] = "sub"
+                f.args[v] = [f.args[v][0], m]
+            end
+        end
+    end
+end
+
+when index_of(list, x):
+    i = 0
+    while list[i] != x: i += 1 end
+    return i
+end
+
+when insert(list, at, x):
+    list.add(x)
+    i = len(list) - 1
+    while i > at:
+        list[i] = list[i - 1]
+        i -= 1
+    end
+    list[at] = x
+end
+
 # --- all of it ---
 
 when tidy(m, f, effects):
@@ -2727,6 +2801,9 @@ when run(m, globals):
         end
     end
     drop_unused(m, last)
-    for each i in order: keep_bases(m.funcs[i]) end
+    for each i in order:
+        share_divisions(m.funcs[i])
+        keep_bases(m.funcs[i])
+    end
     return effects
 end

@@ -1,0 +1,60 @@
+# collisions: airplanes over a square, and which two come too close. Each looks only at the
+# fields of a grid around it.
+use sys
+use math
+
+model Plane:
+    x
+    y
+    dx
+    dy
+end
+
+planes = []
+seed = 42
+to next():
+    seed = (seed * 3877 + 29573) % 139968
+    return seed / 139968
+end
+
+repeat 2000 times: planes.add(Plane(next() * 1000, next() * 1000, next() * 8 - 4, next() * 8 - 4)) end
+frames = num(sys.args()[0] otherwise "10")
+close = 0
+mark = 0
+repeat frames times:
+    grid = []
+    repeat 10000 times: grid.add(none) end
+    for each p in planes:
+        p.x += p.dx
+        p.y += p.dy
+        if p.x < 0 or p.x >= 1000:
+            p.dx = -p.dx
+            p.x += 2 * p.dx
+        end
+        if p.y < 0 or p.y >= 1000:
+            p.dy = -p.dy
+            p.y += 2 * p.dy
+        end
+        column = math.floor(p.x / 10)
+        row = math.floor(p.y / 10)
+        for each r in range(math.max(row - 1, 0), math.min(row + 2, 100)):
+            for each c in range(math.max(column - 1, 0), math.min(column + 2, 100)):
+                others = grid[r * 100 + c]
+                if others is not none:
+                    for each o in others:
+                        a = p.x - o.x
+                        b = p.y - o.y
+                        d = a * a + b * b
+                        if d < 100:
+                            close += 1
+                            mark = (mark + math.floor(d * 1000)) % 1000003
+                        end
+                    end
+                end
+            end
+        end
+        at = row * 100 + column
+        if grid[at] is none: grid[at] = [p] else: grid[at].add(p) end
+    end
+end
+print "{close} {mark}"

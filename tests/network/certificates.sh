@@ -1,9 +1,11 @@
 # Certificates of an own signer for a server on this computer, good ones and bad ones.
 set -e
+# One that ended long ago: a newer openssl refuses 0 days, an older one cannot be told a date.
+days() { if [ "$1" != 0 ]; then echo "-days 20"; elif openssl x509 -help 2>&1 | grep -q -- -not_after; then echo "-not_before 20200101000000Z -not_after 20200102000000Z"; else echo "-days 0"; fi; }
 key() { if [ $2 = rsa ]; then openssl genrsa -out $1.key 2048 2>/dev/null; else openssl ecparam -name $2 -genkey -noout -out $1.key; fi; }
 signer() { key $1 prime256v1; openssl req -x509 -new -key $1.key -subj "/CN=$1" -days 30 -out $1.pem -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"; }
 made() { key $1 $2; openssl req -new -key $1.key -subj "/CN=$1" -out $1.csr; printf "%b" "$4" > $1.ext
-  openssl x509 -req -in $1.csr -CA $3.pem -CAkey $3.key -set_serial $RANDOM -days ${5:-20} -extfile $1.ext -out $1.pem 2>/dev/null; cat $1.pem > $1.chain; if [ -f $3.chain ]; then cat $3.chain >> $1.chain; fi; }
+  openssl x509 -req -in $1.csr -CA $3.pem -CAkey $3.key -set_serial $RANDOM $(days $5) -extfile $1.ext -out $1.pem 2>/dev/null; cat $1.pem > $1.chain; if [ -f $3.chain ]; then cat $3.chain >> $1.chain; fi; }
 L="subjectAltName=DNS:localhost,IP:127.0.0.1"
 M="basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign"
 signer ca; signer other

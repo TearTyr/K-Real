@@ -198,7 +198,7 @@ The rest comes with `use`:
 |---|---|
 | `PI`, `E` | The two constants |
 | `abs(x)`, `min(a, b)`, `max(a, b)`, `clamp(x, low, high)` | The same type as what goes in |
-| `floor(x)`, `ceil(x)`, `round(x)` | An `int`; an error if it does not fit in 64 bits. `round` takes halves away from zero: `2.5` gives 3, `-2.5` gives -3 |
+| `floor(x)`, `ceil(x)`, `round(x)` | An `int`; an `int` stays as it is, and a number that does not fit in 64 bits is an error. `round` takes halves away from zero: `2.5` gives 3, `-2.5` gives -3 |
 | `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)` | A `float`. `log` is the natural logarithm |
 | `sin(x)`, `cos(x)`, `tan(x)` | A `float`. Angles are in radians |
 

@@ -1,0 +1,39 @@
+# word-count: the words of a large text, how often each is there, and the most frequent ones.
+use sys
+use math
+
+to story(n):
+    sounds = ["ka", "ro", "mi", "tel", "su", "van", "o", "li"]
+    lines = []
+    words = []
+    seed = 42
+    repeat n times:
+        word = ""
+        for each k in range(1 + seed % 3):
+            seed = (seed * 3877 + 29573) % 139968
+            word += sounds[math.floor(seed / 100) % 8]
+        end
+        if seed % 5 is 0: word = word.upper() end
+        if seed % 7 is 0: word += "," end
+        words.add(word)
+        if len(words) is 12:
+            lines.add(words.join(" "))
+            words = []
+        end
+    end
+    lines.add(words.join(" "))
+    return lines.join("\n")
+end
+
+counts = {}
+for each line in story(num(sys.args()[0] otherwise "1000")).split("\n"):
+    for each word in line.split(" "):
+        word = word.trim().replace(",", "").lower()
+        if word is not empty: counts[word] = counts.get(word, 0) + 1 end
+    end
+end
+words = counts.keys()
+words.sort()
+words.sort(when(word): return -counts[word] end)
+print len(words)
+for each word in words.slice(0, 10): print "{counts[word]} {word}" end
