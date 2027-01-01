@@ -55,6 +55,7 @@ class java.lang.Math: Object
   static multiplyExact(int, int) int
   static multiplyExact(long, long) long
   static round(float) int
+  static scalb(float, int) float
 class java.lang.Character: Object
   static isHighSurrogate(char) bool
 class java.lang.Long: Object
@@ -316,9 +317,20 @@ interface android.view.View$OnTouchListener
   onTouch(View, MotionEvent) bool
 class android.view.MotionEvent: Object
   getActionMasked() int
-  getX() float
-  getY() float
+  getActionIndex() int
+  getPointerCount() int
+  getPointerId(int) int
+  getToolType(int) int
+  getAxisValue(int, int) float
+  getX(int) float
+  getY(int) float
+  getPressure(int) float
   getEventTime() long
+  getHistorySize() int
+  getHistoricalX(int, int) float
+  getHistoricalY(int, int) float
+  getHistoricalPressure(int, int) float
+  getHistoricalEventTime(int) long
 interface android.view.View$OnApplyWindowInsetsListener
   onApplyWindowInsets(View, WindowInsets) WindowInsets
 class android.view.Window: Object
@@ -486,6 +498,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   smaller IntBuffer
   others IntBuffer
   painter IntBuffer
+  sized()
   onto_screen()
   onto(int, int)
   change()

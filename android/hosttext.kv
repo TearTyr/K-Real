@@ -27,6 +27,7 @@ const READ_AND_WRITE = 3                # Intent.FLAG_GRANT_READ and _WRITE_URI_
 const FIXED_AND_NEWEST = 201326592      # PendingIntent.FLAG_IMMUTABLE and FLAG_UPDATE_CURRENT
 const BARS_AND_KEYBOARD = 143           # WindowInsets.Type: systemBars, displayCutout and ime
 const DARK_SYMBOLS = 24                 # WindowInsetsController: APPEARANCE_LIGHT_STATUS_ and _NAVIGATION_BARS
+const TILT = 25                         # MotionEvent.AXIS_TILT
 const BLACK = -16777216
 
 # The numbers of OpenGL
@@ -114,12 +115,20 @@ model Screen:
 
     to onPause():
         super.onPause()
-        if self.surface is not none: self.surface.view.onPause() end
+        if self.surface is not none:
+            self.program.say(\"[\\\"away\\\"]\")
+            self.surface.view.onPause()
+        end
     end
 
     to onResume():
         super.onResume()
-        if self.surface is not none: self.surface.view.onResume() end
+        if self.surface is not none:
+            self.surface.view.onResume()
+            # Android may have ended it in the meantime, to have its memory.
+            self.program.try_start()
+            self.program.say(\"[\\\"here\\\",\{SystemClock.uptimeMillis()\}]\")
+        end
     end
 
     # Opened from a reminder while the app runs.
@@ -488,11 +497,22 @@ end
 # --- the surface ---
 
 # A view for the graphics card. Lines go to the program and come from it, each a list in JSON:
-#   [\"size\", width, height, dots in an inch, Android's uiMode, time]   begin, and send everything
-#   [\"touch\", 0 down, 1 up, 2 moves or 3 taken away, x, y, time]
+#   [\"size\", width, height, dots in an inch, Android's uiMode, time, known]
+#                                              begin. `known` is 1 when the shaders, letters and
+#                                              effects that were sent are still there, else 0
+#   [\"touch\", what, which finger, [finger, ...]]   all that are on the glass. `what` is Android's
+#                                              number: 0 the first is down, 5 one more, 2 they move,
+#                                              6 one is up, 1 the last is up, 3 taken away
+#      a finger: [its number, tool, tilt, x, y, pressure, time, x, y, pressure, time, ...], the
+#                                              places since the last line, the newest at the end.
+#                                              A tool is 1 finger, 2 pen, 3 mouse, 4 the pen's
+#                                              eraser. Places are in sixteenths of a dot, pressure
+#                                              and tilt (0 upright) in parts of 1024
 #   [\"tick\", time]                             the last picture stands: the next may come
 #   [\"edges\", left, top, right, bottom]        so much of it lies under Android's bars and the
 #                                              keyboard; again when that changes
+#   [\"away\"]                                   nobody sees the app now, and it may be ended
+#   [\"here\", time]                             it is seen again
 #   [\"back\"]
 # and from it, behind the word \"gpu\":
 #   [\"start\", shader for the corners, shader for the dots, side of the letters' picture]
@@ -535,7 +555,20 @@ model Surface:
 
     to onTouch(view, event):
         self.program.try_start()
-        self.program.say(\"[\\\"touch\\\",\{event.getActionMasked()\},\{Math.round(event.getX())\},\{Math.round(event.getY())\},\{event.getEventTime()\}]\")
+        fingers = StringBuilder()
+        i = 0
+        while i is less than event.getPointerCount():
+            if i is more than 0: fingers.append(\",\") end
+            fingers.append(\"[\{event.getPointerId(i)\},\{event.getToolType(i)\},\{Math.round(Math.scalb(event.getAxisValue(TILT, i), 10))\}\")
+            k = 0
+            while k is less than event.getHistorySize():
+                fingers.append(\",\{Math.round(Math.scalb(event.getHistoricalX(i, k), 4))\},\{Math.round(Math.scalb(event.getHistoricalY(i, k), 4))\},\{Math.round(Math.scalb(event.getHistoricalPressure(i, k), 10))\},\{event.getHistoricalEventTime(k)\}\")
+                k += 1
+            end
+            fingers.append(\",\{Math.round(Math.scalb(event.getX(i), 4))\},\{Math.round(Math.scalb(event.getY(i), 4))\},\{Math.round(Math.scalb(event.getPressure(i), 10))\},\{event.getEventTime()\}]\")
+            i += 1
+        end
+        self.program.say(\"[\\\"touch\\\",\{event.getActionMasked()\},\{event.getPointerId(event.getActionIndex())\},[\{fingers\}]]\")
         return true
     end
 
@@ -549,8 +582,23 @@ model Surface:
         self.wide = wide
         self.high = high
         resources = self.screen.getResources()
-        self.size = \"[\\\"size\\\",\{wide\},\{high\},\{resources.getDisplayMetrics().densityDpi\},\{resources.getConfiguration().uiMode\},\{SystemClock.uptimeMillis()\}]\"
-        self.program.say(self.size)
+        line = \"[\\\"size\\\",\{wide\},\{high\},\{resources.getDisplayMetrics().densityDpi\},\{resources.getConfiguration().uiMode\},\{SystemClock.uptimeMillis()\}\"
+        # A program that starts anew has sent nothing yet.
+        self.size = \"\{line\},0]\"
+        if self.drawing is 0:
+            self.program.say(self.size)
+        else:
+            self.sized()
+            self.program.say(\"\{line\},1]\")
+        end
+    end
+
+    # The phone was turned, or the window became another one: what was sent stays, and the sheets
+    # for the effects are made in the new size when they are needed.
+    to sized():
+        GLES20.glUseProgram(self.drawing)
+        GLES20.glUniform2i(GLES20.glGetUniformLocation(self.drawing, \"u_screen\"), self.wide, self.high)
+        self.smaller = IntBuffer.allocate(SHEETS)
     end
 
     to edged(line):
@@ -622,6 +670,7 @@ model Surface:
             GLES20.glBindTexture(TEXTURE, self.sheets.get(1))
             GLES20.glActiveTexture(SECOND + 1)
             GLES20.glBindTexture(TEXTURE, self.sheets.get(i + 1))
+            GLES20.glUniform2i(GLES20.glGetUniformLocation(p, \"u_size\"), self.wide, self.high)
             GLES20.glUniform4i(GLES20.glGetUniformLocation(p, \"u_a\"), step.getInt(2), step.getInt(3), step.getInt(4), step.getInt(5))
             GLES20.glUniform4i(GLES20.glGetUniformLocation(p, \"u_b\"), step.getInt(6), step.getInt(7), step.getInt(8), step.getInt(9))
             GLES20.glDrawArrays(4, 0, 3)
@@ -1085,6 +1134,7 @@ class java.lang.Math: Object
   static multiplyExact(int, int) int
   static multiplyExact(long, long) long
   static round(float) int
+  static scalb(float, int) float
 class java.lang.Character: Object
   static isHighSurrogate(char) bool
 class java.lang.Long: Object
@@ -1346,9 +1396,20 @@ interface android.view.View$OnTouchListener
   onTouch(View, MotionEvent) bool
 class android.view.MotionEvent: Object
   getActionMasked() int
-  getX() float
-  getY() float
+  getActionIndex() int
+  getPointerCount() int
+  getPointerId(int) int
+  getToolType(int) int
+  getAxisValue(int, int) float
+  getX(int) float
+  getY(int) float
+  getPressure(int) float
   getEventTime() long
+  getHistorySize() int
+  getHistoricalX(int, int) float
+  getHistoricalY(int, int) float
+  getHistoricalPressure(int, int) float
+  getHistoricalEventTime(int) long
 interface android.view.View$OnApplyWindowInsetsListener
   onApplyWindowInsets(View, WindowInsets) WindowInsets
 class android.view.Window: Object
@@ -1516,6 +1577,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   smaller IntBuffer
   others IntBuffer
   painter IntBuffer
+  sized()
   onto_screen()
   onto(int, int)
   change()
