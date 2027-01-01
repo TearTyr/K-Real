@@ -756,6 +756,12 @@ end
     equal("files in memory", [r.output, r.error.contains("FAIL three") and r.error.contains("--allow-fs")], ["2 passed, 1 failed\n", true])
     equal("real files with permission", ask(["--allow-fs", "files.kv"]).output, "3 passed, 0 failed\n")
     check("nothing was written", not fs.exists(d + "/a") and not fs.exists(d + "/c"))
+    # A cache, or a diary of many years, has more files than 10,000.
+    if not ON_WINDOWS:
+        fs.write(d + "/many.kv", "use sys.fs\nfs.mkdir(\"many\")\nfor each n in range(10050): fs.write(\"many/\{n\}\", \"\") end\nprint len(fs.list_dir(\"many\"))\n")
+        equal("a folder of many files", kravo(d, ["run", "--allow-fs", "many.kv"]).output, "10050\n")
+        sys.run("rm", ["-rf", d + "/many"])
+    end
 
     fs.write(d + "/lib.kv", "when val(): return 1 end\ntest \"of the library\": assert val() == 1 end\n")
     fs.write(d + "/uses.kv", "use \"./lib.kv\"\ntest \"mine\": assert lib.val() == 1 end\n")

@@ -3,11 +3,13 @@
 //   answer = await kravo.ask(question)       the app's program gets the question and answers
 //   await kravo.save(name, blob)             a picture or file becomes "/saved/" + name
 //   await kravo.share(name, blob)            the user picks an app that gets this file
+//   await kravo.save_as(name, type, write)   the user chooses where a new file goes, and write(add) fills it
 //   await kravo.remind(id, {title, words, hour, minute})
 "use strict"
 
 const kravo = (() => {
   const waiting = new Map()
+  let placing = null
   let last = Date.now()
 
   function pick(id) {
@@ -56,6 +58,31 @@ const kravo = (() => {
       check(kravoHost.share(name, blob.type || "application/octet-stream"))
     },
 
+    // The user chooses where a new file goes, such as the phone's downloads. `write` gets a
+    // function that adds a Blob, and no more than one piece is in memory at a time. Gives false
+    // when no place was chosen. When `write` fails, the file goes again.
+    async save_as(name, type, write) {
+      if (placing) placing(null)
+      const said = await new Promise(done => {
+        placing = done
+        kravoHost.place(name, type)
+      })
+      if (said === null) return false
+      check(said)
+      const size = 768 * 1024
+      let whole = false, trouble = ""
+      try {
+        await write(async blob => {
+          for (let at = 0; at < blob.size; at += size) check(kravoHost.put(await base64(blob.slice(at, at + size))))
+        })
+        whole = true
+      } finally {
+        trouble = kravoHost.put_away(whole)
+      }
+      check(trouble)
+      return true
+    },
+
     // A notification each day at hour:minute. More is possible:
     //   days: "0111110"    only on these days, from Sunday on
     //   from: time         not before this time (milliseconds, as Date.now())
@@ -87,6 +114,12 @@ const kravo = (() => {
     },
 
     // --- called by the app ---
+
+    placed(said) {
+      const done = placing
+      placing = null
+      if (done) done(said)
+    },
 
     was_opened() {
       window.dispatchEvent(new Event("reminder"))

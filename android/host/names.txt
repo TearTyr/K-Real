@@ -192,6 +192,7 @@ class android.content.Context: Object
   getResources() Resources
   getApplicationInfo() ApplicationInfo
   getSystemService(Class) Object
+  getContentResolver() ContentResolver
   getSharedPreferences(Text, int) SharedPreferences
   checkSelfPermission(Text) int
 class android.content.pm.ApplicationInfo: Object
@@ -219,6 +220,7 @@ class android.content.Intent: Object, Parcelable
   new(Context, Class)
   setAction(Text) Intent
   setType(Text) Intent
+  addCategory(Text) Intent
   static createChooser(Intent, CharSequence) Intent
   setData(Uri) Intent
   addFlags(int) Intent
@@ -237,6 +239,10 @@ class android.content.ClipData: Object
 class android.content.ClipData$Item: Object
   getUri() Uri
 class android.content.ContentValues: Object
+class android.content.ContentResolver: Object
+  openOutputStream(Uri, Text) OutputStream
+class android.provider.DocumentsContract: Object
+  static deleteDocument(ContentResolver, Uri) bool
 class android.content.BroadcastReceiver: Object
   new()
   onReceive(Context, Intent)
@@ -442,6 +448,8 @@ own kravo.Screen: Activity
   program Program
   waiting ValueCallback
   picture File
+  place Uri
+  into OutputStream
   page() WebView
   surface_() GLSurfaceView
   back()
@@ -449,6 +457,7 @@ own kravo.Screen: Activity
   choose(ValueCallback, FileChooserParams)
   answer(Uri[])
   answer_all(ClipData)
+  opened(Uri)
 own kravo.Edges: Object, OnApplyWindowInsetsListener
 own kravo.Whole: Object, OnApplyWindowInsetsListener
   surface Surface
@@ -492,6 +501,10 @@ own kravo.Surface: Object, Renderer, OnTouchListener
 own kravo.Order: Object, Runnable
   surface Surface
   order JSONArray
+own kravo.AskForPlace: Object, Runnable
+  screen Screen
+  name Text
+  type Text
 own kravo.AskToNotify: Object, Runnable
   screen Screen
 own kravo.Chooser: WebChromeClient
@@ -506,6 +519,9 @@ own kravo.Host: Object
   page add_piece(Text, Text, bool) Text
   page keep(Text) Text
   page share(Text, Text) Text
+  page place(Text, Text)
+  page put(Text) Text
+  page put_away(bool) Text
   page remind(Text, Text) Text
   page forget(Text)
   page reminders() Text

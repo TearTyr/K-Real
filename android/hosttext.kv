@@ -19,6 +19,7 @@ const PIECE = 16000                     # characters in one line to the program
 const CAMERA = 1                        # what an answer of another app belongs to
 const FILE = 2
 const MAY_NOTIFY = 3
+const PLACE = 4
 
 const NEW_ACTIVITY = 268435456          # Intent.FLAG_ACTIVITY_NEW_TASK
 const READ = 1                          # Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -58,6 +59,8 @@ model Screen:
     program = none
     waiting = none          # who waits for a picture or a file
     picture = none          # where the camera puts it
+    place = none            # the file outside of the app that is being written, and its stream
+    into = none
 
     to onCreate(state):
         super.onCreate(state)
@@ -69,17 +72,20 @@ model Screen:
                 frame.setOnApplyWindowInsetsListener(Edges())
             else:
                 # A surface has the whole screen, and hears where the bars lie over it.
-                window = self.getWindow()
-                window.setDecorFitsSystemWindows(false)
-                window.setStatusBarColor(0)
-                window.setNavigationBarColor(0)
-                window.setNavigationBarContrastEnforced(false)
                 frame.setOnApplyWindowInsetsListener(Whole(self.surface))
             end
         end
         # Android 8.0 cannot draw dark buttons on a light bar.
         if VERSION.SDK_INT is 26: self.getWindow().setNavigationBarColor(BLACK) end
         self.setContentView(frame)
+        # After the line above, which sets these as the theme has them.
+        if VERSION.SDK_INT is at least 30 and self.surface is not none:
+            window = self.getWindow()
+            window.setDecorFitsSystemWindows(false)
+            window.setStatusBarColor(0)
+            window.setNavigationBarColor(0)
+            window.setNavigationBarContrastEnforced(false)
+        end
         if VERSION.SDK_INT is at least 33:
             self.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, Back(self))
         end
@@ -208,6 +214,20 @@ model Screen:
             else:
                 self.answer(none)
             end
+        else if request is PLACE:
+            if result is -1 and data is not none: self.opened(data.getData()) else: self.tell(\"kravo.placed(null)\") end
+        end
+    end
+
+    # The user chose where the new file goes.
+    to opened(place):
+        try:
+            # \"wt\": what is there already goes, also what is longer.
+            self.into = self.getContentResolver().openOutputStream(place, \"wt\")
+            self.place = place
+            self.tell(\"kravo.placed(\\\"\\\")\")
+        catch e:
+            self.tell(\"kravo.placed(\{JSONObject.quote(text(e))\})\")
         end
     end
 end
@@ -252,6 +272,24 @@ model Line:
     web
     code
     to run(): self.web.evaluateJavascript(self.code, none) end
+end
+
+model AskForPlace:
+    screen
+    name
+    type
+    to run():
+        try:
+            intent = Intent(\"android.intent.action.CREATE_DOCUMENT\")
+            intent.addCategory(\"android.intent.category.OPENABLE\")
+            intent.setType(self.type)
+            intent.putExtra(\"android.intent.extra.TITLE\", self.name)
+            self.screen.startActivityForResult(intent, PLACE)
+        catch e:
+            Log.w(LOG, \"no app lets the user choose a place: \{e\}\")
+            self.screen.tell(\"kravo.placed(\\\"No app on this phone can choose a place for a file\\\")\")
+        end
+    end
 end
 
 model AskToNotify:
@@ -390,6 +428,33 @@ model Host:
             return text(e)
         end
         return \"\"
+    end
+
+    # Lets the user choose where a new file goes, outside of this app. The page then hears
+    # kravo.placed: \"\" when it is open, null when none was chosen, or what went wrong.
+    to place(name, type): self.screen.runOnUiThread(AskForPlace(self.screen, name, type)) end
+
+    # Adds a piece to that file.
+    to put(piece):
+        try:
+            self.screen.into.write(Base64.decode(piece, 0))
+            return \"\"
+        catch e:
+            return text(e)
+        end
+        return \"\"
+    end
+
+    # The file is whole, or it will never be: then it goes again.
+    to put_away(whole):
+        why = \"\"
+        try: self.screen.into.close() catch e: why = text(e) end
+        if not whole or why.length() is more than 0:
+            try: DocumentsContract.deleteDocument(self.screen.getContentResolver(), self.screen.place) catch e: Log.w(LOG, \"half a file stays: \{e\}\") end
+        end
+        self.screen.into = none
+        self.screen.place = none
+        return why
     end
 
     to remind(id, reminder):
@@ -1157,6 +1222,7 @@ class android.content.Context: Object
   getResources() Resources
   getApplicationInfo() ApplicationInfo
   getSystemService(Class) Object
+  getContentResolver() ContentResolver
   getSharedPreferences(Text, int) SharedPreferences
   checkSelfPermission(Text) int
 class android.content.pm.ApplicationInfo: Object
@@ -1184,6 +1250,7 @@ class android.content.Intent: Object, Parcelable
   new(Context, Class)
   setAction(Text) Intent
   setType(Text) Intent
+  addCategory(Text) Intent
   static createChooser(Intent, CharSequence) Intent
   setData(Uri) Intent
   addFlags(int) Intent
@@ -1202,6 +1269,10 @@ class android.content.ClipData: Object
 class android.content.ClipData$Item: Object
   getUri() Uri
 class android.content.ContentValues: Object
+class android.content.ContentResolver: Object
+  openOutputStream(Uri, Text) OutputStream
+class android.provider.DocumentsContract: Object
+  static deleteDocument(ContentResolver, Uri) bool
 class android.content.BroadcastReceiver: Object
   new()
   onReceive(Context, Intent)
@@ -1407,6 +1478,8 @@ own kravo.Screen: Activity
   program Program
   waiting ValueCallback
   picture File
+  place Uri
+  into OutputStream
   page() WebView
   surface_() GLSurfaceView
   back()
@@ -1414,6 +1487,7 @@ own kravo.Screen: Activity
   choose(ValueCallback, FileChooserParams)
   answer(Uri[])
   answer_all(ClipData)
+  opened(Uri)
 own kravo.Edges: Object, OnApplyWindowInsetsListener
 own kravo.Whole: Object, OnApplyWindowInsetsListener
   surface Surface
@@ -1457,6 +1531,10 @@ own kravo.Surface: Object, Renderer, OnTouchListener
 own kravo.Order: Object, Runnable
   surface Surface
   order JSONArray
+own kravo.AskForPlace: Object, Runnable
+  screen Screen
+  name Text
+  type Text
 own kravo.AskToNotify: Object, Runnable
   screen Screen
 own kravo.Chooser: WebChromeClient
@@ -1471,6 +1549,9 @@ own kravo.Host: Object
   page add_piece(Text, Text, bool) Text
   page keep(Text) Text
   page share(Text, Text) Text
+  page place(Text, Text)
+  page put(Text) Text
+  page put_away(bool) Text
   page remind(Text, Text) Text
   page forget(Text)
   page reminders() Text
@@ -1515,11 +1596,13 @@ const SCRIPT = "// The side of the page. A page loads it with <script src=\"/kra
 //   answer = await kravo.ask(question)       the app's program gets the question and answers
 //   await kravo.save(name, blob)             a picture or file becomes \"/saved/\" + name
 //   await kravo.share(name, blob)            the user picks an app that gets this file
+//   await kravo.save_as(name, type, write)   the user chooses where a new file goes, and write(add) fills it
 //   await kravo.remind(id, \{title, words, hour, minute\})
 \"use strict\"
 
 const kravo = (() => \{
   const waiting = new Map()
+  let placing = null
   let last = Date.now()
 
   function pick(id) \{
@@ -1568,6 +1651,31 @@ const kravo = (() => \{
       check(kravoHost.share(name, blob.type || \"application/octet-stream\"))
     \},
 
+    // The user chooses where a new file goes, such as the phone's downloads. `write` gets a
+    // function that adds a Blob, and no more than one piece is in memory at a time. Gives false
+    // when no place was chosen. When `write` fails, the file goes again.
+    async save_as(name, type, write) \{
+      if (placing) placing(null)
+      const said = await new Promise(done => \{
+        placing = done
+        kravoHost.place(name, type)
+      \})
+      if (said === null) return false
+      check(said)
+      const size = 768 * 1024
+      let whole = false, trouble = \"\"
+      try \{
+        await write(async blob => \{
+          for (let at = 0; at < blob.size; at += size) check(kravoHost.put(await base64(blob.slice(at, at + size))))
+        \})
+        whole = true
+      \} finally \{
+        trouble = kravoHost.put_away(whole)
+      \}
+      check(trouble)
+      return true
+    \},
+
     // A notification each day at hour:minute. More is possible:
     //   days: \"0111110\"    only on these days, from Sunday on
     //   from: time         not before this time (milliseconds, as Date.now())
@@ -1599,6 +1707,12 @@ const kravo = (() => \{
     \},
 
     // --- called by the app ---
+
+    placed(said) \{
+      const done = placing
+      placing = null
+      if (done) done(said)
+    \},
 
     was_opened() \{
       window.dispatchEvent(new Event(\"reminder\"))

@@ -882,9 +882,9 @@ when rt_fs_list_dir(t, line):
                 if c == 46: c = raw.load8(name, 2) end
             end
             if c != 0:
-                if r[1] >= 10000:
+                if r[1] >= 1000000:
                     rt_close(fd)
-                    rt_raise("Directory '{t}' exceeds 10000 entry limit", line)
+                    rt_raise("Directory '{t}' exceeds 1000000 entry limit", line)
                 end
                 rt_list_push(r, rt_text_c(name))
             end

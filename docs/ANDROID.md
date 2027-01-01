@@ -73,6 +73,7 @@ app.serve(when(question): return {hello: question.name} end)
 |---|---|
 | `await kravo.ask(value)` | Gives the value to the program, and gives back what it returns. An error in the program is an error here |
 | `await kravo.save(name, blob)` | Keeps a picture or a file. The page shows it as `/saved/NAME`, and the program finds it as `saved/NAME` |
+| `await kravo.save_as(name, type, write)` | The user chooses where a new file goes outside of the app, such as the downloads. `write(add)` fills it with `await add(blob)`, as often as it likes. Gives `false` if no place was chosen |
 | `kravo.remind(id, {title, words, hour, minute})` | A notification each day. Also `days: "0111110"` (from Sunday), `from: time`, or `at: time` for once |
 | `kravo.forget(id)`, `kravo.reminders()` | Takes a reminder back; all that are set |
 | `kravo.may_notify()` | Whether the user allows notifications |
@@ -129,7 +130,8 @@ As of January 2027:
   app; the phone's own chooser gives the one picture that the user picks. The access is granted in plain
   words, since Android 18 no longer does it by itself.
 - **Android may back up the app's folder** (`allowBackup`) if the user has that turned on, up to 25 MB,
-  so that a new phone has the old data.
+  so that a new phone has the old data. An app with more than that is not backed up at all, so let the user
+  write a copy with `kravo.save_as`.
 - **Turn a canvas into a file in a worker** (`OffscreenCanvas.convertToBlob`). On the page itself Chrome waits for
   an idle moment with `toBlob` and with `convertToBlob`: 6.8 seconds after a touch, measured in Chrome without a window.
 - **The page keeps clear of the bars, the camera hole and the keyboard:** since Android 15 an app draws to

@@ -307,7 +307,7 @@ A damaged file is an error, and so is a name that leads out of the folder. Passw
 | Calls inside each other | 10,000, and 40 through `map` and `filter` |
 | Elements of a `range` as a list; `for each i in range(...)` makes no list and has no limit | 1,000,000 |
 | One file, one JSON text, and a text made by `replace` or `join` | 16 MiB |
-| Names that `fs.list_dir` gives | 10,000 |
+| Names that `fs.list_dir` gives | 1,000,000 |
 | One line of input | 64 KiB. The rest of a longer line comes with the next call |
 | Memory | 1 GB, see [Memory](#memory) |
 

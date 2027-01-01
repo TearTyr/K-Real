@@ -17,6 +17,7 @@ const PIECE = 16000                     # characters in one line to the program
 const CAMERA = 1                        # what an answer of another app belongs to
 const FILE = 2
 const MAY_NOTIFY = 3
+const PLACE = 4
 
 const NEW_ACTIVITY = 268435456          # Intent.FLAG_ACTIVITY_NEW_TASK
 const READ = 1                          # Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -56,6 +57,8 @@ model Screen:
     program = none
     waiting = none          # who waits for a picture or a file
     picture = none          # where the camera puts it
+    place = none            # the file outside of the app that is being written, and its stream
+    into = none
 
     to onCreate(state):
         super.onCreate(state)
@@ -67,17 +70,20 @@ model Screen:
                 frame.setOnApplyWindowInsetsListener(Edges())
             else:
                 # A surface has the whole screen, and hears where the bars lie over it.
-                window = self.getWindow()
-                window.setDecorFitsSystemWindows(false)
-                window.setStatusBarColor(0)
-                window.setNavigationBarColor(0)
-                window.setNavigationBarContrastEnforced(false)
                 frame.setOnApplyWindowInsetsListener(Whole(self.surface))
             end
         end
         # Android 8.0 cannot draw dark buttons on a light bar.
         if VERSION.SDK_INT is 26: self.getWindow().setNavigationBarColor(BLACK) end
         self.setContentView(frame)
+        # After the line above, which sets these as the theme has them.
+        if VERSION.SDK_INT is at least 30 and self.surface is not none:
+            window = self.getWindow()
+            window.setDecorFitsSystemWindows(false)
+            window.setStatusBarColor(0)
+            window.setNavigationBarColor(0)
+            window.setNavigationBarContrastEnforced(false)
+        end
         if VERSION.SDK_INT is at least 33:
             self.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, Back(self))
         end
@@ -206,6 +212,20 @@ model Screen:
             else:
                 self.answer(none)
             end
+        else if request is PLACE:
+            if result is -1 and data is not none: self.opened(data.getData()) else: self.tell("kravo.placed(null)") end
+        end
+    end
+
+    # The user chose where the new file goes.
+    to opened(place):
+        try:
+            # "wt": what is there already goes, also what is longer.
+            self.into = self.getContentResolver().openOutputStream(place, "wt")
+            self.place = place
+            self.tell("kravo.placed(\"\")")
+        catch e:
+            self.tell("kravo.placed({JSONObject.quote(text(e))})")
         end
     end
 end
@@ -250,6 +270,24 @@ model Line:
     web
     code
     to run(): self.web.evaluateJavascript(self.code, none) end
+end
+
+model AskForPlace:
+    screen
+    name
+    type
+    to run():
+        try:
+            intent = Intent("android.intent.action.CREATE_DOCUMENT")
+            intent.addCategory("android.intent.category.OPENABLE")
+            intent.setType(self.type)
+            intent.putExtra("android.intent.extra.TITLE", self.name)
+            self.screen.startActivityForResult(intent, PLACE)
+        catch e:
+            Log.w(LOG, "no app lets the user choose a place: {e}")
+            self.screen.tell("kravo.placed(\"No app on this phone can choose a place for a file\")")
+        end
+    end
 end
 
 model AskToNotify:
@@ -388,6 +426,33 @@ model Host:
             return text(e)
         end
         return ""
+    end
+
+    # Lets the user choose where a new file goes, outside of this app. The page then hears
+    # kravo.placed: "" when it is open, null when none was chosen, or what went wrong.
+    to place(name, type): self.screen.runOnUiThread(AskForPlace(self.screen, name, type)) end
+
+    # Adds a piece to that file.
+    to put(piece):
+        try:
+            self.screen.into.write(Base64.decode(piece, 0))
+            return ""
+        catch e:
+            return text(e)
+        end
+        return ""
+    end
+
+    # The file is whole, or it will never be: then it goes again.
+    to put_away(whole):
+        why = ""
+        try: self.screen.into.close() catch e: why = text(e) end
+        if not whole or why.length() is more than 0:
+            try: DocumentsContract.deleteDocument(self.screen.getContentResolver(), self.screen.place) catch e: Log.w(LOG, "half a file stays: {e}") end
+        end
+        self.screen.into = none
+        self.screen.place = none
+        return why
     end
 
     to remind(id, reminder):
