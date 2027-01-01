@@ -21,6 +21,9 @@
 #   raw.table([...])                constant words (top-level `const` only)
 #   raw.faddr("name")               address of a runtime function
 #   raw.arch()                      0 on x86-64, 1 on ARM64
+#   raw.os()                        0 on Linux and Android, 1 on Windows
+#   raw.import("Name")              address of that function of kernel32.dll (Windows)
+#   raw.api(f, p)                   calls it with the 12 words at p (Windows)
 #   raw.unwind(record), raw.dead()  end the path; the code after them is dropped
 
 use bit
@@ -447,6 +450,21 @@ model Lowering:
             v = 0
             if m.arch == "arm64": v = 1 end
             v = self.int(v)
+        elseif name == "os":
+            v = 0
+            if m.os == "windows": v = 1 end
+            v = self.int(v)
+        elseif name == "import":
+            v = self.emit("daddr", [], self.need("nimport " + self.text_arg(r), named_data(m, "import " + self.text_arg(r))))
+            v = self.emit("load", [v], 0)
+        elseif name == "api":
+            v = self.emit("syscall", [self.get(r), self.get(r + 1)], 0, "i")
+        elseif name == "syscall" and m.os == "windows":
+            args = []
+            while len(args) < 7:
+                if len(args) < argc: args.add(self.get(r + len(args))) else: args.add(self.int(0)) end
+            end
+            v = self.call("rt_win", args)
         elseif name == "unwind":
             ir.unwind(self.f, self.b, self.get(r))
             self.b = -1
@@ -818,7 +836,7 @@ when add_functions(lib, m, names):
 end
 
 # The files of the runtime. They share one name space; the order does not matter.
-RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode", "json", "sys", "proc", "path", "tests", "unpack", "net", "kit"]
+RT_FILES = ["core", "err", "mem", "text", "num", "any", "map", "item", "list", "mathtab", "math", "unicode", "json", "sys", "proc", "path", "tests", "unpack", "net", "kit", "win"]
 
 # The runtime's files in this folder, by the names that error messages give them.
 when read_files(dir):

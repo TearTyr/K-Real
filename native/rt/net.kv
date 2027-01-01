@@ -177,7 +177,13 @@ end
 # may read without --allow-fs. An empty text when there is none.
 when rt_net_file(which, line):
     rt_net_allowed(line)
+    if raw.os() == 1:
+        if which == 1: return rt_win_name_servers() end
+        if which == 3: return rt_win_certificates() end
+        if which > 0 and which < 7: return raw.text("") end
+    end
     t = raw.text("/etc/hosts")
+    if raw.os() == 1: t = raw.text("C:/Windows/System32/drivers/etc/hosts") end
     if which == 1: t = raw.text("/etc/resolv.conf") end
     if which == 2: t = raw.text("/data/data/com.termux/files/usr/etc/resolv.conf") end
     if which == 3: t = raw.text("/etc/ssl/certs/ca-certificates.crt") end

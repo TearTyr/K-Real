@@ -210,9 +210,9 @@ Limits, which `vm/gec.kv` and `vm/verify.kv` enforce:
 
 ## Evaluation: `.gec` v3 vs. potential v4
 
-Version 3 is enough for now. A version 4
-comes only when measurements ask for it: [step G10](PLAN.md#g10-gec-version-4) of the plan. These are
-the candidates:
+Version 3 is enough. Measured on 1 January 2027, a version 4 would save a tenth of a second for the
+largest programs and nothing for others ([step G10](PLAN.md#g10-gec-version-4-measured-and-dropped-1-january-2027) of the plan). If that
+changes, these are the candidates:
 
 | Candidate change | Benefit | Today |
 |---|---|---|

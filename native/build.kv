@@ -3,7 +3,7 @@
 #   kravo run --allow-fs native/build.kv -- app.kv -o app
 #
 #   -o FILE            where to write (default: the program's name without .kv)
-#   --target NAME      x64 or arm64 (default: x64, or what this compiler itself runs on)
+#   --target NAME      x64, arm64 or windows (default: x64, or what this compiler itself runs on)
 #   --emit ir          print the intermediate form instead
 #   --emit sizes       print where each function is in the file, its bytes and its name
 #   --allow-fs         the program may read and write files
@@ -30,7 +30,7 @@ use "./ir.kv"
 use "./rawlower.kv"
 use "./rtfiles.kv"
 
-const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run] [--allow-net] [--max-memory MB] [--small]"
+const USAGE = "usage: build FILE.kv [-o OUT] [--target x64|arm64|windows] [--emit ir|sizes] [--allow-fs] [--allow-env] [--allow-run] [--allow-net] [--max-memory MB] [--small]"
 
 when fail(message):
     sys.eprint("native: {message}")
@@ -86,7 +86,7 @@ when main():
         end
         i += 1
     end
-    if path is none or arch != "x64" and arch != "arm64" or not emit in ["elf", "ir", "sizes"]: fail(USAGE) end
+    if path is none or not arch in ["x64", "arm64", "windows"] or not emit in ["elf", "ir", "sizes"]: fail(USAGE) end
     if out is none:
         out = path + ".out"
         if path.ends_with(".kv") or path.ends_with(".kr"): out = path.slice(0, len(path) - 3) end
@@ -94,7 +94,7 @@ when main():
     src = compile.read_source(path)
     if src.error is not none: fail(src.error) end
     m = none
-    try: m = compile.module_of(src.source, path, {arch: arch, flags: flags, memory: memory, optimize: optimize, check: check})
+    try: m = compile.module_of(src.source, path, compile.target(arch, {flags: flags, memory: memory, optimize: optimize, check: check}))
     catch e:
         why = compile.plain(e)
         if why.starts_with(compile.REFUSED): fail("{path}: {why.slice(len(compile.REFUSED))}") end
@@ -106,12 +106,13 @@ when main():
     end
     rawlower.finish(m)
     if emit == "sizes":
+        if arch == "windows": arch = "x64" end
         sys.write(elf.sizes(m, arch))
         return
     end
-    if small: bytes = compile.smaller(m, arch) else: bytes = elf.write(m, arch) end
+    if small: bytes = compile.smaller(m, arch) else: bytes = compile.written(m, arch) end
     if check:
-        same = compile.executable(src.source, path, {arch: arch, flags: flags, memory: memory, small: small}) == bytes
+        same = compile.executable(src.source, path, compile.target(arch, {flags: flags, memory: memory, small: small})) == bytes
         if not same: fail("the ready-made runtime gives another file than its source") end
     end
     fs.write_bytes(out, bytes)

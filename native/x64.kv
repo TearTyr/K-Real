@@ -112,6 +112,7 @@ here = 0         # block being planned
 weight = 0
 outgoing = 0     # frame words for arguments of calls
 
+windows = false  # it is compiled for Windows
 buf = []         # code of this function without its jumps
 jump_at = []     # position in `buf`, condition and label per jump
 jump_cc = []
@@ -2165,10 +2166,33 @@ when emit_call(v):
     bring_back(W.save[v])
 end
 
+# Calls the function in rax with the 12 words at rdi, as Windows wants it: the first four in
+# rcx, rdx, r8 and r9, the others on the stack above 32 free bytes. What the function may
+# change is kept, as a system call of Linux does. In the order of the instructions:
+#   push rbp; mov rbp, rsp; push rdx, r8 to r11; sub rsp, 200; and rsp, -16
+#   movups [rsp + 96], xmm0 and so on to xmm5
+#   mov ecx, 8; next: mov rdx, [rdi + 8 * rcx + 24]; mov [rsp + 8 * rcx + 24], rdx; dec ecx; jne next
+#   mov rcx, [rdi]; mov rdx, [rdi + 8]; mov r8, [rdi + 16]; mov r9, [rdi + 24]; call rax
+#   all of it back
+WINDOWS_CALL = [
+    85, 72, 137, 229, 82, 65, 80, 65, 81, 65, 82, 65, 83, 72, 129, 236, 200, 0, 0, 0, 72, 131,
+    228, 240, 15, 17, 68, 36, 96, 15, 17, 76, 36, 112, 15, 17, 148, 36, 128, 0, 0, 0, 15, 17,
+    156, 36, 144, 0, 0, 0, 15, 17, 164, 36, 160, 0, 0, 0, 15, 17, 172, 36, 176, 0, 0, 0, 185,
+    8, 0, 0, 0, 72, 139, 84, 207, 24, 72, 137, 84, 204, 24, 255, 201, 117, 242, 72, 139, 15,
+    72, 139, 87, 8, 76, 139, 71, 16, 76, 139, 79, 24, 255, 208, 15, 16, 68, 36, 96, 15, 16, 76,
+    36, 112, 15, 16, 148, 36, 128, 0, 0, 0, 15, 16, 156, 36, 144, 0, 0, 0, 15, 16, 164, 36,
+    160, 0, 0, 0, 15, 16, 172, 36, 176, 0, 0, 0, 72, 141, 101, 216, 65, 91, 65, 90, 65, 89, 65,
+    88, 90, 93
+]
+
 when emit_syscall(v):
     emit_fixed(ARG[v], SYS_ARGS, R11)
-    buf.add(15)
-    buf.add(5)
+    if windows:
+        for each x in WINDOWS_CALL: buf.add(x) end
+    else:
+        buf.add(15)
+        buf.add(5)
+    end
     finish(v, RAX)
 end
 
@@ -2235,10 +2259,19 @@ end
 when emit_stackcall(v):
     keep_around(W.save[v])
     emit_fixed(ARG[v], [RDX, RSI, RDI], R10)
+    if windows:
+        # Its functions look up where the stack is: mov gs:[8], rsi; mov gs:[16], 0. And for a
+        # copy of the program (native/rt/win.kv) the call depth, and what the functions that
+        # wait have in registers: push rbx, rbp, r12, r13, r14; mov [rsi], r15
+        for each x in [83, 85, 65, 84, 65, 85, 65, 86, 76, 137, 62, 101, 72, 137, 52, 37, 8, 0, 0, 0, 101, 72, 199, 4, 37, 16, 0, 0, 0, 0, 0, 0, 0]: buf.add(x) end
+    end
     # and rsi, -16; mov [rsi - 8], rsp; lea rsp, [rsi - 8]; call rdx; mov rsp, [rsp]
     for each x in [72, 131, 230, 240, 72, 137, 102, 248, 72, 141, 102, 248, 255, 210]: buf.add(x) end
     note_end()
     for each x in [72, 139, 36, 36]: buf.add(x) end
+    if windows:
+        for each x in [65, 94, 65, 93, 65, 92, 93, 91]: buf.add(x) end
+    end
     bring_back(W.save[v])
 end
 
@@ -2833,6 +2866,7 @@ COLD = [
 ]
 
 when compile(m):
+    windows = m.os == "windows"
     code = []
     fixups = []
     calls_out = []
@@ -2854,6 +2888,12 @@ when compile(m):
     for each x in [72, 141, 53, 0, 0, 0, 0, 72, 141, 13, 0, 0, 0, 0, 72, 141, 21, 0, 0, 0, 0,
         139, 6, 72, 131, 198, 4, 131, 248, 255, 116, 6, 72, 1, 20, 1, 235, 239,
         72, 137, 231, 65, 191, 15, 39, 0, 0, 232, 0, 0, 0, 0]: code.add(x) end
+    if windows:
+        # It gives no argument block, and the stack is 8 off: push rax and a nop
+        code[38] = 80
+        code[39] = 102
+        code[40] = 144
+    end
     fixups.add([3, REL_RELOCS, 0, 0])
     fixups.add([10, REL_DATA, -1, 0])
     fixups.add([17, REL_IMAGE, 0, 0])
@@ -2861,7 +2901,11 @@ when compile(m):
     calls_out.add([len(code), -1, 0, 0])
     if m.funcs[m.entry].ret == "i": code.add(137) else: code.add(49) end
     if m.funcs[m.entry].ret == "i": code.add(199) else: code.add(255) end
-    for each x in [184, 231, 0, 0, 0, 15, 5]: code.add(x) end
+    if windows:
+        code.add(204)       # never here: int3
+    else:
+        for each x in [184, 231, 0, 0, 0, 15, 5]: code.add(x) end
+    end
     for each f in m.funcs:
         if f.ready is not none:
             align_code(16, 204)

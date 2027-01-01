@@ -131,6 +131,9 @@ when rt_kit_env(key, line):
         p = at[0]
         i = 0
         while i < n and raw.loadx8(p, i) == raw.loadx8(key[3], i) and raw.loadx8(p, i) != 0: i += 1 end
+        if raw.os() == 1:
+            if rt_same_key(p, key): i = n end
+        end
         if i == n:
             if raw.loadx8(p, n) == 61:
                 p += n + 1
@@ -143,6 +146,20 @@ when rt_kit_env(key, line):
         at += 8
     end
     return T_NONE
+end
+
+# On Windows PATH, Path and path are the same variable. 1 if "KEY=" stands at p.
+when rt_same_key(p, key):
+    i = 0
+    while i < key[1]:
+        a = raw.loadx8(p, i)
+        b = raw.loadx8(key[3], i)
+        if a >= 97 and a <= 122: a -= 32 end
+        if b >= 97 and b <= 122: b -= 32 end
+        if a != b or a == 0: return 0 end
+        i += 1
+    end
+    return raw.loadx8(p, i) == 61
 end
 
 when rt_bytes_text(p, n):

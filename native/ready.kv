@@ -120,12 +120,15 @@ model Part:
     calls        # [position after the call, distance to the return address]
 end
 
-when prepare(files, arch):
+when prepare(files, arch, os = "linux"):
     lib = rawlower.lazy_library(files)
     lib.needs = {}
     m = ir.new_module()
     m.arch = arch
-    names = lib.later.keys().filter(when(n): return lib.later[n].text.starts_with("when ") end)
+    m.os = os
+    names = lib.later.keys().filter(when(n):
+        return lib.later[n].text.starts_with("when ") and (os == "windows" or not lib.later[n].file.ends_with("win.kv"))
+    end)
     rawlower.add_functions(lib, m, names)
     # Every function stays, used or not.
     m.entry = 0

@@ -1,0 +1,1546 @@
+# Windows. The rest of the runtime asks the system in one way, as on Linux for x86-64:
+# `raw.syscall(number, ...)`. For Windows that becomes a call of `rt_win`, which does the same
+# with functions of kernel32.dll and gives the same numbers for errors. So no other file has
+# to know how Windows wants it, except for starting programs (`rt_win_launch`).
+#
+# A file is known by its HANDLE, and 0, 1 and 2 are input, output and errors as everywhere.
+# A socket has SOCKET added to it.
+use raw
+
+const API = raw.state("api", 96)            # the values for a function, see `raw.api`
+const WIDE = raw.state("wide", 16384)       # a path in UTF-16, with a 0 at its end
+const WIDE_2 = raw.state("wide 2", 16384)
+const WIDE_MAX = 8000
+const WIN = raw.state("win", 256)           # what a function gives back
+const WIN_IN = raw.state("win in", 8)       # input: 0 not known, 1 a console, 2 not
+const WIN_JOB = raw.state("win job", 8)     # programs in it end with this one
+const WIN_LINE = raw.state("win line", 24)  # where the command line is made, how long, how much room
+const SOCKET = 1073741824
+
+when rt_api(f, a, b, c, d):
+    API[0] = a
+    API[1] = b
+    API[2] = c
+    API[3] = d
+    return raw.api(f, API)
+end
+
+# The same where the answer is yes or no: it has only 32 bits.
+when rt_api_bool(f, a, b, c, d):
+    return raw.band(rt_api(f, a, b, c, d), 4294967295) != 0
+end
+
+when rt_low(x):
+    return raw.band(x, 4294967295)
+end
+
+when rt_handle(fd):
+    if raw.ult(fd, 3): return rt_api(raw.import("GetStdHandle"), -10 - fd, 0, 0, 0) end
+    return raw.band(fd, SOCKET - 1)
+end
+
+when rt_is_socket(fd):
+    return fd > 2 and raw.band(fd, SOCKET) != 0
+end
+
+# --- errors ---
+
+# The last error as Linux says it, below 0.
+when rt_win_error():
+    return rt_win_errno(rt_low(rt_api(raw.import("GetLastError"), 0, 0, 0, 0)))
+end
+
+when rt_win_errno(e):
+    if e == 2 or e == 3 or e == 15 or e == 53 or e == 67 or e == 123 or e == 126 or e == 161: return -2 end
+    if e == 5 or e == 1314 or e == 1326: return -13 end
+    if e == 32 or e == 33 or e == 170: return -16 end
+    if e == 80 or e == 183: return -17 end
+    if e == 17: return -18 end
+    if e == 267: return -20 end
+    if e == 109 or e == 232 or e == 233: return -32 end
+    if e == 112 or e == 39: return -28 end
+    if e == 145: return -39 end
+    if e == 206 or e == 111: return -36 end
+    if e == 193 or e == 192 or e == 216: return -8 end
+    if e == 8 or e == 14 or e == 1455: return -12 end
+    if e == 4: return -24 end
+    if e == 19: return -30 end
+    if e == 6: return -9 end
+    if e == 50 or e == 120: return -38 end
+    if e == 87: return -22 end
+    return -5
+end
+
+# --- text: UTF-8 here, UTF-16 there ---
+
+when rt_get16(p, i):
+    return raw.loadx8(p, 2 * i) + 256 * raw.loadx8(p, 2 * i, 1)
+end
+
+when rt_put16(p, i, x):
+    raw.storex8(p, 2 * i, raw.band(x, 255))
+    raw.storex8(p, 2 * i, 1, raw.shr(x, 8))
+end
+
+# The bytes from p to stop into `to`; how many places of 16 bits that takes.
+when rt_to_wide(p, stop, to):
+    n = 0
+    while p < stop:
+        c = raw.load8(p, 0)
+        size = 1
+        if c > 127:
+            size = rt_utf8_size(p, stop)
+            if size < 1:
+                size = 0 - size
+                c = 65533
+            else:
+                c = raw.band(c, raw.shr(127, size))
+                i = 1
+                while i < size:
+                    c = c * 64 + raw.band(raw.loadx8(p, i), 63)
+                    i += 1
+                end
+            end
+        end
+        p += size
+        if c > 65535:
+            rt_put16(to, n, 55296 + raw.shr(c - 65536, 10))
+            n += 1
+            c = 56320 + raw.band(c, 1023)
+        end
+        rt_put16(to, n, c)
+        n += 1
+    end
+    return n
+end
+
+# n places of 16 bits at w into the bytes at `to`; how many bytes. Half a pair becomes the
+# sign for what cannot be read.
+when rt_from_wide(w, n, to):
+    at = to
+    i = 0
+    while i < n:
+        c = rt_get16(w, i)
+        i += 1
+        if c >= 55296 and c < 57344:
+            d = 0
+            if c < 56320 and i < n: d = rt_get16(w, i) end
+            if d >= 56320 and d < 57344:
+                c = 65536 + (c - 55296) * 1024 + d - 56320
+                i += 1
+            else:
+                c = 65533
+            end
+        end
+        if c < 128:
+            raw.store8(at, 0, c)
+            at += 1
+        elseif c < 2048:
+            raw.store8(at, 0, 192 + raw.shr(c, 6))
+            raw.store8(at, 1, 128 + raw.band(c, 63))
+            at += 2
+        elseif c < 65536:
+            raw.store8(at, 0, 224 + raw.shr(c, 12))
+            raw.store8(at, 1, 128 + raw.band(raw.shr(c, 6), 63))
+            raw.store8(at, 2, 128 + raw.band(c, 63))
+            at += 3
+        else:
+            raw.store8(at, 0, 240 + raw.shr(c, 18))
+            raw.store8(at, 1, 128 + raw.band(raw.shr(c, 12), 63))
+            raw.store8(at, 2, 128 + raw.band(raw.shr(c, 6), 63))
+            raw.store8(at, 3, 128 + raw.band(c, 63))
+            at += 4
+        end
+    end
+    return at - to
+end
+
+when rt_wide_size(w):
+    n = 0
+    while rt_get16(w, n) != 0: n += 1 end
+    return n
+end
+
+when rt_c_size(p):
+    n = 0
+    while raw.loadx8(p, n) != 0: n += 1 end
+    return n
+end
+
+# 1 if the bytes at p are this text and then a 0.
+when rt_is_c(p, t):
+    i = 0
+    while i < t[1]:
+        if raw.loadx8(p, i) != raw.loadx8(t[3], i): return 0 end
+        i += 1
+    end
+    return raw.loadx8(p, i) == 0
+end
+
+# The path at p, which has a 0 at its end, into `to`.
+when rt_wide_path(p, to):
+    if rt_is_c(p, raw.text("/proc/self/exe")):
+        n = rt_low(rt_api(raw.import("GetModuleFileNameW"), 0, to, WIDE_MAX, 0))
+        rt_put16(to, n, 0)
+        return
+    end
+    if rt_is_c(p, raw.text("/dev/null")): p = raw.text("NUL")[3] end
+    n = rt_to_wide(p, p + rt_c_size(p), to)
+    rt_put16(to, n, 0)
+end
+
+# --- start ---
+
+# What Linux puts on the stack of a new program: how many arguments, the arguments, 0, the
+# environment, 0. Windows gives one line, which each program takes apart by the same rules.
+when rt_win_args():
+    line = rt_api(raw.import("GetCommandLineW"), 0, 0, 0, 0)
+    env = rt_api(raw.import("GetEnvironmentStringsW"), 0, 0, 0, 0)
+    size = rt_wide_size(line)
+    vars = 0
+    n = 0
+    while rt_get16(env, n) != 0:
+        while rt_get16(env, n) != 0: n += 1 end
+        n += 1
+        vars += 1
+    end
+    block = rt_map(8 * (size + vars + 8) + 4 * (size + n + 16) + 2 * size)
+    if block == 0: rt_fatal(raw.text("Not enough memory")) end
+    to = block + 8 * (size + vars + 8)
+    w = to + 4 * (size + n + 16)        # one argument, without its quotes
+    at = 1
+    i = 0
+    first = 1
+    while i < size or first:
+        c = 0
+        if first == 0:
+            c = rt_get16(line, i)
+            while c == 32 or c == 9:
+                i += 1
+                c = rt_get16(line, i)
+            end
+            if c == 0: break end
+        end
+        quoted = 0
+        count = 0
+        while i < size:
+            c = rt_get16(line, i)
+            if quoted == 0 and (c == 32 or c == 9): break end
+            slashes = 0
+            if first == 0:
+                while c == 92:
+                    slashes += 1
+                    i += 1
+                    c = rt_get16(line, i)
+                end
+            end
+            keep = slashes
+            if c == 34: keep = raw.shr(slashes, 1) end
+            while keep > 0:
+                rt_put16(w, count, 92)
+                count += 1
+                keep -= 1
+            end
+            if c == 34:
+                if raw.band(slashes, 1):
+                    rt_put16(w, count, 34)
+                    count += 1
+                elseif quoted and first == 0 and rt_get16(line, i + 1) == 34:
+                    rt_put16(w, count, 34)
+                    count += 1
+                    i += 1
+                else:
+                    quoted = 1 - quoted
+                end
+                i += 1
+            elseif slashes == 0:
+                rt_put16(w, count, c)
+                count += 1
+                i += 1
+            end
+        end
+        block[at] = to
+        at += 1
+        to += rt_from_wide(w, count, to)
+        raw.store8(to, 0, 0)
+        to += 1
+        first = 0
+    end
+    block[0] = at - 1
+    block[at] = 0
+    at += 1
+    while rt_get16(env, 0) != 0:
+        n = rt_wide_size(env)
+        # "=C:=C:\folder" and such are for Windows itself
+        if rt_get16(env, 0) != 61:
+            block[at] = to
+            at += 1
+            to += rt_from_wide(env, n, to)
+            raw.store8(to, 0, 0)
+            to += 1
+        end
+        env += 2 * n + 2
+    end
+    block[at] = 0
+    return block
+end
+
+# --- memory ---
+
+# Memory is asked for at addresses that this file chooses, far from where Windows puts things
+# on its own. A copy of this program needs the same addresses.
+const WIN_NEXT = raw.state("win next", 8)
+const WIN_FROM = 17592186044416
+const REGIONS = raw.state("regions", 9608)  # how many, then where each is and its size
+const REGIONS_MAX = 600
+
+# `how`: 8192 addresses only, 12288 with the memory behind them
+when rt_win_take(bytes, how):
+    tries = 0
+    while tries < 64:
+        if WIN_NEXT[0] < WIN_FROM or WIN_NEXT[0] > 5 * WIN_FROM: WIN_NEXT[0] = WIN_FROM end
+        p = rt_api(raw.import("VirtualAlloc"), WIN_NEXT[0], bytes, how, 4)
+        if p != 0:
+            WIN_NEXT[0] += raw.band(bytes + 2097151, -1048576)
+            return p
+        end
+        # there is something, or no memory
+        if rt_low(rt_api(raw.import("GetLastError"), 0, 0, 0, 0)) != 487: return 0 end
+        WIN_NEXT[0] += 1073741824
+        tries += 1
+    end
+    return rt_api(raw.import("VirtualAlloc"), 0, bytes, how, 4)
+end
+
+# Addresses only. `rt_win_commit` asks for the memory behind them, and has to come before
+# the first use.
+when rt_win_reserve(bytes):
+    return rt_win_take(bytes, 8192)
+end
+
+when rt_win_commit(p, bytes):
+    return rt_api(raw.import("VirtualAlloc"), p, bytes, 4096, 4) != 0
+end
+
+# New memory; with a file, what is in it.
+when rt_win_map(bytes, fd):
+    p = rt_win_take(bytes, 12288)
+    if p == 0: return -12 end
+    n = REGIONS[0]
+    if n < REGIONS_MAX:
+        REGIONS[1 + 2 * n] = p
+        REGIONS[2 + 2 * n] = bytes
+    end
+    REGIONS[0] = n + 1
+    if rt_low(fd) < 2147483648:
+        at = 0
+        while at < bytes:
+            r = rt_win_read(fd, p + at, bytes - at, rt_win_place(at))
+            if r <= 0: break end
+            at += r
+        end
+    end
+    return p
+end
+
+when rt_win_unmap(p):
+    i = 0
+    n = REGIONS[0]
+    while i < n and i < REGIONS_MAX:
+        if REGIONS[1 + 2 * i] == p:
+            if n <= REGIONS_MAX:
+                REGIONS[1 + 2 * i] = REGIONS[2 * n - 1]
+                REGIONS[2 + 2 * i] = REGIONS[2 * n]
+            end
+            REGIONS[0] = n - 1
+            break
+        end
+        i += 1
+    end
+    return rt_win_done(rt_api_bool(raw.import("VirtualFree"), p, 0, 32768, 0))
+end
+
+# --- the system calls ---
+
+when rt_win(number, a, b, c, d, e, f):
+    if number == 1: return rt_win_write(a, b, c) end
+    if number == 0: return rt_win_read(a, b, c, 0) end
+    if number == 228:
+        rt_win_clock(a, b)
+        return 0
+    end
+    if number == 9: return rt_win_map(b, e) end
+    if number == 11: return rt_win_unmap(a) end
+    if number == 10: return rt_win_done(rt_api_bool(raw.import("VirtualProtect"), a, b, 1, WIN)) end
+    if number == 231: rt_api(raw.import("ExitProcess"), a, 0, 0, 0) end
+    if number == 16:
+        WIN[0] = 0
+        if rt_api_bool(raw.import("GetConsoleMode"), rt_handle(a), WIN, 0, 0) == 0: return -25 end
+        # What is written is UTF-8.
+        rt_api(raw.import("SetConsoleOutputCP"), 65001, 0, 0, 0)
+        return 0
+    end
+    if number == 257: return rt_win_open(b, c) end
+    if number == 3:
+        if rt_is_socket(a): return rt_win_close_socket(a) end
+        return rt_win_done(rt_api_bool(raw.import("CloseHandle"), rt_handle(a), 0, 0, 0))
+    end
+    if number == 262: return rt_win_stat(b, c) end
+    if number == 5: return rt_win_stat_open(a, b) end
+    if number == 217: return rt_win_entries(rt_handle(a), b) end
+    if number == 258:
+        rt_wide_path(b, WIDE)
+        if rt_api_bool(raw.import("CreateDirectoryW"), WIDE, 0, 0, 0): return 0 end
+        return rt_win_path_error(b)
+    end
+    if number == 263:
+        rt_wide_path(b, WIDE)
+        if c != 0:
+            r = rt_api_bool(raw.import("RemoveDirectoryW"), WIDE, 0, 0, 0)
+        else:
+            r = rt_api_bool(raw.import("DeleteFileW"), WIDE, 0, 0, 0)
+        end
+        if r: return 0 end
+        return rt_win_path_error(b)
+    end
+    if number == 82:
+        rt_wide_path(a, WIDE)
+        rt_wide_path(b, WIDE_2)
+        if rt_api_bool(raw.import("MoveFileExW"), WIDE, WIDE_2, 1, 0): return 0 end
+        return rt_win_path_error(a)
+    end
+    if number == 267: return rt_win_name(b, c, d) end
+    if number == 8:
+        if rt_api_bool(raw.import("SetFilePointerEx"), rt_handle(a), b, WIN, c): return WIN[0] end
+        return rt_win_error()
+    end
+    if number == 17: return rt_win_read(a, b, c, rt_win_place(d)) end
+    if number == 18: return rt_win_write_at(a, b, c, d) end
+    if number == 40: return rt_win_copy(a, b, d) end
+    if number == 77: return rt_win_done(rt_api_bool(raw.import("SetEndOfFile"), rt_handle(a), 0, 0, 0)) end
+    if number == 271: return rt_win_poll(a, b, c) end
+    if number == 61: return rt_win_wait(a, b, c) end
+    if number == 62: return rt_win_done(rt_api_bool(raw.import("TerminateProcess"), a, 137, 0, 0)) end
+    if number == 39: return rt_low(rt_api(raw.import("GetCurrentProcessId"), 0, 0, 0, 0)) end
+    if number == 204: return rt_win_cores(c) end
+    if number == 318: return rt_win_random(a, b) end
+    if number == 292 or number == 72: return rt_win_dup(a, b) end
+    if number == 293: return rt_win_pipe(a) end
+    if number == 319: return rt_win_memory_file() end
+    # Who may use a file is not in its mode there, and a program has no number of its user.
+    if number == 90 or number == 107: return 0 end
+    if number >= 41 and number <= 54 or number == 288: return rt_win_net(number, a, b, c, d, e) end
+    return -38
+end
+
+when rt_win_done(good):
+    if good: return 0 end
+    return rt_win_error()
+end
+
+# --- reading and writing ---
+
+# For ReadFile and WriteFile: where in the file, in the words 4 to 7 of WIN.
+when rt_win_place(at):
+    WIN[4] = 0
+    WIN[5] = 0
+    WIN[6] = at
+    WIN[7] = 0
+    return WIN + 32
+end
+
+when rt_win_read(fd, p, n, place):
+    if rt_is_socket(fd): return rt_win_receive(fd, p, n) end
+    h = rt_handle(fd)
+    if fd == 0:
+        if WIN_IN[0] == 0: WIN_IN[0] = 2 - rt_api_bool(raw.import("GetConsoleMode"), h, WIN, 0, 0) end
+        if WIN_IN[0] == 1: return rt_win_read_console(h, p, n) end
+    end
+    if n > 1073741824: n = 1073741824 end
+    WIN[0] = 0
+    API[4] = place
+    if rt_api_bool(raw.import("ReadFile"), h, p, n, WIN): return rt_low(WIN[0]) end
+    e = rt_low(rt_api(raw.import("GetLastError"), 0, 0, 0, 0))
+    # the end: of a pipe, of a file
+    if e == 109 or e == 38: return 0 end
+    # a folder
+    if e == 1: return -21 end
+    return rt_win_errno(e)
+end
+
+# A line from the keyboard. Windows gives UTF-16, and Ctrl+Z is the end.
+when rt_win_read_console(h, p, n):
+    count = n / 3
+    if count > WIDE_MAX: count = WIDE_MAX end
+    WIN[0] = 0
+    API[4] = 0
+    if rt_api_bool(raw.import("ReadConsoleW"), h, WIDE, count, WIN) == 0: return rt_win_error() end
+    count = rt_low(WIN[0])
+    if count == 0 or rt_get16(WIDE, 0) == 26: return 0 end
+    return rt_from_wide(WIDE, count, p)
+end
+
+when rt_win_write(fd, p, n):
+    if rt_is_socket(fd): return rt_win_send(fd, p, n) end
+    return rt_win_write_to(rt_handle(fd), p, n, 0)
+end
+
+when rt_win_write_at(fd, p, n, at):
+    return rt_win_write_to(rt_handle(fd), p, n, rt_win_place(at))
+end
+
+when rt_win_write_to(h, p, n, place):
+    if n > 1073741824: n = 1073741824 end
+    WIN[0] = 0
+    API[4] = place
+    if rt_api_bool(raw.import("WriteFile"), h, p, n, WIN): return rt_low(WIN[0]) end
+    return rt_win_error()
+end
+
+# Up to n bytes from one open file to the end of another.
+when rt_win_copy(to, from, n):
+    size = 1048576
+    if n < size: size = n end
+    p = rt_map(size + 1)
+    if p == 0: return -12 end
+    r = rt_win_read(from, p, size, 0)
+    if r > 0:
+        left = rt_write_rest(to, p, r)
+        if left < 0: r = left end
+    end
+    rt_unmap(p, size + 1)
+    return r
+end
+
+# --- files ---
+
+# The error for a path. Linux tells "not a folder" and "a folder" apart from the others.
+when rt_win_path_error(path):
+    e = rt_win_error()
+    if e != -2: return e end
+    # a name before the last one that is a file?
+    i = 1
+    while raw.loadx8(path, i - 1) != 0 and raw.loadx8(path, i) != 0:
+        c = raw.loadx8(path, i)
+        if c == 47 or c == 92:
+            n = rt_to_wide(path, path + i, WIDE_2)
+            rt_put16(WIDE_2, n, 0)
+            a = rt_low(rt_api(raw.import("GetFileAttributesW"), WIDE_2, 0, 0, 0))
+            if a != 4294967295 and raw.band(a, 16) == 0: return -20 end
+        end
+        i += 1
+    end
+    return e
+end
+
+# Is the path in WIDE a folder?
+when rt_win_is_dir():
+    a = rt_low(rt_api(raw.import("GetFileAttributesW"), WIDE, 0, 0, 0))
+    return a != 4294967295 and raw.band(a, 16) != 0
+end
+
+when rt_win_open(path, flags):
+    rt_wide_path(path, WIDE)
+    how = raw.band(flags, 3)
+    access = 2147483648
+    if how == 1: access = 1073741824 end
+    if how == 2: access = 3221225472 end
+    if raw.band(flags, 1024): access = 1048580 end          # only to the end
+    if raw.band(flags, 2097152): access = 0 end             # only to ask about it
+    when_ = 3
+    if raw.band(flags, 64):
+        when_ = 4
+        if raw.band(flags, 512): when_ = 2 end
+        if raw.band(flags, 128): when_ = 1 end
+    elseif raw.band(flags, 512):
+        when_ = 5
+    end
+    folder = rt_win_is_dir()
+    if folder and how != 0: return -21 end
+    if folder == 0 and raw.band(flags, 65536):
+        if rt_low(rt_api(raw.import("GetFileAttributesW"), WIDE, 0, 0, 0)) != 4294967295: return -20 end
+    end
+    API[4] = when_
+    API[5] = 33554560                                       # folders can be opened too
+    API[6] = 0
+    h = rt_api(raw.import("CreateFileW"), WIDE, access, 7, 0)
+    if h == -1: return rt_win_path_error(path) end
+    return h
+end
+
+# Time of Windows, 100 nanoseconds since 1601, to nanoseconds since 1970.
+when rt_win_time(t):
+    return (t - 116444736000000000) * 100
+end
+
+# What Linux says about a file: the words of `to` that the runtime looks at.
+when rt_win_about(attributes, size, time, to):
+    mode = 33206
+    if raw.band(attributes, 1): mode = 33060 end
+    if raw.band(attributes, 16): mode = 16832 end
+    to[3] = mode
+    to[6] = size
+    t = rt_win_time(time)
+    to[13] = t / 1000000000
+    to[14] = t % 1000000000
+    return 0
+end
+
+when rt_win_stat(path, to):
+    rt_wide_path(path, WIDE)
+    if rt_api_bool(raw.import("GetFileAttributesExW"), WIDE, 0, WIN, 0) == 0: return rt_win_path_error(path) end
+    return rt_win_about(rt_low(WIN[0]), rt_win_swap(raw.load(WIN, 28)), raw.load(WIN, 20), to)
+end
+
+# Windows gives some numbers with their halves the other way round.
+when rt_win_swap(x):
+    return raw.bor(raw.shl(x, 32), raw.shr(x, 32))
+end
+
+when rt_win_stat_open(fd, to):
+    if rt_api_bool(raw.import("GetFileInformationByHandle"), rt_handle(fd), WIN, 0, 0) == 0: return rt_win_error() end
+    return rt_win_about(rt_low(WIN[0]), rt_win_swap(raw.load(WIN, 32)), raw.load(WIN, 20), to)
+end
+
+# The next entries of an open folder, as Linux writes them: the size of each at 16, its name
+# at 19. `to` has room for 8192 bytes.
+when rt_win_entries(h, to):
+    if rt_api_bool(raw.import("GetFileInformationByHandleEx"), h, 14, WIDE_2, 4096) == 0:
+        e = rt_low(rt_api(raw.import("GetLastError"), 0, 0, 0, 0))
+        if e == 18: return 0 end
+        return rt_win_errno(e)
+    end
+    p = WIDE_2
+    at = to
+    while true:
+        n = rt_from_wide(p + 68, raw.shr(rt_low(raw.load(p, 60)), 1), at + 19)
+        raw.storex8(at, 19 + n, 0)
+        size = raw.band(19 + n + 1 + 7, -8)
+        rt_put16(at + 16, 0, size)
+        at += size
+        next = rt_low(p[0])
+        if next == 0: return at - to end
+        p += next
+    end
+end
+
+# The full name of an open file, for the path "/proc/self/fd/NUMBER".
+when rt_win_name(path, to, room):
+    if rt_is_c(path, raw.text("/proc/self/exe")):
+        rt_wide_path(path, WIDE)
+        n = rt_wide_size(WIDE)
+        from = WIDE
+    else:
+        fd = 0
+        i = 14
+        while raw.loadx8(path, i) != 0:
+            fd = fd * 10 + raw.loadx8(path, i) - 48
+            i += 1
+        end
+        n = rt_low(rt_api(raw.import("GetFinalPathNameByHandleW"), fd, WIDE, WIDE_MAX, 0))
+        if n == 0: return rt_win_error() end
+        # \\?\C:\folder or \\?\UNC\server\folder
+        from = WIDE + 8
+        n -= 4
+        if rt_get16(from, 0) == 85 and rt_get16(from, 1) == 78 and rt_get16(from, 2) == 67:
+            from += 4
+            n -= 2
+            rt_put16(from, 0, 92)
+        end
+    end
+    if n * 3 > room: return -36 end
+    n = rt_from_wide(from, n, to)
+    i = 0
+    while i < n:
+        if raw.loadx8(to, i) == 92: raw.storex8(to, i, 47) end
+        i += 1
+    end
+    return n
+end
+
+# --- clocks, cores, random numbers ---
+
+when rt_win_clock(which, to):
+    if which == 0:
+        rt_api(raw.import("GetSystemTimePreciseAsFileTime"), WIN, 0, 0, 0)
+        t = rt_win_time(WIN[0])
+        to[0] = t / 1000000000
+        to[1] = t % 1000000000
+        return
+    end
+    rt_api(raw.import("QueryPerformanceFrequency"), WIN + 8, 0, 0, 0)
+    rt_api(raw.import("QueryPerformanceCounter"), WIN, 0, 0, 0)
+    to[0] = WIN[0] / WIN[1]
+    to[1] = WIN[0] % WIN[1] * 1000000000 / WIN[1]
+end
+
+when rt_win_cores(to):
+    n = rt_low(rt_api(raw.import("GetActiveProcessorCount"), 65535, 0, 0, 0))
+    if n > 1024: n = 1024 end
+    i = 0
+    while i < 16:
+        w = 0
+        if n >= 64: w = -1 elseif n > 0: w = raw.shl(1, n) - 1 end
+        to[i] = w
+        n -= 64
+        i += 1
+    end
+    return 128
+end
+
+# A function of another file of Windows itself. Only the folder of the system is looked at.
+when rt_win_load(file):
+    API[4] = 0
+    return rt_api(raw.import("LoadLibraryExA"), file[3], 0, 2048, 0)
+end
+
+when rt_win_find(file, name):
+    h = rt_win_load(file)
+    if h == 0: return 0 end
+    return rt_api(raw.import("GetProcAddress"), h, name[3], 0, 0)
+end
+
+when rt_win_random(p, n):
+    f = rt_win_find(raw.text("bcrypt.dll"), raw.text("BCryptGenRandom"))
+    if f == 0: return -38 end
+    if rt_low(rt_api(f, 0, p, n, 2)) != 0: return -5 end
+    return n
+end
+
+# --- waiting ---
+
+# Waits until one of the n files at `list` has something, or for that time. Windows cannot
+# wait for a pipe, so it is asked again and again, at most 100 times a second.
+when rt_win_poll(list, n, time):
+    sockets = 0
+    while sockets < n and rt_is_socket(rt_low(list[sockets])): sockets += 1 end
+    if sockets == n:
+        most = -1
+        if time != 0: most = time[0] * 1000 + (time[1] + 999999) / 1000000 end
+        return rt_net_ready(list, n, most)
+    end
+    most = -1
+    if time != 0: most = time[0] * 1000000000 + time[1] end
+    rt_win_clock(1, WIN + 64)
+    until = WIN[8] * 1000000000 + WIN[9] + most
+    pause = 0
+    while true:
+        ready = 0
+        i = 0
+        while i < n:
+            fd = rt_low(list[i])
+            state = 0
+            if fd < 2147483648:
+                if rt_is_socket(fd): state = rt_net_is_ready(fd) else: state = rt_win_pipe_ready(fd, n == 1 and most < 0) end
+            end
+            list[i] = raw.band(list[i], 281474976710655) + raw.shl(state, 48)
+            ready += state
+            i += 1
+        end
+        if ready > 0 or most == 0: return ready end
+        if most > 0:
+            rt_win_clock(1, WIN + 64)
+            left = (until - WIN[8] * 1000000000 - WIN[9]) / 1000000
+            if left < 0: return 0 end
+            if n == 1 and rt_low(list[0]) == 4294967295:
+                # there is nothing to wait for but the time
+                rt_api(raw.import("Sleep"), left + 1, 0, 0, 0)
+                return 0
+            end
+        end
+        rt_api(raw.import("Sleep"), pause, 0, 0, 0)
+        if pause < 10: pause += 1 end
+    end
+end
+
+# `alone`: nothing else is waited for, so the program may just as well wait while it reads.
+when rt_win_pipe_ready(fd, alone):
+    if alone: return 1 end
+    WIN[0] = 0
+    API[4] = WIN
+    API[5] = 0
+    # no such pipe any more: reading tells that
+    if rt_api_bool(raw.import("PeekNamedPipe"), rt_handle(fd), 0, 0, 0) == 0: return 1 end
+    return rt_low(WIN[0]) != 0
+end
+
+# --- other programs ---
+
+# Waits for a program, whose number is its HANDLE. How it ended stands at `to` as on Linux.
+when rt_win_wait(h, to, only_look):
+    ms = 4294967295
+    if only_look: ms = 0 end
+    if rt_low(rt_api(raw.import("WaitForSingleObject"), h, ms, 0, 0)) != 0: return 0 end
+    WIN[0] = 0
+    rt_api(raw.import("GetExitCodeProcess"), h, WIN, 0, 0)
+    rt_api(raw.import("CloseHandle"), h, 0, 0, 0)
+    code = rt_low(WIN[0])
+    if code == 3221225477: code = 139 end           # memory that is not its own
+    to[0] = raw.shl(raw.band(code, 255), 8)
+    return h
+end
+
+when rt_win_add(x):
+    if WIN_LINE[1] < WIN_LINE[2]: rt_put16(WIN_LINE[0], WIN_LINE[1], x) end
+    WIN_LINE[1] += 1
+end
+
+# An argument, as the programs of Windows take it apart: quotes around it, and a \ before
+# each quote in it and before each \ that stands in front of one.
+when rt_win_add_argument(p):
+    size = rt_c_size(p)
+    n = rt_to_wide(p, p + size, WIN_LINE[0] + 2 * WIN_LINE[2])
+    w = WIN_LINE[0] + 2 * WIN_LINE[2]
+    plain = n > 0
+    i = 0
+    while i < n:
+        c = rt_get16(w, i)
+        if c <= 32 or c == 34: plain = 0 end
+        i += 1
+    end
+    if plain == 0: rt_win_add(34) end
+    slashes = 0
+    i = 0
+    while i < n:
+        c = rt_get16(w, i)
+        if c == 92:
+            slashes += 1
+        else:
+            if c == 34:
+                while slashes >= 0:
+                    rt_win_add(92)
+                    slashes -= 1
+                end
+            end
+            slashes = 0
+        end
+        rt_win_add(c)
+        i += 1
+    end
+    if plain == 0:
+        while slashes > 0:
+            rt_win_add(92)
+            slashes -= 1
+        end
+        rt_win_add(34)
+    end
+end
+
+# Whether the n places at `w` end in .bat or .cmd. Windows starts those with cmd.exe, which
+# takes the arguments apart in its own way, so an argument could start something else.
+when rt_win_is_script(w, n):
+    if n < 4: return 0 end
+    if rt_get16(w, n - 4) != 46: return 0 end
+    a = raw.bor(rt_get16(w, n - 3), 32)
+    b = raw.bor(rt_get16(w, n - 2), 32)
+    c = raw.bor(rt_get16(w, n - 1), 32)
+    return a == 98 and b == 97 and c == 116 or a == 99 and b == 109 and c == 100
+end
+
+# The path of n bytes at p, with this ending, into WIDE: 1 if there is such a file.
+when rt_win_try(p, n, ending):
+    if n > 4000: return 0 end
+    n = rt_to_wide(p, p + n, WIDE)
+    n += rt_to_wide(ending[3], ending[3] + ending[1], WIDE + 2 * n)
+    rt_put16(WIDE, n, 0)
+    a = rt_low(rt_api(raw.import("GetFileAttributesW"), WIDE, 0, 0, 0))
+    return a != 4294967295 and raw.band(a, 16) == 0
+end
+
+# Finds the program and puts its path into WIDE: 0 or an error. The folder that the program
+# runs in is not looked at, unlike Windows does it.
+when rt_win_program(name, size):
+    place = 0
+    i = 0
+    while i < size:
+        c = raw.loadx8(name, i)
+        if c == 47 or c == 92 or c == 58: place = 1 end
+        i += 1
+    end
+    if place:
+        if rt_win_try(name, size, raw.text("")): return 0 end
+        if rt_win_try(name, size, raw.text(".exe")): return 0 end
+        return -2
+    end
+    p = NEW[4]
+    buf = NEW[5]
+    more = 1
+    while more:
+        n = 0
+        while raw.loadx8(p, n) != 0 and raw.loadx8(p, n) != 59: n += 1 end
+        more = raw.loadx8(p, n)
+        if n > 0 and n + size < 4300:
+            raw.copy(buf, p, n)
+            raw.storex8(buf, n, 47)
+            raw.copy(buf + n + 1, name, size)
+            if rt_win_try(buf, n + 1 + size, raw.text(".exe")): return 0 end
+            if rt_win_try(buf, n + 1 + size, raw.text(".com")): return 0 end
+            if rt_win_try(buf, n + 1 + size, raw.text("")): return 0 end
+        end
+        p += n + 1
+    end
+    return -2
+end
+
+# The same file for the new program.
+when rt_win_give(h):
+    if h == 0 or h == -1: return 0 end
+    me = rt_api(raw.import("GetCurrentProcess"), 0, 0, 0, 0)
+    WIN[0] = 0
+    API[4] = 0
+    API[5] = 1
+    API[6] = 2
+    rt_api(raw.import("DuplicateHandle"), me, h, me, WIN)
+    return WIN[0]
+end
+
+when rt_win_pipe(at):
+    if rt_api_bool(raw.import("CreatePipe"), WIN, WIN + 8, 0, 65536) == 0: return rt_win_error() end
+    at[0] = rt_low(WIN[0]) + raw.shl(WIN[1], 32)
+    return 0
+end
+
+# As `rt_launch`, which says what `how` means: the new program, or an error.
+when rt_win_launch(how):
+    rt_flush()
+    nothing = 0
+    if how == 0:
+        raw.copy(PATH, raw.text("/dev/null")[3], 10)
+        nothing = rt_win_open(PATH, 0)
+    end
+    argv = NEW[2]
+    r = rt_win_program(argv[0], NEW[6])
+    if r < 0:
+        if nothing > 0: rt_close(nothing) end
+        return r
+    end
+    if rt_win_is_script(WIDE, rt_wide_size(WIDE)): return -8 end
+    bytes = 65536 + 2 * NEW[1] + 4096
+    line = rt_map(bytes)
+    if line == 0: return -12 end
+    WIN_LINE[0] = line
+    WIN_LINE[1] = 0
+    WIN_LINE[2] = 32767
+    i = 0
+    while argv[i] != 0:
+        if i > 0: rt_win_add(32) end
+        rt_win_add_argument(argv[i])
+        i += 1
+    end
+    rt_win_add(0)
+    if WIN_LINE[1] > 32767:
+        rt_unmap(line, bytes)
+        return -7
+    end
+    # The two pipes, and the ends that the new program gets.
+    r = rt_win_pipe(FDS + 8)
+    if r == 0: r = rt_win_pipe(FDS + 16) end
+    if r < 0:
+        rt_unmap(line, bytes)
+        return r
+    end
+    in_ = rt_handle(0)
+    out = rt_handle(1)
+    err = rt_handle(2)
+    if how == 0:
+        in_ = nothing
+        out = rt_write_end(FDS + 8)
+        err = rt_write_end(FDS + 16)
+    elseif how == 1:
+        in_ = rt_read_end(FDS + 8)
+        out = rt_write_end(FDS + 16)
+    end
+    a = rt_win_give(in_)
+    b = rt_win_give(out)
+    c = rt_win_give(err)
+    x = 0
+    y = 0
+    if how == 2:
+        x = rt_win_give(rt_read_end(FDS + 8))
+        y = rt_win_give(rt_write_end(FDS + 16))
+    end
+    rt_win_startup()
+    if how == 2:
+        # The files 3 and 4, in the way that the C library of Windows passes them on.
+        raw.store8(WIN, 16, 5)
+        raw.store8(WIN, 23, 9)
+        raw.store8(WIN, 24, 9)
+        raw.store(WIN, 49, x)
+        raw.store(WIN, 57, y)
+        WIN[18] = raw.shl(65, 16)
+        WIN[19] = WIN + 16
+    end
+    WIN[20] = a
+    WIN[21] = b
+    WIN[22] = c
+    r = rt_win_create(line)
+    for_ = 0
+    while for_ < 5:
+        h = a
+        if for_ == 1: h = b elseif for_ == 2: h = c elseif for_ == 3: h = x elseif for_ == 4: h = y end
+        if h != 0: rt_api(raw.import("CloseHandle"), h, 0, 0, 0) end
+        for_ += 1
+    end
+    if nothing > 0: rt_close(nothing) end
+    rt_unmap(line, bytes)
+    # What is left here are the ends that belong here.
+    if how == 0: rt_close(rt_write_end(FDS + 8)) else: rt_close(rt_read_end(FDS + 8)) end
+    rt_close(rt_write_end(FDS + 16))
+    if r < 0:
+        if how == 0: rt_close(rt_read_end(FDS + 8)) else: rt_close(rt_write_end(FDS + 8)) end
+        rt_close(rt_read_end(FDS + 16))
+        return r
+    end
+    if how > 1: rt_win_ends_too(r) end
+    return r
+end
+
+# STARTUPINFOW in the words 10 to 22 of WIN, and room in front of it for what it points to.
+when rt_win_startup():
+    i = 2
+    while i < 27:
+        WIN[i] = 0
+        i += 1
+    end
+    WIN[10] = 104
+    WIN[17] = 1099511627776
+end
+
+# Starts the program in WIDE with that and this command line: its HANDLE, or an error.
+when rt_win_create(line):
+    rt_wide_program_path()
+    API[4] = 1
+    API[5] = 0
+    API[6] = 0
+    API[7] = 0
+    API[8] = WIN + 80
+    API[9] = WIN + 184
+    if rt_api_bool(raw.import("CreateProcessW"), WIDE, line, 0, 0) == 0: return rt_win_error() end
+    rt_api(raw.import("CloseHandle"), WIN[24], 0, 0, 0)
+    return WIN[23]
+end
+
+# CreateProcessW wants \ in the path, or the program finds a strange name for itself.
+when rt_wide_program_path():
+    i = 0
+    while rt_get16(WIDE, i) != 0:
+        if rt_get16(WIDE, i) == 47: rt_put16(WIDE, i, 92) end
+        i += 1
+    end
+end
+
+# That program ends when this one does.
+when rt_win_ends_too(h):
+    if WIN_JOB[0] == 0:
+        WIN_JOB[0] = rt_api(raw.import("CreateJobObjectW"), 0, 0, 0, 0)
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION: "end all when the last one lets go"
+        i = 0
+        while i < 18:
+            WIDE_2[i] = 0
+            i += 1
+        end
+        WIDE_2[2] = 8192
+        rt_api(raw.import("SetInformationJobObject"), WIN_JOB[0], 9, WIDE_2, 144)
+    end
+    rt_api(raw.import("AssignProcessToJobObject"), WIN_JOB[0], h, 0, 0)
+end
+
+# --- files for other programs, and copies of this one ---
+
+# The file `from` also as `to`, which is 0, 1 or 2, or only once more (then `to` is 1030).
+when rt_win_dup(from, to):
+    me = rt_api(raw.import("GetCurrentProcess"), 0, 0, 0, 0)
+    WIN[0] = 0
+    API[4] = 0
+    API[5] = 0
+    API[6] = 2
+    if rt_api_bool(raw.import("DuplicateHandle"), me, rt_handle(from), me, WIN) == 0: return rt_win_error() end
+    h = WIN[0]
+    if raw.ult(to, 3):
+        rt_api(raw.import("SetStdHandle"), -10 - to, h, 0, 0)
+        if to == 0: WIN_IN[0] = 0 end
+        return to
+    end
+    return h
+end
+
+# Programs that are started get this file too, under the same number.
+when rt_win_shared(fd, yes):
+    rt_api(raw.import("SetHandleInformation"), fd, 1, yes, 0)
+end
+
+# A file that is gone when nobody has it open any more. Windows keeps it in memory as long
+# as there is room.
+when rt_win_memory_file():
+    n = rt_low(rt_api(raw.import("GetTempPathW"), WIDE_MAX - 40, WIDE, 0, 0))
+    if n == 0: return rt_win_error() end
+    x = rt_clock(0) * 16 + WIN_NEXT[0]
+    WIN_NEXT[0] += 65536
+    x = raw.bxor(x, rt_low(rt_api(raw.import("GetCurrentProcessId"), 0, 0, 0, 0)) * 281474976710677)
+    t = raw.text("kravo-")
+    n += rt_to_wide(t[3], t[3] + 6, WIDE + 2 * n)
+    i = 0
+    while i < 16:
+        rt_put16(WIDE, n, 97 + raw.band(x, 15))
+        x = raw.shr(x, 4)
+        n += 1
+        i += 1
+    end
+    rt_put16(WIDE, n, 0)
+    API[4] = 1
+    API[5] = 67109120
+    API[6] = 0
+    h = rt_api(raw.import("CreateFileW"), WIDE, 3221291008, 7, 0)
+    if h == -1: return rt_win_error() end
+    return h
+end
+
+# Windows cannot copy a program that runs. So this starts the same program once more, and
+# that one takes over the memory of this one, at the same addresses, and goes on in the same
+# place. That is possible because all memory of a program is known here: the state area, the
+# heap, and REGIONS, one of which is the stack.
+#
+# The stack has two small ones above it. This program waits on the first until the copy has
+# all it needs; the copy comes back from there too, as if it had waited itself.
+const FORK = raw.state("fork", 64)      # the stack from where on, the answer, process, event
+const FORK_ROOM = 131072
+const FORK_MARK = 7310868735424421443
+const FORK_SAME = 197                   # the exit code of one that could not get the same addresses
+
+# 0 in the copy, its HANDLE here, or an error.
+when rt_win_fork():
+    if REGIONS[0] > REGIONS_MAX: return -12 end
+    rt_win_fork_at()
+    return FORK[1]
+end
+
+when rt_win_fork_at():
+    FORK[0] = raw.savedsp() - 64        # `stackcall` puts registers below it
+    raw.stackcall(raw.faddr("rt_win_fork_wait"), STACK_TOP[0] + FORK_ROOM / 2, 0)
+end
+
+when rt_win_fork_wait():
+    FORK[1] = rt_win_fork_start()
+end
+
+when rt_win_fork_start():
+    me = rt_api(raw.import("GetCurrentProcess"), 0, 0, 0, 0)
+    WIN[0] = 0
+    API[4] = 1040                       # it may read the memory, and ask how this one is
+    API[5] = 1
+    API[6] = 0
+    if rt_api_bool(raw.import("DuplicateHandle"), me, me, me, WIN) == 0: return rt_win_error() end
+    FORK[2] = WIN[0]
+    WIN[0] = 24
+    WIN[1] = 0
+    WIN[2] = 1
+    FORK[3] = rt_api(raw.import("CreateEventW"), WIN, 1, 0, 0)
+    rt_win_startup()
+    WIN[2] = FORK_MARK
+    WIN[3] = FORK[2]
+    WIN[4] = FORK[3]
+    WIN[5] = FORK
+    WIN[18] = raw.shl(32, 16)
+    WIN[19] = WIN + 16
+    WIN[20] = rt_handle(0)
+    WIN[21] = rt_handle(1)
+    WIN[22] = rt_handle(2)
+    i = 0
+    while i < 3:
+        rt_win_shared(WIN[20 + i], 1)
+        i += 1
+    end
+    rt_net_shared(1)
+    n = rt_low(rt_api(raw.import("GetModuleFileNameW"), 0, WIDE, WIDE_MAX, 0))
+    rt_put16(WIDE, n, 0)
+    line = rt_api(raw.import("GetCommandLineW"), 0, 0, 0, 0)
+    r = rt_win_create(line)
+    rt_net_shared(0)
+    i = 0
+    while i < 3:
+        rt_win_shared(WIN[20 + i], 0)
+        i += 1
+    end
+    if r >= 0:
+        FORK[4] = FORK[3]
+        FORK[5] = r
+        API[4] = 0
+        k = rt_low(rt_api(raw.import("WaitForMultipleObjects"), 2, FORK + 32, 0, 4294967295))
+        if k != 0:
+            rt_api(raw.import("CloseHandle"), r, 0, 0, 0)
+            r = -11
+        else:
+            rt_win_ends_too(r)
+        end
+    end
+    rt_api(raw.import("CloseHandle"), FORK[2], 0, 0, 0)
+    rt_api(raw.import("CloseHandle"), FORK[3], 0, 0, 0)
+    return r
+end
+
+# The first thing that a program does: is it a copy? Then this does not come back.
+when rt_win_copied():
+    rt_api(raw.import("GetStartupInfoW"), WIN, 0, 0, 0)
+    if raw.band(raw.shr(WIN[8], 16), 65535) != 32 or WIN[9] == 0: return end
+    p = WIN[9]
+    if p[0] != FORK_MARK: return end
+    from = p[1]
+    done = p[2]
+    if p[3] != FORK: rt_win_not_same() end
+    rt_win_pull(from, HANDLER, raw.data("state size")[0])
+    i = 0
+    while i < REGIONS[0]:
+        at = REGIONS[1 + 2 * i]
+        size = REGIONS[2 + 2 * i]
+        if rt_api(raw.import("VirtualAlloc"), at, size, 12288, 4) != at: rt_win_not_same() end
+        if raw.ult(FORK[0] - at, size):
+            size -= FORK[0] - at
+            at = FORK[0]
+        end
+        rt_win_pull(from, at, size)
+        i += 1
+    end
+    pages = HEAP_MAX[0]
+    used = HEAP_USED[0]
+    if pages > 0:
+        size = raw.shl(pages, 14)
+        side = raw.shr(size, 4) + raw.shr(size, 10) + raw.shr(size, 1)
+        if rt_api(raw.import("VirtualAlloc"), HEAP[0], size + side, 8192, 4) != HEAP[0]: rt_win_not_same() end
+        COMMITTED[0] = 0
+        rt_heap_grow(used)
+        rt_win_pull(from, HEAP[0], raw.shl(used, 14))
+        rt_win_pull(from, MARKS[0], raw.shl(used, 10))
+        rt_win_pull(from, PAGE_KIND[0], 8 * used)
+        rt_win_pull(from, PAGE_NEXT[0], 8 * used)
+    end
+    rt_api(raw.import("CloseHandle"), from, 0, 0, 0)
+    FORK[1] = 0
+    WIN_IN[0] = 0
+    WIN_JOB[0] = 0
+    NET_DLL[0] = 0
+    rt_api(raw.import("SetEvent"), done, 0, 0, 0)
+    rt_api(raw.import("CloseHandle"), done, 0, 0, 0)
+    raw.stackcall(raw.faddr("rt_win_go_on"), STACK_TOP[0] + FORK_ROOM, 0)
+end
+
+# Comes back from the `stackcall` of rt_win_fork_at: {not used, stack, where, call depth}.
+when rt_win_go_on():
+    p = STACK_TOP[0] + FORK_ROOM / 2
+    WIN[1] = p - 8
+    WIN[2] = p[-2]
+    WIN[3] = p[0]
+    raw.unwind(WIN)
+end
+
+when rt_win_pull(from, at, size):
+    API[4] = 0
+    if size > 0:
+        if rt_api_bool(raw.import("ReadProcessMemory"), from, at, at, size) == 0: rt_win_not_same() end
+    end
+end
+
+when rt_win_not_same():
+    rt_api(raw.import("ExitProcess"), FORK_SAME, 0, 0, 0)
+end
+
+# --- the network ---
+#
+# It is in ws2_32.dll, which is loaded when a program uses it first.
+
+const NET_DLL = raw.state("net dll", 8)
+const NET_MS = raw.state("net ms", 8)           # how long a new connection may take, 0: no limit
+const SOCKETS = raw.state("sockets", 2056)      # how many are open, then which (for copies)
+const SOCKETS_MAX = 256
+
+when rt_net_f(name):
+    if NET_DLL[0] == 0:
+        NET_DLL[0] = rt_win_load(raw.text("ws2_32.dll"))
+        f = rt_api(raw.import("GetProcAddress"), NET_DLL[0], raw.text("WSAStartup")[3], 0, 0)
+        if f != 0: rt_api(f, 514, WIDE_2, 0, 0) end
+    end
+    return rt_api(raw.import("GetProcAddress"), NET_DLL[0], name[3], 0, 0)
+end
+
+when rt_net_error():
+    e = rt_low(rt_api(rt_net_f(raw.text("WSAGetLastError")), 0, 0, 0, 0))
+    if e == 10061: return -111 end
+    if e == 10060: return -110 end
+    if e == 10065: return -113 end
+    if e == 10051: return -101 end
+    if e == 10048: return -98 end
+    if e == 10049: return -99 end
+    if e == 10054: return -104 end
+    if e == 10053: return -103 end
+    if e == 10058: return -32 end
+    if e == 10013: return -13 end
+    if e == 10047: return -97 end
+    if e == 10022: return -22 end
+    if e == 10024: return -24 end
+    if e == 10055: return -105 end
+    if e == 10035: return -11 end
+    if e == 10040: return -90 end
+    return -5
+end
+
+# What a function gives back where -1 is an error, in 32 bits.
+when rt_net_result(x):
+    x = rt_low(x)
+    if x == 4294967295: return rt_net_error() end
+    return x
+end
+
+when rt_net_opened(s):
+    if s == -1: return rt_net_error() end
+    rt_win_shared(s, 0)
+    if SOCKETS[0] < SOCKETS_MAX: SOCKETS[1 + SOCKETS[0]] = s end
+    SOCKETS[0] += 1
+    return s + SOCKET
+end
+
+# A copy of the program has the same connections.
+when rt_net_shared(yes):
+    i = 0
+    while i < SOCKETS[0] and i < SOCKETS_MAX:
+        rt_win_shared(SOCKETS[1 + i], yes)
+        i += 1
+    end
+end
+
+# The kind of an address: 10 is that of 16 bytes here, and 23 there.
+when rt_net_kind(p, from, to):
+    if raw.loadx8(p, 0) == from: raw.storex8(p, 0, to) end
+end
+
+when rt_win_net(number, fd, b, c, d, e):
+    s = raw.band(fd, SOCKET - 1)
+    if number == 41:
+        kind = b - 524288
+        if fd == 10: fd = 23 end
+        API[4] = 0
+        API[5] = 129
+        return rt_net_opened(rt_api(rt_net_f(raw.text("WSASocketW")), fd, kind, 0, 0))
+    end
+    if number == 42:
+        rt_net_kind(b, 10, 23)
+        return rt_net_connect(s, b, c)
+    end
+    if number == 49:
+        rt_net_kind(b, 10, 23)
+        return rt_net_result(rt_api(rt_net_f(raw.text("bind")), s, b, c, 0))
+    end
+    if number == 50: return rt_net_result(rt_api(rt_net_f(raw.text("listen")), s, b, 0, 0)) end
+    if number == 288: return rt_net_opened(rt_api(rt_net_f(raw.text("accept")), s, 0, 0, 0)) end
+    if number == 51:
+        r = rt_net_result(rt_api(rt_net_f(raw.text("getsockname")), s, b, c, 0))
+        rt_net_kind(b, 23, 10)
+        return r
+    end
+    if number == 44: return rt_win_send(fd, b, c) end
+    if number == 54:
+        value = d[0]
+        if b == 1:
+            b = 65535
+            if c == 2:
+                # "Nobody else may have this place" is what Linux does; the option with the
+                # name of Linux means the opposite there.
+                c = -5
+            else:
+                value = d[0] * 1000 + d[1] / 1000
+                if c == 21: NET_MS[0] = value end
+                c = 4102 - (c == 21)
+            end
+        end
+        WIN[0] = value
+        API[4] = 4
+        return rt_net_result(rt_api(rt_net_f(raw.text("setsockopt")), s, b, rt_low(c), WIN))
+    end
+    return -38
+end
+
+# Windows waits 21 seconds whatever it is told, so this asks without waiting, and waits itself.
+when rt_net_connect(s, place, size):
+    f = rt_net_f(raw.text("ioctlsocket"))
+    WIN[0] = 1
+    rt_api(f, s, 2147772030, WIN, 0)
+    r = rt_net_result(rt_api(rt_net_f(raw.text("connect")), s, place, size, 0))
+    if r == -11:
+        WIN[2] = s
+        WIN[3] = 16
+        ms = NET_MS[0]
+        if ms <= 0: ms = -1 end
+        r = rt_low(rt_api(rt_net_f(raw.text("WSAPoll")), WIN + 16, 1, ms, 0))
+        if r == 0:
+            r = -115
+        else:
+            WIN[0] = 0
+            WIN[1] = 4
+            API[4] = WIN + 8
+            r = rt_net_result(rt_api(rt_net_f(raw.text("getsockopt")), s, 65535, 4103, WIN))
+            if r == 0 and rt_low(WIN[0]) != 0:
+                rt_api(rt_net_f(raw.text("WSASetLastError")), rt_low(WIN[0]), 0, 0, 0)
+                r = rt_net_error()
+            end
+        end
+    end
+    WIN[0] = 0
+    rt_api(f, s, 2147772030, WIN, 0)
+    return r
+end
+
+when rt_win_close_socket(fd):
+    s = raw.band(fd, SOCKET - 1)
+    i = 0
+    n = SOCKETS[0]
+    while i < n and i < SOCKETS_MAX:
+        if SOCKETS[1 + i] == s:
+            if n <= SOCKETS_MAX: SOCKETS[1 + i] = SOCKETS[n] end
+            SOCKETS[0] = n - 1
+            break
+        end
+        i += 1
+    end
+    return rt_net_result(rt_api(rt_net_f(raw.text("closesocket")), s, 0, 0, 0))
+end
+
+when rt_win_receive(fd, p, n):
+    r = rt_net_result(rt_api(rt_net_f(raw.text("recv")), raw.band(fd, SOCKET - 1), p, n, 0))
+    if r == -110: return -11 end        # the time that this program set
+    if r == -90: return n end           # a message that is longer than the room for it
+    return r
+end
+
+when rt_win_send(fd, p, n):
+    if n > 1073741824: n = 1073741824 end
+    r = rt_net_result(rt_api(rt_net_f(raw.text("send")), raw.band(fd, SOCKET - 1), p, n, 0))
+    if r == -110: return -11 end
+    return r
+end
+
+# Waits for that time (below 0: without an end) until one of the n in `list` has something.
+when rt_net_ready(list, n, ms):
+    i = 0
+    while i < n:
+        WIDE_2[2 * i] = raw.band(list[i], SOCKET - 1)
+        WIDE_2[2 * i + 1] = 256
+        i += 1
+    end
+    r = rt_low(rt_api(rt_net_f(raw.text("WSAPoll")), WIDE_2, n, ms, 0))
+    i = 0
+    while i < n:
+        state = raw.band(raw.shr(WIDE_2[2 * i + 1], 16), 65535)
+        list[i] = raw.band(list[i], 281474976710655) + raw.shl(state, 48)
+        i += 1
+    end
+    if r > SOCKETS_MAX: return -5 end
+    return r
+end
+
+# --- what Windows knows about the network, in the form of the files that Linux has ---
+
+# The name servers, as in /etc/resolv.conf.
+when rt_win_name_servers():
+    rt_sb_begin()
+    f = rt_win_find(raw.text("iphlpapi.dll"), raw.text("GetAdaptersAddresses"))
+    size = 262144
+    p = rt_map(size)
+    if f != 0 and p != 0:
+        WIN[0] = size
+        API[4] = WIN
+        if rt_low(rt_api(f, 0, 39, 0, p)) == 0:
+            a = p
+            while a != 0:
+                d = 0
+                # only what is connected
+                if rt_low(raw.load(a, 104)) == 1: d = raw.load(a, 48) end
+                while d != 0:
+                    rt_win_name_server(raw.load(d, 16))
+                    d = raw.load(d, 8)
+                end
+                a = raw.load(a, 8)
+            end
+        end
+    end
+    if p != 0: rt_unmap(p, size) end
+    return rt_sb_end()
+end
+
+when rt_win_name_server(p):
+    kind = raw.loadx8(p, 0)
+    i = 0
+    if kind == 2:
+        rt_sb_text(raw.text("nameserver "))
+        while i < 4:
+            if i > 0: rt_sb_text(raw.text(".")) end
+            rt_sb_int(raw.loadx8(p, 4 + i))
+            i += 1
+        end
+        rt_sb_text(raw.text("\n"))
+    elseif kind == 23 and raw.loadx8(p, 8) != 254:
+        # not those that only mean something on one line to a neighbour, or nothing at all
+        rt_sb_text(raw.text("nameserver "))
+        while i < 16:
+            if i > 0 and raw.band(i, 1) == 0: rt_sb_text(raw.text(":")) end
+            x = raw.loadx8(p, 8 + i)
+            rt_win_hex(raw.shr(x, 4))
+            rt_win_hex(raw.band(x, 15))
+            i += 1
+        end
+        rt_sb_text(raw.text("\n"))
+    end
+end
+
+when rt_net_is_ready(fd):
+    WIN[12] = fd
+    rt_net_ready(WIN + 96, 1, 0)
+    return raw.shr(WIN[12], 48)
+end
+
+when rt_win_hex(x):
+    if x < 10: x += 48 else: x += 87 end
+    WIN[0] = x
+    rt_sb_bytes(WIN, 1)
+end
+
+# The certificates that Windows trusts, as in a file of /etc/ssl/certs.
+when rt_win_certificates():
+    rt_sb_begin()
+    open = rt_win_find(raw.text("crypt32.dll"), raw.text("CertOpenSystemStoreW"))
+    next = rt_win_find(raw.text("crypt32.dll"), raw.text("CertEnumCertificatesInStore"))
+    if open == 0 or next == 0: return rt_sb_end() end
+    t = raw.text("ROOT")
+    n = rt_to_wide(t[3], t[3] + 4, WIDE)
+    rt_put16(WIDE, n, 0)
+    store = rt_api(open, 0, WIDE, 0, 0)
+    c = 0
+    while store != 0:
+        c = rt_api(next, store, c, 0, 0)
+        if c == 0: break end
+        rt_sb_text(raw.text("-----BEGIN CERTIFICATE-----\n"))
+        rt_win_base64(raw.load(c, 8), rt_low(raw.load(c, 16)))
+        rt_sb_text(raw.text("-----END CERTIFICATE-----\n"))
+    end
+    return rt_sb_end()
+end
+
+when rt_win_base64(p, n):
+    signs = raw.text("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")[3]
+    i = 0
+    while i < n:
+        x = raw.loadx8(p, i) * 65536
+        if i + 1 < n: x += raw.loadx8(p, i + 1) * 256 end
+        if i + 2 < n: x += raw.loadx8(p, i + 2) end
+        raw.store8(WIN, 0, raw.loadx8(signs, raw.shr(x, 18)))
+        raw.store8(WIN, 1, raw.loadx8(signs, raw.band(raw.shr(x, 12), 63)))
+        raw.store8(WIN, 2, raw.loadx8(signs, raw.band(raw.shr(x, 6), 63)))
+        raw.store8(WIN, 3, raw.loadx8(signs, raw.band(x, 63)))
+        if i + 1 >= n: raw.store8(WIN, 2, 61) end
+        if i + 2 >= n: raw.store8(WIN, 3, 61) end
+        i += 3
+        size = 4
+        if i % 48 == 0 or i >= n:
+            raw.store8(WIN, 4, 10)
+            size = 5
+        end
+        rt_sb_bytes(WIN, size)
+    end
+end

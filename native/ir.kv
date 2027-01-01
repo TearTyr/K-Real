@@ -94,6 +94,7 @@ model Module:
     state = 0      # bytes of zeroed writable memory
     entry = -1
     arch = "x64"   # or "arm64": system call numbers in the runtime depend on it
+    os = "linux"   # or "windows", where native/rt/win.kv answers the system calls
     named          # data items with a fixed meaning: name -> index in `data`
     texts          # text constants: text -> index in `data` (see add_text)
     places         # named parts of the state area: name -> offset (see state_place)

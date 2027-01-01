@@ -52,6 +52,10 @@ end
 
 when rt_start(args, info, script):
     rt_texts()
+    if raw.os() == 1:
+        rt_win_copied()
+        args = rt_win_args()
+    end
     INFO[0] = info
     ARGS[0] = args
     T_START[0] = rt_clock(1)
@@ -59,9 +63,10 @@ when rt_start(args, info, script):
     big = raw.data("frames")[2]
     if big < 512: big = 512 end
     bytes = raw.band((big + 8) * (FRAMES_MAX + 100) + 2097152, -65536)
-    p = rt_map(bytes)
+    p = rt_map(bytes + (raw.os() == 1) * FORK_ROOM)
     if p == 0: rt_fatal(raw.text("Cannot reserve memory for the stack")) end
     rt_guard(p, 65536)
+    if raw.os() == 1: bytes -= 16 end
     STACK_TOP[0] = p + bytes
     raw.stackcall(raw.faddr("rt_run"), p + bytes, script)
 end

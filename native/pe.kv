@@ -1,0 +1,134 @@
+# Writes a module as a program for Windows (PE32+, x86-64, console).
+#
+#   write(m)     list of bytes; `m.os` is "windows"
+#
+# native/elf.kv puts the parts together, and this file gives them the headers that Windows
+# wants: code and constants (.text), data and state (.data), what is needed from kernel32.dll
+# (.idata), and an empty list of corrections (.reloc), without which Windows would always load
+# the program at the same address. The entry code corrects the addresses itself, as on Linux.
+#
+# A function of kernel32.dll has a data item with the name "import NAME" (native/rawlower.kv).
+# Windows writes the address of the function into it before the program starts.
+use bit
+use "./elf.kv"
+
+const PAGE = 4096
+const BLOCK = 512            # parts of the file begin at a multiple of this
+const HEAD = 1024
+
+when write(m):
+    image = elf.image(m, "x64", false)
+    text_part = image.bytes.slice(PAGE, image.data_offset)
+    data_part = image.bytes.slice(image.data_offset)
+    imports_at = elf.up(image.total, PAGE)
+    imports = import_part(m, image, imports_at)
+    relocs_at = imports_at + elf.up(len(imports.bytes), PAGE)
+    relocs = []
+    elf.put(relocs, imports_at, 4)
+    elf.put(relocs, 12, 4)
+    elf.put(relocs, 0, 4)
+    parts = [
+        # name, where, bytes in memory, bytes, what may be done with it
+        [".text", PAGE, len(text_part), text_part, 1610612768],
+        [".data", image.data_at, image.total - image.data_at, data_part, 3221225536],
+        [".idata", imports_at, len(imports.bytes), imports.bytes, 1073741888],
+        [".reloc", relocs_at, len(relocs), relocs, 1107296320]
+    ]
+    out = [77, 90]                               # "MZ"
+    while len(out) < 60: out.add(0) end
+    elf.put(out, 64, 4)
+    for each x in [80, 69, 0, 0]: out.add(x) end       # "PE"
+    elf.put(out, 34404, 2)                       # x86-64
+    elf.put(out, len(parts), 2)
+    elf.put(out, 0, 12)
+    elf.put(out, 240, 2)
+    elf.put(out, 34, 2)                          # a program, addresses above 2 GB
+    elf.put(out, 523, 2)
+    elf.put(out, 0, 2)
+    elf.put(out, elf.up(len(text_part), BLOCK), 4)
+    elf.put(out, elf.up(len(data_part), BLOCK), 4)
+    elf.put(out, 0, 4)
+    elf.put(out, PAGE, 4)                        # the entry code comes first
+    elf.put(out, PAGE, 4)
+    elf.put(out, 5368709120, 8)
+    elf.put(out, PAGE, 4)
+    elf.put(out, BLOCK, 4)
+    elf.put(out, 6, 4)                           # Windows Vista and later, as all of this needs
+    elf.put(out, 0, 4)
+    elf.put(out, 6, 4)
+    elf.put(out, 0, 4)
+    elf.put(out, relocs_at + PAGE, 4)
+    elf.put(out, HEAD, 4)
+    elf.put(out, 0, 4)
+    elf.put(out, 3, 2)                           # it runs in a console
+    elf.put(out, 33120, 2)                       # any address, data cannot run, no help for old programs
+    for each x in [1048576, 65536, 1048576, 4096]: elf.put(out, x, 8) end      # stack and heap of Windows
+    elf.put(out, 0, 4)
+    elf.put(out, 16, 4)
+    i = 0
+    while i < 16:
+        if i == 1:
+            elf.put(out, imports_at, 4)
+            elf.put(out, imports.table, 4)
+        elseif i == 5:
+            elf.put(out, relocs_at, 4)
+            elf.put(out, len(relocs), 4)
+        else:
+            elf.put(out, 0, 8)
+        end
+        i += 1
+    end
+    offset = HEAD
+    for each p in parts:
+        name = p[0].bytes()
+        while len(name) < 8: name.add(0) end
+        for each x in name: out.add(x) end
+        elf.put(out, p[2], 4)
+        elf.put(out, p[1], 4)
+        elf.put(out, elf.up(len(p[3]), BLOCK), 4)
+        elf.put(out, offset, 4)
+        elf.put(out, 0, 12)
+        elf.put(out, p[4], 4)
+        offset += elf.up(len(p[3]), BLOCK)
+    end
+    while len(out) < HEAD: out.add(0) end
+    for each p in parts:
+        for each x in p[3]: out.add(x) end
+        while len(out) % BLOCK != 0: out.add(0) end
+    end
+    return out
+end
+
+model Imports:
+    bytes
+    table            # bytes of the first table
+end
+
+# For each function: a row of the table, two words that lead to its name, and the name.
+when import_part(m, image, at):
+    wanted = m.named.keys().filter(when(n): return n.starts_with("import ") and image.used[m.named[n]] end)
+    table = 20 * (len(wanted) + 1)
+    words = []
+    names = "kernel32.dll".bytes()
+    for each x in [0, 0]: names.add(x) end
+    names_at = at + table + 16 * len(wanted)
+    out = []
+    i = 0
+    for each n in wanted:
+        elf.put(out, at + table + 16 * i, 4)
+        elf.put(out, 0, 8)
+        elf.put(out, names_at, 4)
+        elf.put(out, image.data_at + image.items[m.named[n]], 4)
+        elf.put(words, names_at + len(names), 8)
+        elf.put(words, 0, 8)
+        elf.put(names, 0, 2)
+        for each x in n.slice(7).bytes(): names.add(x) end
+        names.add(0)
+        if len(names) % 2 == 1: names.add(0) end
+        i += 1
+    end
+    elf.put(out, 0, 20)
+    for each x in words: out.add(x) end
+    for each x in names: out.add(x) end
+    return Imports(out, table)
+end

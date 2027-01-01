@@ -14,6 +14,7 @@ use "./x64.kv"
 use "./arm64.kv"
 
 const ALIGN = 65536
+const PAGE = 4096
 const HEADERS = 288          # ELF header, four program headers, up to a multiple of 32
 
 when up(x, n):
@@ -94,6 +95,9 @@ model Image:
     data_at
     total            # bytes in memory
     start            # the first function
+    items            # where each data item is in the memory of the program, from data_at on
+    used             # and whether it is there at all
+    data_offset      # the first byte of the data in `bytes`
 end
 
 # With `flat`, each byte stands as far from the start as in memory.
@@ -116,6 +120,7 @@ when image(m, arch, flat):
         words = ir.frame_words(rows, unit)
         m.data[frames].words = words
     end
+    if m.named.has("state size"): m.data[m.named["state size"]].words = [bit.band(m.state + 7, -8), 0] end
     if m.named.has("cold"):
         d = m.data[m.named["cold"]]
         d.words = [0]
@@ -160,6 +165,8 @@ when image(m, arch, flat):
         m.data[texts].words = texts_words
     end
     code_at = HEADERS
+    windows = m.os == "windows"     # native/pe.kv puts its own headers there
+    if windows: code_at = PAGE end
     pool_at = up(code_at + c.size, 16)
     relocs_at = pool_at + 8 * len(c.pool)
     text_end = relocs_at + 4
@@ -177,6 +184,7 @@ when image(m, arch, flat):
     data_offset = up(text_end, 16)
     if flat: data_offset = up(text_end, ALIGN) end
     data_at = up(text_end, ALIGN) + bit.band(data_offset, ALIGN - 1)
+    if windows: data_at = up(text_end, PAGE) end
     state_at = up(data_at + size, 64)
     if frames >= 0: words[1] = code_at - data_at - items[frames] end
     if texts >= 0: texts_words[1] = state_at + state_texts - data_at - items[texts] end
@@ -185,22 +193,24 @@ when image(m, arch, flat):
     if arm: arm64.patch(c, at) else: x64.patch(c, at) end
 
     out = []
-    for each x in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]: out.add(x) end
-    put(out, 3, 2)      # position independent
-    put(out, machine, 2)
-    put(out, 1, 4)
-    put(out, code_at, 8)
-    put(out, 64, 8)
-    put(out, 0, 8)
-    put(out, 0, 4)
-    put(out, 64, 2)
-    put(out, 56, 2)
-    put(out, 3, 2)
-    put(out, 64, 2)
-    put(out, 0, 4)
-    segment(out, 1, 5, 0, 0, text_end, text_end, ALIGN)
-    segment(out, 1, 6, data_offset, data_at, 8 * bit.shr(size, 3), state_at + state - data_at, ALIGN)
-    segment(out, 1685382481, 6, 0, 0, 0, 0, 16)      # the stack is not executable
+    if not windows:
+        for each x in [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]: out.add(x) end
+        put(out, 3, 2)      # position independent
+        put(out, machine, 2)
+        put(out, 1, 4)
+        put(out, code_at, 8)
+        put(out, 64, 8)
+        put(out, 0, 8)
+        put(out, 0, 4)
+        put(out, 64, 2)
+        put(out, 56, 2)
+        put(out, 3, 2)
+        put(out, 64, 2)
+        put(out, 0, 4)
+        segment(out, 1, 5, 0, 0, text_end, text_end, ALIGN)
+        segment(out, 1, 6, data_offset, data_at, 8 * bit.shr(size, 3), state_at + state - data_at, ALIGN)
+        segment(out, 1685382481, 6, 0, 0, 0, 0, 16)      # the stack is not executable
+    end
     while len(out) < code_at: out.add(0) end
     if arm: arm64.put_code(c, out) else: x64.put_code(c, out) end
     while len(out) < pool_at: out.add(0) end
@@ -237,5 +247,5 @@ when image(m, arch, flat):
     end
     if arm: start = arm64.start_of(c, m.entry) else: start = x64.start_of(c, m.entry) end
     return Image(out, code_at, code_at + c.size, relocs_at, bit.shr(text_end - relocs_at, 2) - 1, data_at,
-        state_at + state, code_at + start)
+        state_at + state, code_at + start, items, used, data_offset)
 end

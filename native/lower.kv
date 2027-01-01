@@ -3210,6 +3210,7 @@ when program(prog, opts = {}):
     end
     m = ir.new_module()
     m.arch = opts.get("arch", "x64")
+    m.os = opts.get("os", "linux")
     s = Shared(
         w: w, m: m, fn_names: {}, records: {}, record_list: [], objects: {}, lines: {}, globals: 0,
         defaults: [], flags: [], snaps: [], loaded: [], uses: opts.get("uses", {}), changes: {},

@@ -11,6 +11,7 @@ use "./ir.kv"
 use "./lower.kv"
 use "./opt.kv"
 use "./pack.kv"
+use "./pe.kv"
 use "./rawlower.kv"
 use "./ready.kv"
 use "./rtcode.kv"
@@ -99,7 +100,9 @@ when packed_code(path, read, small):
     x = ready.write(w, x64.parts(x64.compile(w.m), w.m), small)
     w = ready.prepare(files, "arm64")
     a = ready.write(w, arm64.parts(arm64.compile(w.m), w.m), small)
-    return "const X64 = {bridge.quoted(x)}\nconst ARM64 = {bridge.quoted(a)}\n"
+    w = ready.prepare(files, "x64", "windows")
+    y = ready.write(w, x64.parts(x64.compile(w.m), w.m), small)
+    return "const X64 = {bridge.quoted(x)}\nconst ARM64 = {bridge.quoted(a)}\nconst WINDOWS = {bridge.quoted(y)}\n"
 end
 
 # native/rtfiles.kv for one.
@@ -175,6 +178,29 @@ when around(tests, path, as_json):
     return lines.join("\n") + "\n"
 end
 
+# The options for a target: x64 and arm64 are Linux and Android, and windows is x86-64.
+when target(name, opts):
+    opts.arch = name
+    opts.os = "linux"
+    if name == "windows":
+        opts.arch = "x64"
+        opts.os = "windows"
+    end
+    return opts
+end
+
+# The ready-made runtime for it, or "".
+when ready_code(opts):
+    if opts.get("os") == "windows": return rtcode.WINDOWS end
+    if opts.arch == "x64": return rtcode.X64 end
+    return rtcode.ARM64
+end
+
+when written(m, arch):
+    if m.os == "windows": return pe.write(m) end
+    return elf.write(m, arch)
+end
+
 # The IR of a program with everything it needs from the runtime.
 #   opts: arch, flags, and if wanted read, small, optimize, check; tests: "text" or "json" makes
 #   a program that runs the tests and reports in that form. With `check` or without
@@ -234,7 +260,7 @@ when module_of(source, path, opts):
     globals = m.state
     code = ""
     if opts.get("optimize", true) and not opts.get("check", false):
-        if opts.arch == "x64": code = rtcode.X64 else: code = rtcode.ARM64 end
+        code = ready_code(opts)
     end
     table = ready.read(code)
     made = table is not none
@@ -262,14 +288,15 @@ end
 when executable(source, path, opts):
     m = module_of(source, path, opts)
     rawlower.finish(m)
-    if not opts.get("small", false): return elf.write(m, opts.arch) end
+    if m.os == "windows" and opts.get("small", false): raise "{REFUSED}--small is not there for Windows" end
+    if not opts.get("small", false): return written(m, opts.arch) end
     return smaller(m, opts.arch)
 end
 
 # The base image of the quick build, for kit/link.kv: `names` go into its table. `tests` as in
 # `module_of`, or none: programs that run their tests have stand-ins for files.
 when base_image(source, names, arch, tests):
-    m = module_of(source, "library.kv", {arch: arch, table: names, tests: tests})
+    m = module_of(source, "library.kv", target(arch, {table: names, tests: tests}))
     rawlower.finish(m)
     return elf.image(m, arch, false)
 end

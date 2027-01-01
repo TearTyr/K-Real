@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | G10 (of step 0, the run on a phone is open) |
+| Current step | 10, Windows (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -392,11 +392,12 @@ Tried and dropped, because the gain was within the noise or below zero: `inc` an
 - `examples/packages/` has two projects that share a package, one of them with a step.
 - **Later:** a place where packages can be found by name.
 
-### G10. `.gec` version 4
+### G10. `.gec` version 4 *(measured and dropped, 1 January 2027)*
 
-- 32-bit tables, one part per file with its own hash, so that a changed file replaces one part and a program loads only what it needs. Version 3 stays readable.
-
-**Done when** `GEC.md` describes it and damaged files are refused.
+- The idea: one part per file with its own hash, so that a changed file replaces one part and a program loads only what it needs; and 32-bit tables.
+- Measured with `kravo` itself, the largest program there is (2.4 MB of bytecode from 1.8 MB in 60 files): all of it is made in 179 ms, and read and checked in less than 50. A program of 100 KB takes 7 and 4 ms. So parts could save a tenth of a second where somebody changes a file of a very large program, and nobody starts such a program from a `.gec` file.
+- Large programs already have what the step is about: the quick build keeps each file by its hash ([G3](#gec-from-source-to-program-in-no-time)), and takes a program with more than 65,535 constants.
+- Version 3 stays the format. `vm/gec.kv` and `vm/verify.kv` refuse damaged files, which `tests/random.kv --only broken` tries in CI.
 
 ## Ideas from other tools
 
@@ -582,7 +583,7 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 5 | [G9](#g9-projects-and-packages-done-1-january-2027) | *(done)* projects and packages, before others use Kravo | two projects share a package |
 | 6 | [N1](#n1-https-and-zip-files-done-1-january-2027) | *(done)* programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
 | 7 | [S2](#s2-kinds-known-per-block-counted-and-dropped-1-january-2027) | *(dropped)* the tests it would save are 1% of the work | counted first, then done or dropped |
-| 8 | [B3](#b3-translate-done-1-january-2027) *(done)*, then [G10](#g10-gec-version-4) | nothing waits for them | every program here prints the same after it |
+| 8 | [B3](#b3-translate-done-1-january-2027) *(done)*, then [G10](#g10-gec-version-4-measured-and-dropped-1-january-2027) *(dropped)* | nothing waits for them | every program here prints the same after it |
 | 9 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
 | 10 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
 | 11 | [M1](#m1-records-in-the-quick-build) | moved back: only the first start of a large program meets it | at most 1.3 times the best build |

@@ -62,7 +62,7 @@ when rt_heap_init():
     while true:
         # heap, marks, two words per page, mark stack
         side = raw.shr(bytes, 4) + raw.shr(bytes, 10) + raw.shr(bytes, 1)
-        p = rt_map(bytes + side)
+        if raw.os() == 1: p = rt_win_reserve(bytes + side) else: p = rt_map(bytes + side) end
         if p != 0: break end
         bytes = raw.shr(bytes, 1)
         if bytes < 16777216: rt_fatal(raw.text("Cannot reserve memory for the heap")) end
@@ -82,6 +82,26 @@ when rt_heap_init():
     PAGE_NEXT[0] = p
     MARK_STACK[0] = p + pages * 8
     EPOCH[0] = 1
+    if raw.os() == 1: rt_heap_grow(1) end
+end
+
+const COMMITTED = raw.state("committed", 8)      # pages that Windows gave memory for
+
+# On Windows memory has to be asked for before it is used: the first `stop` pages of the heap
+# with all that is kept about them, and some more, so that this is not needed often.
+when rt_heap_grow(stop):
+    from = COMMITTED[0]
+    if stop <= from: return end
+    to = stop + raw.shr(stop, 2) + 64
+    if to > HEAP_MAX[0]: to = HEAP_MAX[0] end
+    n = to - from
+    good = rt_win_commit(HEAP[0] + raw.shl(from, 14), raw.shl(n, 14))
+    if good: good = rt_win_commit(MARKS[0] + raw.shl(from, 10), raw.shl(n, 10)) end
+    if good: good = rt_win_commit(PAGE_KIND[0] + 8 * from, 8 * n) end
+    if good: good = rt_win_commit(PAGE_NEXT[0] + 8 * from, 8 * n) end
+    if good: good = rt_win_commit(MARK_STACK[0] + raw.shl(from, 13), raw.shl(n, 13)) end
+    if good == 0: rt_fatal(raw.text("Windows has no more memory for this program")) end
+    COMMITTED[0] = to
 end
 
 when rt_memory_error():
@@ -198,6 +218,7 @@ when rt_new_page():
     end
     PAGE_FROM[0] = n
     if n >= HEAP_MAX[0]: return 0 end
+    if raw.os() == 1: rt_heap_grow(n + 1) end
     HEAP_USED[0] = n + 1
     PAGE_FROM[0] = n + 1
     return n
@@ -248,6 +269,7 @@ when rt_extend(p, bytes):
         if kind[i] != 0: return 0 end
         i += 1
     end
+    if raw.os() == 1: rt_heap_grow(stop) end
     if stop > used: HEAP_USED[0] = stop end
     i = page + n
     while i < stop:
@@ -283,6 +305,7 @@ when rt_find_run(n):
     end
     # i is the end of the heap or the start of the free pages before it.
     if i + n > HEAP_MAX[0]: return 0 end
+    if raw.os() == 1: rt_heap_grow(i + n) end
     HEAP_USED[0] = i + n
     RUN_FROM[0] = i + n
     return i

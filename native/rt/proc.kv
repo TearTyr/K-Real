@@ -41,6 +41,7 @@ end
 
 # A copy of this process: 0 in the copy, its number here, or an error.
 when rt_fork():
+    if raw.os() == 1: return rt_win_fork() end
     if raw.arch() == 0: return raw.syscall(56, 17, 0, 0, 0, 0) end
     return raw.syscall(220, 17, 0, 0, 0, 0)
 end
@@ -154,6 +155,9 @@ when rt_folders(env):
         if raw.loadx8(p, 0) == 80 and raw.loadx8(p, 1) == 65 and raw.loadx8(p, 2) == 84 and raw.loadx8(p, 3) == 72:
             if raw.loadx8(p, 4) == 61: dirs = p + 5 end
         end
+        if raw.os() == 1:
+            if rt_same_key(p, raw.text("PATH")): dirs = p + 5 end
+        end
         env += 8
     end
     return dirs
@@ -232,6 +236,7 @@ end
 # Starts what `rt_prepare` made ready: the new process, or an error. The ends of
 # the pipes that belong here stay open.
 when rt_launch(how):
+    if raw.os() == 1: return rt_win_launch(how) end
     rt_flush()
     made = 0
     r = 0
@@ -353,8 +358,14 @@ end
 when rt_kit_become(program, args, line):
     rt_prepare(raw.text("kit.become"), program, args, 0, line)
     rt_flush()
-    argv = NEW[2]
-    r = rt_exec(argv[0], argv, NEW[3])
+    if raw.os() == 1:
+        # A program cannot become another one there. This one waits for it.
+        r = rt_win_launch(3)
+        if r > 0: rt_quit(rt_end_code(rt_wait(r))) end
+    else:
+        argv = NEW[2]
+        r = rt_exec(argv[0], argv, NEW[3])
+    end
     rt_unmap(NEW[0], NEW[1])
     return r
 end
@@ -392,6 +403,7 @@ end
 # kit.apart: a copy of this program that nobody waits for: it gives way to everything else,
 # says nothing, and goes on when this one ends. 1 in the copy, 0 here.
 when rt_kit_apart():
+    if raw.os() == 1: return 0 end
     rt_flush()
     pid = rt_fork()
     if pid != 0:
@@ -674,6 +686,7 @@ end
 # kit.open_part: as kit.open, for part i. It runs from memory; where the system does
 # not allow that (Android), from a file that is gone once it runs.
 when rt_kit_open_part(i, args, line):
+    if raw.os() == 1: return rt_kit_open(rt_kit_part_file(i, raw.text(".exe"), line), args, line) end
     first = rt_memory_file(17)              # close on exec, may be run
     if first == -22: first = rt_memory_file(1) end
     if first < 0: return first end
@@ -737,7 +750,11 @@ when rt_kit_part_file(i, ending, line):
         TEMP[0] = rt_map(TEMP_BYTES)
         if TEMP[0] == 0: rt_raise(raw.text("Not enough memory"), line) end
         TEMP_USED[0] = 0
-        base = rt_env_text(raw.text("TMPDIR"), raw.text("/tmp"))
+        if raw.os() == 1:
+            base = rt_env_text(raw.text("TEMP"), raw.text("."))
+        else:
+            base = rt_env_text(raw.text("TMPDIR"), raw.text("/tmp"))
+        end
         pid = 0
         if raw.arch() == 0:
             pid = raw.syscall(39)
@@ -955,10 +972,15 @@ when rt_copy_start(share, line):
     if r == 0:
         fd = rt_memory_file(1)
         r = fd
+        if raw.os() == 1:
+            rt_win_shared(fd, 1)
+            rt_win_shared(rt_write_end(FDS), 1)
+        end
         if fd >= 0:
             r = rt_fork()
             if r < 0: rt_close(fd) end
         end
+        if raw.os() == 1 and fd >= 0: rt_win_shared(fd, 0) end
         if r != 0: rt_close(rt_write_end(FDS)) end
         if r < 0: rt_close(rt_read_end(FDS)) end
     end
@@ -982,6 +1004,12 @@ when rt_copy_start(share, line):
     i = 0
     while i < CHILD_MAX:
         c = CHILDREN + CHILD_BYTES * i
+        if raw.os() == 1:
+            # These files are not open in the copy.
+            c[2] = -1
+            c[3] = -1
+            c[9] = -1
+        end
         if c[0] != 0: rt_child_free(c) end
         i += 1
     end
@@ -1082,6 +1110,7 @@ when rt_kit_queue(n, line):
     rt_write_rest(rt_write_end(FDS), p, 8 * n)
     rt_unmap(p, 8 * n + 8)
     rt_close(rt_write_end(FDS))
+    if raw.os() == 1: rt_win_shared(rt_read_end(FDS), 1) end
     return rt_read_end(FDS)
 end
 
