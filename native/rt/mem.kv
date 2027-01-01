@@ -529,11 +529,10 @@ when rt_mark_all(top):
             LIVE[0] += 32
             e = p[3]
             if e != 0:
-                if e == p + 32:
-                    LIVE[0] += raw.shl(p[2], rt_list_shift(p))
-                else:
-                    rt_mark_block(e - 16, 16 + raw.shl(p[2], rt_list_shift(p)), heap, marks, epoch)
-                end
+                shift = rt_list_shift(p)
+                b = e - raw.shl(raw.shr(h, 32), shift)
+                n = raw.shl(p[2] + raw.shr(h, 32), shift)
+                if b == p + 32: LIVE[0] += n else: rt_mark_block(b - 16, 16 + n, heap, marks, epoch) end
                 if raw.band(raw.shr(h, 8), 3) == 0: top = rt_mark_words(e, p[1], top, heap, size, marks, epoch) end
             end
         elseif k == K_MAP:

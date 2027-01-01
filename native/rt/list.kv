@@ -2,8 +2,14 @@
 # header are the element kind. The elements stand right behind these four words, or in a
 # K_BUF block that starts 16 bytes before their address; the address is 0 while there is
 # neither. A BOOL element takes one byte, all others take eight.
+#
+# Bits 32-63 of the header count the places in front of the first element that are free
+# because `remove(0)` took what was there. The capacity does not count them, and the address
+# is that of the first element. So a list is a good queue: nothing moves to take its first.
 use raw
 
+const FREE_ONE = 4294967296  # one more free place in front, in the header
+const FREE_MOST = 4294967295
 const LIST_NEAR = 480        # the most bytes of elements in the object itself
 const JOIN_MAX = 16777216
 const COUNTS = raw.state("sort counts", 2048)
@@ -59,9 +65,11 @@ when rt_list_room(l, n):
     size = rt_list_shift(l)
     room = rt_room(16 + raw.shl(n, size))
     b = l[3] - 16
-    if room <= SMALL_MAX or raw.shl(l[2], size) <= SMALL_MAX or rt_extend(b, room) == 0:
+    free = raw.shr(l[0], 32)
+    if free != 0 or room <= SMALL_MAX or raw.shl(l[2], size) <= SMALL_MAX or rt_extend(b, room) == 0:
         b = rt_alloc(room, K_BUF)
         if l[1] > 0: raw.copy(b + 16, l[3], raw.shl(l[1], size)) end
+        l[0] -= raw.shl(free, 32)
     end
     b[1] = room - 16
     l[2] = raw.shr(room - 16, size)
@@ -69,6 +77,17 @@ when rt_list_room(l, n):
 end
 
 when rt_list_grow(l):
+    free = raw.shr(l[0], 32)
+    if free > 0 and free >= l[1]:
+        # The free places in front are enough: back to the start of the block.
+        size = rt_list_shift(l)
+        p = l[3] - raw.shl(free, size)
+        if l[1] > 0: raw.copy(p, l[3], raw.shl(l[1], size)) end
+        l[3] = p
+        l[2] += free
+        l[0] -= raw.shl(free, 32)
+        return
+    end
     n = l[2] * 2
     if n < 4: n = 4 end
     rt_list_room(l, n)
@@ -112,7 +131,7 @@ when rt_list_as(l, kind):
     p = l[3]
     n = l[1]
     i = 0
-    if old == ANY or old == PTR:
+    if (old == ANY or old == PTR) and raw.shr(l[0], 32) == 0:
         # nothing is allocated here, so the collector never sees a mixed list
         l[0] = K_LIST + raw.shl(kind, 8)
         if kind == ANY or kind == PTR: return l end
@@ -135,11 +154,39 @@ end
 
 when rt_list_remove(l, at):
     n = l[1] - 1
-    while at < n:
-        rt_list_put(l, at, rt_list_get(l, at + 1))
-        at += 1
-    end
+    size = rt_list_shift(l)
     l[1] = n
+    if at == 0 and n > 0:
+        if raw.shr(l[0], 32) < FREE_MOST:
+            l[0] += FREE_ONE
+            l[2] -= 1
+            l[3] += raw.shl(1, size)
+            return
+        end
+    end
+    p = l[3] + raw.shl(at, size)
+    stop = l[3] + raw.shl(n, size)
+    if size == 0:
+        while p < stop:
+            raw.store8(p, 0, raw.load8(p, 1))
+            p += 1
+        end
+        return
+    end
+    while p + 32 <= stop:
+        a = raw.load(p, 8)
+        b = raw.load(p, 16)
+        c = raw.load(p, 24)
+        p[3] = raw.load(p, 32)
+        p[0] = a
+        p[1] = b
+        p[2] = c
+        p += 32
+    end
+    while p < stop:
+        p[0] = raw.load(p, 8)
+        p += 8
+    end
 end
 
 when rt_list_reverse(l):

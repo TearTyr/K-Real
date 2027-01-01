@@ -1,0 +1,78 @@
+# `remove(0)` takes the first element without moving the rest. A second copy of the same
+# steps, done by hand in a new list each time, says what must be there.
+use bit
+
+when without(list, at):
+    out = []
+    for each i in range(len(list)):
+        if i != at: out.add(list[i]) end
+    end
+    return out
+end
+
+when steps(make, seed, n):
+    a = []
+    b = []
+    x = seed
+    for each i in range(n):
+        x = (x * 1103515245 + 12345) % 2147483648
+        what = bit.shr(x, 8) % 10
+        if what < 5 or len(a) == 0:
+            a.add(make(x))
+            b.add(make(x))
+        elseif what < 8:
+            assert a.remove(0) == b[0]
+            b = without(b, 0)
+        elseif what == 8:
+            at = bit.shr(x, 12) % len(a)
+            assert a.remove(at) == b[at]
+            b = without(b, at)
+        else:
+            assert a.pop() == b.pop()
+        end
+        assert len(a) == len(b)
+        assert a == b, "step {i}: {a} {b}"
+    end
+    a.reverse()
+    b.reverse()
+    assert a == b
+    assert a.slice(1, 4) == b.slice(1, 4)
+    return len(a)
+end
+
+print steps(when(x): return x % 100 end, 1, 400)
+print steps(when(x): return x % 2 == 0 end, 2, 400)
+print steps(when(x): return x / 7.0 end, 3, 400)
+print steps(when(x): return "text {x}" end, 4, 400)
+print steps(when(x): return [x, "in a list"] end, 5, 400)
+mixed = [1, "two", 3.5, true, none, [6]]
+mixed.remove(0)
+mixed.add("seven")
+mixed.remove(0)
+mixed.add(8)
+print mixed
+
+# A queue that stays short while much goes through it, and one that is filled first.
+q = [0]
+last = 0
+for each i in range(1, 30001):
+    q.add(i)
+    if i % 3 > 0: last = q.remove(0) end
+end
+print "{last} {len(q)} {q[0]}"
+total = 0
+while len(q) > 1: total += q.remove(0) end
+print "{total} {q}"
+q.remove(0)
+try: q.remove(0) catch e: print e end
+q.add("again")
+print q
+flags = range(5000).map(when(i): return i % 3 == 0 end)
+yes = 0
+while len(flags) > 0: if flags.remove(0): yes += 1 end end
+print yes
+sorted = range(100).map(when(i): return (i * 37) % 101 end)
+repeat 60 times: sorted.remove(0) end
+sorted.sort()
+sorted.add(-1)
+print sorted

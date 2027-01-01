@@ -1873,8 +1873,9 @@ end
 when epilogue(leaf):
     at = frame_words - 1 - len(saved_ints) - len(saved_floats)
     save_all(saved_floats, at, true)
-    save_all(saved_ints, at + len(saved_floats), true)
-    if lr_saved: move(LR, 63 + frame_words) end
+    ints = saved_ints.slice(0)
+    if lr_saved: ints.add(LR) end
+    save_all(ints, at + len(saved_floats), true)
     if frame_words > 0: add_imm(ADDI, SP, SP, 8 * frame_words) end
     if F.counted and not leaf: add_imm(ADDI, DEPTH, DEPTH, 1) end
     buf.add(RET)
@@ -1911,9 +1912,11 @@ when emit_function():
     frame_words += len(saved_ints) + len(saved_floats)
     leaf = not calls
     lr_saved = calls or copies
+    unused = false      # a word between the rest and the saved registers
     if lr_saved or frame_words > 0:
         frame_words += 1
-        frame_words += bit.band(frame_words, 1)
+        unused = bit.band(frame_words, 1) == 1
+        if unused: frame_words += 1 end
     end
 
     for each b in F.blocks: label() end
@@ -1929,10 +1932,22 @@ when emit_function():
         end
     end
     if frame_words > 0: add_imm(SUBI, SP, SP, 8 * frame_words) end
-    if lr_saved: move(63 + frame_words, LR) end
     at = frame_words - 1 - len(saved_ints) - len(saved_floats)
+    ints = []
+    first = at + len(saved_floats)
+    if unused and lr_saved:
+        # The collector reads this word too: what an earlier call left there is not for it.
+        if len(saved_floats) == 0:
+            ints.add(ZERO)
+            first -= 1
+        else:
+            move(63 + at, ZERO)
+        end
+    end
+    for each r in saved_ints: ints.add(r) end
+    if lr_saved: ints.add(LR) end
     save_all(saved_floats, at, false)
-    save_all(saved_ints, at + len(saved_floats), false)
+    save_all(ints, first, false)
     clear_slots()
 
     # Parameters go from their registers to where the allocator wants them.

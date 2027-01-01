@@ -29,6 +29,7 @@ Notes:
 - A place that a list or text does not have is an error, both as `xs[9]` and as `xs.get(9)`. So is a key that a map does not have, as `m.k` and as `m["k"]`. But `m.get(k)` gives `none` then, or the default you pass, and [`xs[9] otherwise 0`](#3-operators-lowest--highest) gives `0`.
 - `slice(start, end?)` leaves out `end`. It counts characters, not bytes, takes negative numbers, and gives less when there is less.
 - `.sort()`, `.reverse()`, `.add(x)` and `.clear()` change the list itself and give `none`. `.sort()` takes a list of numbers (without NaN) or a list of texts, not a mix.
+- `.remove(i)` gives the element and takes it out. A list is a good queue: `add` at the end and `remove(0)` at the front take the same short time, however long the list is.
 - `.map(f)`, `.filter(f)` and `.slice(...)` give a new list. `list + list` is an error.
 - `.replace(from, to)` refuses an empty `from`.
 - `.code()` is the number of the one character in a text, and `bit.chr(n)` the way back. `.bytes()` gives the UTF-8 bytes as a list.
