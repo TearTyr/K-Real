@@ -1713,7 +1713,10 @@ when module_call(l, v, full, args, line):
     end
     if name == "math.floor" or name == "math.ceil" or name == "math.round":
         # A whole number is what comes out, also one that a fraction cannot hold.
-        if t == infer.INT: return x end
+        if t == infer.INT:
+            l.out = t
+            return x
+        end
         if bit.band(t, infer.INT) != 0:
             y = as_rep(l, x, t, ANY)
             whole = block(l)
@@ -1727,6 +1730,7 @@ when module_call(l, v, full, args, line):
             f = want_float(l, x, t, name, line)
             if l.cur >= 0: jump(l, done, [rounded(l, name, f, line)]) end
             l.cur = done
+            l.out = infer.INT
             return p
         end
     end
