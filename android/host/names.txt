@@ -339,7 +339,6 @@ class android.opengl.GLES20: Object
   static glBindBuffer(int, int)
   static glBufferData(int, int, Buffer, int)
   static glEnableVertexAttribArray(int)
-  static glVertexAttribPointer(int, int, int, bool, int, int)
   static glPixelStorei(int, int)
   static glBindTexture(int, int)
   static glTexImage2D(int, int, int, int, int, int, int, int, Buffer)
@@ -349,6 +348,7 @@ class android.opengl.GLES20: Object
   static glBlendFunc(int, int)
 class android.opengl.GLES30: GLES20
   static glVertexAttribDivisor(int, int)
+  static glVertexAttribIPointer(int, int, int, int, int)
   static glDrawArraysInstanced(int, int, int, int)
 
 class android.webkit.WebView: FrameLayout

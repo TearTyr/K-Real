@@ -434,7 +434,7 @@ model Surface:
         i = 0
         while i is less than 6:
             GLES20.glEnableVertexAttribArray(i)
-            GLES20.glVertexAttribPointer(i, 4, WHOLE, false, SHAPE, i * 16)
+            GLES30.glVertexAttribIPointer(i, 4, WHOLE, SHAPE, i * 16)
             GLES30.glVertexAttribDivisor(i, 1)
             i += 1
         end
@@ -448,6 +448,7 @@ model Surface:
         GLES20.glEnable(3042)
         GLES20.glBlendFunc(1, 771)
         self.drawing = p
+        self.drawn = 0
         self.complain(\"start\")
         Log.i(LOG, \"a surface of \{self.wide\} by \{self.high\}\")
     end
@@ -1104,7 +1105,6 @@ class android.opengl.GLES20: Object
   static glBindBuffer(int, int)
   static glBufferData(int, int, Buffer, int)
   static glEnableVertexAttribArray(int)
-  static glVertexAttribPointer(int, int, int, bool, int, int)
   static glPixelStorei(int, int)
   static glBindTexture(int, int)
   static glTexImage2D(int, int, int, int, int, int, int, int, Buffer)
@@ -1114,6 +1114,7 @@ class android.opengl.GLES20: Object
   static glBlendFunc(int, int)
 class android.opengl.GLES30: GLES20
   static glVertexAttribDivisor(int, int)
+  static glVertexAttribIPointer(int, int, int, int, int)
   static glDrawArraysInstanced(int, int, int, int)
 
 class android.webkit.WebView: FrameLayout
