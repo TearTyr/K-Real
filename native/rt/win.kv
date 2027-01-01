@@ -399,6 +399,12 @@ when rt_win(number, a, b, c, d, e, f):
             r = rt_api_bool(raw.import("RemoveDirectoryW"), WIDE, 0, 0, 0)
         else:
             r = rt_api_bool(raw.import("DeleteFileW"), WIDE, 0, 0, 0)
+            if r == 0:
+                # One that nobody may write, such as those of git, can still be removed.
+                if rt_api_bool(raw.import("SetFileAttributesW"), WIDE, 128, 0, 0):
+                    r = rt_api_bool(raw.import("DeleteFileW"), WIDE, 0, 0, 0)
+                end
+            end
         end
         if r: return 0 end
         return rt_win_path_error(b)

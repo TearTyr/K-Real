@@ -335,7 +335,7 @@ when is_our_executable(file):
     try:
         head = fs.read_bytes(file).slice(0, 84)
         # A program for Windows has its PE header at once, and no time in it.
-        if head.slice(0, 2) == [77, 90]: return head.slice(60) == [64, 0, 0, 0, 80, 69, 0, 0, 100, 134] + head.slice(70, 72) + [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] end
+        if head.slice(0, 2) == [77, 90]: return head.slice(60, 70) == [64, 0, 0, 0, 80, 69, 0, 0, 100, 134] and head.slice(72) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] end
         head = head.slice(0, 64)
         return len(head) == 64 and head.slice(0, 4) == [127, 69, 76, 70] and head.slice(40, 48) == [0, 0, 0, 0, 0, 0, 0, 0]
     catch e: return false end

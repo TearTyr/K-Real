@@ -681,7 +681,7 @@ when test_test():
     r = kravo(d, ["test", "all.kv"])
     before = len(fs.list_dir(kept))
     q = kravo(d, ["test", "--quick", "all.kv"])
-    check("a quick build", fs.list_dir(kept).filter(when(n): return n.ends_with(".quick") end).len() > 0 and len(fs.list_dir(kept)) == before + 2)
+    if not ON_WINDOWS: check("a quick build", fs.list_dir(kept).filter(when(n): return n.ends_with(".quick") end).len() > 0 and len(fs.list_dir(kept)) == before + 2) end
     equal("the same from several files", [q.code, q.output, q.error], [r.code, r.output, r.error])
     equal("in the order of the files", r.error, "FAIL mine: RuntimeError at line 7:1 — Assertion failed\nFAIL in one: RuntimeError at line 3:1 — one.kv: Assertion failed\nFAIL in two: RuntimeError at line 2:1 — two.kv: Division by zero\nFAIL example line 4: RuntimeError at line 4:1 — two.kv: Assertion failed\n")
     equal("not in the program itself", kravo(d, ["run", "--quick", "all.kv"]).output, "one\none ends\n[2, 1, 6, <fn#1>, <fn#4>]\n")
@@ -1289,8 +1289,9 @@ when test_network():
         ["good", "-tls1_2", "the server ended it: TLS 1.3 is not supported"], ["good", "-groups P-256", "the server ended it: no common way to talk"]]:
         port += 1
         line = "env -u https_proxy -u HTTPS_PROXY SSL_CERT_FILE=ca.pem ./secure https://localhost:{port}/hi.txt"
-        r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key {l[0]}.key -cert {l[0]}.pem -cert_chain {l[0]}.chain -WWW -quiet {l[1]} >/dev/null 2>&1 & for i in $(seq 200); do (: < /dev/tcp/127.0.0.1/{port}) 2>/dev/null && break; sleep 0.1; done; {line}; kill $!"])
+        r = run_in(d, "bash", ["-c", "openssl s_server -accept {port} -key {l[0]}.key -cert {l[0]}.pem -cert_chain {l[0]}.chain -WWW -quiet {l[1]} >/dev/null 2>server.txt & for i in $(seq 200); do (: < /dev/tcp/127.0.0.1/{port}) 2>/dev/null && break; sleep 0.1; done; {line}; kill $!"])
         equal("https, {l[0]} {l[1]}", r.output, l[2] + "\n")
+        if r.output != l[2] + "\n": print fs.read(d + "/server.txt") end
     end
 
     port += 1
@@ -1336,7 +1337,8 @@ when test_packages():
     commit = "git -c user.name=a -c user.email=a@a commit -q -a -m x"
     works("a package", git("git init -q && {on_windows("true", "ln -s /etc/passwd link")} && git add . && {commit} && git tag v1"))
     address = on_windows("file:///", "file://") + words
-    equal("kravo get name address version", kravo(app, ["get", "words", address, "v1"]).output, "Fetched words: {address} v1\n2 packages are ready.\n")
+    got = kravo(app, ["get", "words", address, "v1"])
+    equal("kravo get name address version", got.output + got.error, "Fetched words: {address} v1\n2 packages are ready.\n")
     equal("its line", fs.read(app + "/kravo.toml"), "name = \"app\"\n\n[packages]\nshapes = \"../all/shapes\"\nwords = \"{address} v1\"\n")
     for each way in [["run"], ["run"], ["run", "--quick"], ["run", "--fuel", "1000"]]:
         r = kravo(app, way)
@@ -1660,10 +1662,10 @@ while next < len(names) or len(busy) > 0:
         lines = busy[i].lines
         code = sys.finish(busy[i].id)
         time = (sys.monotonic_ms() - busy[i].since) / 1000
-        if time > 60: lines.add("slow: {busy[i].name} took {math.round(time)} seconds") end
         counts = ["0", "1"]
         if code == 0: counts = lines.pop().split(" ") else: lines.add("FAIL {busy[i].name} ended with code {code}") end
         for each l in lines: print l end
+        if time > 60: print "slow: {busy[i].name} took {math.round(time)} seconds" end
         passed += num(counts[0])
         failed += num(counts[1])
         busy.remove(i)

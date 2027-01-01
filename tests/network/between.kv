@@ -34,6 +34,7 @@ to ask(port):
     catch e: return "an error" end
 end
 out = {}
+passed = []             # where a change did no harm
 places = [999999, -1]
 for each i from 0 to 1280: if i % 50 is 7: places.add(i) end end
 for each place in places:
@@ -44,5 +45,7 @@ for each place in places:
     end
     server.close()
     out[got] = out.get(got, 0) + 1
+    if got is not "an error": passed.add(place) end
 end
 print out
+if out.values()[0] is more than 1: print passed end
