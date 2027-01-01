@@ -56,7 +56,7 @@ for each wrong in [
     when(): return net.fetch("http://a.org/", {headers: {a: "b\r\nc: d"}}) end,
     when(): return net.fetch("http://a.org/", {headers: {Host: "b"}}) end,
     when(): return net.fetch("http://a.org/", {body: 7}) end
-]:
+    ]:
     try: wrong()
     catch e: print e.split("] ")[1] end
 end
