@@ -38,6 +38,7 @@ model Signature:
     result
     is_static
     for_page
+    called = ""             # what host.kv calls it, when its name is a word of Kravo
 end
 
 model World:
@@ -82,7 +83,7 @@ model World:
     to methods(type, name, count):
         if not self.by_name.has(type): return [] end
         info = self.by_name[type]
-        found = info.methods.filter(when(m): return m.name is name and length of m.types is count end)
+        found = info.methods.filter(when(m): return (m.name is name or m.called is name) and length of m.types is count end)
         if found is not empty or name is "<init>": return found end
         if info.above is not none: found = self.methods(info.above, name, count) end
         for each i in info.interfaces:
@@ -126,6 +127,10 @@ to read_names(source):
             if words_[0] is in ["class", "interface", "own"] and not raw.starts_with(" "):
                 name = words_[1].replace(":", "")
                 short = short_name(name)
+                if length of words_ > 3 and words_[2] is "as":
+                    short = words_[3].replace(":", "")
+                    words_ = words_.slice(2)            # what it builds on has the same place as without
+                end
                 if round is 1:
                     if world.infos.has(short): raise "names.txt line {number}: '{short}' is there twice" end
                     info = Info("L{name.replace(".", "/")};")
@@ -166,9 +171,12 @@ to read_member(world, info, line, number):
         types = rest[0].split(",").map(when(t): return world.type_named(t.trim(), number) end)
     end
     result = "V"
-    if rest[1].trim() is not "": result = world.type_named(rest[1].trim(), number) end
+    called = ""
+    if rest[1].starts_with(" as "): called = rest[1].slice(4).trim()
+    else if rest[1].trim() is not "": result = world.type_named(rest[1].trim(), number) end
     if name is "new": name = "<init>" end
     info.methods.add(Signature(info.name, info.is_interface, name, types, result, is_static, for_page))
+    info.methods[-1].called = called
 end
 
 # --- instructions ---
@@ -177,7 +185,7 @@ MOVES = {"I": 2, "J": 5}                # the others that are no object as "I"
 RESULTS = {"I": 10, "J": 11}
 RETURNS = {"I": 15, "J": 16}
 # What to add to the instruction that reads or sets a field of an int.
-PLACES = {"I": 0, "J": 1, "Z": 3}
+PLACES = {"I": 0, "F": 0, "J": 1, "Z": 3}
 
 to pick(table, type, for_object):
     if is_object(type): return for_object end
@@ -591,7 +599,7 @@ model Coder:
             for each i from 1 to length of given:
                 a = given[i - 1]
                 b = m.types[i - 1]
-                if not (self.world.fits(a, b) or a is "I" and b is "J"): good = false end
+                if not (self.world.fits(a, b) or a is "I" and b is in ["J", "F"]): good = false end
             end
             if good: fitting.add(m) end
         end
@@ -622,6 +630,12 @@ model Coder:
             self.move("I", 2, r)
             self.unit(129 + 256 * 32)           # int-to-long v0, v2
             self.move("J", r, 0)
+            return want
+        end
+        if type is "I" and want is "F":
+            self.move("I", 2, r)
+            self.unit(130 + 256 * 32)           # int-to-float v0, v2
+            self.move("F", r, 0)
             return want
         end
         if not self.world.fits(type, want): self.fail("this is {type}, and {want} is needed") end

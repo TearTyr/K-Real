@@ -3,7 +3,9 @@
 # class NAME: what it builds on         a class; its last word is what host.kv calls it
 # interface NAME
 # own NAME: what it builds on           a class that host.kv defines
+# class NAME as SHORT: what it builds on   when two would have the same last word
 #   name(types) type                    a method; no type means that it gives nothing
+#   name(types) as SHORT                one whose name is a word of Kravo
 #   new(types)                          how one is made
 #   static ...                          belongs to the class, not to one of its objects
 #   page ...                            a method that the page can call
@@ -91,6 +93,7 @@ class java.io.File: Object
   length() long
   renameTo(File) bool
 class java.io.InputStream: Object
+  read(bytes) int
   close()
 class java.net.URL: Object
   new(Text)
@@ -101,10 +104,14 @@ class java.net.URLConnection: Object
   getInputStream() InputStream
 class java.io.OutputStream: Object
   write(bytes)
+  write(bytes, int, int)
   flush()
   close()
 class java.io.FileInputStream: InputStream
   new(File)
+class java.util.TimeZone: Object
+  static getDefault() TimeZone
+  getOffset(long) int
 class java.io.ByteArrayInputStream: InputStream
   new(bytes)
 class java.io.FileOutputStream: OutputStream
@@ -142,6 +149,7 @@ class java.nio.ByteBuffer: Buffer
   getInt(int) int
 class java.lang.Integer: Object
   static toHexString(int) Text
+  static parseInt(Text) int
 class java.nio.IntBuffer: Buffer
   static allocate(int) IntBuffer
   get(int) int
@@ -154,6 +162,7 @@ class org.json.JSONArray: Object
   getString(int) Text
   getJSONArray(int) JSONArray
   getBoolean(int) bool
+  getLong(int) long
 class org.json.JSONObject: Object
   new(Text)
   new(Map)
@@ -163,6 +172,10 @@ class org.json.JSONObject: Object
   getLong(Text) long
   optLong(Text, long) long
   optString(Text, Text) Text
+  put(Text, int) JSONObject
+  put(Text, long) JSONObject
+  put(Text, bool) JSONObject
+  put(Text, Object) JSONObject
 
 class android.util.Log: Object
   static i(Text, Text) int
@@ -209,6 +222,7 @@ class android.content.res.Resources: Object
   getConfiguration() Configuration
 class android.content.res.Configuration: Object
   uiMode int
+  fontScale float
 class android.util.DisplayMetrics: Object
   densityDpi int
 interface android.content.SharedPreferences
@@ -246,6 +260,7 @@ class android.content.ClipData$Item: Object
 class android.content.ContentValues: Object
 class android.content.ContentResolver: Object
   openOutputStream(Uri, Text) OutputStream
+  openInputStream(Uri) InputStream
 class android.provider.DocumentsContract: Object
   static deleteDocument(ContentResolver, Uri) bool
 class android.content.BroadcastReceiver: Object
@@ -313,6 +328,18 @@ class android.graphics.Bitmap: Object
   getHeight() int
   recycle()
   static createScaledBitmap(Bitmap, int, int, bool) Bitmap
+  static createBitmap(Bitmap, int, int, int, int, Matrix, bool) Bitmap
+  compress(CompressFormat, int, OutputStream) bool
+class android.graphics.Bitmap$CompressFormat: Object
+  static valueOf(Text) CompressFormat
+class android.graphics.Matrix: Object
+  new()
+  postRotate(float) bool
+class android.media.ExifInterface: Object
+  new(Text)
+  getAttributeInt(Text, int) int
+class android.animation.ValueAnimator: Object
+  static areAnimatorsEnabled() bool
 class android.graphics.BitmapFactory$Options: Object
   new()
   inJustDecodeBounds bool
@@ -327,6 +354,7 @@ class android.graphics.Insets: Object
   right int
   bottom int
 class android.view.View: Object
+  postDelayed(Runnable, long) bool
   setPadding(int, int, int, int)
   setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener)
   setOnTouchListener(OnTouchListener)
@@ -350,7 +378,35 @@ class android.view.MotionEvent: Object
   getHistoricalEventTime(int) long
 interface android.view.View$OnApplyWindowInsetsListener
   onApplyWindowInsets(View, WindowInsets) WindowInsets
+class android.widget.EditText: View
+  new(Context)
+  setText(CharSequence)
+  getText() Editable
+  setSelection(int)
+  setInputType(int)
+  requestFocus() bool
+interface android.text.Editable: CharSequence
+interface android.content.DialogInterface
+interface android.content.DialogInterface$OnClickListener as OnWindowClick
+  onClick(DialogInterface, int)
+class android.app.Dialog: Object, DialogInterface
+  getWindow() Window
+  show() as appear
+class android.app.AlertDialog: Dialog
+class android.app.AlertDialog$Builder as WindowBuilder: Object
+  new(Context)
+  setTitle(CharSequence) WindowBuilder
+  setView(View) WindowBuilder
+  setPositiveButton(int, OnWindowClick) WindowBuilder
+  setNegativeButton(int, OnWindowClick) WindowBuilder
+  create() AlertDialog
+class android.widget.TimePicker: View
+interface android.app.TimePickerDialog$OnTimeSetListener
+  onTimeSet(TimePicker, int, int)
+class android.app.TimePickerDialog: AlertDialog
+  new(Context, OnTimeSetListener, int, int, bool)
 class android.view.Window: Object
+  setSoftInputMode(int)
   setNavigationBarColor(int)
   setStatusBarColor(int)
   setNavigationBarContrastEnforced(bool)
@@ -484,6 +540,7 @@ own kravo.Screen: Activity
   into OutputStream
   page() WebView
   surface_() GLSurfaceView
+  take_photo(int)
   back()
   tell(Text)
   choose(ValueCallback, FileChooserParams)
@@ -522,6 +579,16 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   tickets IntBuffer
   runs JSONArray
   reader ExecutorService
+  alarm int
+  copied Text
+  copied_name Text
+  most int
+  phone() Text
+  tell_phone()
+  answer(Text, Text)
+  trouble(Text, Text)
+  ask(JSONArray)
+  type_words(Text, Text, Text)
   places(int)
   shapes_()
   drop(int)
@@ -549,6 +616,24 @@ own kravo.Reading: Object, Runnable
   file Text
   most int
   read() Bitmap
+own kravo.Typed: Object, OnWindowClick, OnTimeSetListener
+  surface Surface
+  field EditText
+own kravo.Wake: Object, Runnable
+  surface Surface
+  number int
+own kravo.Ask: Object, Runnable
+  surface Surface
+  order JSONArray
+own kravo.Upright: Object, Runnable
+  screen Screen
+  file File
+  address Uri
+own kravo.CopyOut: Object, Runnable
+  screen Screen
+  address Uri
+own kravo.Newest: Object, Runnable
+  surface Surface
 own kravo.Put: Object, Runnable
   surface Surface
   slot int
@@ -602,6 +687,8 @@ own kravo.Pictures: ContentProvider
 own kravo.App: Object
   static saved_file(Context, Text) File
   static has_page(Context) bool
+  static smaller(Text, int) Bitmap
+  static copy(InputStream, OutputStream)
   static reminders(Context) SharedPreferences
   static notifications(Context) NotificationManager
   static alarms(Context) AlarmManager

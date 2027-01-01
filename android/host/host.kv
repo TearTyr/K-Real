@@ -18,6 +18,14 @@ const CAMERA = 1                        # what an answer of another app belongs 
 const FILE = 2
 const MAY_NOTIFY = 3
 const PLACE = 4
+const CAMERA_FILE = 5                   # the same for a surface, which gets the name of a file
+const FILE_FILE = 6
+const PLACE_FILE = 7
+
+const OK = 17039370                     # android.R.string.ok and cancel
+const CANCEL = 17039360
+const NUMBER = 2                        # InputType.TYPE_CLASS_NUMBER
+const SENTENCES = 147457                # ..._TEXT with several lines and large letters where a sentence begins
 
 const NEW_ACTIVITY = 268435456          # Intent.FLAG_ACTIVITY_NEW_TASK
 const READ = 1                          # Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -127,6 +135,7 @@ model Screen:
             self.surface.view.onResume()
             # Android may have ended it in the meantime, to have its memory.
             self.program.try_start()
+            self.surface.tell_phone()
             self.program.say("[\"here\",{SystemClock.uptimeMillis()}]")
         end
     end
@@ -169,16 +178,7 @@ model Screen:
         self.waiting = callback
         try:
             if options.isCaptureEnabled():
-                folder = File(self.getCacheDir(), "camera")
-                folder.mkdirs()
-                if self.picture is not none: self.picture.delete() end
-                self.picture = File(folder, "{System.currentTimeMillis()}.jpg")
-                address = Uri.parse("content://{self.getPackageName()}.pictures/{self.picture.getName()}")
-                intent = Intent("android.media.action.IMAGE_CAPTURE")
-                intent.putExtra("output", address)
-                intent.setClipData(ClipData.newRawUri("", address))
-                intent.addFlags(READ_AND_WRITE)
-                self.startActivityForResult(intent, CAMERA)
+                self.take_photo(CAMERA)
             else:
                 intent = options.createIntent()
                 # <input multiple>: Android does not ask for more than one file by itself.
@@ -189,6 +189,19 @@ model Screen:
             Log.w(LOG, "no app takes the question for a picture: {e}")
             self.answer(none)
         end
+    end
+
+    to take_photo(request):
+        folder = File(self.getCacheDir(), "camera")
+        folder.mkdirs()
+        if self.picture is not none: self.picture.delete() end
+        self.picture = File(folder, "{System.currentTimeMillis()}.jpg")
+        address = Uri.parse("content://{self.getPackageName()}.pictures/{self.picture.getName()}")
+        intent = Intent("android.media.action.IMAGE_CAPTURE")
+        intent.putExtra("output", address)
+        intent.setClipData(ClipData.newRawUri("", address))
+        intent.addFlags(READ_AND_WRITE)
+        self.startActivityForResult(intent, request)
     end
 
     to answer(files):
@@ -223,6 +236,16 @@ model Screen:
             else:
                 self.answer(none)
             end
+        else if request is CAMERA_FILE:
+            if result is -1 and self.picture is not none and self.picture.length() is more than 0:
+                self.surface.reader.execute(Upright(self, self.picture, cast(none, Uri)))
+            else:
+                self.surface.answer("photo", "")
+            end
+        else if request is FILE_FILE:
+            if result is -1 and data is not none: self.surface.reader.execute(Upright(self, cast(none, File), data.getData())) else: self.surface.answer("photo", "") end
+        else if request is PLACE_FILE:
+            if result is -1 and data is not none: self.surface.reader.execute(CopyOut(self, data.getData())) else: self.surface.answer("save_as", "") end
         else if request is PLACE:
             if result is -1 and data is not none: self.opened(data.getData()) else: self.tell("kravo.placed(null)") end
         end
@@ -516,6 +539,15 @@ end
 #   ["picture", ticket, width, height]         this one may be drawn now; 0 and 0 when it cannot be read
 #   ["away"]                                   nobody sees the app now, and it may be ended
 #   ["here", time]                             it is seen again
+#   ["phone", {now, up, east, text, still, may_notify, opened}]   before each "size" and "here": what
+#                                              time it is in milliseconds since 1970, and the same
+#                                              moment as `time` above; minutes ahead of UTC; how
+#                                              large the user wants letters, in parts of 1024; whether
+#                                              Android's settings ask for no movement; whether
+#                                              reminders are allowed; and which one opened the app
+#   ["wake", time]                             the time that was asked for is over
+#   ["answer", what, words]                    of an "ask", see below; "" when the user chose nothing
+#   ["trouble", what, words]                   it did not work, and why
 #   ["back"]
 # and from it, behind the word "gpu":
 #   ["start", shader for the corners, shader for the dots, side of the letters' picture]
@@ -532,6 +564,20 @@ end
 #                                              many, and the place of their picture or -1
 #   ["bars", true]                             dark symbols in Android's bars, or light ones
 #   ["leave"]
+#   ["wake", milliseconds]                     once; a newer one takes the place of the older, and -1
+#                                              ends it
+#   ["ask", what, ...]                         something of Android's:
+#      "photo", true or false, most            from the camera, or a picture that the user chooses. The
+#                                              answer is a file, upright, with sides of at most `most`
+#      "share", file, type                     the user picks an app that gets it; no answer
+#      "save_as", name, type, file             a copy where the user wants it; the answer is its name
+#      "remind", id, reminder; "forget", id    as on a page; no answer
+#      "browse", address                       in the browser; no answer
+#      "words", title, value, kind             the user types them in a window of Android's. The kind is
+#                                              "text", "number" or "time", as 18:05. No answer when
+#                                              the user leaves it
+#      "newest"                                what stands at `newest` of kravo.toml
+#   Files are named as from the app's own folder.
 # Bytes are written in base64. Dots and times are whole numbers, in milliseconds.
 model Surface:
     screen
@@ -551,12 +597,17 @@ model Surface:
     smaller = none          # how much smaller each one is, 0 while there is none
     others = none           # the buffer of the shapes
     painter = none          # what draws into a sheet
+    most = 0                # dots of the longer side of a photo
     pictures = none         # from files
     tickets = none          # which order each place waits for, 0 for none
     runs = none             # of shapes, in JSON
     reader = none           # the thread that reads files, one after the other
+    alarm = 0               # the number of the newest "wake"
+    copied = ""             # the file that goes out of the app, and its name there
+    copied_name = ""
 
     to begin():
+        self.reader = Executors.newSingleThreadExecutor()
         view = GLSurfaceView(self.screen)
         self.view = view
         view.setEGLContextClientVersion(3)
@@ -599,12 +650,106 @@ model Surface:
         line = "[\"size\",{wide},{high},{resources.getDisplayMetrics().densityDpi},{resources.getConfiguration().uiMode},{SystemClock.uptimeMillis()}"
         # A program that starts anew has sent nothing yet.
         self.size = "{line},0]"
+        self.tell_phone()
         if self.drawing is 0:
             self.program.say(self.size)
         else:
             self.sized()
             self.program.say("{line},1]")
         end
+    end
+
+    to phone():
+        all = JSONObject("\{\}")
+        now = System.currentTimeMillis()
+        all.put("now", now)
+        all.put("up", SystemClock.uptimeMillis())
+        all.put("east", Math.floorDiv(TimeZone.getDefault().getOffset(now), 60000))
+        all.put("text", Math.round(Math.scalb(self.screen.getResources().getConfiguration().fontScale, 10)))
+        all.put("still", not ValueAnimator.areAnimatorsEnabled())
+        all.put("may_notify", notifications(self.screen).areNotificationsEnabled())
+        opened = self.screen.getIntent().getStringExtra("reminder")
+        if opened is none: opened = "" end
+        all.put("opened", opened)
+        return "[\"phone\",{all.toString()}]"
+    end
+
+    to tell_phone(): self.program.say(self.phone()) end
+
+    to answer(what, words): self.program.say("[\"answer\",\"{what}\",{JSONObject.quote(words)}]") end
+
+    to trouble(what, words):
+        Log.w(LOG, "{what}: {words}")
+        self.program.say("[\"trouble\",\"{what}\",{JSONObject.quote(words)}]")
+    end
+
+    # In the thread of the screen.
+    to ask(order):
+        what = order.getString(1)
+        if what is "photo":
+            self.most = order.getInt(3)
+            if order.getBoolean(2):
+                self.screen.take_photo(CAMERA_FILE)
+            else:
+                intent = Intent("android.intent.action.GET_CONTENT")
+                intent.addCategory("android.intent.category.OPENABLE")
+                intent.setType("image/*")
+                self.screen.startActivityForResult(intent, FILE_FILE)
+            end
+        else if what is "save_as":
+            self.copied = order.getString(4)
+            self.copied_name = order.getString(2)
+            intent = Intent("android.intent.action.CREATE_DOCUMENT")
+            intent.addCategory("android.intent.category.OPENABLE")
+            intent.setType(order.getString(3))
+            intent.putExtra("android.intent.extra.TITLE", self.copied_name)
+            self.screen.startActivityForResult(intent, PLACE_FILE)
+        else if what is "share":
+            # Other apps may read it from there, and only this one file.
+            file = File(File(self.screen.getCacheDir(), "camera"), File(order.getString(2)).getName())
+            address = Uri.parse("content://{self.screen.getPackageName()}.pictures/{file.getName()}")
+            intent = Intent("android.intent.action.SEND")
+            intent.setType(order.getString(3))
+            intent.putExtra("android.intent.extra.STREAM", address)
+            intent.setClipData(ClipData.newRawUri("", address))
+            intent.addFlags(READ)
+            self.screen.startActivity(Intent.createChooser(intent, file.getName()))
+        else if what is "remind":
+            why = Host(self.screen).remind(order.getString(2), order.getString(3))
+            if why.length() is more than 0: self.trouble(what, why) end
+        else if what is "forget":
+            forget_reminder(self.screen, order.getString(2))
+        else if what is "browse":
+            self.screen.startActivity(Intent("android.intent.action.VIEW", Uri.parse(order.getString(2))))
+        else if what is "words":
+            self.type_words(order.getString(2), order.getString(3), order.getString(4))
+        else if what is "newest":
+            self.reader.execute(Newest(self))
+        else:
+            self.trouble(what, "Android has nothing of this name")
+        end
+    end
+
+    to type_words(title, value, kind):
+        if kind is "time":
+            hour = Integer.parseInt(value.substring(0, value.indexOf(":")))
+            minute = Integer.parseInt(value.substring(value.indexOf(":") + 1))
+            TimePickerDialog(self.screen, Typed(self, cast(none, EditText)), hour, minute, true).appear()
+            return
+        end
+        field = EditText(self.screen)
+        field.setText(value)
+        field.setSelection(value.length())
+        if kind is "number": field.setInputType(NUMBER) else: field.setInputType(SENTENCES) end
+        builder = WindowBuilder(self.screen)
+        builder.setTitle(title)
+        builder.setView(field)
+        builder.setPositiveButton(OK, Typed(self, field))
+        builder.setNegativeButton(CANCEL, none)
+        window = builder.create()
+        window.getWindow().setSoftInputMode(5)      # the keyboard comes with it
+        window.appear()
+        field.requestFocus()
     end
 
     # The phone was turned, or the window became another one: what was sent stays, and the sheets
@@ -804,7 +949,6 @@ model Surface:
         self.runs = JSONArray("[]")
         self.pictures = IntBuffer.allocate(PICTURES)
         self.tickets = IntBuffer.allocate(PICTURES)
-        if self.reader is none: self.reader = Executors.newSingleThreadExecutor() end
         GLES20.glGenTextures(SHEETS, self.sheets)
         GLES20.glGenBuffers(1, self.others)
         GLES20.glGenFramebuffers(1, self.painter)
@@ -869,6 +1013,11 @@ model Surface:
             self.start(order)
         else if what is "bars":
             self.screen.runOnUiThread(Bars(self.screen, order.getBoolean(1)))
+        else if what is "wake":
+            self.alarm = self.alarm + 1
+            if order.getInt(1) is at least 0: self.view.postDelayed(Wake(self, self.alarm), order.getLong(1)) end
+        else if what is "ask":
+            self.screen.runOnUiThread(Ask(self, order))
         else if what is "leave":
             self.screen.moveTaskToBack(true)
         end
@@ -888,6 +1037,126 @@ model Order:
     end
 end
 
+model Typed:
+    surface
+    field
+    to onClick(window, which): self.surface.answer("words", self.field.getText().toString()) end
+    to onTimeSet(picker, hour, minute):
+        gap = ""
+        if minute is less than 10: gap = "0" end
+        zero = ""
+        if hour is less than 10: zero = "0" end
+        self.surface.answer("words", "{zero}{hour}:{gap}{minute}")
+    end
+end
+
+model Wake:
+    surface
+    number
+    to run():
+        if self.number is self.surface.alarm: self.surface.program.say("[\"wake\",{SystemClock.uptimeMillis()}]") end
+    end
+end
+
+model Ask:
+    surface
+    order
+    to run():
+        try:
+            self.surface.ask(self.order)
+        catch e:
+            self.surface.trouble(self.order.getString(1), text(e))
+        end
+    end
+end
+
+# A photo or a chosen picture becomes a JPEG that stands upright, in the folder for what comes
+# and goes. One of the two says where it is.
+model Upright:
+    screen
+    file
+    address
+
+    to run():
+        try:
+            folder = File(self.screen.getCacheDir(), "camera")
+            folder.mkdirs()
+            source = File(folder, "came")
+            if self.file is none: copy(self.screen.getContentResolver().openInputStream(self.address), FileOutputStream(source, false)) else: source = self.file end
+            most = self.screen.surface.most
+            bitmap = smaller(source.toString(), most)
+            if bitmap is none:
+                self.screen.surface.trouble("photo", "This file is no picture that Android can read")
+                return
+            end
+            held = ExifInterface(source.toString()).getAttributeInt("Orientation", 1)
+            turned = 0
+            if held is 3: turned = 180 end
+            if held is 6: turned = 90 end
+            if held is 8: turned = 270 end
+            if turned is more than 0:
+                turn = Matrix()
+                turn.postRotate(turned)
+                bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), turn, true)
+            end
+            name = "photo-{System.currentTimeMillis()}.jpg"
+            out = FileOutputStream(File(folder, name), false)
+            bitmap.compress(CompressFormat.valueOf("JPEG"), 92, out)
+            out.close()
+            bitmap.recycle()
+            source.delete()
+            self.screen.surface.answer("photo", "../cache/camera/{name}")
+        catch e:
+            self.screen.surface.trouble("photo", text(e))
+        end
+    end
+end
+
+model CopyOut:
+    screen
+    address
+
+    to run():
+        surface = self.screen.surface
+        try:
+            # "wt": what is there already goes, also what is longer.
+            copy(FileInputStream(File("{self.screen.getFilesDir()}/{surface.copied}")), self.screen.getContentResolver().openOutputStream(self.address, "wt"))
+            surface.answer("save_as", surface.copied_name)
+        catch e:
+            # Half a file is worse than none.
+            try: DocumentsContract.deleteDocument(self.screen.getContentResolver(), self.address) catch e2: Log.w(LOG, "half a file stays: {e2}") end
+            surface.trouble("save_as", text(e))
+        end
+    end
+end
+
+model Newest:
+    surface
+    to run():
+        try:
+            address = BufferedReader(InputStreamReader(self.surface.screen.getAssets().open("newest.txt"), "UTF-8")).readLine()
+            connection = URL(address).openConnection()
+            connection.setConnectTimeout(8000)
+            connection.setReadTimeout(8000)
+            self.surface.answer("newest", BufferedReader(InputStreamReader(connection.getInputStream(), "UTF-8")).readLine())
+        catch e:
+            # Without a network nothing is wrong.
+            self.surface.answer("newest", "")
+        end
+    end
+end
+
+to copy(source, goal):
+    piece = bytes(65536)
+    n = source.read(piece)
+    while n is more than 0:
+        goal.write(piece, 0, n)
+        n = source.read(piece)
+    end
+    goal.close()
+    source.close()
+end
+
 # Reads a picture from its file, away from the thread that draws.
 model Reading:
     surface
@@ -905,27 +1174,29 @@ model Reading:
         end
     end
 
-    to read():
-        path = "{self.surface.screen.getFilesDir()}/{self.file}"
-        how = Options()
-        how.inJustDecodeBounds = true
-        BitmapFactory.decodeFile(path, how)
-        longest = Math.max(how.outWidth, how.outHeight)
-        # The reader itself can leave out dots, which saves most of the memory and the time.
-        less = 1
-        while longest is at least self.most * less * 2: less = less * 2 end
-        how.inJustDecodeBounds = false
-        how.inSampleSize = less
-        bitmap = BitmapFactory.decodeFile(path, how)
-        if bitmap is none: return none end
-        wide = bitmap.getWidth()
-        high = bitmap.getHeight()
-        longest = Math.max(wide, high)
-        if longest is at most self.most: return bitmap end
-        small = Bitmap.createScaledBitmap(bitmap, Math.max(1, Math.floorDiv(wide * self.most, longest)), Math.max(1, Math.floorDiv(high * self.most, longest)), true)
-        bitmap.recycle()
-        return small
-    end
+    to read(): return smaller("{self.surface.screen.getFilesDir()}/{self.file}", self.most) end
+end
+
+# A picture from a file, made smaller when a side has more dots than `most`. None when it is none.
+to smaller(path, most):
+    how = Options()
+    how.inJustDecodeBounds = true
+    BitmapFactory.decodeFile(path, how)
+    longest = Math.max(how.outWidth, how.outHeight)
+    # The reader itself can leave out dots, which saves most of the memory and the time.
+    less = 1
+    while longest is at least most * less * 2: less = less * 2 end
+    how.inJustDecodeBounds = false
+    how.inSampleSize = less
+    bitmap = BitmapFactory.decodeFile(path, how)
+    if bitmap is none: return none end
+    wide = bitmap.getWidth()
+    high = bitmap.getHeight()
+    longest = Math.max(wide, high)
+    if longest is at most most: return bitmap end
+    small = Bitmap.createScaledBitmap(bitmap, Math.max(1, Math.floorDiv(wide * most, longest)), Math.max(1, Math.floorDiv(high * most, longest)), true)
+    bitmap.recycle()
+    return small
 end
 
 model Put:
