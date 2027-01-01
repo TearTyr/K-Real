@@ -785,6 +785,11 @@ function kravo(table, allowed) {
     if (pending.length > 65536 || !node) flush();
   }
 
+  // What is wrong, for the one who started the program.
+  function tell(t) {
+    if (globalThis.kravo_error) globalThis.kravo_error(t); else if (node) put(2, t); else console.error(t);
+  }
+
   function put(fd, t) {
     const all = new TextEncoder().encode(t);
     for (let at = 0; at < all.length;) {
@@ -1124,7 +1129,7 @@ function kravo(table, allowed) {
     time_ms: () => float(Date.now()),
     monotonic_ms: () => float(performance.now() - started),
     write(v) { out(str(v)); return null; },
-    eprint(v) { flush(); if (node) put(2, str(v) + "\n"); else console.error(str(v)); return null; },
+    eprint(v) { flush(); tell(str(v) + "\n"); return null; },
     read_line: () => input(),
     exit(...args) {
       if (args.length > 1) fail("sys.exit expected 0 or 1 argument(s), got " + args.length);
@@ -1220,9 +1225,10 @@ function kravo(table, allowed) {
 
   const page = (f) => (...args) => { if (typeof document === "undefined") fail("web.dom is not supported on this host"); return f(...args); };
   const part = (name, id) => document.getElementById(text("dom." + name, id)) || fail("No element with id '" + id + "'");
+  const writable = (e) => ["INPUT", "TEXTAREA", "SELECT"].includes(e.tagName);
   const dom = module("dom", { set_text: 2, get_text: 1, create: 4, set_style: 3, clear: 1, alert: 1, on_click: 2 }, {
-    set_text: page((id, t) => { part("set_text", id).textContent = str(t); return null; }),
-    get_text: page((id) => { const e = part("get_text", id); return "value" in e ? String(e.value) : e.textContent; }),
+    set_text: page((id, t) => { const e = part("set_text", id); if (writable(e)) e.value = str(t); else e.textContent = str(t); return null; }),
+    get_text: page((id) => { const e = part("get_text", id); return writable(e) ? String(e.value) : e.textContent; }),
     // create(parent, kind, id, text)
     create: page((parent, kind, id, t) => {
       const e = document.createElement(text("dom.create", kind));
@@ -1282,7 +1288,7 @@ function kravo(table, allowed) {
       const t = told_error(e);
       if (t === null) throw e;
       flush();
-      if (globalThis.kravo_error) globalThis.kravo_error(t); else if (node) put(2, t); else console.error(t);
+      tell(t);
       return 1;
     }
     flush();

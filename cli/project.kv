@@ -333,7 +333,10 @@ end
 when is_our_executable(file):
     if not is_file(file): return false end
     try:
-        head = fs.read_bytes(file).slice(0, 64)
+        head = fs.read_bytes(file).slice(0, 84)
+        # A program for Windows has its PE header at once, and no time in it.
+        if head.slice(0, 2) == [77, 90]: return head.slice(60) == [64, 0, 0, 0, 80, 69, 0, 0, 100, 134] + head.slice(70, 72) + [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] end
+        head = head.slice(0, 64)
         return len(head) == 64 and head.slice(0, 4) == [127, 69, 76, 70] and head.slice(40, 48) == [0, 0, 0, 0, 0, 0, 0, 0]
     catch e: return false end
 end
@@ -353,7 +356,9 @@ when clean(args):
     base = without_ending(entry())
     found = []
     if is_file(base + ".gec") and not is_link(base + ".gec"): found.add(base + ".gec") end
-    if is_our_executable(base) and not is_link(base): found.add(base) end
+    for each name in [base, base + ".exe"]:
+        if is_our_executable(name) and not is_link(name): found.add(name) end
+    end
     if fs.is_dir(CACHE):
         for each name in fs.list_dir(CACHE):
             file = "{CACHE}/{name}"

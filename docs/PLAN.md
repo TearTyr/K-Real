@@ -34,15 +34,15 @@ bash scripts/build.sh                     # gets the released compiler, checks i
 
 ## Where it stands
 
-**Since 31 December 2026 this repository needs nothing but Kravo.** The compiler, the runtime, the command and the tests are written in Kravo. The compiler of the last release builds them, and CI does this on x86-64 and ARM64 with nothing in reach but `bash`, `curl` and basic commands such as `sed`. The command of release 0.5.0 was another program; its last source is in the history under the tag `v0.5.0`. What is left of Part 1 is the run on a phone, Windows (step 10) and the browser (step 11).
+**Since 31 December 2026 this repository needs nothing but Kravo.** The compiler, the runtime, the command and the tests are written in Kravo. The compiler of the last release builds them, and CI does this on x86-64 and ARM64 with nothing in reach but `bash`, `curl` and basic commands such as `sed`. The command of release 0.5.0 was another program; its last source is in the history under the tag `v0.5.0`. Since 1 January 2027 it also makes programs for Windows, and the playground is a Kravo program. What is left of Part 1 is the run on a phone.
 
 ## Decisions
 
 1. **The command, `kravo`, is a Kravo program**, compiled by our own compiler into one file.
 2. **`kravo run` compiles to machine code, keeps the result and starts it.** The second start costs no compile time.
-3. **A small VM in Kravo** runs `repl`, `--fuel`, `--mutate`, `.gec` files and later the playground. It uses Kravo's own lists, maps, texts and collector, and does not have to be fast. It is also the second opinion: native code and VM must do the same.
+3. **A small VM in Kravo** runs `repl`, `--fuel`, `--mutate`, `.gec` files and the playground. It uses Kravo's own lists, maps, texts and collector, and does not have to be fast. It is also the second opinion: native code and VM must do the same.
 4. **One compiler builds the next.** Each release carries the compiler as a file. The source must always build with the last release's compiler (the *seed*). So `compiler/` and `native/` may use a new language feature or library function only one release after it was added. `cli/`, `check/` and `vm/` are compiled by the new compiler and may use it at once.
-5. **Windows and the playground keep the files of release 0.5.0** until steps 10 and 11. macOS gets no new versions; Apple systems are not a target (section J).
+5. **Windows is a target on x86-64**, the browser one through JavaScript. macOS gets no new versions; Apple systems are not a target (section J).
 6. **Python stays only where other languages are the subject:** `use py`, the Bridge, and the comparison in `benchmarks/versus`. Three tools in `native/tests/` for work on machine code and `math` still need it too; nothing builds or releases with them.
 
 ## Steps
@@ -67,11 +67,21 @@ Set that version in `kravo.toml` and `cli/kravo.kv`, and push to `main`. Then pu
 
 ### 10. Windows
 
-- A PE file writer next to `native/elf.kv`, and the parts of `native/rt/sys.kv` and `mem.kv` that ask the operating system for something, through `kernel32.dll`. The x86-64 code itself stays.
+*Done on 1 January 2027.* `kravo build --target windows` makes a `.exe`, on any system. [NATIVE.md](NATIVE.md#windows) says how: a PE file writer, and one file of the runtime that does with `kernel32.dll` what the others ask Linux for. The machine code is the same.
+
+- **On a Windows machine in CI** `kravo.exe` builds itself to the same file, and the command for Linux too. All programs, the tests of the command and the random programs run there.
+- `at the same time` uses all cores there too. Windows has nothing like `fork`, so the program copies itself.
+- Not there yet: the quick build, `--small`, and files of other languages that must be compiled first. They are refused with the reason. None of them holds up 0.6.0.
 
 ### 11. The browser
 
-- A WebAssembly backend from the IR, then `use web.dom`, then the playground as the small VM compiled by it. This is the hardest step: WebAssembly has no jumps to any place, hides its stack from the collector, and unwinds errors in its own way. Write the design into `NATIVE.md` before the code.
+*Done on 1 January 2027, another way than planned.* The plan was a WebAssembly backend. Then [B3](#b3-translate-done-1-january-2027) came, and `kravo translate` turns the compiler and the small VM into JavaScript as they are. So the playground is a Kravo program now, `web/playground.kv`, and needs no file of release 0.5.0.
+
+- It is 500 KB, starts in a tenth of a second, and needs 0.1 s for 22,000 calls in the VM. What people try there does not need more.
+- `use web.dom` works in it, and in every program that is translated.
+- It found a mistake that all tests had missed: after an error in a function that `map` calls, the `repl` could call nothing any more. `kravo check` now finds such mistakes (`lost-function`).
+
+**WebAssembly** would make programs in a browser faster, not possible. It stays hard: it has no jumps to any place, hides its stack from the collector, and unwinds errors in its own way. It comes when somebody has a program for it, and is measured against the JavaScript of `kravo translate` first.
 
 ## Proof that nothing else is needed
 
@@ -114,7 +124,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | 10, Windows (of step 0, the run on a phone is open) |
+| Current step | [M1](#m1-records-in-the-quick-build) (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -584,8 +594,8 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 | 6 | [N1](#n1-https-and-zip-files-done-1-january-2027) | *(done)* programs of daily life, and the comparison below | a ZIP file comes over HTTPS, unchanged |
 | 7 | [S2](#s2-kinds-known-per-block-counted-and-dropped-1-january-2027) | *(dropped)* the tests it would save are 1% of the work | counted first, then done or dropped |
 | 8 | [B3](#b3-translate-done-1-january-2027) *(done)*, then [G10](#g10-gec-version-4-measured-and-dropped-1-january-2027) *(dropped)* | nothing waits for them | every program here prints the same after it |
-| 9 | [10](#10-windows) | the same program, one more system | all tests pass on Windows in CI |
-| 10 | [11](#11-the-browser) | the hardest step, and nothing above needs it | the playground runs without the files of release 0.5.0 |
+| 9 | [10](#10-windows) *(done)* | the same program, one more system | all tests pass on Windows in CI |
+| 10 | [11](#11-the-browser) *(done)* | nothing above needs it | the playground runs without the files of release 0.5.0 |
 | 11 | [M1](#m1-records-in-the-quick-build) | moved back: only the first start of a large program meets it | at most 1.3 times the best build |
 | 12 | [H1](#h1-hard-benchmarks-begun-1-january-2027) | they find what is slow for everybody; not a goal of their own | 12 programs on GitHub, the same output in all languages |
 | 13 | [0](#0-on-a-phone), by the owner | the phone comes first, so nothing is released without it | all tests pass in Termux |
@@ -779,7 +789,6 @@ Build outputs should remain deterministic. The compiler already builds itself to
 One language for several systems, each with its own thin layer under the runtime:
 
 - Linux and Android/Termux on ARM64 and x86-64 (work).
-- Windows and the browser (Part 1, steps 10 and 11).
 - Android APK/AAB and desktop applications (sections 11, 12 and D).
 
 ## 5.5 Progressive optimization
@@ -1447,7 +1456,7 @@ Deliverables—not calendar estimates—determine completion.
 ### Phase 0 — Name *(done, except the legal check)*
 - Section M.
 
-### Phase 1 — Kravo builds itself *(done, but for the phone, Windows and the browser)*
+### Phase 1 — Kravo builds itself *(done, but for the phone)*
 - Part 1 of this plan. No other phase starts before step 9 is done.
 
 ### Phase 2 — Integration bridge foundation *(started)*

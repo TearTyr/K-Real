@@ -193,6 +193,8 @@ public static class Them {
 
 ## What does not work
 
+- On Windows, files of Python, JavaScript, Ruby and PHP work. Those that must be compiled first
+  (C, C++, Rust, Go, Zig, Java, C#) are refused, and the `bash` and `perl` that come with Git cannot answer.
 - `kravo run --fuel`, `--mutate`, `.gec` files and the browser refuse such files, since they start no other programs.
 - For packages of Python there is also [`use py`](PYTHON.md).
 

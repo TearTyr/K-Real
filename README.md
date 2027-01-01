@@ -98,8 +98,8 @@ Kravo is young and changes often. This is where it stands on 1 January 2027, in 
 
 | | |
 |---|---|
-| **Works** | The language, and programs for Linux on x86-64 and ARM64. The commands `new`, `init`, `run`, `test`, `check`, `map`, `build`, `fmt`, `repl`, `get`, `doc`, `dis`, `dump`, `clean`, `doctor`, `explain` and `guide`. |
-| **Not yet** | Windows and the browser. For these there is only the old [release 0.5.0](https://github.com/TearTyr/Kravo/releases), whose command is called `kreal`. |
+| **Works** | The language, and programs for Linux on x86-64 and ARM64 and for Windows on x86-64. The [playground](https://teartyr.github.io/Kravo/) in the browser. The commands `new`, `init`, `run`, `test`, `check`, `map`, `build`, `fmt`, `repl`, `get`, `doc`, `dis`, `dump`, `clean`, `doctor`, `explain` and `guide`. |
+| **Not yet** | On Windows: `build --quick`, `--small`, and files of other languages that must be compiled first. |
 | **Not tried yet** | A real phone. The programs for ARM64 are tested on Linux servers. |
 | **Missing** | A place to find packages by name, and app screens (there is an [experiment](docs/UI.md)). |
 

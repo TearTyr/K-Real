@@ -176,6 +176,22 @@ end
 
 # Runs a function from nothing. What the program has set before stays.
 when run_function(vm, id):
+    begin_again(vm)
+    return run_own(vm, id)
+end
+
+# The same for a function as a value, for what comes after the program: a click in a page.
+to call_back(vm, f):
+    begin_again(vm)
+    try: return call(vm, f, [])
+    catch e:
+        keep_error(vm, e)
+        make_trace(vm)
+        raise vm.error
+    end
+end
+
+when begin_again(vm):
     refresh(vm)
     vm.frames = []
     vm.loops = []
@@ -186,7 +202,6 @@ when run_function(vm, id):
     vm.raised = false
     vm.exit = none
     vm.spent = false
-    return run_own(vm, id)
 end
 
 # Runs the script and then its tests, which see what it has set. Gives {passed, failed}
@@ -318,11 +333,11 @@ when calls_text(vm):
     half = TRACE_LINES / 2
     i = 0
     while i < total:
-        call = vm.trace[total - 1 - i]
-        name = call[0]
-        place = "{call[1]}"
-        if call[2] > 0:
-            place += " of {vm.prog.files[call[2]]}"
+        at = vm.trace[total - 1 - i]
+        name = at[0]
+        place = "{at[1]}"
+        if at[2] > 0:
+            place += " of {vm.prog.files[at[2]]}"
             if name.starts_with("<module#"): name = "<script>" end
         end
         if total > TRACE_LINES and i == half: out.add("  ... {total - TRACE_LINES} more calls ...\n") end

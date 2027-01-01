@@ -19,7 +19,7 @@ Everything in [SPEC.md](SPEC.md) but for this list. `kravo translate` refuses a 
 | `at the same time` | no | no |
 | `use sys.net`, `use py`, files of other languages | no | no |
 | `sys.start`, `send`, `receive`, `finish`, `stop` with `--allow-run` | no | yes |
-| `web.dom` | yes, in a browser | no |
+| `web.dom` | yes, in a browser; the [playground](../web/playground.kv) is such a program | no |
 
 `test` blocks are left out.
 

@@ -1,7 +1,7 @@
 # What is wrong or strange in a program, found from its text alone.
 #
-# Errors: `use-before-set`. Warnings: `dead-code`, `unused-import`, `defer-raise` and
-# `empty-test`. What cannot be proved is not told.
+# Errors: `use-before-set`. Warnings: `dead-code`, `unused-import`, `defer-raise`,
+# `lost-function` and `empty-test`. What cannot be proved is not told.
 
 use "./tree.kv"
 
@@ -31,6 +31,11 @@ when check(stmts):
     end
     for each line in f.raising:
         warnings.add(Finding("defer-raise", line, "'defer' cleanup contains 'raise', which can hide an error"))
+    end
+    for each s in f.set:
+        if f.names.has(s[0]) and s[0] is not in s[2].params.map(when(p): return p[0] end):
+            warnings.add(Finding("lost-function", s[1], "'{s[0]}' is a function of this file, which has another value after this line"))
+        end
     end
     for each t in f.idle_tests:
         warnings.add(Finding("empty-test", t.line, "Test '{t.a}' has no 'assert' or call"))
@@ -83,6 +88,8 @@ model Facts:
     functions = []
     raising = []            # lines of `defer` whose cleanup can raise
     idle_tests = []
+    names = {}              # the functions at the top level
+    set = []                # [name, line, function]: what functions give a value
 
     # `fn` is the function around the statements, or none.
     when block(stmts, is_top, fn):
@@ -114,7 +121,10 @@ model Facts:
         else:
             if k == "Assign" and s.b.kind == "ToVar":
                 if s.a != "=": self.reads[s.b.a] = true end
-                if fn is not none: fn.locals[s.b.a] = true end
+                if fn is not none:
+                    fn.locals[s.b.a] = true
+                    self.set.add([s.b.a, s.line, fn])
+                end
             elseif k == "Const" or k == "ForEach":
                 if fn is not none: fn.locals[s.a] = true end
             elseif k == "Try":
@@ -138,7 +148,10 @@ model Facts:
         own = Fn(s.b, s.c)
         for each d in tree.defaults(s.b): self.expr(d, own) end
         self.block(s.c, false, own)
-        if is_top: self.functions.add(own) end
+        if is_top:
+            self.functions.add(own)
+            self.names[s.a] = true
+        end
     end
 
     when expr(e, fn):

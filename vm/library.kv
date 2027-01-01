@@ -22,6 +22,7 @@ model Host:
     net = false
     files = none            # files in memory, see files.kv
     stopped = false         # clocks stand still
+    page = none             # does the work of web.dom: a function of its name and a list
 end
 
 const STOPPED_AT = 1700000000000.0
@@ -214,7 +215,9 @@ when module_call(host, module, name, args):
         if type_of(args[0]) != "text": raise "'dom.on_click' expected text element id, got {v.type_name(args[0])}" end
         if v.tag_of(args[1]) != v.FN: raise "'dom.on_click' callback must be function, got {v.type_name(args[1])}" end
     end
-    raise "web.dom is not supported on this host"
+    if host.page is none: raise "web.dom is not supported on this host" end
+    page = host.page
+    return page(name, args)
 end
 
 when math_call(name, args):

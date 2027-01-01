@@ -1104,7 +1104,9 @@ end
 # all it needs; the copy comes back from there too, as if it had waited itself.
 const FORK = raw.state("fork", 64)      # the stack from where on, the answer, process, event
 const FORK_ROOM = 131072
-const FORK_MARK = 7310868735424421443
+# The C library of Windows looks in the same place for open files when it is loaded, and ends
+# the program if it does not understand them. The lower half of the mark says "0 files".
+const FORK_MARK = 7310868733973495808
 const FORK_SAME = 197                   # the exit code of one that could not get the same addresses
 
 # 0 in the copy, its HANDLE here, or an error.

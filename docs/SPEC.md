@@ -285,7 +285,7 @@ A damaged file is an error, and so is a name that leads out of the folder. Passw
 
 **`use py`** calls Python and needs `--allow-py` ([PYTHON.md](PYTHON.md)).
 
-**Only in the browser**, `use web.dom` has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. There is no way to put raw HTML into a page, on purpose.
+**Only in the browser**, `use web.dom` has `dom.set_text(id, text)`, `dom.get_text(id)`, `dom.create(parent_id, tag, id, text)`, `dom.set_style(id, prop, value)`, `dom.clear(id)`, `dom.alert(text)` and `dom.on_click(id, f)`. For a field where people write, `get_text` and `set_text` mean what stands in it. There is no way to put raw HTML into a page, on purpose.
 
 ## 7. Interactive REPL
 

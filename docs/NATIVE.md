@@ -545,7 +545,7 @@ never be compiled wrongly instead.
 
 | In the source | Do this until then |
 |---|---|
-| Calls to `dom` | Only in the browser |
+| Calls to `dom` | Only in a browser: [translate](TRANSLATE.md) the program to JavaScript |
 | A `model` inside a function or loop whose defaults are worked out: `size = 2 * n` | Move the model to the top of the file, or use plain values as defaults |
 
 ### Imported files

@@ -141,7 +141,7 @@ The rest:
 | `examples/`, `apps/` | Small programs; real programs and their shared library ([APPS.md](APPS.md)) |
 | `benchmarks/` | Speed and memory ([BENCHMARKS.md](BENCHMARKS.md)); what was learned is in [RESEARCH.md](RESEARCH.md) |
 | `tools/` | `speak.kv` rewrites a program into the spoken forms; `ndjson.kv` works with lines of JSON |
-| `web/` | The page of the browser playground |
+| `web/` | The playground: a page, and `playground.kv`, which has the compiler and the small VM in it and becomes JavaScript with `kravo translate` |
 
 ### How Kravo builds itself
 
@@ -172,6 +172,3 @@ Windows, macOS and in the browser. Its files are in
 in the history under the tag `v0.5.0`. The `.out` and `.err` files beside the programs here
 were written by it.
 
-The browser playground, `web/index.html`, still runs the WebAssembly file of release 0.5.0
-until step 11 of the [plan](PLAN.md#11-the-browser). `.github/workflows/pages.yml` publishes it with
-each push to `main`.

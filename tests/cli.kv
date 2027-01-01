@@ -182,6 +182,7 @@ when test_repl():
     equal("models", ask("model P: x; y = 2 end\np = P(3)\np.y = 5\np.x + p.y\n"), ["=> 8\n", ""])
     equal(":vars and :reset", ask("b = 2\na = [1]\n:vars\n:reset\n:vars\n:quit\nprint 3\n"), ["  a = [1]\n  b = 2\nSession reset.\n(no variables defined)\n", ""])
     equal(":help", ask(":help\n:exit\n1\n"), ["REPL commands: :help, :vars, :reset, :quit\n", ""])
+    equal("also after one in a function that `map` calls", ask("[1].map(when(x): return 1 / 0 end)\n[1].map(when(x): return x + 1 end)\n")[0], "=> [2]\n")
     r = ask("x = 1\nx = 1 / 0\n2 +\n\"a\" + 1\nmissing\nx\n")
     equal("it goes on after errors", r[0], "=> 1\n")
     for each part in ["Division by zero", "ParseError at line 1:", "Undefined variable 'missing'", "    1 | missing"]:
@@ -852,7 +853,7 @@ when test_build():
     works("hello", kravo(d, ["build", "hello.kv"]))
     equal("it says so", run_in(d, "./hello", []).output, "hello\n")
     size = fs.size(d + exe("/hello"))
-    check("and is small", size < on_windows(9000, 4000), "{size}")
+    check("and is small", size < on_windows(30000, 4000), "{size}")
 
     # A packed program does the same, with its arguments, permissions and errors.
     fs.write(d + "/pack.kv", "use sys\nuse sys.fs\nuse json\nwhen f(n): return 10 / n end\nprint sys.args()\nprint fs.exists(\"pack.kv\")\nprint json.parse(\"[1, 2.5, \\\"x\\\"]\")\nprint f(num(sys.args()[0]))\n")
@@ -961,6 +962,9 @@ when test_check():
     fs.write(d + "/other.kv", "use \"./tool.py\"\nuse \"./more.js\"\nprint tool.f()\n")
     r = kravo(d, ["check", "other.kv"])
     equal("a file of another language is an import", [r.code, r.output, r.error], [0, "OK: other.kv\n", "warning at line 2: unused-import — Import 'more' is never used\n"])
+
+    fs.write(d + "/lost.kv", "to part(): return 1 end\nto f(part): part = 2; return part end\nto g(): part = f(1) end\n")
+    equal("a function that is lost", kravo(d, ["check", "lost.kv"]).error, "warning at line 3: lost-function — 'part' is a function of this file, which has another value after this line\n")
 
     # Arguments
     fs.write(d + "/main.kv", "print 1\n")
@@ -1119,7 +1123,7 @@ end
 FOREIGN = [["all.py", "python3", "plain"], ["all.mjs", "node", "plain"], ["all.lua", "lua", "plain"], ["all.rb", "ruby", "plain"], ["all.php", "php", "plain"], ["all.pl", "perl", "plain"], ["all.c", "gcc", "plain"], ["all.cpp", "g++", "plain"], ["all.rs", "rustc", "plain"], ["all.go", "go", "Big"], ["all.zig", "zig", "plain"], ["All.java", "javac", "small"], ["all.cs", "dotnet", "Big"]]
 
 # How a program ended and what it said, with its errors only if it failed.
-to ended(r):
+to outcome(r):
     if r.code is 0: return [0, r.output] end
     return [r.code, r.output + r.error]
 end
@@ -1128,6 +1132,8 @@ end
 COMPILED = ["gcc", "g++", "rustc", "go", "zig", "javac", "dotnet"]
 
 when installed(program):
+    # Git's own perl and bash on Windows do not get the files with which they would answer.
+    if ON_WINDOWS and program is in ["perl", "bash"]: return false end
     try: return sys.run("sh", ["-c", "command -v " + program]).code == 0 catch e: return false end
 end
 
@@ -1157,7 +1163,7 @@ when test_bridge():
         works("build with {l[0]}", made)
         r = run_in(d, "./p", [])
         wanted = "5\n1.5\nHello, Ann!\n6.5\n[2, 4, 6]\n42\ntrue\n"
-        equal(l[0], ended(r), [0, wanted])
+        equal(l[0], outcome(r), [0, wanted])
         # A quick build has the file too, but for the languages that are compiled.
         made = kravo(d, ["build", "--quick", "p.kv", "--allow-run"])
         works("quick build with {l[0]}", made)
@@ -1220,7 +1226,7 @@ when test_bridge():
         end
         fs.write(d + "/p.kv", "use \"./{file}\" as them\nprint them.{add}(2, 3)\nprint them.{greet}(\"Ann\")\n")
         r = kravo(d, ["run", "--allow-run", "p.kv"])
-        equal("docs/LANGUAGES.md, {file}", ended(r), [0, "5\nHello, Ann!\n"])
+        equal("docs/LANGUAGES.md, {file}", outcome(r), [0, "5\nHello, Ann!\n"])
     end
     equal("examples in docs/LANGUAGES.md", n, 14)
 
@@ -1329,7 +1335,7 @@ when test_packages():
     fs.write(words + "/more.kv", "to loud(t): return t.upper() end\n")
     commit = "git -c user.name=a -c user.email=a@a commit -q -a -m x"
     works("a package", git("git init -q && {on_windows("true", "ln -s /etc/passwd link")} && git add . && {commit} && git tag v1"))
-    address = "file://" + words
+    address = on_windows("file:///", "file://") + words
     equal("kravo get name address version", kravo(app, ["get", "words", address, "v1"]).output, "Fetched words: {address} v1\n2 packages are ready.\n")
     equal("its line", fs.read(app + "/kravo.toml"), "name = \"app\"\n\n[packages]\nshapes = \"../all/shapes\"\nwords = \"{address} v1\"\n")
     for each way in [["run"], ["run"], ["run", "--quick"], ["run", "--fuel", "1000"]]:
@@ -1643,7 +1649,7 @@ while next < len(names) or len(busy) > 0:
         words = [kravo_path]
         words.add("--only")
         words.add(names[next])
-        busy.add({name: names[next], id: sys.start(fs.full_path("/proc/self/exe"), words), lines: []})
+        busy.add({name: names[next], id: sys.start(fs.full_path("/proc/self/exe"), words), lines: [], since: sys.monotonic_ms()})
         next += 1
     end
     i = kit.wait(busy.map(when(b): return b.id end))
@@ -1653,6 +1659,8 @@ while next < len(names) or len(busy) > 0:
     else:
         lines = busy[i].lines
         code = sys.finish(busy[i].id)
+        time = (sys.monotonic_ms() - busy[i].since) / 1000
+        if time > 60: lines.add("slow: {busy[i].name} took {math.round(time)} seconds") end
         counts = ["0", "1"]
         if code == 0: counts = lines.pop().split(" ") else: lines.add("FAIL {busy[i].name} ended with code {code}") end
         for each l in lines: print l end

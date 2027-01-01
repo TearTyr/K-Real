@@ -100,6 +100,10 @@ jobs:
           [ "$(./kravo version)" = "Kravo v${version}" ]
           mkdir dist
           cp kravo "dist/${{ matrix.name }}"
+          # The command for Windows is made here; CI has tested it on Windows.
+          if [ "${{ matrix.name }}" = kravo-linux-x86_64 ]; then
+            ./kravo build --target windows -o dist/kravo-windows-x86_64.exe --allow-fs --allow-env --allow-run --allow-net
+          fi
 
       - name: Upload it
         uses: actions/upload-artifact@v7

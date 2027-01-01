@@ -231,12 +231,12 @@ end
 to watched(program, words):
     start = sys.monotonic_ms()
     process = kit.begin(program, words)
-    main = 0
+    most = 0
     worker = 0
     code = -1
     while code is less than 0:
         kit.changes(-1, 50)
-        main = math.max(main, most_memory(process))
+        most = math.max(most, most_memory(process))
         try:
             for each w in fs.read("/proc/{process}/task/{process}/children").split(" "):
                 if w.trim() is not "": worker = math.max(worker, most_memory(w.trim())) end
@@ -244,7 +244,7 @@ to watched(program, words):
         catch e: end
         code = kit.over(process, 0)
     end
-    return {code: code, ms: sys.monotonic_ms() - start, main: main, worker: worker}
+    return {code: code, ms: sys.monotonic_ms() - start, main: most, worker: worker}
 end
 
 to large(t, more):

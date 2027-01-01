@@ -1,0 +1,120 @@
+# The playground in a browser: this program, the compiler and the small VM, translated to
+# JavaScript (scripts/web.sh). What somebody types here runs in that VM, in their own browser.
+use web.dom
+use sys
+use math
+use "../compiler/bundler.kv"
+use "../vm/vm.kv"
+use "../vm/verify.kv"
+use "../vm/library.kv"
+use "./examples.kv"
+
+# So many steps of the VM may a program take, about three seconds. A loop without an end would
+# hold up the whole page.
+const MOST_STEPS = 5000000
+
+# What a program may put into the page, and only inside of its own part.
+TAGS = ["div", "p", "span", "h1", "h2", "h3", "ul", "li", "strong", "em", "code", "button"]
+const STAGE = "dom-stage"
+
+model Program:
+    vm
+    source
+    ids = {}                # the elements that it has made
+end
+
+now = none
+
+to say(state, color):
+    dom.set_text("status", state)
+    dom.set_style("status", "color", "var(--{color})")
+end
+
+# Does a piece of a program's work, and tells how it ended.
+to work(p, f):
+    p.vm.fuel = MOST_STEPS
+    started = sys.monotonic_ms()
+    try:
+        f()
+        say("ok", "ok")
+    catch e:
+        if p.vm.exit is none:
+            sys.eprint(vm.diagnostic(p.vm, p.source).slice(0, -1))
+            if p.vm.spent: say("stopped after {MOST_STEPS} steps", "err") else: say("error", "err") end
+        else:
+            say("ended with code {p.vm.exit}", "ok")
+        end
+    end
+    dom.set_text("timing", "{math.round(sys.monotonic_ms() - started)} ms")
+end
+
+# web.dom for the program that runs here.
+to page_of(p):
+    return when(name, args):
+        if name is "alert":
+            dom.create(STAGE, "p", "", "[alert] {args[0]}")
+            return none
+        end
+        id = args[0]
+        if name is "create": id = args[2] end
+        for each x in [args[0], id]:
+            if x is not a text: raise "'dom.{name}' expected text element id, got {type_of(x)}" end
+        end
+        if args[0] is not STAGE and not p.ids.has(args[0]): raise "No element with id '{args[0]}'" end
+        if name is "create":
+            if args[1] is not in TAGS: raise "dom.create makes only {TAGS.join(", ")} here" end
+            if id is not "" and (p.ids.has(id) or id is STAGE): raise "There is an element with id '{id}' already" end
+            dom.create(own(args[0]), args[1], own(id), text(args[3]))
+            p.ids[id] = true
+        else if name is "set_text": dom.set_text(own(id), text(args[1]))
+        else if name is "get_text": return dom.get_text(own(id))
+        else if name is "set_style": dom.set_style(own(id), args[1], text(args[2]))
+        else if name is "clear": dom.clear(own(id))
+        else: dom.on_click(own(id), when(): work(p, when(): vm.call_back(p.vm, args[1]) end) end) end
+        return none
+    end
+end
+
+# The elements of a program get names that the page itself does not use.
+to own(id):
+    if id is STAGE or id is "": return id end
+    return "its-" + id
+end
+
+to run():
+    source = dom.get_text("code")
+    dom.set_text("output", "")
+    dom.clear(STAGE)
+    dom.set_text("timing", "")
+    made = bundler.compile_bundle(source, "main.kv", when(path): return {source: none, error: "there are no files here"} end, none, {})
+    if made.error is not none:
+        sys.eprint(made.error)
+        say("error", "err")
+        return
+    end
+    wrong = verify.check(made.program)
+    if wrong is not none:
+        sys.eprint(wrong)
+        say("error", "err")
+        return
+    end
+    host = library.Host()
+    now = Program(vm.create(made.program, host), source)
+    p = now
+    host.page = page_of(p)
+    work(p, when(): vm.run_function(p.vm, made.program.entry_func) end)
+end
+
+to choose(name):
+    return when():
+        dom.set_text("code", examples.ALL[name])
+        run()
+    end
+end
+
+for each name in examples.ALL.keys():
+    dom.create("examples", "button", "example-" + name, name)
+    dom.on_click("example-" + name, choose(name))
+end
+dom.on_click("run", run)
+choose("hello")()

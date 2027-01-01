@@ -30,17 +30,14 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
 
-      # The playground stays that of release 0.5.0 until step 11 of docs/PLAN.md.
-      - name: Get the WebAssembly module of release 0.5.0
-        env:
-          URL: https://github.com/TearTyr/K-Real/releases/download/v0.5.0/kreal_wasm.wasm
-          HASH: e0d14437a2eeff844f64d6645d6ef7144b2e8024348e43c9108d619aff05451e
+      - name: Make the playground
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o web/kreal_wasm.wasm "$URL"
-          echo "$HASH  web/kreal_wasm.wasm" | sha256sum -c
+          bash scripts/build.sh
+          ./kravo translate web/playground.kv --to js -o web/playground.js
+          node tests/playground.js
+          rm web/*.kv
           touch web/.nojekyll
-          test -s web/index.html
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

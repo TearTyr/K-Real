@@ -1,0 +1,75 @@
+# The programs that the playground offers.
+ALL = {
+    hello: "to greet(name, greeting = \"Hello\"):
+    return \"\{greeting\}, \{name\}!\"
+end
+
+print greet(\"Kravo\")
+
+scores = [72, 95, 88]
+for each s in scores:
+    if s is at least 90: print \"\{s\}: great\" else: print \"\{s\}: good\" end
+end
+scores.sort()
+show scores
+",
+    counter: "use web.dom
+
+count = 0
+dom.create(\"dom-stage\", \"h3\", \"counter\", \"Clicks: 0\")
+dom.create(\"dom-stage\", \"button\", \"more\", \"Click me\")
+dom.on_click(\"more\", when():
+    count += 1
+    dom.set_text(\"counter\", \"Clicks: \{count\}\")
+    print \"Clicked, and the count is \{count\}\"
+end)
+print \"Click the button on the page.\"
+",
+    tickets: "model Ticket:
+    id
+    owner
+    status = \"open\"
+
+    to close():
+        self.status = \"done\"
+    end
+end
+
+t = Ticket(id: 1, owner: \"Kai\")
+t.close()
+show t
+",
+    page: "use web.dom
+
+dom.create(\"dom-stage\", \"h3\", \"title\", \"Hello from Kravo!\")
+dom.set_style(\"title\", \"color\", \"#4f9cf9\")
+dom.create(\"dom-stage\", \"p\", \"note\", \"A program wrote this.\")
+print \"The title is: \" + dom.get_text(\"title\")
+",
+    json: "use json
+use random
+
+random.seed(42)
+payload = \{
+    lang: \"Kravo\",
+    roll: random.int(1, 100),
+    tags: [\"fast\", \"safe\", \"readable\"]
+}
+words = json.stringify(payload)
+print words
+show json.parse(words).tags
+",
+    errors: "use math
+
+print \"pi is about \{math.round(math.PI)\}\"
+
+try:
+    bad = 5 + \"hi\"
+catch e:
+    print \"Caught: \{e\}\"
+end
+
+to half(n): return n / 0 end
+half(4)
+"
+}
