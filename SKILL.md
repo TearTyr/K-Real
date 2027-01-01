@@ -283,6 +283,7 @@ Pick by what changed. Independent ones can run side by side.
 | `vm/` | `./random-tests ./kravo --count 1000` and `./cli-tests ./kravo` |
 | speed of compiling | `./k2 native/tests/scale.kv -o scale --allow-fs --allow-run && ./scale ./k2`; `native/tests/stages.kv` shows the time of each stage |
 | speed of programs | `./speed ./kravo --old OLD_KRAVO` ([how](docs/BENCHMARKS.md)); drop the change if the gain is within the noise |
+| `android/` or `lib/` | `./kravo test --allow-fs FILE`, `./android-tests ./kravo` ([how](docs/ANDROID.md)); after a change in `android/host/` first `./kravo run --allow-fs android/pack.kv` |
 | the ARM64 part | CI, or `./programs --build "./k2 --target arm64"` with `qemu-aarch64` |
 
 Build the test programs first: `for t in programs cli:cli-tests random:random-tests keep:keep-tests speed; do ./kravo build tests/${t%:*}.kv -o ${t#*:} --allow-fs --allow-env --allow-run; done`
@@ -338,5 +339,6 @@ Say what changed, what was run, what failed and what was not checked. Do not cla
 | `docs/GEC.md` | bytecode files |
 | `docs/ARCHITECTURE.md` | which file does what |
 | `docs/BENCHMARKS.md` | how to measure |
+| `docs/ANDROID.md` | apps for Android: how to make one, how it works, what is checked |
 | `docs/APPS.md`, `docs/PYTHON.md`, `docs/UI.md` | larger programs, `use py`, the UI experiment |
 | `AGENTS.md` | the rules for contributors |

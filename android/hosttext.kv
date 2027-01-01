@@ -176,6 +176,8 @@ model Pages:
         if address.getHost() is not HOST: return self.nothing(403, \"Not part of this app\") end
         path = address.getPath()
         if path is \"/\": path = \"/index.html\" end
+        # The web view asks for it by itself.
+        if path is \"/favicon.ico\": return self.nothing(404, \"Not found\") end
         try:
             if path.startsWith(\"/saved/\"):
                 return self.found(path, FileInputStream(saved_file(self.screen, address.getLastPathSegment())))

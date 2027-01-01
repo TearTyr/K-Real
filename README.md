@@ -112,6 +112,7 @@ Kravo is young and changes often. This is where it stands on 31 December 2026, i
 | To work on Kravo | Read |
 |---|---|
 | Rules for contributors | [`AGENTS.md`](AGENTS.md) |
+| How to make an app for Android | [`docs/ANDROID.md`](docs/ANDROID.md) |
 | The plan and what is done | [`docs/PLAN.md`](docs/PLAN.md) |
 | Which file does what | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | How the native compiler works, and its speed | [`docs/NATIVE.md`](docs/NATIVE.md) |
