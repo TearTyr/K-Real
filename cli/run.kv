@@ -20,9 +20,9 @@ use "./watch.kv"
 # So many programs are kept; with one more, those that were used longest ago go.
 const MOST = 500
 
-# Up to so many bytes of source the best build takes less than about 80 ms, so there is no
-# need for another one.
-const SMALL = 20000
+# Up to so many bytes of source the best build takes less than about 60 ms, which is no longer
+# than the other one takes at its first start. So there is no need for that one.
+const SMALL = 40000
 
 # So many ms after the last start the best build begins. Who changes a program and starts it
 # again and again does not pay for builds that nobody uses.

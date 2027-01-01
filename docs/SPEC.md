@@ -376,7 +376,7 @@ entry = "src/app.kv"
 - The manifest cannot grant permissions. `--allow-fs` and the others stay flags.
 - `kravo run` and `kravo test` keep the program they made in `~/.cache/kravo/run` (`KRAVO_CACHE` names
   another folder), which only you can read, and start that the next time if nothing changed.
-- There is one build. `kravo run` and `kravo test` start a program of more than 20 KB, with its files, at
+- There is one build. `kravo run` and `kravo test` start a program of more than 40 KB, with its files, at
   once: what changed is compiled in one pass, and a second later its fastest code is made in the background
   and used from the next start on. `kravo build` always makes the fastest code. All of it prints the same.
 - `kravo run --watch` starts the program, and starts it again each time one of its files is saved.

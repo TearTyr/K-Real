@@ -114,7 +114,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | O1 and S1, partly done (of step 0, the run on a phone is open) |
+| Current step | S1, partly done (of step 0, the run on a phone is open) |
 | Waiting for the owner | try a program on a phone; merge and release 0.6.0 when all of it is done; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -357,7 +357,7 @@ Each step works by itself and is done under the [Rules](#rules) of Part 1.
 
 - Our linker leaves room behind functions and replaces only the changed ones in the finished file. `kravo run --watch` builds and starts again when a file is saved.
 - Each file has room behind its object, not each function: an object is written in much less than a millisecond, so there is nothing to win.
-- `kravo run` starts a larger program with the quick build, and makes the best one in the background ([O1](#o1-one-build-begun-1-january-2027)).
+- `kravo run` starts a larger program with the quick build, and makes the best one in the background ([O1](#o1-one-build-done-1-january-2027)).
 
 **Done when** the first row of the goals holds.
 
@@ -435,7 +435,7 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 
 ## Steps
 
-### O1. One build *(begun 1 January 2027)*
+### O1. One build *(done 1 January 2027)*
 
 The owner's wish: Kravo is there to be fast, so nobody should have to choose between a quick version and the best one, or know that there are two.
 
@@ -443,10 +443,17 @@ The owner's wish: Kravo is there to be fast, so nobody should have to choose bet
 2. *(done)* `kravo run` takes the best build at once for programs up to 20 KB with their files (8 KB before). A larger one starts at once, and its best build is made in the background from the first start, not from the second. It waits for a second without another start, so somebody who changes and tries all the time does not pay for it.
 3. *(done)* The best build is never slower than the other one. `fannkuch` was; the reason is gone ([H1](#h1-hard-benchmarks-begun-1-january-2027)). In the 25 programs of `benchmarks/suite` it is 1.15 to 6 times as fast (least CPU time of 15 runs, x86-64), in the 3 hard ones 2.2 to 4.7 times.
 4. *(done)* Both take the same programs. The best build now knows an imported file as a value (`x = lib`, `lib.keys()`) and calls a name of a file that is set more than once. One thing is left that only `kit/` can do: a model inside a function whose defaults are worked out there. `kravo build` then takes that code and says so. The small VM let a program change the names of an imported file; now all three give the same error.
-5. The best build keeps what it made of each function, by what went in: its code and the kinds of its values. Then a change costs only the functions that it touches. The best build of `kravo` takes 5.8 s on the machine where this was written; with one function changed it should take under 0.5 s.
-6. When that is fast enough for the first start, `kit/quick.kv` has no more work, and goes. If it does not get that fast, two ways stay inside, and nobody sees it.
+5. *(done, another way)* The step was: keep what was made of each function, so that a change costs only the functions it touches. Measured first, and it is not worth it. A store helps from the second build on, and only programs of Kravo's own size need it (1.3 MB, 4.7 s). What people write is small, and there the best build was fast already:
 
-**Done when** each program that one way takes is taken by the other, no program is slower in the best build, and step 5 has its number.
+   | Source, with its files | Best build | Other way, first time | Other way, after a change |
+   |---|---:|---:|---:|
+   | 34 KB (`apps/todo.kv`) | 30 ms | 35 ms | 5 ms |
+   | 87 KB (`tests/cli.kv`) | 170 ms | 47 ms | 17 ms |
+
+   So the best build itself got faster, which helps the first start too. Finding the kinds of values grew faster than the program: each change sent every function that reads it through again at once. Now it works in rounds and a function sees several changes together, which halves that part. With the shorter comparison of texts `kravo` builds itself in 4.2 s, not 4.9. And `kravo run` takes the best build at once up to 40 KB, not 20.
+6. *(decided)* `kit/quick.kv` stays inside for now: a program of 87 KB starts three to ten times sooner with it. It can go when 100 KB build in 100 ms. What is in the way, in order: the collector (a third of the time in large builds), the optimizer, the machine code.
+
+**Done** on 1 January 2027: each program that one way takes is taken by the other, no program is slower in the best build, and step 5 has its numbers. Left for later: `kravo` needs 550 MB to build itself, with 180 MB alive at most. Making the machine code of each function as soon as it is finished would halve that.
 
 ### S1. No slow programs in the quick build
 
@@ -545,7 +552,7 @@ G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the releas
 
 | | Step | Why here | Finished when |
 |---:|---|---|---|
-| 1 | [O1](#o1-one-build-begun-1-january-2027) | nobody should have to choose between two builds; what a user sees is done | both ways take the same programs, and the best build is never slower |
+| 1 | [O1](#o1-one-build-done-1-january-2027) | *(done)* nobody should have to choose between two builds | both ways take the same programs, and the best build is never slower |
 | 2 | [S1](#s1-no-slow-programs-in-the-quick-build), parts 1 to 6 | the quick build is what people meet first, with `kravo run` | no program under 3 times as fast as Python |
 | 3 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun | `at the same time` works, and four cores halve the time at least |
 | 4 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory | at most 1.3 times the best build |

@@ -495,7 +495,7 @@ when test_quick():
 
     # `run` starts a program that is not small at once, and makes the best build meanwhile.
     long = []
-    for each i in range(900): long.add("when f{i}(x): return x + {i} end\n") end
+    for each i in range(1500): long.add("when f{i}(x): return x + {i} end\n") end
     fs.write(d + "/long.kv", long.join("") + "print f7(f1(1))\n")
     names = when(ending): return fs.list_dir(kept).filter(when(n): return n.ends_with(ending) end) end
     equal("run of a long program", kravo(d, ["run", "long.kv"]).output, "9\n")

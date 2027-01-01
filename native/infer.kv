@@ -234,23 +234,36 @@ when union(a, b):
     return out
 end
 
+# Who reads a type: the numbers of the copies as bits, 32 in each item. All of them are to
+# be looked at again, and then they say anew what they read.
 when wake(w, readers):
-    for each id in readers:
-        c = w.copies[id]
-        if not c.dirty:
-            c.dirty = true
-            w.work.add(id)
+    id = 0
+    for each bits in readers:
+        r = id
+        while bits != 0:
+            if bit.band(bits, 1) != 0:
+                c = w.copies[r]
+                if not c.dirty:
+                    c.dirty = true
+                    w.work.add(r)
+                end
+            end
+            bits = bit.shr(bits, 1)
+            r += 1
         end
+        id += 32
     end
+    readers.clear()
 end
 
 when note(readers, id):
-    n = len(readers)
-    if n > 0 and readers[n - 1] == id: return end
-    for each r in readers:
-        if r == id: return end
-    end
-    readers.add(id)
+    i = bit.shr(id, 5)
+    while len(readers) <= i: readers.add(0) end
+    readers[i] = bit.bor(readers[i], bit.shl(1, bit.band(id, 31)))
+end
+
+when add_once(list, id):
+    if not hir.has_int(list, id): list.add(id) end
 end
 
 when merge(w, a, b):
@@ -264,7 +277,6 @@ when merge(w, a, b):
     rb = w.creaders[b]
     wake(w, ra)
     wake(w, rb)
-    for each r in rb: note(ra, r) end
     ka = w.ckeys[a]
     kb = w.ckeys[b]
     fb = w.cftypes[b]
@@ -738,11 +750,19 @@ end
 when run(w):
     entry = new_copy(w, w.u.prog.entry_func, [])
     steps = 0
+    # In rounds, so that a copy sees several changes at once. The last ones first: a function
+    # mostly has a higher number than those that call it.
     while len(w.work) > 0:
-        c = w.copies[w.work.pop()]
-        if c.dirty:
-            visit(w, c)
-            steps += 1
+        list = w.work
+        w.work = []
+        list.sort()
+        list.reverse()
+        for each id in list:
+            c = w.copies[id]
+            if c.dirty:
+                visit(w, c)
+                steps += 1
+            end
         end
     end
     finish(w, entry)
@@ -1704,7 +1724,7 @@ when finish(w, entry):
                         i = 1
                         while i < len(t):
                             t[i] = equal[t[i]]
-                            note(c.calls, t[i])
+                            add_once(c.calls, t[i])
                             if not seen[t[i]]:
                                 seen[t[i]] = true
                                 stack.add(t[i])
