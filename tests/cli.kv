@@ -513,6 +513,15 @@ when test_quick():
     equal("and back", kravo(d, ["run", "long.kv"]).output, "9\n")
     equal("--quick for a small one", kravo(d, ["run", "--quick", "main.kv"]).output, "22 []\n")
     equal("makes its quick build", len(names(".quick")), 2)
+    # An imported file as a value, which the best build refuses: it runs, whatever its size.
+    fs.write(d + "/lib.kv", "when one(): return 1 end\n")
+    for each size in [0, 300, 900]:
+        fs.write(d + "/value.kv", "use \"./lib.kv\"\n" + long.slice(0, size).join("") + "x = lib\nprint x.keys()\n")
+        equal("a file as a value, {size}", kravo(d, ["run", "value.kv"]).output, "[\"one\"]\n")
+        equal("and again, {size}", kravo(d, ["run", "value.kv"]).output, "[\"one\"]\n")
+    end
+    fs.write(d + "/wrong.kv", "print 1 +\n")
+    equal("an error stays as it is", kravo(d, ["run", "wrong.kv"]).error, kravo(d, ["build", "wrong.kv"]).error)
     # In a folder that is full the oldest go before the program is made, not after.
     sys.run("sh", ["-c", "cd {kept} && i=0; while [ $i -lt 2500 ]; do : > x$i.out; i=$((i+1)); done"])
     fs.write(d + "/long.kv", long.join("") + "print f7(f3(1))\n")

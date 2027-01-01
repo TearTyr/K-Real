@@ -99,19 +99,30 @@ when start(o, source, kind, fail, fast = false):
     key = build.key_of(source, o.path, o.want)
     if fast or not build.is_kept(folder, name, key):
         if fast or not program.is_small(o.path, source, SMALL):
-            file = "{folder}/{name}.quick"
-            quick.make_room(folder, 0, MOST)
-            r = quick.bring(file, folder, name, o.path, o.want, true)
+            r = bring_quick(o, folder, name)
             if r.error is none:
-                program.note_use("{folder}/{name}.plan")
                 if not fast: improve(o, source, folder, name, key, r.stamp) end
-                become(file, o.words)
+                become("{folder}/{name}.quick", o.words)
             end
+            make_best(o, source, folder, name, key, fail)
+        else:
+            # What the best build cannot do, the other way may: whether a program runs must not
+            # depend on its size. An error in the program is one for both.
+            make_best(o, source, folder, name, key, when(error):
+                if bring_quick(o, folder, name).error is none: become("{folder}/{name}.quick", o.words) end
+                fail(error)
+            end)
         end
-        make_best(o, source, folder, name, key, fail)
     end
     program.note_use("{folder}/{name}.deps")
     become("{folder}/{name}.out", o.words)
+end
+
+when bring_quick(o, folder, name):
+    quick.make_room(folder, 0, MOST)
+    r = quick.bring("{folder}/{name}.quick", folder, name, o.path, o.want, true)
+    if r.error is none: program.note_use("{folder}/{name}.plan") end
+    return r
 end
 
 when make_best(o, source, folder, name, key, fail):

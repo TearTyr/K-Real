@@ -441,8 +441,8 @@ The owner's wish: Kravo is there to be fast, so nobody should have to choose bet
 
 1. *(done)* No `--quick` in the help, the README and `SPEC.md`. It stays as a switch for the tests of Kravo itself ([NATIVE.md](NATIVE.md#the-quick-build)).
 2. *(done)* `kravo run` takes the best build at once for programs up to 20 KB with their files (8 KB before). A larger one starts at once, and its best build is made in the background from the first start, not from the second. It waits for a second without another start, so somebody who changes and tries all the time does not pay for it.
-3. *(begun)* The best build is never slower than the other one. `fannkuch` was; the reason is gone ([H1](#h1-hard-benchmarks-begun-1-january-2027)).
-4. Both take the same programs. Today the one in `kit/` also takes an imported file as a value, and the best one refuses it, so a program can start and then not be built. The best build learns it.
+3. *(done)* The best build is never slower than the other one. `fannkuch` was; the reason is gone ([H1](#h1-hard-benchmarks-begun-1-january-2027)). In the 25 programs of `benchmarks/suite` it is 1.15 to 6 times as fast (least CPU time of 15 runs, x86-64), in the 3 hard ones 2.2 to 4.7 times.
+4. *(begun)* Both take the same programs. The one in `kit/` also takes an imported file as a value, and the best one refuses it. `kravo run` and `kravo test` then use the other way, whatever the size of the program, but `kravo build` still refuses. The best build learns it.
 5. The best build keeps what it made of each function, by what went in: its code and the kinds of its values. Then a change costs only the functions that it touches. The best build of `kravo` takes 5.8 s on the machine where this was written; with one function changed it should take under 0.5 s.
 6. When that is fast enough for the first start, `kit/quick.kv` has no more work, and goes. If it does not get that fast, two ways stay inside, and nobody sees it.
 
