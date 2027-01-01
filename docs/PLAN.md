@@ -113,7 +113,7 @@ Say that Kravo stands on its own on a system only when all of this holds there:
 | | State |
 |---|---|
 | Release | 0.5.0 |
-| Current step | D1 and D3 (of step 0, the run on a phone is open); part of S1 was done before them, at the owner's wish |
+| Current step | S1, partly done (of step 0, the run on a phone is open) |
 | Waiting for the owner | rename the GitHub repository to Kravo; try a program on a phone; say when `main` may be updated and 0.6.0 released; decide about D2, D4 and the [name](#q31-design-position) for the kind of language |
 | Compiler | builds itself on x86-64 and ARM64 to the same file |
 | Not tested | anything native on a real phone |
@@ -453,37 +453,19 @@ The owner's wish of 31 December 2026: faster than Python, memory safe, little me
 
 - Measure on a phone first. Then mark in small steps between the work of the program. Hidden pauses are ruled out, and so is a second thread: it would cost CPU while nothing happens.
 
-### D1. Look into a model
+### D1. Look into a model *(done)*
 
-Today a model is closed: `p[name]`, `for each name in p`, `p.has(name)` and `f = p.go` are errors. The proposal, with the words that maps already use:
-
-```kravo
-model Point:
-    x
-    y
-    when size(): return math.sqrt(self.x ^ 2 + self.y ^ 2) end
-end
-
-p = Point(x: 3, y: 4)
-for each name in p: print "{name} is {p[name]}" end    # x is 3, y is 4
-p["x"] = 6                                             # an error if there is no field x
-if p.has("z"): print p.z end
-size = p.size                                          # the method, which remembers p
-print size()
-```
-
-- A method that the model itself has wins over `has` and `keys`.
-- The names of a model stay fixed: `p.z = 1` is still an error with its line. That catches typing mistakes, and a map is there for names that come and go.
-- It must cost nothing where it is not used. `rt_field_at` in `native/rt/map.kv` already finds a field by its name.
-- In the best build, the quick build and the small VM at once, with `SPEC.md`, tests and `tests/random.kv`.
+- `p[name]`, `p[name] = v`, `for each name in p`, `name in p`, `p.has(name)` and `p.keys()` work on a model with the words of a map, and `f = p.go` is the method as a function that remembers `p`. `SPEC.md` (section 5) has the rules, `tests/programs/look_into_a_model.kv` and `methods_as_values.kv` the tests.
+- The names of a model stay fixed: `p.z = 1` is an error with its line.
+- Programs that use none of it kept their speed: over the 25 programs of `benchmarks/suite`, medians of 120 runs, 0.999 of the time before in the best build and 1.000 in the quick one.
 
 ### D2. Own models with `+`, `<` and `print` *(the owner decides about the words)*
 
 - A method with a spoken name that the sign calls: `when plus(other)`, `when is_less_than(other)`, `when as_text()`. Without such a method the sign is an error, as today. Never a conversion that nobody asked for.
 
-### D3. Counting without an end
+### D3. Counting without an end *(done)*
 
-- `for each i in range(3000000)` is an error, since a `range` has at most 1,000,000 elements. In a loop no list is made, so the limit has no reason there. It stays for `range` as a value.
+- `for each i in range(3000000)` counts without making a list, so it has no limit. `range` as a value is a list, and keeps its 1,000,000.
 
 ### D4. Run a text as code *(the owner decides whether at all)*
 
@@ -491,18 +473,17 @@ print size()
 
 ## The order
 
-G1 to G8 and B1 are done, and steps 1 to 9 of Part 1, but for the release. From here, one after the other:
+G1 to G8, B1, D1 and D3 are done, and steps 1 to 9 of Part 1, but for the release. From here, one after the other:
 
 | | Step | Why here |
 |---:|---|---|
-| 1 | [D1](#d1-look-into-a-model) and [D3](#d3-counting-without-an-end) | what most keeps Kravo from being truly dynamic; small |
-| 2 | [S1](#s1-no-slow-programs-in-the-quick-build) | the quick build is what people meet first, with `kravo run` |
-| 3 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun |
-| 4 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory |
-| 5 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo |
-| 6 | HTTPS and ZIP files in the library | programs of daily life, and the comparison below |
-| 7 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more |
-| 8 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them |
+| 1 | [S1](#s1-no-slow-programs-in-the-quick-build) | the quick build is what people meet first, with `kravo run` |
+| 2 | [B2](#b2-at-the-same-time-begun-runtime-and-library-written-not-in-the-language-not-tested) | all cores for a program's own work, begun |
+| 3 | [M1](#m1-records-in-the-quick-build) | the only place where the quick build needs much more memory |
+| 4 | [G9](#g9-projects-and-packages) | projects and packages, before others use Kravo |
+| 5 | HTTPS and ZIP files in the library | programs of daily life, and the comparison below |
+| 6 | [S2](#s2-kinds-known-per-block) | about 10% at best, so after what brings more |
+| 7 | [B3](#b3-translate), then [G10](#g10-gec-version-4) | nothing waits for them |
 | when needed | [M2](#m2-short-pauses-when-app-screens-need-it), [10](#10-windows), [11](#11-the-browser) | with app screens, for Windows, for the browser |
 | the owner | [0](#0-on-a-phone), [9](#9-release-060-for-the-owner), D2, D4, the [name](#q31-design-position) for the kind of language | needs a phone or a decision |
 

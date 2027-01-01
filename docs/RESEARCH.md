@@ -95,7 +95,7 @@ error that `catch` gets.
 
 ## How dynamic is it?
 
-Each line was tried on 31 December 2026.
+Each line was tried on 1 January 2027, in both builds and the small VM.
 
 | | Kravo |
 |---|---|
@@ -104,15 +104,17 @@ Each line was tried on 31 December 2026.
 | Functions are values, also with what they captured | yes |
 | Two models with a method of the same name can stand for each other | yes |
 | A file or a module as a value | yes |
-| Read a field by a name in a text, `p[name]` | maps only |
-| Go through the fields of a model, or ask whether it has one | no |
-| A method as a value, `f = p.go` | no |
+| Read or set a field by a name in a text, `p[name]` | yes |
+| Go through the fields of a model, or ask whether it has one | yes |
+| A method as a value, `f = p.go` | yes |
 | `+` or `<` for own models | no |
 | Run a text as code | no |
-| Count to more than 1,000,000 with `range` in a loop | no |
+| Count to more than 1,000,000 with `range` in a loop | yes |
+| A new field on a model while it runs | no, so that a typing mistake is found; a map does that |
 
-So Kravo is dynamic in its values and closed in its models. The [plan](PLAN.md#d1-look-into-a-model) opens them, where
-it does not cost the programs that never do it.
+So Kravo is dynamic in its values, and since steps D1 and D3 also in its models and its loops. What is left,
+[signs for own models](PLAN.md#d2-own-models-with---and-print-the-owner-decides-about-the-words) and
+[a text as code](PLAN.md#d4-run-a-text-as-code-the-owner-decides-whether-at-all), is for the owner to decide.
 
 ## What was not read
 

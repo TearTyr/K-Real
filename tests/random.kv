@@ -406,7 +406,7 @@ end
 
 to mixed_line(d):
     most = 6
-    if d < 3: most = 20 end
+    if d < 3: most = 21 end
     r = random.int(0, most)
     v = one_of(["x", "y", "z"])
     p = pad_of(d + 1)
@@ -435,6 +435,7 @@ to mixed_line(d):
     if r == 16: return "{v} = o[{name}]" end
     if r == 17: return "o[{name}] = {mixed_expr()}" end
     if r == 18: return one_of(["print o.has({name})", "print o.keys()", "print {name} in o", "print o", "{v} = o"]) end
+    if r == 20: return one_of(["{v} = o.{one_of(["get", "bump", "n"])}", "print {v}({w})", "{v} = {v}({w})", "print xs.map({v})", "o.n = o.bump"]) end
     if r == 19: return "for each {v} in o: print \"\{{v}\} \{o[{v}]\}\" end" end
     return "{v} = comptime {random.int(0, 99)} {one_of(["+", "-", "*", "%"])} {random.int(1, 17)}"
 end

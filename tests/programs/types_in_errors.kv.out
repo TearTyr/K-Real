@@ -1,0 +1,260 @@
+function and function
+[line:13] Cannot index function with function
+[line:14] Cannot assign index function on function
+[line:15] Cannot check membership in function
+[line:16] Cannot apply '+' to function and function
+[line:17] Cannot compare function and function
+[line:18] Too many arguments for function 'g'
+[line:19] Cannot iterate over function
+function and model
+[line:13] Cannot index function with model
+[line:14] Cannot assign index model on function
+[line:15] Cannot check membership in function
+[line:16] Cannot apply '+' to function and model
+[line:17] Cannot compare function and model
+M(n: <fn#1>)
+[line:19] Cannot iterate over function
+function and instance
+[line:13] Cannot index function with instance
+[line:14] Cannot assign index instance on function
+[line:15] Cannot check membership in function
+[line:16] Cannot apply '+' to function and instance
+[line:17] Cannot compare function and instance
+[line:18] Value of type instance is not callable
+[line:19] Cannot iterate over function
+function and float
+[line:13] Cannot index function with float
+[line:14] Cannot assign index float on function
+[line:15] Cannot check membership in function
+[line:16] Cannot apply '+' to function and float
+[line:17] Cannot compare function and float
+[line:18] Value of type float is not callable
+[line:19] Cannot iterate over function
+function and none
+[line:13] Cannot index function with none
+[line:14] Cannot assign index none on function
+[line:15] Cannot check membership in function
+[line:16] Cannot apply '+' to function and none
+[line:17] Cannot compare function and none
+[line:18] Value of type none is not callable
+[line:19] Cannot iterate over function
+model and function
+[line:13] Cannot index model with function
+[line:14] Cannot assign index function on model
+[line:15] Cannot check membership in model
+[line:16] Cannot apply '+' to model and function
+[line:17] Cannot compare model and function
+[line:18] Too many arguments for function 'g'
+[line:19] Cannot iterate over model
+model and model
+[line:13] Cannot index model with model
+[line:14] Cannot assign index model on model
+[line:15] Cannot check membership in model
+[line:16] Cannot apply '+' to model and model
+[line:17] Cannot compare model and model
+M(n: <model M>)
+[line:19] Cannot iterate over model
+model and instance
+[line:13] Cannot index model with instance
+[line:14] Cannot assign index instance on model
+[line:15] Cannot check membership in model
+[line:16] Cannot apply '+' to model and instance
+[line:17] Cannot compare model and instance
+[line:18] Value of type instance is not callable
+[line:19] Cannot iterate over model
+model and float
+[line:13] Cannot index model with float
+[line:14] Cannot assign index float on model
+[line:15] Cannot check membership in model
+[line:16] Cannot apply '+' to model and float
+[line:17] Cannot compare model and float
+[line:18] Value of type float is not callable
+[line:19] Cannot iterate over model
+model and none
+[line:13] Cannot index model with none
+[line:14] Cannot assign index none on model
+[line:15] Cannot check membership in model
+[line:16] Cannot apply '+' to model and none
+[line:17] Cannot compare model and none
+[line:18] Value of type none is not callable
+[line:19] Cannot iterate over model
+instance and function
+[line:13] Cannot index instance with function
+[line:14] Cannot assign index function on instance
+[line:15] 'in' on instance requires text key, got function
+[line:16] Cannot apply '+' to instance and function
+[line:17] Cannot compare instance and function
+[line:18] Too many arguments for function 'g'
+instance and model
+[line:13] Cannot index instance with model
+[line:14] Cannot assign index model on instance
+[line:15] 'in' on instance requires text key, got model
+[line:16] Cannot apply '+' to instance and model
+[line:17] Cannot compare instance and model
+M(n: M(n: 0))
+instance and instance
+[line:13] Cannot index instance with instance
+[line:14] Cannot assign index instance on instance
+[line:15] 'in' on instance requires text key, got instance
+[line:16] Cannot apply '+' to instance and instance
+[line:17] Cannot compare instance and instance
+[line:18] Value of type instance is not callable
+instance and float
+[line:13] Cannot index instance with float
+[line:14] Cannot assign index float on instance
+[line:15] 'in' on instance requires text key, got float
+[line:16] Cannot apply '+' to instance and float
+[line:17] Cannot compare instance and float
+[line:18] Value of type float is not callable
+instance and none
+[line:13] Cannot index instance with none
+[line:14] Cannot assign index none on instance
+[line:15] 'in' on instance requires text key, got none
+[line:16] Cannot apply '+' to instance and none
+[line:17] Cannot compare instance and none
+[line:18] Value of type none is not callable
+list and function
+[line:13] Cannot index list with function
+[line:14] Cannot assign index function on list
+false
+[line:16] Cannot apply '+' to list and function
+[line:17] Cannot compare list and function
+[line:18] Too many arguments for function 'g'
+list and model
+[line:13] Cannot index list with model
+[line:14] Cannot assign index model on list
+false
+[line:16] Cannot apply '+' to list and model
+[line:17] Cannot compare list and model
+M(n: [1])
+list and instance
+[line:13] Cannot index list with instance
+[line:14] Cannot assign index instance on list
+false
+[line:16] Cannot apply '+' to list and instance
+[line:17] Cannot compare list and instance
+[line:18] Value of type instance is not callable
+list and float
+[line:13] Cannot index list with float
+[line:14] Cannot assign index float on list
+false
+[line:16] Cannot apply '+' to list and float
+[line:17] Cannot compare list and float
+[line:18] Value of type float is not callable
+list and none
+[line:13] Cannot index list with none
+[line:14] Cannot assign index none on list
+false
+[line:16] Cannot apply '+' to list and none
+[line:17] Cannot compare list and none
+[line:18] Value of type none is not callable
+map and function
+[line:13] Cannot index map with function
+[line:14] Cannot assign index function on map
+[line:15] 'in' on map requires text key, got function
+[line:16] Cannot apply '+' to map and function
+[line:17] Cannot compare map and function
+[line:18] Too many arguments for function 'g'
+map and model
+[line:13] Cannot index map with model
+[line:14] Cannot assign index model on map
+[line:15] 'in' on map requires text key, got model
+[line:16] Cannot apply '+' to map and model
+[line:17] Cannot compare map and model
+M(n: {a: 1})
+map and instance
+[line:13] Cannot index map with instance
+[line:14] Cannot assign index instance on map
+[line:15] 'in' on map requires text key, got instance
+[line:16] Cannot apply '+' to map and instance
+[line:17] Cannot compare map and instance
+[line:18] Value of type instance is not callable
+map and float
+[line:13] Cannot index map with float
+[line:14] Cannot assign index float on map
+[line:15] 'in' on map requires text key, got float
+[line:16] Cannot apply '+' to map and float
+[line:17] Cannot compare map and float
+[line:18] Value of type float is not callable
+map and none
+[line:13] Cannot index map with none
+[line:14] Cannot assign index none on map
+[line:15] 'in' on map requires text key, got none
+[line:16] Cannot apply '+' to map and none
+[line:17] Cannot compare map and none
+[line:18] Value of type none is not callable
+text and function
+[line:13] Cannot index text with function
+[line:14] Cannot assign index function on text
+[line:15] 'in' on text requires text needle, got function
+[line:16] Cannot apply '+' to text and function
+[line:17] Cannot compare text and function
+[line:18] Too many arguments for function 'g'
+text and model
+[line:13] Cannot index text with model
+[line:14] Cannot assign index model on text
+[line:15] 'in' on text requires text needle, got model
+[line:16] Cannot apply '+' to text and model
+[line:17] Cannot compare text and model
+M(n: "text")
+text and instance
+[line:13] Cannot index text with instance
+[line:14] Cannot assign index instance on text
+[line:15] 'in' on text requires text needle, got instance
+[line:16] Cannot apply '+' to text and instance
+[line:17] Cannot compare text and instance
+[line:18] Value of type instance is not callable
+text and float
+[line:13] Cannot index text with float
+[line:14] Cannot assign index float on text
+[line:15] 'in' on text requires text needle, got float
+[line:16] Cannot apply '+' to text and float
+[line:17] Cannot compare text and float
+[line:18] Value of type float is not callable
+text and none
+[line:13] Cannot index text with none
+[line:14] Cannot assign index none on text
+[line:15] 'in' on text requires text needle, got none
+[line:16] Cannot apply '+' to text and none
+[line:17] Cannot compare text and none
+[line:18] Value of type none is not callable
+int and function
+[line:13] Cannot index int with function
+[line:14] Cannot assign index function on int
+[line:15] Cannot check membership in int
+[line:16] Cannot apply '+' to int and function
+[line:17] Cannot compare int and function
+[line:18] Too many arguments for function 'g'
+[line:19] Cannot iterate over int
+int and model
+[line:13] Cannot index int with model
+[line:14] Cannot assign index model on int
+[line:15] Cannot check membership in int
+[line:16] Cannot apply '+' to int and model
+[line:17] Cannot compare int and model
+M(n: 5)
+[line:19] Cannot iterate over int
+int and instance
+[line:13] Cannot index int with instance
+[line:14] Cannot assign index instance on int
+[line:15] Cannot check membership in int
+[line:16] Cannot apply '+' to int and instance
+[line:17] Cannot compare int and instance
+[line:18] Value of type instance is not callable
+[line:19] Cannot iterate over int
+int and float
+[line:13] Cannot index int with float
+[line:14] Cannot assign index float on int
+[line:15] Cannot check membership in int
+6.5
+false
+[line:18] Value of type float is not callable
+[line:19] Cannot iterate over int
+int and none
+[line:13] Cannot index int with none
+[line:14] Cannot assign index none on int
+[line:15] Cannot check membership in int
+[line:16] Cannot apply '+' to int and none
+[line:17] Cannot compare int and none
+[line:18] Value of type none is not callable
+[line:19] Cannot iterate over int

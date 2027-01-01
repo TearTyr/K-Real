@@ -318,17 +318,61 @@ when rt_k_record(code):
     return code - raw.shr(raw.load(code, -8), 32)
 end
 
+# The call of a function that does not have exactly n parameters, apart from rt_k_call,
+# which is faster without this.
+when rt_k_fit(window, f, n, line):
+    code = f[1]
+    if code == f + 48:
+        # Its instance comes before the arguments.
+        i = n
+        while i > 0:
+            window[1 + i] = window[i]
+            i -= 1
+        end
+        window[1] = f[3]
+        n += 1
+        code = raw.shr(f[4], 1)
+    end
+    if raw.band(raw.load(code, -8), 65535) != n: rt_k_fill(rt_k_record(code), window + 8, n, line) end
+    return rt_k_enter(window + 8, f, code)
+end
+
 when rt_k_call(window, n, line):
     f = window[0]
     k = rt_kind(f)
     if k == K_FN:
         code = f[1]
-        if raw.band(raw.load(code, -8), 65535) != n: rt_k_fill(rt_k_record(code), window + 8, n, line) end
+        if raw.band(raw.load(code, -8), 65535) != n: return rt_k_fit(window, f, n, line) end
         return rt_k_enter(window + 8, f, code)
     end
     if k == K_MODEL_DEF: return rt_k_new(f, window, n, line) end
     if k == K_BUILTIN: return rt_k_builtin(f[1], window, n, line) end
     rt_err_call(f, line)
+    return 0
+end
+
+# `x.name` without a call, where `name` is a method: a function that remembers x. Its code
+# seems to start at its end, after a number of parameters that no call has, so that every
+# call comes to rt_k_call, which finds the real code in f[4]. 0 when there is no such method.
+when rt_k_bound(x, name):
+    r = raw.loadx(KT_RECORDS[0], raw.shr(x[0], 32))
+    o = r - r[0]
+    s = o + raw.load(KT_AREA[0], 8 * KI_FAR)
+    m = r + 8 * (KM_FIELDS + r[2])
+    i = r[6]
+    while i > 0:
+        if rt_text_eq(s + m[0], name):
+            f = rt_alloc(48, raw.shl(raw.load(s[KS_ENTRY], 8 * KE_FUNCTIONS) + m[1], 32) + K_FN)
+            f[1] = f + 48
+            f[2] = 3
+            f[3] = x
+            f[4] = raw.shl(o + raw.load(o + o[KO_FUNCTIONS + 1] + 16 * m[1], 0), 1) + 1
+            f[5] = 65535
+            return f
+        end
+        m += 16
+        i -= 1
+    end
     return 0
 end
 
@@ -404,8 +448,14 @@ when rt_k_named(window, names, s, line):
         rt_raise("Built-in '{rt_k_builtin_name(f[1])}' does not accept named arguments", line)
     end
     if k != K_FN and k != K_MODEL_DEF: rt_err_call(f, line) end
+    code = f[1]
+    bound = 0
     if k == K_FN:
-        r = rt_k_record(f[1])
+        if code == f + 48:
+            code = raw.shr(f[4], 1)
+            bound = 1
+        end
+        r = rt_k_record(code)
         name = r[2]
         many = r[3]
         fields = r + 32
@@ -425,7 +475,8 @@ when rt_k_named(window, names, s, line):
         to[i] = T_UNSET
         i += 1
     end
-    at = 0
+    if bound: to[1] = f[3] end
+    at = bound
     i = 0
     while i < n:
         wanted = names[1 + i]
@@ -465,7 +516,7 @@ when rt_k_named(window, names, s, line):
         end
         j += 1
     end
-    if k == K_FN: return rt_k_enter(to + 8, f, f[1]) end
+    if k == K_FN: return rt_k_enter(to + 8, f, code) end
     return rt_k_made(r, rt_k_defaults(f, own + r[5]), to, 0, line)
 end
 
@@ -622,6 +673,8 @@ when rt_k_field(x, name, kept):
             kept[1] = 8 + 8 * i
             return x[1 + i]
         end
+        f = rt_k_bound(x, name)
+        if f != 0: return f end
     elseif rt_kind(x) == K_MAP:
         p = rt_k_near(x, name, kept)
         if p != 0: return p[0] end

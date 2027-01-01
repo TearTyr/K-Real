@@ -1,0 +1,52 @@
+1
+4
+105
+57
+57
+15
+[57, 15]
+20
+64
+[25, 35]
+function
+false
+0 in steps of 9
+[9, 27, 54]
+Rex: wuff
+Bo: wuff
+nobody
+54 in steps of 9
+Rex: wuff
+45
+51
+[3, 4]
+function
+Rex: wuff
+text
+no sound
+int
+5
+true
+false
+false
+true
+true
+true
+a function counts as true
+20
+21
+[line:89] Too many arguments for function 'Counter.add'
+[line:90] Too many arguments for function 'Counter.show_'
+[line:91] Missing required argument 'f' for 'Counter.twice'
+[line:93] Missing required argument 'f' for 'Counter.twice'
+[line:94] Function 'Counter.twice' has no parameter 'q'
+[line:11] Value of type int is not callable
+[line:96] Duplicate argument 'self' for 'Counter.add'
+[line:97] Duplicate argument 'often' for 'Counter.add'
+[line:98] Model 'Counter' has no field 'nope'
+[line:99] Model 'Counter' has no field 'add'
+[line:100] Model 'Counter' has no field 'add'
+false
+[line:102] Cannot read field 'speak' on model
+[line:103] Cannot apply '+' to function and int
+[1, 3001, 6001, 9001, 12001, 15001, 18001, 21001, 24001, 27001]

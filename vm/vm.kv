@@ -357,6 +357,7 @@ when enter(vm, callee, args, ret, base):
     func = vm.funcs[callee.id]
     if len(vm.frames) >= MOST_CALLS: raise "Maximum call depth ({MOST_CALLS}) exceeded" end
     use_fuel(vm)
+    if callee.of is not none: args = joined([callee.of], args) end
     n = len(args)
     if n > len(func.params): raise "Too many arguments for function '{func.name}'" end
     if base + func.size > MOST_REGISTERS: raise "VM register stack overflow" end
@@ -392,6 +393,10 @@ when call_named(vm, callee, names, args, ret):
     func = vm.funcs[callee.id]
     if len(vm.frames) >= MOST_CALLS: raise "Maximum call depth ({MOST_CALLS}) exceeded" end
     use_fuel(vm)
+    if callee.of is not none:
+        args = joined([callee.of], args)
+        names = joined([none], names)
+    end
     base = next_base(vm)
     if base + func.size > MOST_REGISTERS: raise "VM register stack overflow" end
     own = []
@@ -420,6 +425,12 @@ when call_named(vm, callee, names, args, ret):
     end
     while len(own) < func.size: own.add(none) end
     vm.frames.add(Frame(func, own, callee.cells, base, ret, len(vm.handlers), len(vm.loops)))
+end
+
+when joined(a, b):
+    out = a.slice(0)
+    for each x in b: out.add(x) end
+    return out
 end
 
 when position(names, name):
@@ -693,20 +704,22 @@ end
 # a model or a module: to Kravo they are all instances.
 when with_types(message, f, at):
     if not message.contains("instance") or message.starts_with("Model '"): return message end
+    if message.ends_with("is not callable"): return message end
     word = f.func.code[at]
     op = bit.band(word, 255)
     a = bit.band(bit.shr(word, 8), 255)
     b = bit.band(bit.shr(word, 16), 255)
     x = bit.shr(word, 24)
     values = []
-    if op == c.OP_IN and type_of(f.regs[x]) == "instance":
-        values = [f.regs[x]]
-    elseif op >= c.OP_ADD and op <= c.OP_IN or op == c.OP_GET_INDEX:
+    inside = none
+    if op == c.OP_IN: inside = f.regs[x] elseif op == c.OP_GET_INDEX: inside = f.regs[b] elseif op == c.OP_SET_INDEX: inside = f.regs[a] end
+    if type_of(inside) == "instance": return message end    # from `field_at` and the like, which know the type
+    if op >= c.OP_ADD and op <= c.OP_IN or op == c.OP_GET_INDEX:
         values = [f.regs[b], f.regs[x]]
     elseif op >= c.OP_ADD_IK and op <= c.OP_GE_IK or op == c.OP_NEG or op == c.OP_GET_FIELD:
         values = [f.regs[b]]
     elseif op == c.OP_SET_INDEX:
-        values = [f.regs[b], f.regs[a]]
+        values = [f.regs[b]]
     elseif op == c.OP_CALL_POS or op == c.OP_CALL_METHOD:
         values = f.regs.slice(a + 1, a + 1 + b)
     elseif op == c.OP_CALL_NAMED:
@@ -1091,6 +1104,7 @@ end
 
 when field(x, name):
     if x.tag == v.INST:
+        if not x.fields.has(name) and x.kind.methods.has(name): return v.Fn(v.FN, x.kind.methods[name], none, x) end
         if not x.fields.has(name): raise "Model '{x.kind.name}' has no field '{name}'" end
         return x.fields[name]
     end
@@ -1110,7 +1124,8 @@ end
 # x[i], x[i] = value and `i in x`, where x may be an instance, a function, a model or a module.
 when field_at(x, i):
     if x.tag != v.INST or type_of(i) != "text": raise "Cannot index {v.type_name(x)} with {v.type_name(i)}" end
-    return field(x, i)
+    if not x.fields.has(i): raise "Model '{x.kind.name}' has no field '{i}'" end
+    return x.fields[i]
 end
 
 when set_field_at(x, i, value):

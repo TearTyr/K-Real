@@ -229,6 +229,7 @@ Built in: `len`, `type_of`, `text`, `num`, `range`, `input`. The rest needs `use
 - `ys = xs` is the same list, not a copy. `xs.slice(0)` copies.
 - A missing map key or an index outside the list is an error. Use `otherwise`; for a map also `.get(k)` or `.has(k)`. On a list, `.get(9)` is an error too.
 - `==` compares lists and maps by what they hold, but two models are equal only when they are the same one. Compare their fields.
+- `p[name]`, `for each name in p`, `p.has(name)` and `p.keys()` reach the fields of a model by name; `f = p.win` is the method as a function that remembers `p`.
 - Arguments by name work only in a call by plain name: `greet("Ada", greeting: "Hi")`, not `lib.greet(...)` or `player.win(...)`.
 - `lib.count` is what the file had in `count` when it was loaded. For a value that changes, give the file a function. Do not call such a function `len`, `keys`, `values`, `has`, `get` or `remove`.
 - Functions made in a `for each` all see its last value. `items.map(when(item): ...)` gives each its own `item`.

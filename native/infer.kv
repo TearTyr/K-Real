@@ -38,6 +38,7 @@ const A_MODEL = 2
 const A_BUILTIN = 3         # global slot 0-5
 const A_MODULE = 4          # place in MODULES
 const A_FILE = 5            # index of a bundled module
+const A_BOUND = 6           # function number of a method: `p.go` without a call, which remembers p
 const ATOM_ID = 1048575
 
 const REP_ANY = 0           # as the element kinds in native/rtsig.kv
@@ -130,6 +131,7 @@ model World:
     live            # ids of the copies that run
     exports         # imported file -> its names -> global slots
     field_at        # model -> name of a field -> its index
+    owners          # function number of a method that is used as a value -> its model
     method_at       # model -> name of a method -> its function
 end
 
@@ -361,10 +363,10 @@ when is_unit(w, t):
     if len(items) != 1: return false end
     kind = bit.shr(items[0], 20)
     if kind == A_FN: return len(w.u.prog.funcs[items[0]].upvalues) == 0 end
-    return kind != A_INSTANCE
+    return kind != A_INSTANCE and kind != A_BOUND
 end
 
-ATOM_NAMES = ["fn", "instance", "model", "builtin", "module", "file"]
+ATOM_NAMES = ["fn", "instance", "model", "builtin", "module", "file", "method"]
 
 when type_text(w, t, depth = 0):
     out = []
@@ -413,7 +415,7 @@ when new_world(prog, promote = true):
         u: u, copies: [], by_func: [], work: [], cparent: [0], celem: [0], ckeys: [none], cftypes: [[]],
         creaders: [[]], sets: [[]], set_ids: {}, gty: [], greaders: [], gknown: [], gunset: [],
         origin: [], var_ids: {}, varty: [], vreaders: [], varcell: [], fieldty: [], defty: [],
-        freaders: [], live: [], exports: [], field_at: [], method_at: []
+        freaders: [], live: [], exports: [], field_at: [], owners: {}, method_at: []
     )
     slot = 0
     for each g in prog.global_names:
@@ -823,7 +825,7 @@ end
 
 when atom_kind(a):
     kind = bit.shr(a, 20)
-    if kind == A_FN or kind == A_BUILTIN: return 7 end
+    if kind == A_FN or kind == A_BUILTIN or kind == A_BOUND: return 7 end
     if kind == A_MODEL: return 8 end
     if kind == A_INSTANCE: return 9 end
     if kind == A_MODULE: return 10 end
@@ -989,6 +991,15 @@ when arg_types(c, vs, first):
     return out
 end
 
+when with_first(x, items):
+    out = [x]
+    for each y in items: out.add(y) end
+    return out
+end
+
+# The type of the instance that method `fid` belongs to.
+when owner_type(w, fid): return atom_type(w, A_INSTANCE, w.owners["{fid}"]) end
+
 # Calls one callee; returns the type of the result.
 when call_atom(w, c, v, a, args, names):
     kind = bit.shr(a, 20)
@@ -1007,6 +1018,11 @@ when call_atom(w, c, v, a, args, names):
             end
         end
         return enter(w, c, v, a, id, ts)
+    end
+    if kind == A_BOUND:
+        # As the function of the method, with the instance in front
+        if names is not none: names = with_first(none, names) end
+        return call_atom(w, c, v, id, with_first(owner_type(w, id), args), names)
     end
     if kind == A_MODEL:
         m = w.u.models[id]
@@ -1163,6 +1179,10 @@ when field_type(w, c, t, name):
                 if i >= 0:
                     note(w.freaders[id], c.id)
                     out = join(w, out, w.fieldty[id][i])
+                elseif method_of(w, id, name) >= 0:
+                    fid = method_of(w, id, name)
+                    w.owners["{fid}"] = id
+                    out = join(w, out, atom_type(w, A_BOUND, fid))
                 end
             elseif kind == A_FILE:
                 slot = export_slot(w, id, name)

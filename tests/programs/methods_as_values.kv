@@ -1,0 +1,111 @@
+# A method without a call is a function that remembers its instance.
+model Counter:
+    n = 0
+    step = 1
+    when add(often = 1, extra = 0):
+        self.n += self.step * often + extra
+        return self.n
+    end
+    when show_(): return "{self.n} in steps of {self.step}" end
+    when adder(): return self.add end
+    when twice(f): return [f(1), f(2)] end
+end
+model Dog:
+    name
+    when speak(): return "{self.name}: wuff" end
+end
+model Cat:
+    name
+    speak = "no sound"
+end
+
+a = Counter()
+b = Counter(10, 5)
+add = a.add
+print add()
+print add(3)
+print add(extra: 100)
+print add(2, extra: -50)
+print a.n
+other = b.add
+print other()
+print [a.n, b.n]
+add = other
+print add()
+print a.adder()(7)
+print a.twice(b.add)
+print type_of(add)
+print a.show_() == b.show_()
+
+# It is the instance that counts, not its copy of today.
+say = a.show_
+a.step = 9
+a.n = 0
+print say()
+
+# In lists and maps, and for map and filter
+print [1, 2, 3].map(a.add)
+dog = Dog("Rex")
+pets = [dog.speak, Dog("Bo").speak, when(): return "nobody" end, a.show_]
+for each p in pets: print p() end
+commands = {speak: dog.speak, add: b.add}
+print commands.speak()
+print commands["add"](2)
+print commands.add(1, 1)
+when odd_sum(x): return b.add(x) % 2 == 1 end
+print [1, 2, 3, 4].filter(odd_sum)
+
+# A field of the same name is not a method, and several models meet here.
+for each pet in [dog, Cat("Tom"), Cat("Kim", 5)]:
+    s = pet.speak
+    print type_of(s)
+    if type_of(s) == "function": print s() else: print s end
+end
+
+# What is the same
+print add == add
+print a.add == a.add
+print a.add == b.add
+l = [a.add, 1]
+print l == l
+same = a.add
+print [same] == [same]
+print same != none
+if same: print "a function counts as true" end
+
+# Inside functions, in closures, and deep down
+when later(f, k): return when(): return f(k) end end
+c = Counter()
+ten = later(c.add, 10)
+ten()
+print ten()
+when many(k):
+    if k == 0: return c.add end
+    return many(k - 1)
+end
+print many(500)(1)
+
+# What goes wrong
+try: print add(1, 2, 3) catch e: print e end
+try: print say(1) catch e: print e end
+try: print a.twice() catch e: print e end
+t = a.twice
+try: print t() catch e: print e end
+try: print t(q: 1) catch e: print e end
+try: print t(1) catch e: print e end
+try: print add(self: 1) catch e: print e end
+try: print add(1, often: 1) catch e: print e end
+try: print a.nope catch e: print e end
+try: print a["add"] catch e: print e end
+try: a.add = 5 catch e: print e end
+print a.has("add")
+try: print Dog.speak catch e: print e end
+try: print dog.speak + 1 catch e: print e end
+
+# Many of them, while memory is cleared
+keep = []
+for each i in range(30000):
+    f = Counter(i, 1).add
+    if i % 3000 == 0: keep.add(f) end
+end
+print keep.map(when(f): return f("".len() + 1) end)

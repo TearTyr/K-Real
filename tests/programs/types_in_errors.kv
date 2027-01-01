@@ -1,0 +1,21 @@
+# The type that an error names, when functions, models and instances meet.
+model M:
+    n = 0
+    when get(k): return k end
+end
+o = M()
+f = o.get
+when g(): return 1 end
+
+for each c in [f, M, o, [1], {a: 1}, "text", 5]:
+    for each i in [g, M, o, 1.5, none]:
+        print "{type_of(c)} and {type_of(i)}"
+        try: print c[i] catch e: print e end
+        try: c[i] = 1 catch e: print e end
+        try: print i in c catch e: print e end
+        try: print c + i catch e: print e end
+        try: print c < i catch e: print e end
+        try: print i(c) catch e: print e end
+        try: for each q in c: break end catch e: print e end
+    end
+end
