@@ -16,7 +16,8 @@ concurrency:
 
 env:
   # The most bytes that ./kravo may have. Lower it when the file shrinks; raising it needs a reason.
-  KRAVO_MOST_BYTES: 3335000
+  # 2 January 2027: 3,335,000 became 3,356,000 for lists of bytes, bytes(n), which brought 22 KB.
+  KRAVO_MOST_BYTES: 3356000
 
 jobs:
   # The released compiler builds this source, and the result builds and tests everything.
