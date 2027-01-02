@@ -1,0 +1,161 @@
+# Lists that `bytes` makes: one byte for each number.
+# needs: --allow-fs
+a = bytes(4)
+print a
+print type_of(a)
+print len(a)
+a[1] = 255
+a[-1] = 7
+print a[1] + 1
+print a[-1]
+print a
+a.add(9)
+print a
+print a.pop()
+print a.len()
+print a.slice(1)
+print a.slice(1, 3)
+print a.slice(0, -1)
+b = bytes([3, 1, 2, 250, 0])
+b.sort()
+print b
+print b == [0, 1, 2, 3, 250]
+print [0, 1, 2, 3, 250] == b
+print b == bytes(5)
+print b != [1]
+b.reverse()
+print b
+print 250 in b
+print 251 in b
+print "x" in b
+print b.join("-")
+print b.remove(0)
+print b
+print b.remove(1)
+print b
+print b.get(0)
+t = 0
+for each x in b: t += x end
+print t
+print b.map(when(x): return x * 1000 end)
+print b.filter(when(x): return x > 1 end)
+b.sort(when(x): return -x end)
+print b
+b.clear()
+print b
+print b.len()
+print not b
+print bytes(0) == []
+if bytes(0): print "wrong" else: print "empty is false" end
+if bytes(1): print "there" end
+when why(f):
+    try:
+        f()
+        print "no error"
+    catch e:
+        print e
+    end
+end
+c = bytes(2)
+why(when(): c[0] = 256 end)
+why(when(): c[0] = -1 end)
+why(when(): c[5] = 1 end)
+why(when(): c.add(1000) end)
+why(when(): bytes(-1) end)
+why(when(): bytes([1, 300]) end)
+why(when(): bytes([1, "a"]) end)
+why(when(): bytes([1.5]) end)
+why(when(): bytes("abc") end)
+why(when(): bytes(none) end)
+why(when(): bytes() end)
+why(when(): bytes(1, 2) end)
+why(when(): c[0] = "x" end)
+why(when(): c[0] = 1.0 end)
+why(when(): c.add(none) end)
+why(when(): c.pop(3) end)
+why(when(): print c + 1 end)
+why(when(): print c < 1 end)
+why(when(): c.foo() end)
+why(when(): bytes(0).pop() end)
+use json
+use sys.fs
+print json.stringify({a: c, b: [bytes(1)]})
+print json.stringify(bytes([1, 2]))
+print {a: c}
+print [c, 1]
+print "{c}"
+fs.write_bytes("bytes.bin", bytes([72, 105, 10]))
+print fs.read("bytes.bin")
+d = bytes("Hé".bytes())
+print d
+print d == "Hé".bytes()
+m = {pixels: bytes(3), n: 1}
+m.pixels[2] = 5
+print m.pixels
+print m.pixels[2]
+print m["pixels"].len()
+model Tile:
+    dots = bytes(2)
+    to set(i, n): self.dots[i] = n end
+end
+one = Tile()
+two = Tile()
+one.set(0, 9)
+print one.dots
+print two.dots
+when fill(list, n):
+    for each i from 0 to len(list) - 1: list[i] = n end
+    return list
+end
+print fill(bytes(3), 4)
+print fill([0, 0], 1000)
+e = bytes(3)
+e[1] += 300 - 200
+e[1] -= 1
+print e
+print e[1] / 2
+for each x in bytes([5, 6]):
+    print x
+end
+print [bytes(2)] == [[0, 0]]
+print [0, 0] in [bytes(2)]
+print {a: bytes(1)} == {a: [0]}
+f = bytes
+print f(2)
+print type_of(f)
+print f
+x = e
+x[0] = 3
+print e
+# More than a kilobyte, so that it has a block of its own, and grows.
+big = bytes(3000)
+for each i from 0 to 2999: big[i] = i % 251 end
+repeat 3000 times: big.add(7) end
+s = 0
+for each x in big: s += x end
+print [len(big), s, big[2999], big[3000], big.slice(2998, 3002)]
+big.sort()
+print [big[0], big[-1], big[3100]]
+while len(big) > 2: big.remove(0) end
+print big
+# What is not known to be a list, or to be a number, until the program runs.
+either = [3, "4", [5, 6], none]
+for each e in either:
+    try: print bytes(e) catch why: print why end
+end
+for each e in [1, 300, "a"]:
+    try:
+        c[0] = e
+        c.add(e)
+        print c
+    catch why:
+        print why
+    end
+end
+# A variable of a function may have the name, and elsewhere it is still what it was.
+to inside(n):
+    bytes = n + 1
+    return bytes
+end
+print inside(3)
+print bytes(1)

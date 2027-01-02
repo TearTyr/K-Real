@@ -67,7 +67,13 @@ when rt_index_set(x, i, v, line):
     if k == K_LIST:
         if rt_kind(i) == K_INT:
             i = rt_position(rt_int(i), x[1], line)
-            rt_list_put(x, i, rt_from_any(v, raw.band(raw.shr(x[0], 8), 255)))
+            k = raw.band(raw.shr(x[0], 8), 255)
+            if k == BYTE:
+                v = rt_byte(v, line)
+            else:
+                v = rt_from_any(v, k)
+            end
+            rt_list_put(x, i, v)
             return
         end
     end

@@ -1,0 +1,19 @@
+# Bytes and usual lists in one place: the usual build leaves this to the quick one.
+to sum(l):
+    s = 0
+    for each x in l: s += x end
+    return s
+end
+model Tile:
+    dots = none
+    to begin(n): self.dots = bytes(n) end
+end
+t = Tile()
+t.begin(4)
+t.dots[1] = 9
+print sum(t.dots) + sum([1000, 2000])
+all = [t.dots, bytes([1])]
+print all
+m = {a: bytes(2)}
+m.b = [1, 2]
+print m

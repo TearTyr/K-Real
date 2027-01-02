@@ -115,7 +115,19 @@ when is_valid_op(op):
     return op >= 0 and op <= OP_MAX
 end
 
-BUILTIN_NAMES = ["len", "type_of", "text", "num", "range", "input"]
+BUILTIN_NAMES = ["len", "type_of", "text", "num", "range", "input", "bytes"]
+# Built-ins from this one on came later. Programs had variables of that name before, so an own one
+# always wins: to assign `bytes` in a function makes a local variable, as with any other name.
+# Such a built-in has a place among the globals only in a program that uses it, so all others come
+# out as they did before it was there.
+const LATE_BUILTIN = 6
+needs_late = false     # the program that is compiled now uses one, and there was no place for it
+
+# How many of the first globals of a program are built-ins.
+when built_ins(names):
+    if len(names) > LATE_BUILTIN and names[LATE_BUILTIN] == BUILTIN_NAMES[LATE_BUILTIN]: return len(BUILTIN_NAMES) end
+    return LATE_BUILTIN
+end
 
 BIN_OPS = {
     "Add": OP_ADD, "Sub": OP_SUB, "Mul": OP_MUL, "Div": OP_DIV, "Mod": OP_MOD,
@@ -177,7 +189,7 @@ when new_const(prog, kind, val):
     return n
 end
 
-when new_program():
+when new_program(late = true):
     p = {
         consts: [],
         text_ids: {},       # text -> its index in consts
@@ -197,8 +209,8 @@ when new_program():
     n = len(BUILTIN_NAMES)
     while i < n:
         bname = BUILTIN_NAMES[i]
-        p.global_index[bname] = i
-        p.global_names.add(bname)
+        if i < LATE_BUILTIN: p.global_index[bname] = i end
+        if i < LATE_BUILTIN or late: p.global_names.add(bname) end
         i += 1
     end
     return p
@@ -219,6 +231,8 @@ when ensure_global(prog, name, line = 0):
     if idx >= MAX_GLOBALS:
         return {slot: 0, error: compile_err("Global slot limit exceeded", line)}
     end
+    # An own one in that place would be taken for the built-in.
+    if idx == LATE_BUILTIN and name == BUILTIN_NAMES[idx]: needs_late = true end
     prog.global_names.add(name)
     prog.global_index[name] = idx
     return {slot: idx, error: none}
@@ -804,6 +818,14 @@ model FnCompiler:
             end
             if uvr.found:
                 return {kind: "Upval", slot: uvr.idx}
+            end
+        end
+        if name == BUILTIN_NAMES[LATE_BUILTIN] and not writing:
+            own = name
+            if self.scope_id != 0: own = "mod#{self.scope_id}.{name}" end
+            if not self.prog.global_index.has(own):
+                needs_late = true
+                return {kind: "Global", slot: LATE_BUILTIN}
             end
         end
         scope = self.scope_id
@@ -2490,12 +2512,36 @@ end
 
 # Returns {program, error}. `error` is none on success.
 when compile_program(stmts):
-    prog = new_program()
+    made = compile_once(stmts, false)
+    if needs_late: made = compile_once(stmts, true) end
+    return made
+end
+
+when compile_once(stmts, late):
+    prog = new_program(late)
+    needs_late = false
     exports = []
     res = compile_entry(stmts, prog, 0, false, exports)
     if res.error is not none:
         return {program: none, error: res.error}
     end
+    prog.entry_func = res.func_id
+    return {program: prog, error: none}
+end
+
+# The same for a file by itself that others use; `exports` are its names for them.
+when compile_module(stmts):
+    made = compile_module_once(stmts, false)
+    if needs_late: made = compile_module_once(stmts, true) end
+    return made
+end
+
+when compile_module_once(stmts, late):
+    prog = new_program(late)
+    needs_late = false
+    res = compile_module_into(stmts, prog, 1)
+    if res.error is not none: return {program: none, error: res.error} end
+    prog.exports = res.exports
     prog.entry_func = res.func_id
     return {program: prog, error: none}
 end

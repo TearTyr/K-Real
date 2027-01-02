@@ -8,6 +8,7 @@
 # cannot do is refused with `infer.refuse`; nothing is guessed.
 
 use bit
+use "../compiler/codegen.kv"
 use "./hir.kv"
 use "./infer.kv"
 use "./ir.kv"
@@ -19,6 +20,7 @@ const INT = 1
 const FLOAT = 2
 const BOOL = 3
 const PTR = 4
+const BYTE = 5
 
 # Alias classes of memory operations (docs/NATIVE.md).
 const AT_TEXT = 3
@@ -1105,6 +1107,26 @@ when wrong_count(l, name, want, got, line):
     return fail_text(l, "'{name}' expected {want} argument(s), got {got}", line)
 end
 
+# bytes(n) or bytes(list).
+when make_bytes(l, v, x, t, line):
+    lists = infer.list_of(t)
+    if lists != 0 and t == infer.list_type(lists):
+        l.out = infer.list_type(infer.find(l.w, l.c.cls[v]))
+        return rt(l, "rt_bytes_of", [x, int(l, line)], line)
+    end
+    if t == infer.INT:
+        l.out = infer.list_type(infer.find(l.w, l.c.cls[v]))
+        return rt(l, "rt_bytes", [x, int(l, line)], line)
+    end
+    if bit.band(t, infer.INT) == 0 and lists == 0:
+        rt_fail(l, "rt_bytes_any", [as_rep(l, x, t, ANY), int(l, line)], line)
+        return -1
+    end
+    y = rt(l, "rt_bytes_any", [as_rep(l, x, t, ANY), int(l, line)], line)
+    l.out = infer.list_type(infer.find(l.w, l.c.cls[v]))
+    return y
+end
+
 when builtin(l, v, id, args, line):
     n = len(args)
     if id == 4:
@@ -1133,6 +1155,7 @@ when builtin(l, v, id, args, line):
     end
     if n != 1: return wrong_count(l, l.w.u.prog.global_names[id], 1, n, line) end
     x = args[0][0]
+    if id == 6: return make_bytes(l, v, x, args[0][1], line) end
     t = args[0][1]
     if id == 0: return length(l, x, t, line) end
     if id == 1:
@@ -1187,7 +1210,22 @@ when elem_type(l, cls): return infer.canon(l.w, l.w.celem[infer.find(l.w, cls)])
 when elem_kind(l, cls):
     t = elem_type(l, cls)
     if t == 0: return ANY end
+    if bit.band(l.w.cbytes[infer.find(l.w, cls)], infer.OF_BYTES) != 0: return BYTE end
     return infer.rep(t)
+end
+
+# Value `x` of type `t` as an element of kind `k`. Only a list of bytes does not take everything.
+when to_elem(l, x, t, k, line):
+    if k != BYTE: return as_rep(l, x, t, k) end
+    if t != infer.INT: return rt(l, "rt_byte", [as_rep(l, x, t, ANY), int(l, line)], line) end
+    y = as_rep(l, x, t, INT)
+    good = block(l)
+    bad = block(l)
+    branch(l, op(l, "ult", [y, int(l, 256)]), good, bad)
+    l.cur = bad
+    rt_fail(l, "rt_err_byte", [as_rep(l, y, t, ANY), int(l, line)], line)
+    l.cur = good
+    return y
 end
 
 # A list made by the runtime with elements of kind `kind`, as the class made at
@@ -1226,10 +1264,10 @@ when read_elem(l, list, i, cls):
     t = elem_type(l, cls)
     l.out = t
     if t == 0 or is_unit(l, t): return -1 end
-    k = infer.rep(t)
+    k = elem_kind(l, cls)
     e = op(l, "load", [list], 24, AT_LIST)
     if k == FLOAT: return op(l, "loadxf", [e, i], 0, AT_ELEM + k) end
-    if k == BOOL: return op(l, "loadx8", [e, i], 0, AT_ELEM + k) end
+    if k == BOOL or k == BYTE: return op(l, "loadx8", [e, i], 0, AT_ELEM + k) end
     return op(l, "loadx", [e, i], 0, AT_ELEM + k)
 end
 
@@ -1237,16 +1275,17 @@ when write_elem(l, list, i, x, k):
     e = op(l, "load", [list], 24, AT_LIST)
     if k == FLOAT:
         op(l, "storexf", [e, i, x], 0, AT_ELEM + k)
-    elseif k == BOOL:
+    elseif k == BOOL or k == BYTE:
         op(l, "storex8", [e, i, x], 0, AT_ELEM + k)
     else:
         op(l, "storex", [e, i, x], 0, AT_ELEM + k)
     end
 end
 
-when append(l, list, cls, x, t):
+when append(l, list, cls, x, t, line):
     k = elem_kind(l, cls)
-    y = as_rep(l, x, t, k)
+    y = to_elem(l, x, t, k, line)
+    if l.cur < 0: return end
     n = op(l, "load", [list], 8, AT_LIST)
     room = op(l, "load", [list], 16, AT_LIST)
     full = block(l)
@@ -1278,7 +1317,8 @@ when list_method(l, v, x, cls, name, args, vs, line):
     if name == "sort" and n > 1: return fail_text(l, "'sort' expected 0 or 1 argument(s), got {n}", line) end
     if name != "sort" and LIST_ARGS.has(name) and LIST_ARGS[name] != n: return wrong_count(l, name, LIST_ARGS[name], n, line) end
     if name == "add":
-        append(l, x, cls, args[0][0], args[0][1])
+        append(l, x, cls, args[0][0], args[0][1], line)
+        if l.cur < 0: return -1 end
         return nothing(l)
     end
     if name == "len":
@@ -1316,7 +1356,7 @@ when list_method(l, v, x, cls, name, args, vs, line):
         return nothing(l)
     end
     if name == "sort":
-        if elem_type(l, cls) == infer.INT:
+        if elem_kind(l, cls) == INT:
             rt(l, "rt_list_sort_ints", [x])
         else:
             rt(l, "rt_list_sort", [x, int(l, line)], line)
@@ -1391,9 +1431,9 @@ when map_list(l, v, x, cls, is_filter, fn, line):
                         keep = block(l)
                         branch(l, truth(l, r, rt_type), keep, after)
                         l.cur = keep
-                        append(l, dst, own, item, et)
+                        append(l, dst, own, item, et, line)
                     else:
-                        append(l, dst, own, r, rt_type)
+                        append(l, dst, own, r, rt_type, line)
                     end
                     jump(l, after)
                 end
@@ -2166,7 +2206,9 @@ when write_index(l, v):
         if infer.list_of(t) != 0 and ti == infer.INT:
             k = position(l, x, i, l.positive[vs[1]], line)
             r = elem_kind(l, infer.list_of(t))
-            write_elem(l, x, k, as_rep(l, y, ty, r), r)
+            z = to_elem(l, y, ty, r, line)
+            if l.cur < 0: return -1 end
+            write_elem(l, x, k, z, r)
             return nothing(l)
         end
         if infer.map_of(t) != 0 and ti == infer.TEXT:
@@ -2196,8 +2238,11 @@ when write_index(l, v):
             l.cur = small
             k = position(l, x, op(l, "sar", [at, int(l, 1)]), false, line)
             r = elem_kind(l, cls)
-            write_elem(l, x, k, as_rep(l, y, ty, r), r)
-            jump(l, done, [])
+            z = to_elem(l, y, ty, r, line)
+            if l.cur >= 0:
+                write_elem(l, x, k, z, r)
+                jump(l, done, [])
+            end
             l.cur = slow
         end
         rt(l, "rt_index_set", [as_rep(l, x, t, ANY), at, as_rep(l, y, ty, ANY), int(l, line)], line)
@@ -2234,7 +2279,7 @@ when unset_error(l, slot, line):
     name = names[slot]
     # The closest name that is set now, as the VM picks it.
     for each c in near_names(names, name):
-        if c < 6: return fail_text(l, undefined_text(name, names[c]), line) end
+        if c < codegen.built_ins(names): return fail_text(l, undefined_text(name, names[c]), line) end
         is_set = block(l)
         after = block(l)
         branch(l, op(l, "load", [place(l, l.s.globals + 8 * c)], 0, AT_GLOBAL), is_set, after)
@@ -2639,7 +2684,7 @@ when lower_value(l, v):
     elseif o == hir.H_BUILD_LIST:
         val[v] = build_list(l, v)
     elseif o == hir.H_APPEND:
-        append(l, val[vs[0]], infer.list_of(ty[vs[0]]), val[vs[1]], ty[vs[1]])
+        append(l, val[vs[0]], infer.list_of(ty[vs[0]]), val[vs[1]], ty[vs[1]], line)
     elseif o == hir.H_BUILD_MAP:
         val[v] = build_map(l, v)
     elseif o == hir.H_MAP_SET:
@@ -3133,7 +3178,7 @@ end
 when set_builtins(l):
     l.cur = l.blk[l.h.order[0]]
     k = 0
-    while k < 6:
+    while k < codegen.built_ins(l.w.u.prog.global_names):
         t = global_type(l, k)
         if t != 0 and not is_unit(l, t) and l.w.gknown[k] is none:
             store_at(l, place(l, l.s.globals + 8 * k), 0, unit_value(l, infer.atom_type(l.w, infer.A_BUILTIN, k)), infer.rep(t), AT_GLOBAL)
@@ -3268,7 +3313,7 @@ when watch_near(w):
     ok = true
     for each s in slots:
         for each n in near_names(names, names[s]):
-            if n > 5:
+            if n >= codegen.built_ins(names):
                 if w.u.promoted[n] >= 0: ok = false end
                 w.gunset[n] = true
             end

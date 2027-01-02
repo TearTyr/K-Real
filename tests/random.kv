@@ -30,6 +30,8 @@ end
 SMALL = ["0", "1", "2", "3", "7", "10", "-1", "-5"]
 CONSTANTS = ["0", "1", "2", "3", "7", "10", "-1", "-5", "64", "1000", "4611686018427387904", "3037000500", "9223372036854775807", "-9223372036854775807"]
 
+translated = false      # whether the programs have to run in another language
+
 model Typed:
     n = 0
     lines = []
@@ -90,10 +92,14 @@ model Typed:
     end
 
     to box(pad, names):
-        kind = one_of(["list", "list", "map", "grid", "flags"])
+        kind = one_of(["list", "list", "map", "grid", "flags", "bytes"])
+        # `bytes(n)` cannot be translated yet.
+        if translated and kind is "bytes": kind = "list" end
         b = self.name("b")
         if kind == "list":
             self.put(pad, "{b} = [{self.numbers(names, random.int(0, 5))}]")
+        elseif kind == "bytes":
+            self.put(pad, "{b} = " + one_of(["bytes({random.int(0, 9)})", "bytes([{random.int(0, 255)}, {random.int(0, 300)}, {random.int(0, 255)}])", "bytes({self.number(names, 1)})"]))
         elseif kind == "flags":
             flags = []
             repeat random.int(0, 9) times: flags.add(self.cond(names, 1)) end
@@ -123,6 +129,11 @@ model Typed:
             all = ["{b}.add({self.cond(names)})", "{b}[{at}] = {self.cond(names)}", "print {b}.pop()", "print {b}", "{b}.reverse()",
                 "{b}.remove({at})", "print {b}.slice(1, {n})", "for each q in {b}: if q: print len({b}) end end", "print {b}[{at}]",
                 "for each q in range(40): {b}.add(q % 3 == 0) end", "print {b}.map(when(q): return not q end)"]
+        elseif kind == "bytes":
+            all = ["{b}.add({n})", "{b}[{at}] = {n}", "{b}[{at}] = {random.int(0, 255)}", "{b}.add({random.int(0, 255)})", "print {b}.pop()", "{b}.remove({at})", "{b}.reverse()", "{b}.sort()",
+                "print {b}", "print {b}.slice(1, {n})", "print {n} in {b}", "{b}.clear()", "for each q in {b}: print q end", "{b} = {b}.slice({at})",
+                "for each q in range(60): {b}.add(q * 37 % 256) end", "print {b}.map(when(q): return q * 2 end)", "print {b}.filter(when(q): return q > {n} end)",
+                "{b}.sort(when(q): return q * 7 % 5 end)", "print {b}.join(\"-\")", "print {b} == {b}.map(when(q): return q end)", "print \"\{{b}\}\""]
         elseif kind == "grid":
             all = ["{b}.add([{n}])", "{b}[0].add({n})", "{b}[-1][0] = {n}", "print {b}", "for each q in {b}: print len(q) end", "{b}.reverse()"]
         else:
@@ -820,6 +831,7 @@ end
 
 to main():
     o = read_options(sys.args())
+    translated = o.to_ is not none
     if o.show_them:
         for each number from o.seed to o.seed + o.count - 1: print "# number {number}, {kind_of(o, number)}\n{program(o, number)}" end
         return

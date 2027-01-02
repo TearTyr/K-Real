@@ -1,7 +1,7 @@
 # Lists: [header, length, capacity, address of the elements]. Bits 8-15 of the
 # header are the element kind. The elements stand right behind these four words, or in a
 # K_BUF block that starts 16 bytes before their address; the address is 0 while there is
-# neither. A BOOL element takes one byte, all others take eight.
+# neither. A BOOL or BYTE element takes one byte, all others take eight.
 #
 # Bits 32-63 of the header count the places in front of the first element that are free
 # because `remove(0)` took what was there. The capacity does not count them, and the address
@@ -21,17 +21,21 @@ end
 
 # An element is 1 shifted left by this many bytes long.
 when rt_list_shift(l):
-    if rt_list_kind(l) == BOOL: return 0 end
+    return rt_kind_shift(rt_list_kind(l))
+end
+
+when rt_kind_shift(kind):
+    if kind == BOOL or kind == BYTE: return 0 end
     return 3
 end
 
 when rt_list_get(l, i):
-    if rt_list_kind(l) == BOOL: return raw.loadx8(l[3], i) end
+    if rt_list_shift(l) == 0: return raw.loadx8(l[3], i) end
     return raw.loadx(l[3], i)
 end
 
 when rt_list_put(l, i, x):
-    if rt_list_kind(l) == BOOL:
+    if rt_list_shift(l) == 0:
         raw.storex8(l[3], i, x)
     else:
         raw.storex(l[3], i, x)
@@ -41,8 +45,7 @@ end
 # An empty list with room for n elements. A few stand in the object itself, behind its
 # four words: one piece of memory and not two. When the list grows, they move to a block.
 when rt_list_new(kind, n):
-    size = 3
-    if kind == BOOL: size = 0 end
+    size = rt_kind_shift(kind)
     bytes = raw.shl(n, size)
     if n > 0 and bytes <= LIST_NEAR:
         bytes = raw.band(bytes + 15, -16)
@@ -135,7 +138,7 @@ when rt_list_as(l, kind):
         # nothing is allocated here, so the collector never sees a mixed list
         l[0] = K_LIST + raw.shl(kind, 8)
         if kind == ANY or kind == PTR: return l end
-        if kind == BOOL: l[2] = l[2] * 8 end
+        if rt_kind_shift(kind) == 0: l[2] = l[2] * 8 end
         while i < n:
             rt_list_put(l, i, rt_from_any(p[i], kind))
             i += 1
@@ -149,6 +152,21 @@ when rt_list_as(l, kind):
         i += 1
         r[1] = i
     end
+    return r
+end
+
+# A copy whose elements are of any kind.
+when rt_list_plain(l):
+    if rt_list_kind(l) != BYTE: return rt_list_copy(l) end
+    n = l[1]
+    r = rt_list_new(ANY, n)
+    i = 0
+    while i < n:
+        raw.storex(r[3], i, rt_box_int(raw.loadx8(l[3], i)))
+        i += 1
+    end
+    r[1] = n
+    raw.keep(l)
     return r
 end
 
@@ -190,7 +208,7 @@ when rt_list_remove(l, at):
 end
 
 when rt_list_reverse(l):
-    if rt_list_kind(l) == BOOL:
+    if rt_list_shift(l) == 0:
         i = 0
         k = l[1] - 1
         while i < k:
@@ -230,10 +248,106 @@ when rt_range(from, to, line):
     return r
 end
 
+# --- bytes ---
+
+const BYTES_MOST = 1073741824
+
+# A list of n bytes, all 0.
+when rt_bytes(n, line):
+    if raw.ult(BYTES_MOST, n): rt_raise(raw.text("bytes() needs a size from 0 to 1,073,741,824"), line) end
+    l = rt_list_new(BYTE, n)
+    p = l[3]
+    # Its room is whole words.
+    stop = p + n
+    while p < stop:
+        p[0] = 0
+        p += 8
+    end
+    l[1] = n
+    return l
+end
+
+# The numbers of a list of any kind as bytes.
+when rt_bytes_of(list, line):
+    n = list[1]
+    kind = rt_list_kind(list)
+    if kind == BYTE: return rt_list_copy(list) end
+    r = rt_list_new(BYTE, n)
+    from = list[3]
+    to = r[3]
+    i = 0
+    while i < n:
+        v = 0
+        if kind == INT:
+            v = raw.loadx(from, i)
+        else:
+            v = rt_byte(rt_to_any(rt_list_get(list, i), kind), line)
+        end
+        if raw.ult(255, v): rt_err_byte(rt_box_int(v), line) end
+        raw.storex8(to, i, v)
+        i += 1
+    end
+    r[1] = n
+    raw.keep(list)
+    return r
+end
+
+when rt_bytes_any(v, line):
+    k = rt_kind(v)
+    if k == K_LIST: return rt_bytes_of(v, line) end
+    if k != K_INT: rt_err_type(raw.text("bytes() needs how many, or a list, got "), v, line) end
+    return rt_bytes(rt_int(v), line)
+end
+
+# What a value of any kind is as an element of such a list.
+when rt_byte(v, line):
+    if rt_kind(v) != K_INT: rt_err_byte(v, line) end
+    n = rt_int(v)
+    if raw.ult(255, n): rt_err_byte(v, line) end
+    return n
+end
+
+when rt_err_byte(v, line):
+    rt_sb_begin()
+    rt_sb_text(raw.text("A byte is a whole number from 0 to 255, got "))
+    if rt_kind(v) == K_INT:
+        rt_sb_int(rt_int(v))
+    else:
+        rt_sb_text(rt_type_of(v))
+    end
+    rt_raise(rt_sb_end(), line)
+end
+
+# How many there are of each, and then so many of each.
+when rt_bytes_sort(l):
+    i = 0
+    while i < 256:
+        COUNTS[i] = 0
+        i += 1
+    end
+    p = l[3]
+    stop = p + l[1]
+    while p < stop:
+        COUNTS[raw.load8(p, 0)] += 1
+        p += 1
+    end
+    p = l[3]
+    i = 0
+    while i < 256:
+        n = COUNTS[i]
+        while n > 0:
+            raw.store8(p, 0, i)
+            p += 1
+            n -= 1
+        end
+        i += 1
+    end
+end
+
 # --- searching ---
 
 when rt_list_has_word(l, w):
-    if rt_list_kind(l) == BOOL:
+    if rt_list_shift(l) == 0:
         i = 0
         while i < l[1]:
             if rt_list_get(l, i) == w: return 1 end
@@ -417,6 +531,8 @@ end
 when rt_list_sort(l, line):
     if rt_list_kind(l) == INT:
         rt_list_sort_ints(l)
+    elseif rt_list_kind(l) == BYTE:
+        rt_bytes_sort(l)
     else:
         rt_list_sort_by(l, l, line)
     end
@@ -433,6 +549,10 @@ when rt_list_sort_by(l, keys, line):
     if n < 2: return end
     kind = rt_list_kind(keys)
     if kind == BOOL: rt_sort_error(line) end
+    if kind == BYTE:
+        keys = rt_list_as(keys, INT)
+        kind = INT
+    end
     texts = 0
     numbers = 0
     i = 0

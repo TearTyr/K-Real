@@ -15,6 +15,7 @@
 # Types only grow, so the work ends when no copy changes any more.
 
 use bit
+use "../compiler/codegen.kv"
 use "./hir.kv"
 
 const UNSET = 1
@@ -35,11 +36,16 @@ const SET_AT = 44
 const A_FN = 0              # function number
 const A_INSTANCE = 1        # model number
 const A_MODEL = 2
-const A_BUILTIN = 3         # global slot 0-5
+const A_BUILTIN = 3         # global slot 0-6
 const A_MODULE = 4          # place in MODULES
 const A_FILE = 5            # index of a bundled module
 const A_BOUND = 6           # function number of a method: `p.go` without a call, which remembers p
 const ATOM_ID = 1048575
+
+# How the lists of a class were made. A class with both is refused, and the program gets a quick
+# build: an element of one is a byte, and one of the other a word.
+const OF_ANY = 1
+const OF_BYTES = 2
 
 const REP_ANY = 0           # as the element kinds in native/rtsig.kv
 const REP_INT = 1
@@ -108,6 +114,8 @@ model World:
     # classes; index 0 is not used
     cparent
     celem           # element type of a list, value type of a map that is no record
+    cbytes          # how its lists were made: OF_ANY, OF_BYTES, both or 0
+    byte_lists      # [copy, value] of each call of `bytes`
     ckeys           # keys of a record, or none
     cftypes         # types per key
     creaders
@@ -275,6 +283,7 @@ when merge(w, a, b):
     ea = w.celem[a]
     eb = w.celem[b]
     w.cparent[b] = a
+    w.cbytes[a] = bit.bor(w.cbytes[a], w.cbytes[b])
     ra = w.creaders[a]
     rb = w.creaders[b]
     wake(w, ra)
@@ -300,6 +309,8 @@ end
 
 when put_elem(w, c, t):
     c = find(w, c)
+    # Bytes give whole numbers, whatever somebody tries to put in.
+    if bit.band(w.cbytes[c], OF_BYTES) != 0: t = INT end
     old = w.celem[c]
     n = join(w, old, t)
     c = find(w, c)
@@ -340,11 +351,15 @@ when loosen(w, c):
     for each t in ts: put_elem(w, c, t) end
 end
 
+# Both are lists of bytes, or neither is.
+when same_making(w, a, b): return bit.band(bit.bxor(w.cbytes[find(w, a)], w.cbytes[find(w, b)]), OF_BYTES) == 0 end
+
 when new_class(w, keys):
     c = len(w.cparent)
     assert c < PART, "native: too many lists and maps in one program"
     w.cparent.add(c)
     w.celem.add(0)
+    w.cbytes.add(0)
     w.ckeys.add(keys)
     ts = []
     if keys is not none:
@@ -427,15 +442,16 @@ end
 when new_world(prog, promote = true):
     u = hir.scan(prog, promote)
     w = World(
-        u: u, copies: [], by_func: [], work: [], cparent: [0], celem: [0], ckeys: [none], cftypes: [[]],
+        u: u, copies: [], by_func: [], work: [], cparent: [0], celem: [0], cbytes: [0], byte_lists: [], ckeys: [none], cftypes: [[]],
         creaders: [[]], sets: [[]], set_ids: {}, gty: [], greaders: [], gknown: [], gunset: [],
         origin: [], var_ids: {}, varty: [], vreaders: [], varcell: [], fieldty: [], defty: [],
         freaders: [], live: [], file_cls: [], exports: [], field_at: [], owners: {}, method_at: []
     )
     slot = 0
+    built_in = codegen.built_ins(prog.global_names)
     for each g in prog.global_names:
         t = 0
-        if slot < 6: t = atom_type(w, A_BUILTIN, slot) end
+        if slot < built_in: t = atom_type(w, A_BUILTIN, slot) end
         w.gty.add(t)
         w.greaders.add([])
         w.gknown.add(none)
@@ -479,7 +495,7 @@ when note_known(w, fid):
                 slot = h.x[v]
                 a = h.args[v][0]
                 ao = h.op[a]
-                if w.u.gsets[slot] + w.u.gconsts[slot] == 1 and slot > 5:
+                if w.u.gsets[slot] + w.u.gconsts[slot] == 1 and slot >= codegen.built_ins(w.u.prog.global_names):
                     if ao >= hir.H_KINT and ao <= hir.H_NONE or ao == hir.H_FN and len(h.args[a]) == 0 or ao == hir.H_IMPORT or ao == hir.H_IMPORT_FILE or ao == hir.H_DEFINE_MODEL:
                         w.gknown[slot] = {op: ao, x: h.x[a]}
                     end
@@ -601,7 +617,7 @@ when alike(w, as_, bs):
             x = list_of(a)
             y = list_of(b)
             if (x == 0) != (y == 0): return false end
-            if x != 0 and canon(w, w.celem[find(w, x)]) != canon(w, w.celem[find(w, y)]): return false end
+            if x != 0 and (canon(w, w.celem[find(w, x)]) != canon(w, w.celem[find(w, y)]) or not same_making(w, x, y)): return false end
             x = map_of(a)
             y = map_of(b)
             if (x == 0) != (y == 0): return false end
@@ -627,7 +643,7 @@ when near(w, as_, bs):
             if set_of(a) != set_of(b) and set_of(a) != 0 and set_of(b) != 0: return false end
             x = list_of(a)
             y = list_of(b)
-            if x != y and x != 0 and y != 0 and canon(w, w.celem[x]) != canon(w, w.celem[y]): return false end
+            if x != y and x != 0 and y != 0 and (canon(w, w.celem[x]) != canon(w, w.celem[y]) or not same_making(w, x, y)): return false end
             x = map_of(a)
             y = map_of(b)
             if x != y and x != 0 and y != 0 and (w.ckeys[x] != w.ckeys[y] or canon(w, w.celem[x]) != canon(w, w.celem[y])): return false end
@@ -1031,6 +1047,7 @@ end
 
 when new_list(w, c, v, elem):
     if c.cls[v] == 0: c.cls[v] = new_class(w, none) end
+    w.cbytes[find(w, c.cls[v])] = bit.bor(w.cbytes[find(w, c.cls[v])], OF_ANY)
     if elem != 0: put_elem(w, c.cls[v], elem) end
     return list_type(find(w, c.cls[v]))
 end
@@ -1135,6 +1152,19 @@ when builtin_type(w, c, v, id, args):
         return new_list(w, c, v, INT)
     end
     if n != 1: return 0 end
+    if id == 6:
+        # Everything else that it is given is an error.
+        t = canon(w, args[0])
+        if bit.band(t, INT) == 0 and list_of(t) == 0: return 0 end
+        if c.cls[v] == 0:
+            c.cls[v] = new_class(w, none)
+            w.byte_lists.add([c, v])
+        end
+        k = find(w, c.cls[v])
+        w.cbytes[k] = bit.bor(w.cbytes[k], OF_BYTES)
+        put_elem(w, k, INT)
+        return list_type(find(w, k))
+    end
     if id == 0: return INT end
     if id == 1 or id == 2: return TEXT end
     t = bit.band(args[0], NUM)
@@ -1740,6 +1770,13 @@ when finish(w, entry):
             end
         end
     end
+    for each b in w.byte_lists:
+        if w.cbytes[find(w, b[0].cls[b[1]])] == OF_ANY + OF_BYTES:
+            w.at = w.u.funcs[b[0].fid].pos[b[1]]
+            w.at_func = b[0].fid
+            refuse(w, "one variable for this list of bytes and for a usual list")
+        end
+    end
     find_unset(w, entry)
 end
 
@@ -1756,7 +1793,7 @@ when find_unset(w, entry):
     at = []             # global -> its place in `log`, -1 when it is not set
     # (The functions below share the names of this one, so loops here need their own.)
     for each one in w.gty:
-        if len(at) < 6: at.add(0) else: at.add(-1) end
+        if len(at) < codegen.built_ins(w.u.prog.global_names): at.add(0) else: at.add(-1) end
     end
     module_at = []
     for each one in w.u.prog.modules: module_at.add(-1) end

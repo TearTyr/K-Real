@@ -40,6 +40,7 @@ to follow(x, todo):
     if t is "list" or t is "map": todo.add(x) end
     if t is not "instance": return end
     if x.tag is v.INST: todo.add(x.fields) end
+    if x.tag is v.BYTES: todo.add(x.fields) end
     if x.tag is v.FN:
         if x.of is not none: follow(x.of, todo) end
         if x.cells is not none:

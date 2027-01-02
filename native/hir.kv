@@ -9,6 +9,7 @@
 #     come back as H_HPARAM values
 
 use bit
+use "../compiler/codegen.kv"
 
 # Operations. Numbers below 66 are the bytecode numbers with the same meaning.
 const H_BUILD_LIST = 7
@@ -243,10 +244,11 @@ when scan(prog, promote = true):
     u.range_builtin = u.gsets[4] == 0
     g = 0
     reg = prog.funcs[entry].max_regs
+    built_in = codegen.built_ins(prog.global_names)
     while g < ng:
         if u.gconsts[g] != 1 or u.gsets[g] > 0: u.simple_const[g] = false end
         if u.gsets[g] + u.gconsts[g] != 1: u.file_slot[g] = -1 end
-        if promote and g > 5 and users[g] == 0 and (u.gconsts[g] == 0 or u.simple_const[g]):
+        if promote and g >= built_in and users[g] == 0 and (u.gconsts[g] == 0 or u.simple_const[g]):
             u.promoted[g] = reg
             reg += 1
         end

@@ -14,6 +14,7 @@ const INT = 1
 const FLOAT = 2
 const BOOL = 3
 const PTR = 4
+const BYTE = 5       # a whole number from 0 to 255 in one byte: only in lists
 
 const K_FLOAT = 1    # object kinds (header bits 0-7)
 const K_INT = 2
@@ -164,6 +165,12 @@ SIGS = {
 
     # --- lists; the element kind is in the header ---
     rt_list_new: ["ii", "i"],       # (element kind, capacity) length 0
+    rt_list_plain: ["i", "i"],       # (list) a copy whose elements are of any kind
+    rt_bytes: ["ii", "i"],           # (how many, line) a list of BYTE, all 0
+    rt_bytes_any: ["ii", "i"],       # (any, line) the one or the other
+    rt_bytes_of: ["ii", "i"],        # (list, line) the same numbers as a list of BYTE
+    rt_byte: ["ii", "i"],            # (any, line) its number, if it fits into a byte
+    rt_err_byte: ["ii", "-"],       # (any, line) it does not fit into a byte
     rt_list_grow: ["i", "-"],       # make room for at least one more element (called when length = capacity)
     rt_list_copy: ["i", "i"],       # same length and kind
     rt_list_as: ["ii", "i"],        # (list, element kind) the elements held as that kind; the list itself if they are
@@ -325,12 +332,13 @@ SIGS = {
     rt_k_const: ["iiii", "-"],      # (state, global, 1 for a second definition, line)
     rt_k_unset: ["iii", "-"],       # (state, global, line)
     rt_k_eq: ["ii", "i"],           # (any, any) bool, as rt_eq
+    rt_k_iter: ["ii", "i"],         # (any, line) what `for each` walks, with elements of any kind
     rt_k_append: ["ii", "-"]        # (list, any)
 }
 
 # These never come back: what follows a call to one of them is dead.
 NO_RETURN = {
-    rt_trap: 1, rt_trap_at: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1, rt_err_at: 1,
+    rt_trap: 1, rt_trap_at: 1, rt_deep: 1, rt_raise: 1, rt_raise_any: 1, rt_reraise: 1, rt_err_index: 1, rt_err_byte: 1, rt_err_at: 1,
     rt_err_expect: 1, rt_err_bin: 1, rt_err_cmp: 1, rt_err_call: 1, rt_err_method: 1,
     rt_err_field: 1, rt_err_key: 1, rt_err_type: 1, rt_exit: 1, rt_start: 1, rt_copy_end: 1, rt_kit_fail: 1,
     rt_k_start: 1, rt_k_no_ref: 1, rt_k_const: 1, rt_k_unset: 1

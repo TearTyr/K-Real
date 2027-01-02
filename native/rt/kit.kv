@@ -11,7 +11,7 @@ const KT_STACK_END = raw.state("kit stack end", 8)
 const KT_AREA = raw.state("kit area", 8)          # the index, with the objects after it
 const KT_LIBRARY = raw.state("kit library", 8)
 const KT_RECORDS = raw.state("kit records", 8)    # per model number: its record, or 0
-const KT_BUILTINS = raw.state("kit builtins", 96)
+const KT_BUILTINS = raw.state("kit builtins", 112)
 const KT_LINE = raw.state("kit line", 32)         # a text object for one line of the source
 const KT_NAME = raw.state("kit file name", 32)    # ... and for the name of a file
 const KT_FOUND = raw.state("kit found", 1024)     # 64 pairs: a page of code, and its object's entry
@@ -59,6 +59,7 @@ const KO_LINES = 15
 const KO_GLOBALS = 17
 const KO_NUMBERS = 19
 const KO_HIDDEN = 23     # 1: what the compiler added; traces leave it out
+const KO_BUILT_IN = 24   # how many of its first globals are built-in functions
 
 # Its state.
 const KS_RUNNING = 0     # 0 not started, 1 running, 2 done
@@ -109,7 +110,7 @@ when rt_k_main():
     info[INFO_MODELS] = t
     KT_RECORDS[0] = t + 8 * n
     i = 0
-    while i < 6:
+    while i < 7:
         KT_BUILTINS[2 * i] = K_BUILTIN
         KT_BUILTINS[2 * i + 1] = i
         i += 1
@@ -186,7 +187,7 @@ when rt_k_init(e):
         n -= 1
     end
     i = 0
-    while i < 6:
+    while i < o[KO_BUILT_IN]:
         s[KS_GLOBALS + i] = KT_BUILTINS + 16 * i
         i += 1
     end
@@ -532,6 +533,7 @@ when rt_k_builtin_name(id):
     if id == 2: return raw.text("text") end
     if id == 3: return raw.text("num") end
     if id == 4: return raw.text("range") end
+    if id == 6: return raw.text("bytes") end
     return raw.text("input")
 end
 
@@ -556,6 +558,7 @@ when rt_k_builtin(id, window, n, line):
     if id == 0: return rt_box_int(rt_len(v, line)) end
     if id == 1: return rt_type_of(v) end
     if id == 2: return rt_text_of(v) end
+    if id == 6: return rt_bytes_any(v, line) end
     return rt_num(v, line)
 end
 
@@ -596,6 +599,7 @@ when rt_k_method(window, what, name, kept, library):
     if k == K_LIST: own = 2 end
     if k == K_MAP or small: own = 4 end
     if raw.band(raw.shr(what, 8), own) != 0:
+        if own == 2 and raw.band(raw.shr(x[0], 8), 255) == BYTE: return rt_k_bytes(window, n, name, library, line) end
         if small:
             if library != 0:
                 v = rt_k_ask(x, name, n, window)
@@ -636,13 +640,61 @@ when rt_k_method(window, what, name, kept, library):
     return 0
 end
 
+# The methods of a list of bytes. The others of lists are compiled for elements of any kind.
+when rt_k_bytes(window, n, name, library, line):
+    x = window[0]
+    t = raw.data("kit")
+    if library == 0: raw.calli(t[KIT_BAD_COUNT], x, name, n) end
+    if rt_text_eq(name, raw.text("add")):
+        rt_k_byte_add(x, window[1], line)
+        return T_NONE
+    end
+    if rt_text_eq(name, raw.text("len")): return rt_box_int(x[1]) end
+    if rt_text_eq(name, raw.text("clear")):
+        x[1] = 0
+        return T_NONE
+    end
+    if rt_text_eq(name, raw.text("reverse")):
+        rt_list_reverse(x)
+        return T_NONE
+    end
+    if rt_text_eq(name, raw.text("sort")):
+        rt_list_sort(x, line)
+        return T_NONE
+    end
+    # These answer with a part of it, or look at all of it: they get it as a usual list, and
+    # what they took out is taken out here too.
+    plain = rt_list_plain(x)
+    window[0] = plain
+    f = t[library]
+    v = 0
+    if n == 0:
+        v = raw.calli(f, plain)
+    elseif n == 1:
+        v = raw.calli(f, plain, window[1])
+    else:
+        v = raw.calli(f, plain, window[1], window[2])
+    end
+    if rt_text_eq(name, raw.text("slice")): return rt_bytes_of(v, line) end
+    if rt_text_eq(name, raw.text("pop")): x[1] -= 1 end
+    if rt_text_eq(name, raw.text("remove")): rt_list_remove(x, rt_position(rt_int(window[1]), x[1], line)) end
+    return v
+end
+
+when rt_k_byte_add(l, v, line):
+    v = rt_byte(v, line)
+    if l[1] >= l[2]: rt_list_grow(l) end
+    raw.storex8(l[3], l[1], v)
+    l[1] += 1
+end
+
 # list.map(f), list.filter(f) and, with 2 for `is_filter`, list.sort(f); other values than lists go the usual way.
 when rt_k_each(window, is_filter, name, kept, line):
     x = window[0]
     if rt_kind(x) != K_LIST: return rt_k_method(window, 513, name, kept, 0) end
     f = window[1]
     k = rt_kind(f)
-    src = rt_list_copy(x)
+    src = rt_list_plain(x)
     n = src[1]
     dst = rt_list_new(ANY, n)
     # Both are in use to the end.
@@ -695,7 +747,13 @@ when rt_k_each(window, is_filter, name, kept, line):
     return dst
 end
 
+when rt_k_iter(x, line):
+    if rt_kind(x) == K_LIST: return rt_list_plain(x) end
+    return rt_iter(x, line)
+end
+
 when rt_k_append(l, v):
+    if raw.band(raw.shr(l[0], 8), 255) == BYTE: return rt_k_byte_add(l, v, HIDDEN_LINE) end
     n = l[1]
     if n >= l[2]: rt_list_grow(l) end
     raw.storex(l[3], n, v)

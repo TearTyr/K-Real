@@ -371,6 +371,7 @@ when rt_js_put(w, kind):
     depth = JS[2]
     if depth > JS_DEPTH: rt_js_fail(raw.text("JSON nesting exceeds limit (64)")) end
     k = kind
+    if k == BYTE: k = INT end
     if k == ANY or k == PTR:
         k = rt_kind(w)
         if k == K_LIST:

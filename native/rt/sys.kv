@@ -546,6 +546,10 @@ when rt_sb_numbers(list, line):
         rt_sb_begin()
         b = rt_sb_need(n + 1)
         i = 0
+        if kind == BYTE:
+            raw.copy(b + 16, list[3], n)
+            i = n
+        end
         while i < n:
             v = raw.loadx(list[3], i)
             if kind != INT:

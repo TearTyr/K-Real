@@ -21,7 +21,7 @@ const HIDDEN_LINE = 8388607    # stands for the line that the table of lines tel
 const FAR = 1073741824         # an object's state lies so far after its code
 
 # Words of an object and of its state, as native/rt/kit.kv has them.
-const OBJECT_WORDS = 24
+const OBJECT_WORDS = 26
 const LABEL = 8
 const GLOBALS = 10
 const NEAR = 128               # r14 points so far into the table
@@ -36,6 +36,7 @@ const K_FLOAT = 1
 const K_INT = 2
 const K_TEXT = 3
 const K_LIST = 4
+const BYTE = 5           # elements of a list, as in native/rtsig.kv
 const K_FN = 7
 const K_MODULE = 12
 
@@ -801,6 +802,7 @@ static_at = []   # its function object in the state, or 0
 fn_jumps = []    # calls of functions whose place is not known yet: place, function
 
 # About the globals.
+built_in = 6        # how many of the first ones are built-in functions
 gkind = []       # W_... when it is set once, to that
 gid = []
 own_range = false # the file sets the name `range`
@@ -1699,7 +1701,7 @@ when load_global(a, g, ip):
     load_state(A, 8 * (GLOBALS + g))
     acc = -1
     kind = gkind[g]
-    if g > 5:
+    if g >= built_in:
         test_zero(A)
         away_if(CC_E, stub(S_UNSET, g))
     end
@@ -1832,6 +1834,9 @@ when call_builtin(id, window, n):
         call(T.rt_type_of)
     elseif id == 2:
         call(T.rt_text_of)
+    elseif id == 6:
+        constant(ARGS[1], HIDDEN_LINE)
+        call(T.rt_bytes_any)
     else:
         constant(ARGS[1], HIDDEN_LINE)
         call(T.rt_num)
@@ -1960,6 +1965,12 @@ when call_method(ip, a, argc, c, k):
             add_constant(C, -(K_TEXT + low))
             compare_constant(C, high - low)
             away_if(CC_A, s)
+        end
+        if low <= 1 and high >= 1:
+            # What follows is compiled for lists with elements of any kind.
+            if arm: put(LDRB + 1024 + 32 * A + C, 4) else: put(46607 + bit.shl(64 + 8 * C + A, 16) + bit.shl(1, 24), 4) end
+            compare_constant(C, BYTE)
+            away_if(CC_E, s)
         end
         if not arm: move(ARGS[0], A) end
         i = 1
@@ -2298,7 +2309,7 @@ when body(f, id):
                 constant(ARGS[1], HIDDEN_LINE)
                 kind = N_ITER
                 if op == 32:
-                    call(T.rt_iter)
+                    call(T.rt_k_iter)
                 else:
                     call(T.rt_k_repeat)
                     kind = N_REPEAT
@@ -2959,10 +2970,11 @@ when compile(program, arch, source):
     gflag = []
     sets = []
     globals = len(prog.global_names)
+    built_in = codegen.built_ins(prog.global_names)
     i = 0
     while i < globals:
         k = 0
-        if i < 6: k = W_BUILTIN end
+        if i < built_in: k = W_BUILTIN end
         gkind.add(k)
         gid.add(i)
         gflag.add(0)
@@ -2971,7 +2983,7 @@ when compile(program, arch, source):
     end
     look_at_globals(sets)
     i = 0
-    while i < 6:
+    while i < built_in:
         # Before that it is the built-in function.
         if sets[i] > 0: gkind[i] = 0 end
         i += 1
@@ -3135,6 +3147,7 @@ when compile(program, arch, source):
     words[2] = state
     words[3] = roots
     words[12] = snaps
+    words[24] = built_in
     return Object(words, state, n, len(offsets), imports)
 end
 

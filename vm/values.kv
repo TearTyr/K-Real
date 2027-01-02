@@ -10,8 +10,9 @@ const MODULE = 3
 const KIND = 4
 const INST = 5
 const UNSET = 6
+const BYTES = 7
 
-TYPES = ["", "function", "function", "module", "model", "instance", "none"]
+TYPES = ["", "function", "function", "module", "model", "instance", "none", "list"]
 
 # A function; one that uses variables around it has a cell for each of them.
 model Fn:
@@ -40,6 +41,65 @@ model Inst:
     tag
     kind
     fields              # name -> value, in order
+end
+
+# What `bytes` gives is an instance with this tag and its list, whose elements are from 0 to 255.
+# Lists of both kinds may not meet in one variable of a compiled program, and here everything
+# meets in the registers. A model of its own would make this program larger by 9 KB.
+
+# Whether the program has made some: without them nobody has to look for them.
+SEEN = {bytes: false}
+
+when bytes_of(list):
+    SEEN.bytes = true
+    return Inst(BYTES, none, list)
+end
+
+when byte(x):
+    if type_of(x) != "int": raise "A byte is a whole number from 0 to 255, got {type_name(x)}" end
+    if x < 0 or x > 255: raise "A byte is a whole number from 0 to 255, got {x}" end
+    return x
+end
+
+# As a usual list, where it is one of these.
+when plain(x):
+    if SEEN.bytes and type_of(x) == "instance":
+        if x.tag == BYTES: return x.fields end
+    end
+    return x
+end
+
+# `==` between what may hold some of them.
+when equal(a, b, depth = 0):
+    if a == b: return true end
+    if not SEEN.bytes or depth > DEEPEST: return false end
+    a = plain(a)
+    b = plain(b)
+    if a == b: return true end
+    t = type_of(a)
+    if type_of(b) != t or t != "list" and t != "map": return false end
+    if len(a) != len(b): return false end
+    if t == "list":
+        for each i in range(len(a)):
+            if not equal(a[i], b[i], depth + 1): return false end
+        end
+        return true
+    end
+    for each k in a:
+        if not b.has(k): return false end
+        if not equal(a[k], b[k], depth + 1): return false end
+    end
+    return true
+end
+
+when is_in(x, list):
+    if x in list: return true end
+    if SEEN.bytes:
+        for each y in list:
+            if equal(x, y): return true end
+        end
+    end
+    return false
 end
 
 # A variable that a function inside uses. It lives in the registers while its block runs.
@@ -148,6 +208,7 @@ when write(out, v, depth):
         put(out, "...")
         return
     end
+    v = plain(v)
     t = type_of(v)
     if t == "text":
         put(out, "\"" + v + "\"")
@@ -228,6 +289,7 @@ end
 
 when write_json(parts, v, inside, depth):
     if depth > JSON_DEPTH: raise "JSON nesting exceeds limit ({JSON_DEPTH})" end
+    v = plain(v)
     t = type_of(v)
     if t == "list":
         if is_inside(inside, v): raise "Cannot serialize circular list to JSON" end
@@ -280,6 +342,9 @@ when copy(v, depth = 0):
         out = {}
         for each k in v: out[k] = copy(v[k], depth + 1) end
         return out
+    end
+    if t == "instance":
+        if v.tag == BYTES: return bytes_of(v.fields.slice(0)) end
     end
     return v
 end

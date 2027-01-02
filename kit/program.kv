@@ -225,11 +225,9 @@ when compile_file(f, is_main, opts):
         prog.exports = []
         keep = f.source
     else:
-        prog = codegen.new_program()
-        r = codegen.compile_module_into(stmts, prog, 1)
+        r = codegen.compile_module(stmts)
         if r.error is not none: raise r.error end
-        prog.exports = r.exports
-        prog.entry_func = r.func_id
+        prog = r.program
     end
     if testing: place_tests(prog) end
     if added:

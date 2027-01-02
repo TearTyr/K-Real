@@ -25,9 +25,10 @@ model Host:
     page = none             # does the work of web.dom: a function of its name and a list
 end
 
+const MOST_BYTES = 1073741824
 const STOPPED_AT = 1700000000000.0
 
-BUILTINS = ["len", "type_of", "text", "num", "range", "input"]
+BUILTINS = ["len", "type_of", "text", "num", "range", "input", "bytes"]
 
 # How many arguments a function of a module takes.
 COUNTS = {
@@ -77,7 +78,19 @@ when builtin(host, name, args):
         return input(v.shown(args[0]))
     end
     expect(name, 1, args)
-    x = args[0]
+    x = v.plain(args[0])
+    if name == "bytes":
+        if type_of(x) == "list": return v.bytes_of(x.map(v.byte)) end
+        if type_of(x) != "int": raise "bytes() needs how many, or a list, got {v.type_name(x)}" end
+        if x < 0 or x > MOST_BYTES: raise "bytes() needs a size from 0 to 1,073,741,824" end
+        # It grows by doubling: `range` has an end.
+        list = []
+        if x > 0: list.add(0) end
+        while len(list) < x:
+            for each one in list.slice(0, x - len(list)): list.add(one) end
+        end
+        return v.bytes_of(list)
+    end
     if name == "len": return len(x) end
     if name == "type_of": return v.type_name(x) end
     if name == "text": return v.shown(x) end
@@ -125,6 +138,17 @@ when text_method(t, name, args):
         return t.lower()
     end
     raise "text has no method '{name}'"
+end
+
+# The same for what `bytes` gave.
+when bytes_method(x, name, args):
+    if name == "add":
+        expect(name, 1, args)
+        v.byte(args[0])
+    end
+    r = list_method(x.fields, name, args)
+    if name == "slice": return v.bytes_of(r) end
+    return r
 end
 
 # All but `map`, `filter` and `sort` with a function, which call functions of the program.
@@ -196,6 +220,7 @@ when map_method(m, name, args):
 end
 
 when module_call(host, module, name, args):
+    if v.SEEN.bytes: args = args.map(v.plain) end
     known = COUNTS[module]
     if not known.has(name): raise "{module} has no function '{name}'" end
     full = "{module}.{name}"

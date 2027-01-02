@@ -396,7 +396,7 @@ flags, 32–63 model or function id. In a map bits 8–31 are 0 or a number for 
 |---|---|
 | 1 float box, 2 int box | 8: value |
 | 3 text | 8: bytes, 16: characters in the low half (all ones: not counted) and hash in the high half (0: not computed), 24: address of the bytes, 32: the bytes; or with bit 8 of the header, the buffer they are in |
-| 4 list | 8: length, 16: capacity, 24: address of the elements (8 bytes each, 1 byte for BOOL). A list made with a known length of at most 480 bytes has them behind these words, otherwise they are a block of their own. Bits 32-63 of the header count the free places in front of the first element: `remove(0)` makes one more and moves nothing |
+| 4 list | 8: length, 16: capacity, 24: address of the elements (8 bytes each, 1 byte for BOOL and BYTE, the kind that `bytes` makes). A list made with a known length of at most 480 bytes has them behind these words, otherwise they are a block of their own. Bits 32-63 of the header count the free places in front of the first element: `remove(0)` makes one more and moves nothing |
 | 5 map | 8: live entries, the rest belongs to the runtime. A map made with 1 to 8 known keys has the entries in itself |
 | 6 model | 8: fields in order |
 | 7 function | 8: code address, 16: number of captured cells, 24: cells |

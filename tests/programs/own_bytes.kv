@@ -1,0 +1,6 @@
+# A name that a program gives itself comes before `bytes`, also where it is read further up.
+to early(): return bytes(2) end
+to bytes(n): return "own {n}" end
+print early()
+print bytes(1)
+print "é".bytes()

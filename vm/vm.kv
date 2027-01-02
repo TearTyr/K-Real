@@ -556,8 +556,21 @@ when call_method(vm, name, a, n, ret):
     regs = f.regs
     x = regs[a]
     t = type_of(x)
+    tag = 0
     if t == "instance":
         tag = x.tag
+        if tag == v.BYTES:
+            args = regs.slice(a + 1, a + n + 1)
+            if name == "map" or name == "filter" or name == "sort" and n == 1:
+                x = x.fields
+                t = "list"
+            else:
+                regs[ret] = library.bytes_method(x, name, args)
+                return false
+            end
+        end
+    end
+    if t == "instance":
         if tag == v.INST:
             id = x.kind.methods.get(name, -1)
             if id < 0:
@@ -623,7 +636,7 @@ when apply(vm, items, callee, is_filter):
     for each x in items:
         y = call(vm, callee, [x])
         if is_filter:
-            if y: out.add(x) end
+            if v.plain(y): out.add(x) end
         else:
             out.add(y)
         end
@@ -697,6 +710,7 @@ when close_cells(f, r):
 end
 
 when items_of(x):
+    x = v.plain(x)
     t = type_of(x)
     if t == "text": return x.split("") end
     if t == "list": return x.slice(0) end
@@ -878,7 +892,7 @@ when run(vm, stop):
                         if len(vm.imported) > 0 and type_of(value) == "map": may_change(vm, value) end
                         if type_of(value) == "instance": set_field_at(value, regs[b], regs[x]) else: value[regs[b]] = regs[x] end
                     elseif op == c.OP_NOT:
-                        regs[a] = not regs[b]
+                        regs[a] = not v.plain(regs[b])
                     elseif op == c.OP_IS_NONE:
                         regs[a] = regs[b] is none
                     elseif op == c.OP_IS_NOT_NONE:
@@ -892,13 +906,13 @@ when run(vm, stop):
                     elseif op == c.OP_SUB:
                         regs[a] = regs[b] - regs[x]
                     elseif op == c.OP_EQ:
-                        regs[a] = regs[b] == regs[x]
+                        regs[a] = v.equal(regs[b], regs[x])
                     elseif op == c.OP_LT:
                         regs[a] = regs[b] < regs[x]
                     elseif op == c.OP_MUL:
                         regs[a] = regs[b] * regs[x]
                     elseif op == c.OP_NOT_EQ:
-                        regs[a] = regs[b] != regs[x]
+                        regs[a] = not v.equal(regs[b], regs[x])
                     elseif op == c.OP_GT:
                         regs[a] = regs[b] > regs[x]
                     elseif op == c.OP_LT_EQ:
@@ -911,7 +925,7 @@ when run(vm, stop):
                         regs[a] = regs[b] % regs[x]
                     elseif op == c.OP_IN:
                         value = regs[x]
-                        if type_of(value) == "instance": regs[a] = is_field(value, regs[b]) else: regs[a] = regs[b] in value end
+                        if type_of(value) == "instance": regs[a] = is_field(value, regs[b]) elseif type_of(value) == "list": regs[a] = v.is_in(regs[b], value) else: regs[a] = regs[b] in value end
                     else:
                         regs[a] = regs[b] ^ regs[x]
                     end
@@ -965,7 +979,7 @@ when run(vm, stop):
                         time = v.milliseconds(library.elapsed(vm.host))
                         library.out(vm.host, "[{time}ms] [line:{line_at(f.func, at)}] [depth:{len(frames) - 1}] [{v.type_name(value)}] {v.debug(value)}\n")
                     elseif op == c.OP_ASSERT:
-                        if not regs[a]:
+                        if not v.plain(regs[a]):
                             if x == 1: raise v.shown(regs[b]) end
                             raise "Assertion failed"
                         end
@@ -1007,7 +1021,7 @@ when run(vm, stop):
                     pc += 1
                     wide = bit.shr(word, 16)
                     if op == c.OP_JMP_IF_FALSE:
-                        if not regs[a]:
+                        if not v.plain(regs[a]):
                             if aux <= at: use_fuel(vm) end
                             pc = aux
                         end
@@ -1015,7 +1029,7 @@ when run(vm, stop):
                         if aux <= at: use_fuel(vm) end
                         pc = aux
                     elseif op == c.OP_JMP_IF_TRUE:
-                        if regs[a]:
+                        if v.plain(regs[a]):
                             if aux <= at: use_fuel(vm) end
                             pc = aux
                         end
@@ -1179,17 +1193,26 @@ end
 
 # x[i], x[i] = value and `i in x`, where x may be an instance, a function, a model or a module.
 when field_at(x, i):
+    if x.tag == v.BYTES: return x.fields[i] end
     if x.tag != v.INST or type_of(i) != "text": raise "Cannot index {v.type_name(x)} with {v.type_name(i)}" end
     if not x.fields.has(i): raise "Model '{x.kind.name}' has no field '{i}'" end
     return x.fields[i]
 end
 
 when set_field_at(x, i, value):
+    if x.tag == v.BYTES:
+        # First whether there is such a place.
+        if type_of(i) == "int": x.fields.get(i) end
+        if type_of(i) == "int": value = v.byte(value) end
+        x.fields[i] = value
+        return
+    end
     if x.tag != v.INST or type_of(i) != "text": raise "Cannot assign index {v.type_name(i)} on {v.type_name(x)}" end
     set_field(x, i, value)
 end
 
 when is_field(x, name):
+    if x.tag == v.BYTES: return name in x.fields end
     if x.tag != v.INST: raise "Cannot check membership in {v.type_name(x)}" end
     if type_of(name) != "text": raise "'in' on instance requires text key, got {v.type_name(name)}" end
     return x.fields.has(name)

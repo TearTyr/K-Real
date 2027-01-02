@@ -14,6 +14,9 @@ const REFUSED = "refused: "
 JS_WORDS = ["arguments", "await", "case", "catch", "class", "const", "debugger", "delete", "do", "enum", "eval", "export", "extends", "finally", "function", "implements", "import", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "static", "super", "switch", "this", "throw", "typeof", "undefined", "var", "void", "with", "yield"]
 PY_WORDS = ["None", "True", "False", "Exception", "as", "async", "await", "class", "def", "del", "elif", "except", "finally", "from", "global", "import", "lambda", "nonlocal", "pass", "raise", "with", "yield", "super"]
 
+# What both languages have. Of `bytes` they have only what a program itself calls so.
+ALWAYS = library.BUILTINS.filter(when(name): return name is not "bytes" end)
+
 # What the two languages call things.
 JS = {
     name: "js", words: JS_WORDS, none_: "null", yes: "true", no: "false", end_: ";",
@@ -92,11 +95,12 @@ model Writer:
     to read(name):
         info = names.find(self.scope, name)
         if info is none:
-            if name is in library.BUILTINS: return self.to_.values[name] end
+            if name is in ALWAYS: return self.to_.values[name] end
+            if name is in library.BUILTINS: refuse("'{name}' has no translation yet") end
             if self.js(): return "kv.got(undefined, {quoted(name)})" end
             return "kv.missing({quoted(name)})"
         end
-        if self.js() and info.hoisted and self.is_of_file(name) and not name is in library.BUILTINS: return "kv.got({self.spelled(name)}, {quoted(name)})" end
+        if self.js() and info.hoisted and self.is_of_file(name) and not name is in ALWAYS: return "kv.got({self.spelled(name)}, {quoted(name)})" end
         return self.spelled(name)
     end
 
@@ -905,20 +909,20 @@ model Writer:
         end
         self.scope = names.scope_of(own, [], stmts, none, true, not is_main)
         for each n in own:
-            if n is in library.BUILTINS:
+            if n is in ALWAYS:
                 self.scope.names[n].hoisted = true
                 self.scope.names[n].sites = []
             end
         end
         if self.js():
             words = self.hoisted(true).map(when(n):
-                if n is in library.BUILTINS: return "{self.spelled(n)} = {self.to_.values[n]}" end
+                if n is in ALWAYS: return "{self.spelled(n)} = {self.to_.values[n]}" end
                 return self.spelled(n)
             end)
             if words is not empty: self.put("let {words.join(", ")};", 1) end
         else:
             for each n in self.hoisted(true):
-                if n is in library.BUILTINS: self.put("{self.spelled(n)} = {self.to_.values[n]}", 1) end
+                if n is in ALWAYS: self.put("{self.spelled(n)} = {self.to_.values[n]}", 1) end
             end
         end
         quiet = true
@@ -961,7 +965,7 @@ to set_anywhere(x, out):
     if type_of(x) is "list":
         for each y in x: set_anywhere(y, out) end
     else if type_of(x) is "instance":
-        if x.kind is "ToVar" and x.a is in library.BUILTINS: out[x.a] = true end
+        if x.kind is "ToVar" and x.a is in ALWAYS: out[x.a] = true end
         for each y in [x.a, x.b, x.c, x.d]: set_anywhere(y, out) end
     end
 end

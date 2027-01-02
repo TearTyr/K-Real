@@ -188,7 +188,15 @@ end
 | `text(x)` | The value as `print` shows it |
 | `num(x)` | The number in a text, as `int` or `float`. An error if there is none |
 | `range(end)`, `range(start, end)` | A list of whole numbers from 0 or `start`, without `end` |
+| `bytes(n)`, `bytes(list)` | A list of `n` zeros, or of the same numbers, that takes one byte for each: see below |
 | `input(prompt?)` | The next line of input without its line break, or `none` at the end |
+
+**Lists of bytes** are for pictures, sound and files. `bytes(n)` makes one with up to 1,073,741,824 zeros at once. It is a list in every way: `type_of` says `"list"`, it has all methods of a list, `slice` gives bytes again, `map` and `filter` give usual lists, and it is equal to a usual list with the same numbers. Two things are different:
+
+- An element is a whole number from 0 to 255. Everything else is an error where it is written, and nothing is cut off: `A byte is a whole number from 0 to 255, got 256`.
+- Where one variable, field or element can hold both bytes and usual lists, the program works, but `kravo build` cannot give it its best code; it says so and names the line. For nothing yet, take `none` or `bytes(0)`, not `[]`.
+
+A program that has a name `bytes` of its own keeps it.
 
 The rest comes with `use`:
 
