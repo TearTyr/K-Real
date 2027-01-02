@@ -492,6 +492,7 @@ class android.opengl.GLES20: Object
   static glUniform2i(int, int, int)
   static glBindBuffer(int, int)
   static glBufferData(int, int, Buffer, int)
+  static glBufferSubData(int, int, int, Buffer)
   static glEnableVertexAttribArray(int)
   static glPixelStorei(int, int)
   static glBindTexture(int, int)

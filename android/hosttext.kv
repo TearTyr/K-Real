@@ -60,7 +60,11 @@ const PICTURES = 64
 const PICTURE = 33987                   # GL_TEXTURE3: behind the letters and two sheets of the effects
 const SHEETS = 9                        # the letters, the scene and seven steps
 const RED_ONLY = 33321                  # GL_R8
-const SHAPE = 96                        # bytes of one shape: six times four whole numbers
+const SHAPE = 72                        # bytes of one shape: 18 whole numbers
+const GROUPS = 33988                    # GL_TEXTURE4: where each group of shapes is
+const ROW = 48                          # bytes of one group: three dots of four whole numbers
+const WHOLE_DOTS = 36226                # GL_RGBA32I
+const RGBA_WHOLE = 36249                # GL_RGBA_INTEGER
 const ALARM = \"kravo.REMINDER\"
 const BELL = 2130837504                 # @drawable/bell, the first resource of android/apk.kv
 
@@ -565,11 +569,16 @@ end
 #                                              made smaller when a side has more dots than `most`.
 #                                              How a camera was held is not looked at
 #   [\"drop\", place]                            this picture is not needed any more
-#   [\"draw\", how many shapes, bytes, steps, runs]    a step: number of the effect, how many times less
+#   [\"draw\", room, anew, news, groups, steps, runs]   the shapes stay here from picture to picture.
+#                                              `room`: for how many; true when it is made anew and
+#                                              empty. `news`: the first place and the bytes of
+#                                              shapes that are not here yet, and so on. `groups`:
+#                                              where each group of shapes is now, 12 whole numbers.
+#                                              A step: number of the effect, how many times less
 #                                              wide and high its picture is, eight whole numbers.
-#                                              `runs` is [] when no shape shows a picture, else
-#                                              three numbers for each run: its first shape, how
-#                                              many, and the place of their picture or -1
+#                                              `runs`: three numbers for each run of shapes, drawn
+#                                              in this order: its first shape, how many, and the
+#                                              place of their picture or -1; [] draws all
 #   [\"bars\", true]                             dark symbols in Android's bars, or light ones
 #   [\"leave\"]
 #   [\"wake\", milliseconds]                     once; a newer one takes the place of the older, and -1
@@ -613,6 +622,7 @@ model Surface:
     sheets = none           # pictures in between: the letters, the scene, what each step made
     smaller = none          # how much smaller each one is, 0 while there is none
     others = none           # the buffer of the shapes
+    groups = none           # the picture that holds where they are
     painter = none          # what draws into a sheet
     most = 0                # dots of the longer side of a photo
     pictures = none         # from files
@@ -845,10 +855,12 @@ model Surface:
     # Where in the buffer the numbers of the shapes begin.
     to places(first):
         i = 0
-        while i is less than 6:
+        while i is less than 4:
             GLES30.glVertexAttribIPointer(i, 4, WHOLE, SHAPE, first * SHAPE + i * 16)
             i += 1
         end
+        # Its group, and what a finger touches with it.
+        GLES30.glVertexAttribIPointer(4, 2, WHOLE, SHAPE, first * SHAPE + 64)
     end
 
     to drop(slot):
@@ -967,6 +979,7 @@ model Surface:
             GLES20.glDeleteTextures(SHEETS, self.sheets)
             GLES20.glDeleteTextures(PICTURES, self.pictures)
             GLES20.glDeleteBuffers(1, self.others)
+            GLES20.glDeleteTextures(1, self.groups)
             GLES20.glDeleteFramebuffers(1, self.painter)
             GLES20.glDeleteProgram(self.drawing)
             i = 0
@@ -979,6 +992,7 @@ model Surface:
         self.smaller = IntBuffer.allocate(SHEETS)
         self.effects = IntBuffer.allocate(EFFECTS)
         self.others = IntBuffer.allocate(1)
+        self.groups = IntBuffer.allocate(1)
         self.painter = IntBuffer.allocate(1)
         self.steps = JSONArray(\"[]\")
         self.runs = JSONArray(\"[]\")
@@ -986,13 +1000,20 @@ model Surface:
         self.tickets = IntBuffer.allocate(PICTURES)
         GLES20.glGenTextures(SHEETS, self.sheets)
         GLES20.glGenBuffers(1, self.others)
+        GLES20.glGenTextures(1, self.groups)
         GLES20.glGenFramebuffers(1, self.painter)
         p = self.linked(order.getString(1), order.getString(2))
         GLES20.glUniform2i(GLES20.glGetUniformLocation(p, \"u_screen\"), self.wide, self.high)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(p, \"u_picture\"), 3)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(p, \"u_groups\"), 4)
+        GLES20.glActiveTexture(GROUPS)
+        GLES20.glBindTexture(TEXTURE, self.groups.get(0))
+        GLES20.glTexParameteri(TEXTURE, 10241, 9728)
+        GLES20.glTexParameteri(TEXTURE, 10240, 9728)
+        GLES20.glActiveTexture(FIRST)
         GLES20.glBindBuffer(ARRAY, self.others.get(0))
         i = 0
-        while i is less than 6:
+        while i is less than 5:
             GLES20.glEnableVertexAttribArray(i)
             GLES30.glVertexAttribDivisor(i, 1)
             i += 1
@@ -1021,11 +1042,21 @@ model Surface:
         what = order.getString(0)
         if what is \"draw\":
             if self.drawing is 0: return end
-            bytes_ = Base64.decode(order.getString(2), 0)
-            GLES20.glBufferData(ARRAY, length of bytes_, ByteBuffer.wrap(bytes_), DYNAMIC)
+            if order.getBoolean(2): GLES20.glBufferData(ARRAY, order.getInt(1) * SHAPE, none, DYNAMIC) end
+            news = order.getJSONArray(3)
+            i = 0
+            while i is less than news.length():
+                bytes_ = Base64.decode(news.getString(i + 1), 0)
+                GLES20.glBufferSubData(ARRAY, news.getInt(i) * SHAPE, length of bytes_, ByteBuffer.wrap(bytes_))
+                i += 2
+            end
+            rows = Base64.decode(order.getString(4), 0)
+            GLES20.glActiveTexture(GROUPS)
+            GLES20.glTexImage2D(TEXTURE, 0, WHOLE_DOTS, 3, Math.floorDiv(length of rows, ROW), 0, RGBA_WHOLE, WHOLE, ByteBuffer.wrap(rows))
+            GLES20.glActiveTexture(FIRST)
             self.shapes = order.getInt(1)
-            self.steps = order.getJSONArray(3)
-            self.runs = order.getJSONArray(4)
+            self.steps = order.getJSONArray(5)
+            self.runs = order.getJSONArray(6)
             self.fresh = true
             self.view.requestRender()
         else if what is \"letters\":
@@ -2164,6 +2195,7 @@ class android.opengl.GLES20: Object
   static glUniform2i(int, int, int)
   static glBindBuffer(int, int)
   static glBufferData(int, int, Buffer, int)
+  static glBufferSubData(int, int, int, Buffer)
   static glEnableVertexAttribArray(int)
   static glPixelStorei(int, int)
   static glBindTexture(int, int)
