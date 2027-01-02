@@ -1,0 +1,4 @@
+[0, 255, 0]
+9
+[0, 0]
+[line:11] A byte is a whole number from 0 to 255, got 256

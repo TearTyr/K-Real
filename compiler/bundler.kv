@@ -392,7 +392,20 @@ when compile_bundle(source, entry_path, read_file, outer, instead):
     if parsed.error is not none:
         return {program: none, error: parsed.error}
     end
-    compiled = codegen.compile_program(parsed.stmts)
+    # Only the files that it uses tell whether they need a late built-in (compiler/codegen.kv).
+    # Then all is compiled again, with a place for it, and no file is read twice.
+    texts = {}
+    read = when(path):
+        if not texts.has(path): texts[path] = read_file(path) end
+        return texts[path]
+    end
+    made = bundle_once(parsed.stmts, entry_path, read, outer, instead, false)
+    if codegen.wants_late(): made = bundle_once(parsed.stmts, entry_path, read, outer, instead, true) end
+    return made
+end
+
+when bundle_once(stmts, entry_path, read_file, outer, instead, late):
+    compiled = codegen.compile_program(stmts, late)
     if compiled.error is not none:
         return {program: none, error: compiled.error}
     end

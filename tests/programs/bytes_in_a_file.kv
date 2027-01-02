@@ -1,0 +1,12 @@
+# Only the files that this one uses make lists of bytes.
+use math
+use "./lib/room.kv" as room
+use "./lib/a.kv"
+half = math.floor(5 / 2)
+a = room.room(3)
+a[1] = 255
+print a
+print room.first([7, 8]) + half
+print room.START
+try: a[0] = 256
+catch e: print e end

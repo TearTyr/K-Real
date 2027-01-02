@@ -824,7 +824,7 @@ model FnCompiler:
             own = name
             if self.scope_id != 0: own = "mod#{self.scope_id}.{name}" end
             if not self.prog.global_index.has(own):
-                needs_late = true
+                if built_ins(self.prog.global_names) == LATE_BUILTIN: needs_late = true end
                 return {kind: "Global", slot: LATE_BUILTIN}
             end
         end
@@ -2511,11 +2511,15 @@ when compile_entry(stmts, prog, scope_id, return_last_expr, exports):
 end
 
 # Returns {program, error}. `error` is none on success.
-when compile_program(stmts):
-    made = compile_once(stmts, false)
+# `late` if a file that it uses needs the place of a late built-in, see LATE_BUILTIN.
+when compile_program(stmts, late = false):
+    made = compile_once(stmts, late)
     if needs_late: made = compile_once(stmts, true) end
     return made
 end
+
+# Whether something that was compiled since then uses a late built-in and had no place for it.
+when wants_late(): return needs_late end
 
 when compile_once(stmts, late):
     prog = new_program(late)
