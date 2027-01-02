@@ -568,6 +568,9 @@ end
 #   [\"picture\", place below 64, ticket, file, most]   a JPEG, PNG or WebP among the app's own files,
 #                                              made smaller when a side has more dots than `most`.
 #                                              How a camera was held is not looked at
+#   [\"sheet\", place, width, height]            an empty picture at such a place, that the app paints itself
+#   [\"dots\", place, x, y, width, height, bytes]   a part of it: red, green, blue, each already times alpha,
+#                                              and alpha
 #   [\"drop\", place]                            this picture is not needed any more
 #   [\"draw\", room, anew, news, groups, steps, runs]   the shapes stay here from picture to picture.
 #                                              `room`: for how many; true when it is made anew and
@@ -872,6 +875,23 @@ model Surface:
         self.pictures.put(slot, 0)
     end
 
+    # A picture that the app paints. It is made clear, as what lies in new memory is not known.
+    to sheet(slot, wide, high):
+        self.drop(slot)
+        one = IntBuffer.allocate(1)
+        GLES20.glGenTextures(1, one)
+        GLES20.glActiveTexture(PICTURE)
+        GLES20.glBindTexture(TEXTURE, one.get(0))
+        GLES20.glTexImage2D(TEXTURE, 0, RGBA, wide, high, 0, RGBA, BYTE, ByteBuffer.allocate(wide * high * 4))
+        GLES20.glTexParameteri(TEXTURE, 10241, 9729)
+        GLES20.glTexParameteri(TEXTURE, 10240, 9729)
+        GLES20.glTexParameteri(TEXTURE, 10242, 33071)
+        GLES20.glTexParameteri(TEXTURE, 10243, 33071)
+        GLES20.glActiveTexture(FIRST)
+        self.pictures.put(slot, one.get(0))
+        self.complain(\"make a sheet of \{wide\} by \{high\}\")
+    end
+
     # A picture that was read. In the meantime something else may have been wanted.
     to put(slot, ticket, bitmap):
         if self.drawing is 0: return end
@@ -1073,6 +1093,14 @@ model Surface:
             self.drop(order.getInt(1))
             self.tickets.put(order.getInt(1), order.getInt(2))
             self.reader.execute(Reading(self, order.getInt(1), order.getInt(2), order.getString(3), order.getInt(4)))
+        else if what is \"sheet\":
+            if self.drawing is not 0: self.sheet(order.getInt(1), order.getInt(2), order.getInt(3)) end
+        else if what is \"dots\":
+            if self.drawing is 0: return end
+            GLES20.glActiveTexture(PICTURE)
+            GLES20.glBindTexture(TEXTURE, self.pictures.get(order.getInt(1)))
+            GLES20.glTexSubImage2D(TEXTURE, 0, order.getInt(2), order.getInt(3), order.getInt(4), order.getInt(5), RGBA, BYTE, ByteBuffer.wrap(Base64.decode(order.getString(6), 0)))
+            GLES20.glActiveTexture(FIRST)
         else if what is \"drop\":
             if self.drawing is not 0: self.drop(order.getInt(1)) end
         else if what is \"start\":
@@ -2318,6 +2346,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   shapes_()
   drop(int)
   put(int, int, Bitmap)
+  sheet(int, int, int)
   sized()
   onto_screen()
   onto(int, int)

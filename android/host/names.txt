@@ -615,6 +615,7 @@ own kravo.Surface: Object, Renderer, OnTouchListener
   shapes_()
   drop(int)
   put(int, int, Bitmap)
+  sheet(int, int, int)
   sized()
   onto_screen()
   onto(int, int)
