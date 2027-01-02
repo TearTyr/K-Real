@@ -799,7 +799,9 @@ model Surface:
     end
 
     to onDrawFrame(gl):
-        if self.drawing is 0:
+        # Android may ask before the first shapes are there. Some drivers never again look at a
+        # buffer that was empty when they drew from it, and the screen stays black.
+        if self.drawing is 0 or self.shapes is 0:
             GLES20.glClear(CLEAR)
             return
         end
